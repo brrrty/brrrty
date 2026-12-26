@@ -44,10 +44,42 @@ pub enum Value {
 
 /// What [`Value::Refused`] holds: why it is refused, and the live object when the runtime kept
 /// it. It reads as its text; JavaScript handed it back gets the object itself.
+///
+/// One with `fields` is an instance of a class of the site's own that a filter returned: a
+/// template can read its fields and test it, and every other use is refused as above.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused {
     pub what: Arc<str>,
     pub kept: Option<FnHandle>,
+    pub fields: Option<Arc<Fields>>,
+}
+
+/// What a template can read of an instance of a site's class.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fields {
+    /// Its own enumerable properties.
+    pub own: IndexMap<String, Value>,
+    /// Every name it inherits from its prototypes (a method, a getter, `constructor`), whose
+    /// values didn't cross.
+    pub inherited: Vec<String>,
+}
+
+impl Refused {
+    /// `key in object`, or `None` when only JavaScript can say.
+    pub fn has(&self, key: &str) -> Option<bool> {
+        let fields = self.fields.as_ref()?;
+        Some(fields.own.contains_key(key) || fields.inherited.iter().any(|k| k == key))
+    }
+
+    /// `object[key]`, or `None` when only JavaScript can say what it is.
+    pub fn read(&self, key: &str) -> Option<Value> {
+        let fields = self.fields.as_ref()?;
+        match fields.own.get(key) {
+            Some(v) => Some(v.clone()),
+            None if fields.inherited.iter().any(|k| k == key) => None,
+            None => Some(Value::Undefined),
+        }
+    }
 }
 
 impl std::ops::Deref for Refused {
@@ -69,6 +101,7 @@ impl<T: Into<Arc<str>>> From<T> for Refused {
         Refused {
             what: what.into(),
             kept: None,
+            fields: None,
         }
     }
 }
@@ -183,7 +216,9 @@ impl Value {
 
     /// Liquid truthiness: only `false`, `null` and `undefined` are falsy.
     pub fn liquid_truthy(&self) -> bool {
-        if let Value::Refused(what) = self {
+        if let Value::Refused(what) = self
+            && what.fields.is_none()
+        {
             crate::functions::used_refused(what, "tests");
         }
         !matches!(self, Value::Undefined | Value::Null | Value::Bool(false))
@@ -203,6 +238,8 @@ impl Value {
             | Value::Function(_)
             | Value::Url(_)
             | Value::Printable(_) => true,
+            // An object is truthy.
+            Value::Refused(what) if what.fields.is_some() => true,
             Value::Refused(what) => {
                 crate::functions::used_refused(what, "tests");
                 true
@@ -339,10 +376,10 @@ impl Value {
                 crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
-            Value::Refused(what) => {
+            Value::Refused(what) => what.read(key).unwrap_or_else(|| {
                 crate::functions::used_refused(what, "reads a property of");
                 Value::Undefined
-            }
+            }),
             _ => Value::Undefined,
         }
     }
@@ -379,6 +416,14 @@ impl Value {
                 crate::functions::used_printable("reads a property of");
                 Value::Undefined
             }
+            Value::Refused(what) if what.fields.is_some() => match i {
+                Value::String(k) => self.get(k),
+                Value::Number(_) | Value::Bool(_) => self.get(&i.to_js_string()),
+                _ => {
+                    crate::functions::used_refused(what, "reads a property of");
+                    Value::Undefined
+                }
+            },
             Value::Refused(what) => {
                 crate::functions::used_refused(what, "reads a property of");
                 Value::Undefined

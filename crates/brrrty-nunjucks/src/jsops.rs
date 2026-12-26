@@ -754,10 +754,13 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
             brrrty_js::functions::used_printable("reads a property of");
             return Ok(Prop::Value(Val::undef()));
         }
-        Val::V(Value::Refused(what)) => {
-            brrrty_js::functions::used_refused(what, "reads a property of");
-            return Ok(Prop::Value(Val::undef()));
-        }
+        Val::V(Value::Refused(what)) => match what.read(key) {
+            Some(v) => Some(Val::V(v)),
+            None => {
+                brrrty_js::functions::used_refused(what, "reads a property of");
+                return Ok(Prop::Value(Val::undef()));
+            }
+        },
         Val::V(_) => None,
         Val::Safe(s) => match key {
             "val" => Some(Val::str(s.0.clone())),
@@ -1025,6 +1028,11 @@ pub(crate) fn in_operator(key: &Val, val: &Val, ops: Ops) -> R<bool> {
         Val::V(Value::Object(_)) | Val::Obj(_) => {
             let k = property_key(key, ops)?;
             Ok(has_own(val, &k)? || OBJECT_PROTO.contains(&&*k) || &*k == "__proto__")
+        }
+        // An instance of a site's class: its own and inherited names both count.
+        Val::V(Value::Refused(what)) if what.fields.is_some() => {
+            let k = property_key(key, ops)?;
+            Ok(what.has(&k) == Some(true))
         }
         // A SafeString is an object whose prototype is String.prototype.
         Val::Safe(_) => {

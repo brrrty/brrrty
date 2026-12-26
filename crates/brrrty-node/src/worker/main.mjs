@@ -5320,7 +5320,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
           : JSON.stringify(sent)
         : href !== undefined
           ? JSON.stringify({ $url: href })
-          : JSON.stringify(encodeValue(result, register));
+          : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
     throw e;
