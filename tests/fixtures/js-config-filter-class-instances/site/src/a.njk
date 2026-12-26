@@ -1,0 +1,12 @@
+{%- macro items(list) -%}
+{%- for item in list -%}
+<li{% if item.name.startsWith("AN") %} class="x"{% endif %}><a href="#{{ item.id }}">{{ item["name"] }}</a>
+{%- if item.children.length > 0 %}<ol>{{ items(item.children) }}</ol>{% endif %}</li>
+{%- endfor -%}
+{%- endmacro -%}
+{% set summary = "intro -goals -annex annex end" | outline %}
+{%- if summary and summary.length %}<ol>{{ items(summary) }}</ol>{% endif %}
+{%- for item in summary %}
+{% if item %}{{ loop.index }}{% endif %} {{ item.missing }}|{{ item.missing is undefined }}|{{ item.id | upper }}
+{%- endfor %}
+{% for item in summary %}{% set kid = item.children[0] %}{{ kid.id if kid else "none" }};{% endfor %}
