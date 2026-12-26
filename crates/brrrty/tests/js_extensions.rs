@@ -1542,12 +1542,12 @@ fn an_engine_override_brrrty_cannot_follow_on_an_extension_is_refused() {
         return;
     }
     let config = r#"module.exports = (c) => {
-  c.addTemplateFormats(["cust", "bare", "hook", "alias"]);
+  c.addTemplateFormats(["cust", "bare", "hook", "tpl.js"]);
   const compile = (s) => async () => s;
   c.addExtension("cust", { compile });
   c.addExtension("bare", { compile, useLayouts: false });
   c.addExtension("hook", { compile, compileOptions: { permalink: (l) => `/x${l}` } });
-  c.addExtension("alias", { key: "11ty.js" });
+  c.addExtension("tpl.js", { key: "11ty.js" });
 };
 "#;
     let cases = [
@@ -1567,7 +1567,7 @@ fn an_engine_override_brrrty_cannot_follow_on_an_extension_is_refused() {
             "`compileOptions.permalink`",
         ),
         (
-            "a.alias",
+            "a.tpl.js",
             "module.exports = { data: { templateEngineOverride: 'md' }, render: () => 'x' };",
             "an alias of `11ty.js`",
         ),

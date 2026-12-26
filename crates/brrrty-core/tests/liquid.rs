@@ -179,7 +179,7 @@ fn unsupported_engine_overrides_are_errors() {
     write(
         root,
         "src/a.md",
-        "---\ntemplateEngineOverride: 11ty.js\n---\nx\n",
+        "---\ntemplateEngineOverride: 11ty.js\n---\n",
     );
     write(
         root,
@@ -188,6 +188,11 @@ fn unsupported_engine_overrides_are_errors() {
     );
     write(root, "src/c.md", "---\ntemplateEngineOverride: 5\n---\nx\n");
     write(root, "src/ok.md", "ok\n");
+    write(
+        root,
+        "src/js.md",
+        "---\ntemplateEngineOverride: 11ty.js,md\n---\n*{{ x }}*\n",
+    );
     let r = run(root);
     let code_of = |rel: &str| {
         r.problems
@@ -209,6 +214,8 @@ fn unsupported_engine_overrides_are_errors() {
     );
     assert_eq!(errors(&r).len(), 3, "{:#?}", r.problems);
     assert!(root.join("_site/ok/index.html").exists());
+    // 11ty's JavaScript engine gives the text back as it is (the `js-engine-override` fixture).
+    assert_eq!(read(root, "js/index.html"), "<p><em>{{ x }}</em></p>\n");
 }
 
 /// Layout lookup: the name as written first, then with each template

@@ -456,9 +456,21 @@ fn an_engine_override_that_11ty_cannot_run_is_refused() {
         js("'liquid'", "'x', toString: () => 'mine'"),
     );
     let cases: [(&str, &str, &str); 8] = [
-        ("njk.11ty.js", &njk, "gives Nunjucks the template's instance object"),
-        ("md.11ty.js", &md, "gives Markdown the template's instance object"),
-        ("html.11ty.js", &html, "writes the template's instance object"),
+        (
+            "njk.11ty.js",
+            &njk,
+            "gives Nunjucks the template's instance object",
+        ),
+        (
+            "md.11ty.js",
+            &md,
+            "gives Markdown the template's instance object",
+        ),
+        (
+            "html.11ty.js",
+            &html,
+            "writes the template's instance object",
+        ),
         ("array.11ty.js", &array, "Markdown can only render text"),
         ("printed.11ty.js", &printed, "its own `toString`"),
         (
