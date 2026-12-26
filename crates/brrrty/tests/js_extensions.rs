@@ -1670,3 +1670,46 @@ fn a_replaced_render_function_reading_more_of_the_template_is_refused_by_name() 
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("`outputFormat`"), "{}", text(&o));
 }
+
+/// The same with 11ty 3, whose `TemplateContent.js` is an ES module.
+#[test]
+fn a_replaced_render_function_of_an_es_module_11ty_runs_too() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.mjs",
+            r#"import TemplateContent from "./node_modules/@11ty/eleventy/src/TemplateContent.js";
+export default (c) => {
+  TemplateContent.prototype._renderFunction = async function (fn, ...args) {
+    return fn(...args, this);
+  };
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {
+    outputFileExtension: "css",
+    compileOptions: {
+      permalink: async (link, inputPath, template) => `/${(await template.inputContent).length}.css`,
+    },
+    compile: (text) => () => text,
+  });
+};
+"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.2","type":"module","main":"src/TemplateContent.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/TemplateContent.js",
+            "export default class TemplateContent {\n  async _renderFunction(fn, ...args) {\n    return fn(...args);\n  }\n}\n",
+        ),
+        ("src/a.foo", "a{}\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/4.css")).unwrap(),
+        "a{}\n"
+    );
+}

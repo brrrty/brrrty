@@ -4594,11 +4594,12 @@ async function renderPermalinkValue(ext, file, value, data) {
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
   const overridden = data?.templateEngineOverride !== undefined;
-  const made = text(await entry.compileOptions.permalink.call(filtersThis(false), value, inputPath));
+  const run = await permalinkCaller(inputPath);
+  const made = text(await run(entry.compileOptions.permalink, value, inputPath));
   // No permalink in the page's data (`undefined`, or `false`): what the hook returns is the
   // permalink as it is (11ty's `_getLink`), `undefined` the default.
   if ((value === undefined || value === false) && typeof made !== "function") return made;
-  if (typeof made === "function") return text(await made.call(filtersThis(false), data));
+  if (typeof made === "function") return text(await run(made, data));
   if (typeof made !== "string") {
     throw new Error(`The \`compileOptions.permalink\` function of \`.${ext}\` returned ${made === null ? "null" : typeof made} for ${inputPath}: it must return a string or a function`);
   }
@@ -4611,6 +4612,69 @@ async function renderPermalinkValue(ext, file, value, data) {
   const inst = customInstance(ext, inputPath, made);
   if (made !== undefined) lastCustomRender = inst;
   return inst.render(data);
+}
+
+// How 11ty calls a permalink function (`TemplateContent._renderFunction`): with its JavaScript
+// functions as `this`. A plugin may have replaced that method on the site's own 11ty
+// (eleventy-sass does, to hand its hook the template for a revision hash): then the replacement
+// makes the call, with what of 11ty's Template Brrrty has as its `this`.
+async function permalinkCaller(inputPath) {
+  const replaced = await replacedRenderFunction();
+  if (!replaced) return (fn, ...args) => fn.call(filtersThis(false), ...args);
+  const template = templateStandIn(inputPath);
+  return (fn, ...args) => replaced.call(template, fn, ...args);
+}
+
+// The site's `TemplateContent.prototype._renderFunction`, if it isn't the one in 11ty's own file.
+// Only a copy of 11ty the site's code has loaded can be changed, and asking doesn't load one.
+async function replacedRenderFunction() {
+  let file;
+  let module;
+  try {
+    let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+    while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    file = path.join(dir, "src", "TemplateContent.js");
+    module = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8")).type === "module";
+  } catch {
+    return;
+  }
+  let exports = requireHere.cache[file]?.exports;
+  if (exports === undefined) {
+    // An ES module (11ty 3) is not in `require`'s cache.
+    if (loadHooks ? !reads.has(file) : !module) return;
+    try {
+      exports = (await import(pathToFileURL(file).href)).default;
+    } catch {
+      return;
+    }
+  }
+  const fn = exports?.prototype?._renderFunction;
+  if (typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn))) return fn;
+}
+
+// The `this` of a replaced `_renderFunction`: 11ty's Template, as far as Brrrty has it. Reading
+// anything else of it refuses the page.
+function templateStandIn(inputPath) {
+  const ofConfig = customThisConfig();
+  // Brrrty tracks what a build reads itself, so a dependency has nowhere to go.
+  const uses = { addDependency() {} };
+  const config = new Proxy({}, {
+    get(_, key) {
+      if (key === "javascriptFunctions") return filtersThis(false);
+      return key === "uses" ? uses : ofConfig[key];
+    },
+  });
+  let content;
+  return new Proxy({}, {
+    get(_, key) {
+      if (typeof key === "symbol" || key === "then") return undefined;
+      if (key === "config") return config;
+      if (key === "inputPath") return inputPath;
+      // The whole file, front matter and all, as `TemplateContent.getInputContent` reads it.
+      if (key === "inputContent") return (content ??= Promise.resolve(fs.readFileSync(path.resolve(root, inputPath), "utf8")));
+      throw refuse(`runs through a \`TemplateContent._renderFunction\` a plugin replaced, which reads \`${key}\` of 11ty's Template, and Brrrty doesn't have it`);
+    },
+  });
 }
 
 // The instance the latest permalink string was rendered by, for the refusal's wording.
