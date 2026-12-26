@@ -15,6 +15,7 @@
 //   class instance {"$f": <handle>, "$p": "<text>"}  (an instance of a class of the site's own with a `toString()`: printed as its text, any other use in a template refused; it is a handle like a function's, and handed to a function as `{"$f": <handle>}` it is the object itself)
 //   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
+//   site instance  {"$x": "<what it is>", "$own": [[key, value], ...], "$in": [name, ...]}  (in a Nunjucks filter's result: an instance of a class of the site's own with no `toString()`: a template reads its own properties, and the inherited names are refused)
 //   refused        {"$x": "<what it is>"}
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -117,21 +118,43 @@ function convertsItsOwnWay(f) {
   }
 }
 
+// Whether every prototype of `v` below `Object.prototype` is a class written in JavaScript: a
+// subclass of a built-in (a `String`, an `Array`, an `Error`) keeps its parts and its writing
+// rules (a SafeString stays unescaped), which don't cross.
+function isSiteInstance(v) {
+  let proto = Object.getPrototypeOf(v);
+  if (!proto || proto === Object.prototype) return false;
+  for (; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    const ctor = ownDescriptor(proto, "constructor");
+    if (!ctor || typeof ctor.value !== "function" || Function.prototype.toString.call(ctor.value).includes("[native code]")) return false;
+  }
+  return proto === Object.prototype;
+}
+
+// The names an instance of a site's class inherits, when a template can read its own
+// properties exactly: they are all plain enumerable values, and neither it nor its classes
+// change how JavaScript reads it (a well-known symbol). Undefined for any other object.
+function inheritedNames(v) {
+  try {
+    if (!isSiteInstance(v) || unseen(v, false).length) return undefined;
+    if (Object.keys(v).some((k) => !wellFormed(k) || ownDescriptor(v, k).get || ownDescriptor(v, k).set)) return undefined;
+    const names = new Set();
+    for (let proto = Object.getPrototypeOf(v); proto; proto = Object.getPrototypeOf(proto)) {
+      if (proto !== Object.prototype && Object.getOwnPropertySymbols(proto).some((s) => WELL_KNOWN.has(s))) return undefined;
+      for (const name of Object.getOwnPropertyNames(proto)) names.add(toWellFormed(name));
+    }
+    return [...names];
+  } catch {
+    return undefined;
+  }
+}
+
 // The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
 // `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
 // can print it as 11ty does; every other use of it is refused, as its parts don't cross.
 function classInstanceText(v) {
   try {
-    // Every class on the chain is JavaScript code: a subclass of a built-in (a `String`, an
-    // `Array`, an `Error`) keeps its parts and its writing rules (a SafeString stays unescaped),
-    // which don't cross.
-    let proto = Object.getPrototypeOf(v);
-    if (!proto || proto === Object.prototype) return undefined;
-    for (; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
-      const ctor = ownDescriptor(proto, "constructor");
-      if (!ctor || typeof ctor.value !== "function" || Function.prototype.toString.call(ctor.value).includes("[native code]")) return undefined;
-    }
-    if (proto !== Object.prototype) return undefined;
+    if (!isSiteInstance(v)) return undefined;
     const fn = v.toString;
     if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
     if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
@@ -219,8 +242,9 @@ let encodedLive = false;
 
 // Encode `value`. `register(fn)` returns a handle for a function value.
 // `keepBuffers` (a template's own `data`): a Buffer stays here under a handle, which Brrrty hands
-// back where JavaScript reads it.
-function encodeValue(value, register, keepBuffers = false) {
+// back where JavaScript reads it. `readInstances` (a Nunjucks filter's result): an instance of a
+// site's class crosses with its own properties, for the template to read.
+function encodeValue(value, register, keepBuffers = false, readInstances = false) {
   const stack = [];
   const stackPaths = [];
   const path = [];
@@ -416,6 +440,24 @@ function encodeValue(value, register, keepBuffers = false) {
     }
     if (keepBuffers && proto === Buffer.prototype) {
       return done(v, { $x: describeObject(v), $k: register(v) }, true);
+    }
+    const inherited = readInstances ? inheritedNames(v) : undefined;
+    if (inherited !== undefined) {
+      looseCode = true;
+      if (uncheckable.has(v)) return { $x: uncheckable.get(v) };
+      stack.push(v);
+      stackPaths.push(path.slice());
+      const own = [];
+      for (const key of Object.keys(v)) {
+        path.push(key);
+        const x = ownDescriptor(v, key).value;
+        if (typeof x === "function") codeKeys.add(key);
+        own.push([key, enc(x, true)]);
+        path.pop();
+      }
+      stack.pop();
+      stackPaths.pop();
+      return done(v, { $x: describeObject(v), $own: own, $in: inherited }, true);
     }
     return { $x: describeObject(v) };
   }

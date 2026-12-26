@@ -14990,3 +14990,47 @@ fn add_to_page_for_another_page_is_refused_by_name() {
     assert!(s.contains("addToPage") && s.contains("/elsewhere/"), "{s}");
     assert!(!t.path().join("_site/p/index.html").exists(), "{s}");
 }
+
+/// A template reads the fields of a class instance a JS filter returned; every use that only
+/// JavaScript can answer refuses the page.
+#[test]
+fn a_class_instance_from_a_filter_refuses_what_only_javascript_can_answer() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+class Base { get label() { return "l"; } }
+class Entry extends Base {
+  constructor(n) { super(); this.name = n; }
+  shout() { return this.name; }
+}
+module.exports = (config) => {
+  config.addFilter("entries", (t) => [new Entry(t), new Entry(t)]);
+  config.addFilter("name_of", (e) => e.name);
+};
+"#;
+    for (name, use_of) in [
+        ("method", "{{ e.shout() }}"),
+        ("method_read", "{% if e.shout %}y{% endif %}"),
+        ("getter", "{{ e.label }}"),
+        ("constructor", "{{ e.constructor }}"),
+        ("print", "{{ e }}"),
+        ("join", "{{ list | join(',') }}"),
+        ("dump", "{{ e | dump }}"),
+        ("keys", "{% for k, v in e %}{{ k }}{% endfor %}"),
+        ("compare", "{% if e == list[1] %}y{% endif %}"),
+        ("handback", "{{ e | name_of }}"),
+    ] {
+        let page = format!("{{% set list = 'a' | entries %}}{{% set e = list[0] %}}{use_of}");
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+            ("eleventy.config.js", CONFIG),
+            ("page.njk", &page),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains("an Entry object"), "{name}: {out}");
+        assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
+    }
+}

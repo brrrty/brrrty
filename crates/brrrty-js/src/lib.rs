@@ -28,7 +28,7 @@ pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,
 };
 pub use tz::Tz;
-pub use value::{FnHandle, JsDate, Printable, Refused, Value, array_index};
+pub use value::{Fields, FnHandle, JsDate, Printable, Refused, Value, array_index};
 
 /// The 11ty version whose output Brrrty reproduces, reported when the site
 /// has no 11ty installed.
