@@ -306,3 +306,22 @@ fn a_filter_that_changes_the_time_zone_stops_a_build_that_remembers_dates() {
     let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(got.trim(), "21");
 }
+
+/// Two `Date`s of the same time can be one object or two, which `===` tells apart and a remembered
+/// call wouldn't.
+#[test]
+fn a_filter_given_two_dates_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("same", (a, b) => (a === b ? "same" : "other"));
+  return { dir: { input: "src" } };
+}
+"#;
+    let body = "---\ndate: 2024-01-02\n---\n{{ page.date | same(page.date) }}";
+    let t = site(config, &many_pages(12, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(calls_of(&text(&o), 0), 12, "{}", text(&o));
+}
