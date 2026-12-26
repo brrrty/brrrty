@@ -70,6 +70,8 @@ pub fn filter(
         let html = input.to_js_string();
         let page = match args.first() {
             Some(p) if p.js_truthy() => p.clone(),
+            // Called from JavaScript without a page to pass: 11ty reads `this.page`.
+            _ if brrrty_js::functions::js_caller().is_some() => brrrty_js::functions::this_page()?,
             _ => ctx.page.clone().unwrap_or(Value::Undefined),
         };
         // `this.baseHref || opts.baseHref`: the plugin only runs when one of them isn't `/`.

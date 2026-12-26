@@ -62,8 +62,8 @@ pub use options::{
     JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter,
     JsThis, JsUnsupported, JsUrlTransforms, LateProblems, ListInOrders, MarkdownFn, MarkdownRules,
     NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
-    SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage, UndatedPage,
-    UrlTransformFn, VirtualTemplate,
+    SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage, TransformStage,
+    UndatedPage, UrlTransformFn, VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};
