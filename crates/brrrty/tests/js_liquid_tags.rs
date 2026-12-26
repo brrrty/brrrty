@@ -535,6 +535,100 @@ fn a_tag_that_writes_to_liquidjss_globals_is_refused() {
     }
 }
 
+/// 11ty renders a page with `permalink: false` too, so what its tag writes is there for the other
+/// pages. (11ty 3.1.8 and 2.0.1 write `[W]` and `[A]` for `z`.)
+#[test]
+fn a_page_without_output_whose_tag_writes_is_refused() {
+    let Some(m) = packages() else { return };
+    let setg =
+        r#"c.addLiquidTag("setg", () => ({ render(ctx) { ctx.globals.v = "A"; return ""; } }));"#;
+    for (body, reader, why) in [
+        (
+            "{% put title W %}",
+            "{% for p in collections.t %}[{{ p.data.title }}]{% endfor %}",
+            seen_by_others("title"),
+        ),
+        (
+            "{% setg %}",
+            "[{{ v }}]",
+            "writes `v` to LiquidJS's `globals`".to_string(),
+        ),
+    ] {
+        let page = format!("---\ntags: t\ntitle: o\npermalink: false\n---\n{body}");
+        let s = Site::new(
+            &format!("{PUT}{setg}"),
+            "",
+            &[("m.liquid", &page), ("z.liquid", reader)],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{body}: {text}");
+        assert!(text.contains(&why), "{body}: {text}");
+        assert!(text.contains("src/m.liquid"), "{body}: {text}");
+    }
+}
+
+/// 11ty renders every Liquid template with one engine, so a filter or tag a custom tag replaces
+/// there, or an option it sets, is in the templates without the tag too: 11ty 3.1.8 and 2.0.1 show
+/// the change in `b`. A new name is no change to those.
+#[test]
+fn a_tag_that_changes_the_liquidjs_engine_is_refused() {
+    let Some(m) = packages() else { return };
+    let upcase = "{{ 'x' | upcase }}";
+    for (make, render, b, why) in [
+        (
+            "l.registerFilter('upcase', () => 'MINE')",
+            "",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+        (
+            "",
+            "l.registerFilter('upcase', () => 'MINE')",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+        (
+            "l.registerTag('assign', { render: () => 'MINE' })",
+            "",
+            "{% assign x = 1 %}",
+            "replaces the tag `assign` of the site's LiquidJS",
+        ),
+        (
+            "l.options.jsTruthy = true",
+            "",
+            "{% if '' %}T{% else %}F{% endif %}",
+            "sets the option `jsTruthy` of the site's LiquidJS",
+        ),
+        (
+            "l.filters.upcase = () => 'MINE'",
+            "",
+            upcase,
+            "replaces the filter `upcase` of the site's LiquidJS",
+        ),
+    ] {
+        let config = format!(
+            r#"c.addLiquidTag("hi", (l) => {{ {make}; return {{ render() {{ {render}; return "HI"; }} }}; }});"#
+        );
+        let s = Site::new(&config, "", &[("a.liquid", "{% hi %}"), ("b.liquid", b)]);
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{config}: {text}");
+        assert_eq!(s.page("a/index.html"), "", "{config}: {text}");
+        assert!(text.contains(why), "{config}: {text}");
+    }
+    let s = Site::new(
+        r#"c.addLiquidTag("hi", (l) => {
+            l.registerFilter("mine", () => "MINE");
+            l.registerTag("bye", { render: () => "BYE" });
+            return { render: () => "HI" };
+        });"#,
+        "",
+        &[("a.liquid", "{% hi %}{% bye %}{{ 1 | mine }}")],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "HIBYEMINE");
+}
+
 /// The render plugin's tags run in Brrrty's own Liquid only.
 #[test]
 fn the_render_plugins_tag_next_to_a_custom_one_is_refused_by_name() {
