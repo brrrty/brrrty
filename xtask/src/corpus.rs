@@ -1869,6 +1869,11 @@ fn compare_rebuilds(
     first
 }
 
+/// Records the comparison the rebuilds settled on.
+fn settle(r: &mut SiteResult, compare: Compare) {
+    r.compare = Some(compare);
+}
+
 /// Whether the site's 11ty config names `node_modules` (a passthrough copy
 /// out of a package, usually), so the host copy needs the installed files.
 fn config_mentions_node_modules(dir: &Path) -> bool {
@@ -2212,6 +2217,22 @@ mod tests {
         assert!(c.different_paths.is_empty(), "{c:?}");
         assert_eq!(c.varies, ["about.html", "index.html"]);
         assert_eq!(builds, 1);
+    }
+
+    #[test]
+    fn a_matched_rebuild_sets_the_reference_file_count() {
+        // The chart calls a site identical when `identical` is this count.
+        let mut r = SiteResult {
+            reference_files: Some(3),
+            ..SiteResult::default()
+        };
+        let matched = Compare {
+            identical: 2,
+            varies: vec!["a.js".into()],
+            ..Compare::default()
+        };
+        settle(&mut r, matched);
+        assert_eq!(r.reference_files, Some(2));
     }
 
     #[test]
