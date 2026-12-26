@@ -8,6 +8,10 @@
 //! that asks for the order is rendered once in each of several orders, and
 //! is refused only when the results differ.
 //!
+//! When the template that makes a page per name keeps them in the
+//! collections, the order also shows in the lists that hold them (`all`, its
+//! tags). Each of the orders then has those pages in its own places in them,
+//! and a page that reads one of those lists is tried the same way.
 //! The same goes for a collection of the config's whose list follows the
 //! order 11ty adds the pages in ([`Lists`]). A page that reads one is
 //! rendered with the list each order gives.
@@ -17,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
-use brrrty_js::traps::{OPEN_PREFIX, ORDER_PREFIX, Outcome, Shared, TryGuard, Trying};
+use brrrty_js::traps::{
+    OPEN_PREFIX, ORDER_PREFIX, Outcome, Reads, Shared, TryGuard, Trying, object_id,
+};
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
@@ -80,6 +86,8 @@ pub(crate) fn reordered(c: &IndexMap<String, Value>) -> Vec<Arc<IndexMap<String,
 /// What a page of a template that paginates the names has in one order.
 #[derive(Clone)]
 pub(crate) struct PagePlace {
+    /// Which of the template's pages it is: the first is 0.
+    at: usize,
     pagination: Value,
     /// The `page` of the template's first page.
     first: Value,
@@ -101,9 +109,10 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
     let base = runs.first()?;
     let mut places: Vec<Places> = base.iter().map(|_| Vec::new()).collect();
     for run in runs {
-        let by_output: HashMap<PathBuf, &Made<'_>> = run
+        let by_output: HashMap<PathBuf, (usize, &Made<'_>)> = run
             .iter()
-            .filter_map(|m| Some((m.output?.to_path_buf(), m)))
+            .enumerate()
+            .filter_map(|(at, m)| Some((m.output?.to_path_buf(), (at, m))))
             .collect();
         if run.len() != base.len() || by_output.len() != run.len() {
             return None;
@@ -114,19 +123,84 @@ pub(crate) fn match_pages(runs: &[Vec<Made<'_>>]) -> Option<Vec<Places>> {
             .cloned()
             .unwrap_or(Value::Undefined);
         for (page, places) in base.iter().zip(&mut places) {
-            let twin = by_output.get(page.output?)?;
+            let &(at, twin) = by_output.get(page.output?)?;
             if !same_but_pagination(page.data, twin.data)
                 || base.len() > 1 && !same_group(page.data, twin.data)
             {
                 return None;
             }
             places.push(PagePlace {
+                at,
                 pagination: twin.data.get("pagination")?.clone(),
                 first: first.clone(),
             });
         }
     }
     Some(places)
+}
+
+/// Whether the page's `pagination` is another one in another order.
+pub(crate) fn pagination_varies(places: &Places) -> bool {
+    places
+        .windows(2)
+        .any(|w| !same(&w[0].pagination, &w[1].pagination))
+}
+
+/// A page one of those templates made that has a collection item.
+pub(crate) struct Kept<'a> {
+    pub item: &'a Value,
+    pub places: &'a Places,
+}
+
+/// `variants`, the collections in each order of the names, with the pages of
+/// each of `templates` in that order's places in the lists under `held`. A
+/// list has as many of them as before: all, or only the first.
+pub(crate) fn rearrange(
+    variants: &mut Vec<Arc<IndexMap<String, Value>>>,
+    held: &BTreeSet<String>,
+    templates: &[Vec<Kept<'_>>],
+) {
+    let orders = templates
+        .iter()
+        .flatten()
+        .map(|k| k.places.len())
+        .chain([variants.len()])
+        .max()
+        .unwrap_or(0);
+    *variants = variants.iter().cycle().take(orders).cloned().collect();
+    let id = |v: &Value| match v {
+        Value::Object(o) => Some(object_id(o)),
+        // value-wildcard-ok: only an object can be a collection item
+        _ => None,
+    };
+    for (n, variant) in variants.iter_mut().enumerate() {
+        let collections = Arc::make_mut(variant);
+        for pages in templates {
+            let mut in_order: Vec<(usize, &Kept<'_>)> = pages
+                .iter()
+                .filter_map(|k| Some((k.places.iter().cycle().nth(n)?.at, k)))
+                .collect();
+            in_order.sort_by_key(|(at, _)| *at);
+            let ids: HashSet<usize> = pages.iter().filter_map(|k| id(k.item)).collect();
+            let theirs = |v: &Value| id(v).is_some_and(|i| ids.contains(&i));
+            for name in held {
+                let Some(Value::Array(list)) = collections.get_mut(name) else {
+                    continue;
+                };
+                if !list.iter().any(theirs) {
+                    continue;
+                }
+                let mut next = in_order.iter();
+                for slot in Arc::make_mut(list) {
+                    if theirs(slot)
+                        && let Some((_, k)) = next.next()
+                    {
+                        *slot = k.item.clone();
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether two pages that hold several items hold the same ones, in the same
@@ -293,8 +367,18 @@ pub(crate) struct Names<'a> {
     pub why: String,
     /// `collections` in each order, when the build has them.
     pub collections: Option<Vec<Collections>>,
+    /// The collections that hold pages made from the names, so their order
+    /// follows the names'.
+    pub held: BTreeSet<String>,
     /// Set when some collections follow the order too.
     pub unsettled: Option<Unsettled<'a>>,
+}
+
+impl Names<'_> {
+    /// Whether a render that read `reads` may show the order in one of those.
+    pub fn shows(&self, reads: &Reads) -> bool {
+        self.held.iter().any(|n| reads.reads(n))
+    }
 }
 
 /// One render of a page's content or layouts.
@@ -302,6 +386,8 @@ pub(crate) struct Attempt<T> {
     pub result: Result<Output, (Problem, BTreeSet<String>)>,
     /// The collection items whose content it read.
     pub reads: Vec<(usize, Outcome)>,
+    /// It read a collection that holds pages made from the names.
+    pub held: bool,
     pub more: T,
 }
 
@@ -363,7 +449,7 @@ pub(crate) fn render<T>(
             return in_every_order(names, unsettled, job, attempt);
         }
         let first = attempt(job);
-        if !first.asks_order(&names.why) {
+        if !first.held && !first.asks_order(&names.why) {
             return first;
         }
         refusal = Some(first);
@@ -549,7 +635,7 @@ fn refuse<T>(mut a: Attempt<T>, why: &str) -> Attempt<T> {
         && let Ok(o) = &mut a.result
     {
         o.undefined.insert(format!(
-            "{ORDER_PREFIX}reads its place among the pages made from the names in `collections` (like `pagination.pageNumber` or `pagination.href.next`), {why}"
+            "{ORDER_PREFIX}shows the order of the pages made from the names in `collections` (in a collection that holds them, like `collections.all`, or through `pagination.pageNumber` or `pagination.href.next`), {why}"
         ));
     }
     a

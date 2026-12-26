@@ -30,6 +30,8 @@ pub(crate) struct Ops {
     pub tz: Tz,
     /// The most bytes a string a method builds may have.
     pub limit: usize,
+    /// Whether [`escape`] writes a backslash as `&#92;`.
+    pub escape_backslash: bool,
 }
 
 pub(crate) fn js_err(name: &str, message: impl AsRef<str>) -> RenderErr {
@@ -231,8 +233,8 @@ pub(crate) fn too_big(ops: Ops) -> RenderErr {
 
 // ---- output ----
 
-/// Nunjucks's `lib.escape`.
-pub(crate) fn escape(s: &str) -> String {
+/// Nunjucks's `lib.escape`. It has had `\\` in its map since 3.2.4.
+pub fn escape(s: &str, backslash: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -241,7 +243,7 @@ pub(crate) fn escape(s: &str) -> String {
             '\'' => out.push_str("&#39;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\\' => out.push_str("&#92;"),
+            '\\' if backslash => out.push_str("&#92;"),
             c => out.push(c),
         }
     }
@@ -263,7 +265,7 @@ pub(crate) fn suppress(v: &Val, autoescape: bool, ops: Ops) -> R<String> {
     match v {
         Val::V(Value::Undefined | Value::Null) => Ok(String::new()),
         Val::Safe(s) => Ok(s.0.to_string()),
-        _ if autoescape => Ok(escape(&to_string_method(v, ops)?)),
+        _ if autoescape => Ok(escape(&to_string_method(v, ops)?, ops.escape_backslash)),
         // `output += val`.
         _ => Ok(prim_to_string(&to_primitive(v, Hint::Default, ops)?).to_string()),
     }
@@ -1982,7 +1984,7 @@ mod tests {
     #[test]
     fn escape_matches_nunjucks() {
         assert_eq!(
-            escape(r#"<a href="x">&'\</a>"#),
+            escape(r#"<a href="x">&'\</a>"#, true),
             "&lt;a href=&quot;x&quot;&gt;&amp;&#39;&#92;&lt;/a&gt;"
         );
     }

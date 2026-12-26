@@ -73,6 +73,8 @@ pub struct Engine {
     /// The most loop iterations a render may run in all, nested loops,
     /// includes and macros together.
     pub(crate) step_limit: usize,
+    /// See [`Engine::set_escape_backslash`].
+    pub(crate) escape_backslash: bool,
 }
 
 /// The most a render may write: 512 MiB.
@@ -90,6 +92,7 @@ impl Engine {
             output_limit: OUTPUT_LIMIT,
             item_limit: crate::render::MAX_ITEMS,
             step_limit: crate::render::MAX_STEPS,
+            escape_backslash: true,
         }
     }
 
@@ -139,6 +142,12 @@ impl Engine {
     pub fn mark_async_shortcode(&mut self, name: &str) {
         self.async_calls
             .insert(format!("{}{name}", crate::parser::SHORTCODE_PREFIX));
+    }
+
+    /// Whether `escape` and autoescape write a backslash as `&#92;`, as they do unless the
+    /// site's `nunjucks` is older than 3.2.4.
+    pub fn set_escape_backslash(&mut self, escape: bool) {
+        self.escape_backslash = escape;
     }
 
     /// Turns on 11ty's `setAsync` tag.

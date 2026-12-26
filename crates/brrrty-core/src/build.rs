@@ -221,7 +221,13 @@ impl Prepared {
     /// The page as the collections first hold it: without the values a
     /// computed function sets once they are built.
     fn collection_page(&self) -> Page {
-        if self.deferred.is_empty() {
+        // The item in a list is the one made in the first order, so it can't
+        // say what differs between them (see `ItemsWithheld::add_page`).
+        let varies = self
+            .places
+            .as_ref()
+            .is_some_and(any_order::pagination_varies);
+        if self.deferred.is_empty() && !varies {
             return Page::new(
                 &self.data,
                 self.page_number,
@@ -232,6 +238,9 @@ impl Prepared {
         let mut data = self.data.clone();
         for d in &self.deferred {
             data.shift_remove(d.root());
+        }
+        if varies {
+            data.shift_remove("pagination");
         }
         Page::new(
             &data,
@@ -954,15 +963,28 @@ impl ItemsWithheld {
     /// page computes after the collections is withheld until then.
     fn add(&mut self, items: &[Page], pages: &[Prepared]) {
         for (item, page) in items.iter().zip(pages) {
-            let mut withheld = page.source.withheld.clone();
-            for d in &page.deferred {
-                let root = d.root().to_string();
-                if !withheld.iter().any(|(k, _)| *k == root) {
-                    withheld.push((root, Withheld::AfterCollections));
-                }
-            }
-            self.add_item(&item.item, &withheld);
+            self.add_page(&item.item, page);
         }
+    }
+
+    /// Register the item made for `page`.
+    fn add_page(&mut self, item: &Value, page: &Prepared) {
+        let mut withheld = page.source.withheld.clone();
+        for d in &page.deferred {
+            let root = d.root().to_string();
+            if !withheld.iter().any(|(k, _)| *k == root) {
+                withheld.push((root, Withheld::AfterCollections));
+            }
+        }
+        // Left out of the item: see `Prepared::collection_page`.
+        if page
+            .places
+            .as_ref()
+            .is_some_and(any_order::pagination_varies)
+        {
+            withheld.push(("pagination".to_string(), Withheld::NameOrder));
+        }
+        self.add_item(item, &withheld);
     }
 
     /// Register one item's `data` as lacking `withheld`.
@@ -1014,6 +1036,9 @@ enum Withheld {
     /// A computed function that reads the collections sets it, once they
     /// are built.
     AfterCollections,
+    /// It differs with the order of the names in `collections`, which 11ty
+    /// doesn't keep from build to build.
+    NameOrder,
 }
 
 impl Withheld {
@@ -1032,6 +1057,9 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
+            ),
+            Withheld::NameOrder => format!(
+                "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
             ),
         }
     }
@@ -1068,7 +1096,7 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections => continue,
+                Withheld::AfterCollections | Withheld::NameOrder => continue,
             });
         }
         Ok(())
@@ -2593,22 +2621,13 @@ impl Deferred {
                 })
                 .collect()
         }
-        let place = |names: &Arc<IndexMap<String, Value>>| match self.run(shared, names) {
-            Ok(pages) => Ok(Some(pages)),
-            // It may have read one of those.
-            Err(_) if !unsure.is_empty() => Ok(None),
-            Err(p) => Err(p),
-        };
         // The pages' data may hold the time, which isn't what is compared.
         let _clock = StopGuard::now();
         let mut runs: Vec<Vec<Prepared>> = Vec::new();
         // Every run warns of the same things: the first one's stay.
         let mut warned = None;
         for names in any_order::reordered(&known) {
-            let Some(pages) = place(&names)? else {
-                return Ok(None);
-            };
-            runs.push(pages);
+            runs.push(self.run(shared, &names)?);
             let mut warnings = lock(&shared.warnings);
             let len = *warned.get_or_insert(warnings.len());
             warnings.truncate(len);
@@ -3063,12 +3082,23 @@ fn missing_data_problem(
     // Every other variant gets its own reason: none borrows another's.
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
+    let mut ordered: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
+            Withheld::NameOrder => ordered.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if failed.is_empty() && !ordered.is_empty() {
+        return Some(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "this page uses {} of a page made from the names in `collections`, whose order 11ty changes from build to build on this site",
+                names(&ordered)
+            ),
+        ));
     }
     if failed.is_empty() {
         return Some(
@@ -3803,6 +3833,8 @@ fn build_once(
         lex: opts.config.nunjucks_lex,
     });
     nunjucks.enable_set_async();
+    let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
+    nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
@@ -4643,6 +4675,10 @@ fn build_once(
         .iter()
         .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
         .collect();
+    let publishes: Vec<Vec<String>> = entries.iter().map(|e| e.membership.publishes()).collect();
+    // The collections that hold pages made from the names in an order that
+    // isn't known.
+    let mut held: BTreeSet<String> = BTreeSet::new();
     // The collection each deferred template paginates.
     let targets: Vec<Option<String>> = entries
         .iter()
@@ -4665,6 +4701,21 @@ fn build_once(
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
                 };
+                if let Some(t) = targets[i].as_deref()
+                    && held.contains(t)
+                    && let Some(why) = &order_unknown
+                {
+                    return Err(pagination_problem(
+                        Problem::error(
+                            codes::DATA_UNSUPPORTED,
+                            format!("this page paginates `collections.{t}`, which holds the pages made from the names in `collections`, {why}"),
+                        )
+                        .with_help("Set `eleventyExcludeFromCollections: true` on the template that makes a page per name."),
+                        d.pagination_from.clone(),
+                        d.pagination_line,
+                        &d.shown,
+                    ));
+                }
                 // Paginating the whole object lists every key: refused where
                 // listing them is.
                 if targets[i].as_deref() == Some("[keys]") {
@@ -4689,16 +4740,21 @@ fn build_once(
                                 help,
                             )
                         };
-                        if in_collections[i] {
+                        // A config collection's function is given the pages in one
+                        // order, and may keep anything it sees there.
+                        if in_collections[i] && !opts.config.collections.is_empty() {
                             return Err(refused(
-                                "The template's own pages are in `collections` too, in an order that changes with the order its files load. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
+                                "The template's own pages are in `collections` too, in an order that changes with the order its files load, and the config's collections are given them in that order. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         }
                         let known = names
                             // A function that keeps state, or the I18n plugin's map of
                             // pages, may follow the order the pages come in.
                             .filter(|_| tries_orders && opts.config.i18n.is_none())
-                            .map(|unsure| d.run_in_any_order(&shared, so_far, unsure))
+                            .map(|unsure| {
+                                let unsure = unsure.union(&held).cloned().collect();
+                                d.run_in_any_order(&shared, so_far, &unsure)
+                            })
                             .transpose()?
                             .flatten();
                         let Some(pages) = known else {
@@ -4706,8 +4762,16 @@ fn build_once(
                                 "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         };
+                        if !in_collections[i] {
+                            made[i] = Some(pages);
+                            return Ok(Vec::new());
+                        }
+                        held.extend(publishes[i].iter().cloned());
+                        let items: Vec<Page> = pages.iter().map(|p| p.collection_page()).collect();
+                        lock(&shared.items_withheld).add(&items, &pages);
+                        slot_items[i] = items.iter().map(|x| x.item.clone()).collect();
                         made[i] = Some(pages);
-                        return Ok(Vec::new());
+                        return Ok(items);
                     }
                 }
                 // With the order unknown, the template gets the one collection
@@ -5034,14 +5098,33 @@ fn build_once(
             }
             let result = if collections_value.is_some() {
                 let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
-                run_deferred(
+                let before = brrrty_js::traps::swap_reads(Default::default());
+                // A function is handed the data whole, and what it reads of it isn't seen.
+                let unseen = p.deferred.iter().any(AfterCollections::is_function);
+                let ran = run_deferred(
                     &mut p.data,
                     &p.deferred,
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
-                )
-                .and_then(|undefined| {
+                );
+                let mut reads = brrrty_js::traps::swap_reads(before);
+                let shows = order_unknown
+                    .as_ref()
+                    .filter(|_| held.iter().any(|n| unseen || reads.reads(n)));
+                brrrty_js::traps::swap_reads({
+                    reads.add(brrrty_js::traps::swap_reads(Default::default()));
+                    reads
+                });
+                ran.and_then(|undefined| {
+                    if let Some(why) = shows {
+                        return Err(Problem::error(
+                            codes::DATA_UNSUPPORTED,
+                            format!("a computed function reads a collection that holds the pages made from the names in `collections`, {why}"),
+                        )
+                        .with_path(&p.source.shown)
+                        .with_help("Set `eleventyExcludeFromCollections: true` on the template that makes a page per name."));
+                    }
                     // The same check every other render gets.
                     let items_withheld = lock(&shared.items_withheld).reasons.clone();
                     let state = CollectionsState {
@@ -5119,6 +5202,12 @@ fn build_once(
                 remade.update(v);
             }
             let rebuilt = Arc::new(rebuilt);
+            // An item made again is withheld from as the one before it.
+            for (p, item) in prepared.iter().zip(&page_items) {
+                if let (Some(_), Some(item)) = (&p.places, item) {
+                    lock(&shared.items_withheld).add_page(item, p);
+                }
+            }
             for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
                 remade.update(list);
             }
@@ -5291,6 +5380,7 @@ fn build_once(
         js_markdown: opts.config.js_markdown.as_ref(),
         entry_transforms,
         layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
+        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
     };
     let nested = crate::plugins::render::Nested {
         pipeline: &pipeline,
@@ -5335,7 +5425,24 @@ fn build_once(
         .filter(|_| tries_orders)
         .map(|why| Names {
             why: why.clone(),
-            collections: page_collections.as_ref().map(|c| any_order::reordered(c)),
+            collections: {
+                let mut variants = page_collections.as_ref().map(|c| any_order::reordered(c));
+                if let Some(variants) = variants.as_mut().filter(|_| !held.is_empty()) {
+                    let mut templates: BTreeMap<usize, Vec<any_order::Kept<'_>>> = BTreeMap::new();
+                    for ((p, item), &t) in prepared.iter().zip(&page_items).zip(&page_template) {
+                        if let (Some(places), Some(item)) = (&p.places, item) {
+                            templates
+                                .entry(t)
+                                .or_default()
+                                .push(any_order::Kept { item, places });
+                        }
+                    }
+                    let templates: Vec<_> = templates.into_values().collect();
+                    any_order::rearrange(variants, &held, &templates);
+                }
+                variants
+            },
+            held: held.clone(),
             unsettled: page_collections
                 .as_ref()
                 .filter(|_| !in_orders.is_empty())
@@ -5522,6 +5629,11 @@ fn build_once(
                     note(log, shown, p, *other);
                 }
             })?;
+            // A JavaScript layout may read the collections, in Node.
+            let may_read = p
+                .layouts()
+                .iter()
+                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
             let render = |job: &Job<'_>| {
                 let mut tries = 0;
                 // Each try is a render of its own to the replay check.
@@ -5534,7 +5646,18 @@ fn build_once(
                 // yet reads it as pending; every page has rendered by now, so the
                 // layouts run again, with the content sent this time.
                 loop {
+                    let before = traps::swap_reads(Default::default());
+                    let handed = traps::swap_handed(false);
                     let rendered = pipeline.layouts(job, content, contents.reversed(i));
+                    let unseen = traps::swap_handed(handed) || may_read;
+                    // What this render read, then back with what came before.
+                    let mine = traps::swap_reads(Default::default());
+                    let held = names.as_ref().is_some_and(|n| {
+                        n.shows(&mine) || unseen && !n.held.is_empty()
+                    });
+                    let mut all = before;
+                    all.add(mine);
+                    traps::swap_reads(all);
                     let reads = traps::take_item_reads();
                     if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
                         tries += 1;
@@ -5543,6 +5666,7 @@ fn build_once(
                     break Attempt {
                         result: rendered,
                         reads,
+                        held,
                         more: (),
                     };
                 }
@@ -5554,11 +5678,6 @@ fn build_once(
                 ..
             } = any_order::render(names.as_ref(), &jobs[i].job, places, render);
             let mut drawn = draws.finish();
-            // A JavaScript layout may read the collections, in Node.
-            let may_read = p
-                .layouts()
-                .iter()
-                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
             drawn.touched |= may_read;
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
@@ -6001,7 +6120,10 @@ fn build_once(
         .iter()
         .filter_map(|(k, w)| match w {
             Withheld::Js(f) => Some((k.clone(), f.clone())),
-            Withheld::JsValue { .. } | Withheld::Failed | Withheld::AfterCollections => None,
+            Withheld::JsValue { .. }
+            | Withheld::Failed
+            | Withheld::AfterCollections
+            | Withheld::NameOrder => None,
         })
         .collect();
     let mut report = finish(report, strict, start);

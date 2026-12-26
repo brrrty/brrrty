@@ -3,8 +3,8 @@
 //! [`source`] gives the template text 11ty renders (the page's
 //! `page.rawInput`). [`render`] gives what Nunjucks 3.2.4 prints for it:
 //! each `{%-` and `-%}` already applied to the text around it, every
-//! `{{ }}` escaped (`& " ' < > \`), and each filter as the plugin and 11ty
-//! define it. Anything 11ty would stop the build on is an `Err`.
+//! `{{ }}` escaped (`& " ' < >`, and `\` with a `nunjucks` from 3.2.4), and each filter as the
+//! plugin and 11ty define it. Anything 11ty would stop the build on is an `Err`.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -222,32 +222,6 @@ pub(crate) fn source(t: &FeedTemplate) -> String {
 pub(crate) struct Rendered {
     pub text: String,
     pub undefined: BTreeSet<String>,
-}
-
-/// Nunjucks's `escape`.
-pub(crate) fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\\' => out.push_str("&#92;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// What `{{ value }}` prints: nothing for `undefined` and `null`, else
-/// `String(value)`, escaped.
-fn out(v: &Value) -> String {
-    match v {
-        Value::Undefined | Value::Null => String::new(),
-        v => escape(&v.to_js_string_in(Tz::Local)),
-    }
 }
 
 /// `obj.key`, as Nunjucks's `memberLookup` reads it: nothing from
@@ -545,9 +519,10 @@ pub(crate) fn render(
     t: &FeedTemplate,
     data: &IndexMap<String, Value>,
     transforms: Option<&EntryTransforms<'_>>,
+    escape_backslash: bool,
 ) -> Result<Rendered, FeedError> {
     traps::clear();
-    let result = render_inner(t, data, transforms);
+    let result = render_inner(t, data, transforms, escape_backslash);
     let hits = traps::take();
     result.map(|mut r| {
         r.undefined.extend(hits);
@@ -559,7 +534,15 @@ fn render_inner(
     t: &FeedTemplate,
     data: &IndexMap<String, Value>,
     transforms: Option<&EntryTransforms<'_>>,
+    escape_backslash: bool,
 ) -> Result<Rendered, FeedError> {
+    // Nunjucks's `escape`, and what `{{ value }}` prints: nothing for `undefined` and `null`,
+    // else `String(value)`, escaped.
+    let escape = |s: &str| brrrty_nunjucks::escape(s, escape_backslash);
+    let out = |v: &Value| match v {
+        Value::Undefined | Value::Null => String::new(),
+        v => escape(&v.to_js_string_in(Tz::Local)),
+    };
     let mut scope = Scope {
         data,
         undefined: BTreeSet::new(),
@@ -1017,13 +1000,5 @@ mod tests {
             "+010000-01-01T00:00:00Z"
         );
         assert!(date_to_rfc3339(f64::NAN).is_err());
-    }
-
-    #[test]
-    fn escapes_like_nunjucks() {
-        assert_eq!(
-            escape(r#"a&b"c'd<e>f\g"#),
-            "a&amp;b&quot;c&#39;d&lt;e&gt;f&#92;g"
-        );
     }
 }

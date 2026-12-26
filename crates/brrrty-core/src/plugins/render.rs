@@ -89,7 +89,7 @@ pub(crate) struct Nested<'a> {
 /// `page` and `eleventy` are added.
 fn nested_data(req: Request<'_>) -> Value {
     let mut data: IndexMap<String, Value> = match req.data {
-        Value::Object(o) => (*o).clone(),
+        Value::Object(o) => brrrty_js::traps::copy(&o),
         other => IndexMap::from([("_".to_string(), other)]),
     };
     data.insert("page".to_string(), req.page.unwrap_or(Value::Undefined));
