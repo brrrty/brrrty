@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-core"
-version = "0.2.194"
+version = "0.2.195"
 description = "Core build pipeline for Brrrty, an Eleventy-compatible static site generator."
 edition.workspace = true
 rust-version.workspace = true
@@ -15,12 +15,12 @@ exclude = ["tools/", "tests/luxon.rs", "tests/probes/luxon.json", "tests/rss.rs"
 
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["std", "alloc"] }
-brrrty-js = { path = "../brrrty-js", version = "0.2.194" }
-brrrty-liquid = { path = "../brrrty-liquid", version = "0.2.194" }
-brrrty-markdown = { path = "../brrrty-markdown", version = "0.2.194" }
-brrrty-prism = { path = "../brrrty-prism", version = "0.2.194" }
-brrrty-nunjucks = { path = "../brrrty-nunjucks", version = "0.2.194" }
-brrrty-webc = { path = "../brrrty-webc", version = "0.2.194" }
+brrrty-js = { path = "../brrrty-js", version = "0.2.195" }
+brrrty-liquid = { path = "../brrrty-liquid", version = "0.2.195" }
+brrrty-markdown = { path = "../brrrty-markdown", version = "0.2.195" }
+brrrty-prism = { path = "../brrrty-prism", version = "0.2.195" }
+brrrty-nunjucks = { path = "../brrrty-nunjucks", version = "0.2.195" }
+brrrty-webc = { path = "../brrrty-webc", version = "0.2.195" }
 sha2 = "0.11.1"
 globset = "0.4.19"
 ignore = "0.4.34"

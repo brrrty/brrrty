@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.195 - 2026-12-26
+
+- A build on 0.2.193 or 0.2.194 could use all the machine's memory and be killed, when a filter was given a list of pages on a site with a lot of global data. That is fixed (#1192, #1193, #1194).
+- A tag added with `eleventyConfig.addLiquidTag`, by the site's config or a plugin, now runs. Before, the whole site was refused. A page in the collections whose tag writes to its data is refused by name, as are writes to LiquidJS's `globals` (#1120, #1154).
+- A template that paginates a collection can now read `collections` in its permalink and computed values, as in 11ty. Before, Liquid templates and permalinks were refused. On other pages, a read whose result depends on 11ty's template order is now refused in Nunjucks and JavaScript too: before, they could get other text than 11ty writes, with no error. `eleventyImport.collections` and `collections['all']` now follow 11ty's order on 11ty 3.0.0 and older (#1126, #1172).
+- On 11ty before 3.0, any truthy `eleventyExcludeFromCollections` now excludes a page. Before, a string such as `"true,"` did not, and the page was listed, for example in a sitemap, with no error. A paginated page whose computed data sets the key now keeps its tags there, as in 11ty (#1138, #1177).
+- A correct build is no longer failed because one call was slower when Brrrty's order check ran it again. The check now waits at least 2 minutes for a call before giving up (#970, #1207).
+- Builds are faster. A filter that only builds dates from its argument and formats them is now called once for each distinct date, without a `brrrtyPure` mark. Remembering calls no longer copies the site's global data for every page in a list. Loading the config takes less time, also in the order check (#533, #604, #1152, #1182, #1187, #1189, #1193).
+- A build now stops with an error if the site changes `process.env.TZ` while pages render and Brrrty has relied on the time zone to remember a date filter's result. Setting it at the top of the config is fine (#533, #1187).
+
 ## 0.2.194 - 2026-12-26
 
 - A JavaScript filter that sorts or reverses a shared list in place, such as `list.sort()` on a collection or a list from a JSON data file, no longer fails every page that calls it. Where Brrrty can follow the change, pages rendered later see the new order, as in 11ty. Where it can't, those pages are still refused (#1122, #1164).
