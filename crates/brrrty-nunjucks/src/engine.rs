@@ -61,6 +61,8 @@ pub struct Engine {
     pub(crate) filters: HashMap<String, FilterFn>,
     /// The filters that are JavaScript functions: they can be handed an object another one returned.
     pub(crate) js_filters: std::collections::HashSet<String>,
+    /// The filters and shortcodes marked as asynchronous.
+    pub(crate) async_calls: std::collections::HashSet<String>,
     pub(crate) globals: HashMap<String, Value>,
     /// The tags the config's shortcodes add.
     pub(crate) shortcodes: crate::parser::Shortcodes,
@@ -84,6 +86,7 @@ impl Engine {
             options,
             filters: HashMap::new(),
             js_filters: Default::default(),
+            async_calls: Default::default(),
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
             output_limit: OUTPUT_LIMIT,
@@ -101,6 +104,7 @@ impl Engine {
     /// Nunjucks filter of the same name, as `addFilter` does.
     pub fn register_filter(&mut self, name: &str, f: FilterFn) {
         self.js_filters.remove(name);
+        self.async_calls.remove(name);
         self.filters.insert(name.to_string(), f);
     }
 
@@ -126,6 +130,18 @@ impl Engine {
     /// written without escaping.
     pub fn register_raw_shortcode(&mut self, name: &str, f: FilterFn) {
         self.add_shortcode(name, true, true, f);
+    }
+
+    /// Says the filter `name` is asynchronous in 11ty, after registering it. A call to one is
+    /// refused inside an `asyncAll`.
+    pub fn mark_async_filter(&mut self, name: &str) {
+        self.async_calls.insert(name.to_string());
+    }
+
+    /// [`Engine::mark_async_filter`] for a shortcode.
+    pub fn mark_async_shortcode(&mut self, name: &str) {
+        self.async_calls
+            .insert(format!("{}{name}", crate::parser::SHORTCODE_PREFIX));
     }
 
     /// Whether `escape` and autoescape write a backslash as `&#92;`, as they do unless the
@@ -160,8 +176,9 @@ impl Engine {
                 set_ctx: false,
             },
         );
-        self.filters
-            .insert(format!("{}{name}", crate::parser::SHORTCODE_PREFIX), f);
+        let key = format!("{}{name}", crate::parser::SHORTCODE_PREFIX);
+        self.async_calls.remove(&key);
+        self.filters.insert(key, f);
     }
 
     /// Adds an engine-neutral filter, such as one of Eleventy's.
