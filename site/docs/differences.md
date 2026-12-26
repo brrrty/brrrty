@@ -33,7 +33,7 @@ A plugin your JavaScript config adds and the Rhai port leaves out can't be notic
 
 ## Syntax highlighting has 41 languages
 
-Brrrty's port of Prism has 32 of Prism's 297 languages so far. A fence in one it doesn't have yet is refused rather than left plain.
+Brrrty's port of Prism has 41 of Prism's 297 languages so far. A fence in one it doesn't have yet is refused rather than left plain.
 
 In 11ty, Prism is shared across the whole build, and loading some languages changes others: `regex` changes `javascript`, `css-extras` changes `css`, and so on, for every page rendered after. Before it builds, Brrrty reads every fence's language and every `{% highlight %}` tag in the input folder, and when one of those languages is named anywhere, it refuses the pages whose highlighting would change, naming the file and line that loads it.
 
