@@ -127,6 +127,33 @@ fn a_list_the_sites_code_made_is_refused() {
     assert_eq!(page("c").as_deref(), Some("1,2"), "{out}");
 }
 
+/// The pages' own data has the list as the sort left it, but the collection items' data doesn't:
+/// real 11ty 3.1.8 writes `1,2,3` for `b` (corpus probe `1122-g1`).
+#[test]
+fn a_data_files_list_that_is_read_through_an_items_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let up = "c.addFilter(\"up\", (l) => l.sort().join());";
+    let first = "c.addFilter(\"first\", (l) => l[0].data?.[\"nums\"].list.join());";
+    for (config, reads) in [
+        ("", "{{ collections.post[0].data.nums.list }}"),
+        ("", "{{ collections.post[0]['data'].nums.list }}"),
+        (first, "{{ collections.post | first }}"),
+    ] {
+        let (page, out) = built(
+            &format!("{up}\n  {config}"),
+            &[
+                ("_data/nums.json", "{\"list\":[3,1,2]}"),
+                ("a.njk", "{{ nums.list | up }}"),
+                ("b.njk", reads),
+            ],
+        );
+        assert_eq!(page("a"), None, "{reads}: {out}");
+        assert!(out.contains("changes the data it is given"), "{out}");
+    }
+}
+
 /// Every layout that sorts the list shows the same; one that only reads it, when 11ty may render
 /// it before or after them, isn't known. The content of every page comes before any layout.
 #[test]
