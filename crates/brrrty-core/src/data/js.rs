@@ -724,7 +724,8 @@ fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
     }
 }
 
-/// A result that is plain data (text, numbers, booleans, null, and arrays and objects of those).
+/// Whether a result is plain data (text, numbers, booleans, null, and arrays and objects of those):
+/// `looks` keeps what its large parts hold.
 fn plain_result(d: &Decoded, looks: &mut ByAddress<Look>) -> bool {
     if !d.is_exact() || d.safe || d.buffer || matches!(d.value, Value::Undefined) {
         return false;
