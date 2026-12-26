@@ -528,6 +528,103 @@ fn i18n_filters(
     ]
 }
 
+/// What Brrrty adds to the site's own LiquidJS besides the config's functions, for the worker's
+/// `liquidRunner`: the filters Brrrty runs (11ty's own the config didn't replace, those from
+/// brrrty.config.rhai and from the plugins, which replace the config's, as in the build's own
+/// engine), the bundles, the highlighter's tag, and the tags it can't run there.
+fn liquid_host(
+    config: &crate::ConfigOptions,
+    rss: bool,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    highlight: bool,
+) -> Value {
+    let prefix = config.path_prefix.as_deref();
+    let map = crate::plugins::i18n::Shared::default();
+    let of_config = |name: &str| {
+        config
+            .js_filters
+            .iter()
+            .any(|f| f.engine != crate::options::FilterEngine::Nunjucks && f.name == name)
+    };
+    let elevens = brrrty_js::eleventy_filters_with(prefix)
+        .into_iter()
+        .map(|(n, _)| n.to_string())
+        .chain(["inputPathToUrl".to_string(), "renderTransforms".to_string()])
+        .chain(
+            crate::plugins::collection_item::filters()
+                .into_iter()
+                .map(|(n, _)| n.to_string()),
+        )
+        .chain(
+            i18n_filters(config.i18n.as_ref(), &map)
+                .into_iter()
+                .map(|(n, _)| n),
+        )
+        .filter(|n| !of_config(n));
+    let later = config.filters.iter().map(|f| f.name.clone()).chain(
+        plugin_filters(rss, config.html_base, prefix.unwrap_or("/"))
+            .into_iter()
+            .map(|(n, _)| n.to_string()),
+    );
+    let render_plugin: &[&str] = if config.render_plugin {
+        &["renderTemplate", "renderFile"]
+    } else {
+        &[]
+    };
+    // Its filter is refused when it is called, by name.
+    let render_filter = config
+        .render_plugin
+        .then(|| "renderContent".to_string())
+        .into_iter();
+    let list = |names: Vec<String>| {
+        Value::Array(Arc::new(
+            names.into_iter().map(|n| Value::String(n.into())).collect(),
+        ))
+    };
+    let host: IndexMap<String, Value> = [
+        (
+            "filters",
+            list(elevens.chain(later).chain(render_filter).collect()),
+        ),
+        ("i18n", Value::Bool(config.i18n.is_some())),
+        (
+            "bundles",
+            list(bundles.map(|b| b.names()).unwrap_or_default()),
+        ),
+        ("highlight", Value::Bool(highlight)),
+        (
+            "refused",
+            list(render_plugin.iter().map(|n| n.to_string()).collect()),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    Value::Object(Arc::new(host))
+}
+
+/// The syntax highlighting plugin's `{% highlight args %}body{% endhighlight %}`, which LiquidJS
+/// asks for from Node: `(args, body)`, each as written.
+fn highlight_liquid_tag(
+    plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
+) -> brrrty_liquid::ArgsFilterFn {
+    use crate::plugins::syntaxhighlight::Error;
+    let plugin = plugin.clone();
+    Arc::new(move |input, args, _| {
+        let body = args.first().cloned().unwrap_or(Value::Undefined);
+        plugin
+            .liquid_tag(&input.to_js_string(), &body.to_js_string())
+            .map(|html| Value::String(html.into()))
+            .map_err(|e| match e {
+                Error::Unsupported(why) => format!(
+                    "{}can't highlight this the way 11ty does: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                ),
+                Error::Thrown(why) => why,
+            })
+    })
+}
+
 /// The syntax highlighting plugin's `highlight` JavaScript function.
 fn highlight_js_function(
     plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
@@ -3931,7 +4028,17 @@ fn build_once(
         ),
         _ => "Turn on JavaScript data with `--js-data node`, or `config.set_js_data(\"node\")` in brrrty.config.rhai, or add a JS config.".to_string(),
     };
+    // What LiquidJS gets from Brrrty when it renders a template with a custom tag, in Node.
+    let js_liquid = opts.config.js_liquid.as_ref().map(|js| {
+        let own_highlight = highlight
+            .as_ref()
+            .is_some_and(|p| p.options.has_format("liquid"))
+            && !user_highlight;
+        let host = liquid_host(&opts.config, rss, bundles.as_deref(), own_highlight);
+        crate::templates::LiquidInNode::new(js, host)
+    });
     let langs = Langs {
+        js_liquid,
         webc_runtime_help,
         bundles: bundles.as_deref(),
         webc: &webc,
@@ -4031,6 +4138,11 @@ fn build_once(
         i18n_own
             .into_iter()
             .chain(native_this)
+            .chain(
+                highlight
+                    .as_ref()
+                    .map(|p| ("{% highlight %}".to_string(), highlight_liquid_tag(p))),
+            )
             .chain([("renderTransforms".to_string(), transforms_filter())])
             .collect(),
         bundles.clone(),

@@ -306,6 +306,7 @@ impl SiteConfig {
             js_posthtml: None,
             js_markdown: None,
             js_njk: None,
+            js_liquid: None,
             js_preprocessors: None,
             js_date_parsing: None,
             js_url_transforms: None,

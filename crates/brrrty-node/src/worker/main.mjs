@@ -5509,17 +5509,22 @@ function declaredNames(node, out) {
 // A dynamic `import()` compiled as if it lived in a file at the project root (what
 // node-retrieve-globals does for 11ty), so Node's own loader resolves bare names, `exports`,
 // `imports`, self-references, absolute paths and URL schemes exactly as 11ty sees them.
-let rootImporter = null;
-function importFromRoot(specifier) {
-  if (!rootImporter) {
-    const file = path.join(root, "__brrrty-front-matter.cjs");
+const importers = new Map();
+function importFrom(dir, specifier) {
+  let run = importers.get(dir);
+  if (!run) {
+    const file = path.join(dir, "__brrrty-front-matter.cjs");
     const m = new nodeModule(file);
     m.filename = file;
-    m.paths = nodeModule._nodeModulePaths(root);
+    m.paths = nodeModule._nodeModulePaths(dir);
     m._compile("module.exports = (s) => import(s);", file);
-    rootImporter = m.exports;
+    run = m.exports;
+    importers.set(dir, run);
   }
-  return rootImporter(specifier);
+  return run(specifier);
+}
+function importFromRoot(specifier) {
+  return importFrom(root, specifier);
 }
 
 // Runs the import and, when it fails, points the error at the import's own line in the block

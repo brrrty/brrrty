@@ -1,0 +1,259 @@
+// `addLiquidTag`: Liquid templates rendered by the site's own LiquidJS, in Node.
+//
+// A custom tag's `parse` and `render` are written against LiquidJS itself: the tag token, the
+// tokens after it, `this.liquid` (its parser, renderer, loader and options) and the render's
+// `Context`, whose scopes the tag may write. None of that can stand apart from the template
+// around it, so a template that uses such a tag, itself or through a partial, renders here whole
+// (`Langs::liquid_in_node` decides); every other template stays with Brrrty's own Liquid.
+//
+// The engine is set up as 11ty 3.1.8's src/Engines/Liquid.js does (MIT, see NOTICE): the same
+// options, `this.page` and `this.eleventy` on filters and shortcodes, the same reading of a
+// shortcode's arguments. The LiquidJS is the copy the installed 11ty loads.
+
+// The `liquidjs` the installed `@11ty/eleventy` loads: 3.x imports it, 1.x and 2.x require it
+// (two builds of the package, with classes of their own). Null when there is none.
+async function loadLiquidjs(major) {
+  let dir;
+  try {
+    dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
+  } catch {
+    dir = root;
+  }
+  try {
+    const found = major < 3 ? createRequire(path.join(dir, "brrrty-resolve.js"))("liquidjs") : await importFrom(dir, "liquidjs");
+    const lib = typeof found?.Liquid === "function" ? found : found?.default;
+    return typeof lib?.Liquid === "function" ? lib : null;
+  } catch {
+    return null;
+  }
+}
+
+// 11ty's `Liquid.argumentLexerOptions`, as the one sticky expression `moo` makes of them: the
+// first rule that matches wins, and text no rule matches is an error.
+const LIQUID_ARGUMENT = /([0-9]+\.*[0-9]*|"(?:\\["\\]|[^\n"\\])*"|'(?:\\['\\]|[^\n'\\])*'|[a-zA-Z0-9.\-_]+)|[, \t]+/y;
+
+function liquidArguments(text) {
+  const out = [];
+  LIQUID_ARGUMENT.lastIndex = 0;
+  for (let at = 0; at < text.length; at = LIQUID_ARGUMENT.lastIndex) {
+    const m = LIQUID_ARGUMENT.exec(text);
+    if (m === null) throw new Error(`invalid syntax in the arguments \`${text}\`, at \`${text.slice(at)}\``);
+    if (m[1] !== undefined) out.push(m[1]);
+  }
+  return out;
+}
+
+// 11ty's `augmentObject`: `page` and `eleventy` of the template being rendered.
+function withLiquidPage(target, context) {
+  for (const key of ["page", "eleventy"]) {
+    const value = context.get([key]);
+    if (value) target[key] = value;
+  }
+  return target;
+}
+
+// What LiquidJS and the language ask any object for, which is no variable of the template's.
+const NOT_VARIABLES = new Set(["toLiquid", "liquidMethodMissing", "then", "toJSON", "valueOf", "constructor"]);
+
+// LiquidJS's `globals`, where it looks for a variable no scope and no data has: an empty object
+// that notes the names, as Brrrty's own Liquid does.
+function notingGlobals(missing) {
+  const note = (key) => {
+    if (typeof key === "string" && !NOT_VARIABLES.has(key)) missing.add(key);
+  };
+  return new Proxy({}, {
+    get(t, key) {
+      note(key);
+      return Reflect.get(t, key);
+    },
+    getOwnPropertyDescriptor(t, key) {
+      note(key);
+      return Reflect.getOwnPropertyDescriptor(t, key);
+    },
+  });
+}
+
+// The refusal behind an error LiquidJS wrapped, or null.
+function refusalIn(e) {
+  for (let i = 0; e && i < 100; i++, e = e.originalError) if (e.brrrtyRefusal) return e;
+  return null;
+}
+
+// `run(source, data, file, host)` renders one template. `host` is what Brrrty adds to the engine
+// besides the config's own functions (`LiquidHost` in Rust): `filters` it runs itself, the
+// `bundles`, whether it has the plugin's `{% highlight %}`, and the tags it can't run here.
+//
+// Gives `{ html, undefined }`, the second the variables read that nothing defined, or
+// `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
+function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
+  let engine = null;
+
+  const addFilter = (name, fn) => {
+    engine.registerFilter(name, function (...args) {
+      return fn.apply(typeof this.context?.get === "function" ? withLiquidPage(this, this.context) : this, args);
+    });
+  };
+  const addShortcode = (name, paired, fn) => {
+    engine.registerTag(name, {
+      parse(token, remaining) {
+        this.brrrtyArgs = token.args;
+        if (!paired) return;
+        this.brrrtyBody = [];
+        const stream = engine.parser
+          .parseStream(remaining)
+          .on("template", (t) => this.brrrtyBody.push(t))
+          .on(`tag:end${name}`, () => stream.stop())
+          .on("end", () => {
+            throw new Error(`tag ${token.raw ?? token.getText()} not closed`);
+          });
+        stream.start();
+      },
+      *render(ctx) {
+        const args = [];
+        const scope = major < 3 ? ctx.getAll() : ctx;
+        for (const arg of liquidArguments(this.brrrtyArgs)) args.push(yield engine.evalValue(arg, scope));
+        if (paired) args.unshift(yield engine.renderer.renderTemplates(this.brrrtyBody, ctx));
+        return yield fn.apply(withLiquidPage({ ctx }, ctx), args);
+      },
+    });
+  };
+  // A filter Brrrty runs. 11ty's own `url`, `slug`, `slugify` and collection item filters have
+  // twins here, unless something replaced them.
+  const hostFilter = (name, i18n) => {
+    const twin = twins.get(name);
+    if (twin !== undefined) return twin;
+    const modifier = i18n ? undefined : COLLECTION_ITEM_FILTERS[name];
+    if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
+    if (name === "renderTransforms") {
+      return function (...args) {
+        return askRenderTransforms(this, args, AS_CALLED);
+      };
+    }
+    return function (...args) {
+      return askFilter(name, args, callerPage(this, AS_CALLED));
+    };
+  };
+  const addBundles = (names) => {
+    const single = customConfig.getShortcodes();
+    for (const name of ["getBundle", "getBundleFileUrl"]) if (names.length > 0) addShortcode(name, false, single[name]);
+    for (const name of names) {
+      addShortcode(name, true, function (code, bucket, ...rest) {
+        if (rest.length > 0) throw refuse(`gives \`{% ${name} %}\` a URL, which Brrrty doesn't support yet`);
+        askFilter(`bundle:${name}`, [code, bucket, this.page?.url]);
+        return "";
+      });
+    }
+  };
+  // The syntaxhighlight plugin's tag, which Brrrty runs: the code as written, up to its end tag.
+  const addHighlight = () => {
+    engine.registerTag("highlight", {
+      parse(token, remaining) {
+        this.brrrtyArgs = token.args;
+        this.brrrtyCode = "";
+        while (remaining.length > 0) {
+          const next = remaining.shift();
+          if (next.name === "endhighlight") return;
+          this.brrrtyCode += next.getText();
+        }
+        throw new Error(`tag ${token.getText()} not closed`);
+      },
+      render() {
+        return askFilter("{% highlight %}", [this.brrrtyArgs, this.brrrtyCode]);
+      },
+    });
+  };
+  const prepare = (host) => {
+    engine = new lib.Liquid({
+      root: [directories.includes, directories.input],
+      extname: ".liquid",
+      strictFilters: true,
+      ...(timezoneOffset === undefined ? {} : { timezoneOffset }),
+    });
+    // The config's filters, then those Brrrty has under a name of their own or in their place.
+    const ours = new Set(host.filters);
+    for (const f of functions) {
+      if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn);
+    }
+    for (const name of ours) addFilter(name, hostFilter(name, host.i18n));
+    // In 11ty's order: the custom tags, then the shortcodes, a later one of a name replacing it.
+    for (const { name, fn } of tags) engine.registerTag(name, fn(engine));
+    for (const kind of ["shortcode", "pairedShortcode"]) {
+      for (const f of functions) {
+        if (f.kind === kind && (f.engine === "all" || f.engine === "liquid")) addShortcode(f.name, kind === "pairedShortcode", f.fn);
+      }
+    }
+    addBundles(host.bundles);
+    if (host.highlight) addHighlight();
+    for (const name of host.refused) {
+      engine.registerTag(name, {
+        parse() {
+          throw refuse(`uses \`{% ${name} %}\` in a template that also uses a tag from \`addLiquidTag\`, itself or through a partial: Brrrty renders that template with the site's own LiquidJS, which doesn't have its \`${name}\` yet`);
+        },
+        render() {},
+      });
+    }
+  };
+
+  // 11ty compiles a template once and renders it for every page it has, or for every page of a
+  // layout, so a tag's `parse` runs once too. The latest are kept, by file and source.
+  const kept = new Map();
+  const compiled = (source, file) => {
+    const key = `${file ?? ""}\0${source}`;
+    let t = kept.get(key);
+    if (t === undefined) {
+      if (kept.size >= 256) kept.delete(kept.keys().next().value);
+      t = engine.parse(source, file);
+      kept.set(key, t);
+    }
+    return t;
+  };
+
+  // Named for the refusals that say which function was running.
+  return async function liquidTemplate(source, data, file, host) {
+    const missing = new Set();
+    // The page's own copy of the top level, which `increment` writes. A key that refuses to be
+    // read keeps doing so, and one with nothing in it counts as missing when it is read.
+    const env = {};
+    for (const key of Object.keys(data)) {
+      const d = Object.getOwnPropertyDescriptor(data, key);
+      if (d && d.get && trapGetters.has(d.get)) {
+        Object.defineProperty(env, key, d);
+        continue;
+      }
+      const value = data[key];
+      if (value !== undefined) {
+        env[key] = value;
+        continue;
+      }
+      Object.defineProperty(env, key, {
+        get() {
+          missing.add(key);
+        },
+        set(v) {
+          Object.defineProperty(env, key, { value: v, writable: true, enumerable: true, configurable: true });
+        },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    try {
+      if (engine === null) {
+        try {
+          prepare(host);
+        } catch (e) {
+          // Not half an engine for the next template.
+          engine = null;
+          throw e;
+        }
+      }
+      const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
+      const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
+      return { html, undefined: [...missing] };
+    } catch (e) {
+      const refused = refusalIn(e);
+      if (refused) throw refused;
+      const [line, column] = typeof e?.token?.getPosition === "function" ? e.token.getPosition() : [];
+      return { brrrtyThrew: String(e?.originalError?.message ?? e?.message ?? e), line, column, file: e?.token?.file };
+    }
+  };
+}
