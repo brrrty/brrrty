@@ -679,7 +679,6 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         None,
     )?;
     let phases = calls.phases();
-    let feeds = feeds(&calls.records);
     if calls.plain() {
         let mut steps = Vec::with_capacity(calls.records.len());
         for phase in &phases {
@@ -692,11 +691,11 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
                     .map(Step::Call),
             );
         }
-        return ahead(w, calls, &feeds, &steps);
+        return ahead(w, calls, &steps);
     }
     let mut st = State {
         calls,
-        feeds,
+        feeds: feeds(&calls.records),
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: 0,
@@ -757,12 +756,8 @@ const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes.
-fn ahead(
-    w: &mut Worker,
-    calls: &Calls,
-    feeds: &[Option<&str>],
-    steps: &[Step],
-) -> Result<(), Failure> {
+fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
+    let feeds = feeds(&calls.records);
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
