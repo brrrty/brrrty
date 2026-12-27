@@ -1060,10 +1060,8 @@ fn garbage_collections_do_not_grow_with_every_render() {
     if !has_node() {
         return;
     }
-    let looks = |n: usize| -> (usize, usize) {
-        let (a, out) = many(n, "(d) => String(d.collections.post.length)", "");
-        assert_eq!(a.as_deref(), Some("two,three,one"), "{out}");
-        // One line for each run of the build that has them.
+    // One line for each run of the build that has them.
+    let count = |out: &str| -> (usize, usize) {
         out.lines()
             .filter_map(|l| {
                 let (looks, rest) = l
@@ -1075,6 +1073,12 @@ fn garbage_collections_do_not_grow_with_every_render() {
             .next_back()
             .unwrap_or_else(|| panic!("no count: {out}"))
     };
+    const LENGTH: &str = "(d) => String(d.collections.post.length)";
+    let looks = |n: usize| {
+        let (a, out) = many(n, LENGTH, "");
+        assert_eq!(a.as_deref(), Some("two,three,one"), "{out}");
+        count(&out)
+    };
     let (few, renders) = looks(40);
     assert!(few > 0 && renders > 40, "{few} for {renders}");
     let (many, renders) = looks(400);
@@ -1083,4 +1087,10 @@ fn garbage_collections_do_not_grow_with_every_render() {
         many < 60,
         "{many} garbage collections for {renders} renders"
     );
+    // One, at the end, where no page reorders a list.
+    let config = engine("c.on(\"eleventy.before\", () => {});", &[("reads", LENGTH)]);
+    let names: Vec<String> = (0..40).map(|i| format!("n{i}.tt")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|f| (f.as_str(), "reads")).collect();
+    let (_, out) = built_with(&config, &files, &[("BRRRTY_JS_TRACE", "1")]);
+    assert_eq!(count(&out), (1, 40), "{out}");
 }
