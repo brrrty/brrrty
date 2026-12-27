@@ -601,6 +601,8 @@ enum Step {
     Together(Vec<usize>),
     /// See [`Calls::unsteady`].
     Unsteady(String),
+    /// Every call is made ([`Handed::end`]).
+    End,
 }
 
 /// The calls of computed functions that 11ty starts all at once (see the worker's `together`), by
@@ -1067,8 +1069,10 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Fai
         if orders.only_start {
             let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
             steps.truncate(end.map_or(0, |end| end + 1));
+        } else {
+            steps.push(Step::End);
         }
-        return ahead(w, calls, &steps, orders.only_start);
+        return ahead(w, calls, &steps);
     }
     let mut st = State {
         calls,
@@ -1151,12 +1155,7 @@ const AHEAD: usize = 512;
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
 /// [`Handle::finish`]'s.
-fn ahead(
-    w: &mut Worker,
-    calls: &Calls,
-    steps: &[Step],
-    only_start: bool,
-) -> Result<Vec<u64>, Failure> {
+fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -1194,6 +1193,7 @@ fn ahead(
                 while sent < steps.len() && sent - done < AHEAD {
                     let line = match &steps[sent] {
                         &Step::Line(i) => calls.lines[i].text.to_string(),
+                        Step::End => break,
                         Step::Together(order) => {
                             let texts = order
                                 .iter()
@@ -1234,6 +1234,10 @@ fn ahead(
                 }
                 let r = match step {
                     Step::Line(_) => continue,
+                    Step::End => match std::mem::take(&mut handed).end() {
+                        Ok(()) => continue,
+                        Err(f) => break 'all Err(f),
+                    },
                     Step::Unsteady(_) => {
                         let mut wait = w.wait();
                         let got = match w.next_frame("a request of the replay check", &mut wait) {
@@ -1306,9 +1310,6 @@ fn ahead(
                 if let Err(f) = handed.judge(r, &got.body, same) {
                     break 'all Err(f);
                 }
-            }
-            if !only_start && let Err(f) = handed.end() {
-                break 'all Err(f);
             }
             Ok(other)
         };
