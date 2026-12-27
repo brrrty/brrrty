@@ -84,6 +84,35 @@ fn places(root: &Path) -> Vec<Place> {
     places
 }
 
+/// A folder of this process's for files on their way into the project in `root`, outside it, so
+/// that neither the site's code nor a tool sees them there. Removed when dropped; one a killed
+/// process left is removed by the project's next build ([`begin`]).
+pub struct Spare(Aside);
+
+impl Spare {
+    /// `wanted` says whether a folder will do: a file can only be renamed within its filesystem.
+    pub fn new(root: &Path, wanted: impl Fn(&Path) -> bool) -> Option<Spare> {
+        let real = fs::canonicalize(root).ok()?;
+        places(root)
+            .into_iter()
+            .filter(|p| !p.dir.starts_with(&real))
+            .filter_map(|p| Aside::named(p, &format!("{}-spare", std::process::id())))
+            .map(Spare)
+            .find(|s| wanted(s.dir()))
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.0.dir
+    }
+}
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0.dir);
+        remove_empty(&self.0.place);
+    }
+}
+
 /// The user's folder for what programs keep between runs. Not the one for caches: these may be
 /// the only copies of files that someone just saved.
 fn state_folder() -> Option<PathBuf> {
@@ -370,7 +399,11 @@ impl Asides {
 
 impl Aside {
     fn new(place: Place) -> Option<Aside> {
-        let dir = place.dir.join(std::process::id().to_string());
+        Aside::named(place, &std::process::id().to_string())
+    }
+
+    fn named(place: Place, name: &str) -> Option<Aside> {
+        let dir = place.dir.join(name);
         // Another build may be removing the folders above, which it found empty.
         for _ in 0..10 {
             let _ = fs::create_dir_all(&place.dir);
@@ -521,6 +554,29 @@ mod tests {
         }
         assert_eq!((page, new), (time("old/page.md"), time("old/new.md")));
         assert!(!root.join(FOLDER).exists());
+    }
+
+    /// A folder for files on their way in is outside the project, and the next build removes one
+    /// that a killed process left.
+    #[test]
+    fn a_spare_folder_is_outside_the_project_and_goes() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let spare = Spare::new(&root, |_| true).unwrap();
+        let dir = spare.dir().to_path_buf();
+        assert!(!dir.starts_with(fs::canonicalize(&root).unwrap()));
+        write(&dir, "site/a.html", "a");
+        // Two builds of one process don't share it.
+        assert!(Spare::new(&root, |d| d == dir).is_none());
+        drop(spare);
+        assert!(!dir.exists());
+
+        write(&dir, "site/a.html", "a");
+        begin(&root);
+        assert!(!dir.exists());
+        assert!(!root.join("site").exists());
+        end(&root);
     }
 
     /// A file saved once more while its first version was away is the one that stays.

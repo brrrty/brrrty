@@ -17,6 +17,8 @@ pub(crate) struct PassthroughResult {
     /// Each file now in place: its source relative to the project folder, and its
     /// destination relative to the folder written to.
     pub files: Vec<(PathBuf, PathBuf)>,
+    /// Every source file and where it goes, both as the walk found them, in its order.
+    pub planned: Vec<(PathBuf, PathBuf)>,
     pub problems: Vec<Problem>,
 }
 
@@ -66,6 +68,7 @@ pub(crate) fn copy_passthrough_avoiding(
                 copied: 0,
                 unchanged: 0,
                 files: Vec::new(),
+                planned: Vec::new(),
                 problems: vec![p],
             };
         }
@@ -233,6 +236,7 @@ pub(crate) fn copy_passthrough_avoiding(
             &mut c,
         );
     }
+    let planned = c.plan.clone();
     if dry_run {
         // A file that would land on a page's path is not copied.
         let dests: HashSet<&PathBuf> = c
@@ -249,6 +253,7 @@ pub(crate) fn copy_passthrough_avoiding(
         copied: c.copied,
         unchanged: c.unchanged,
         files: c.files,
+        planned,
         problems: c.problems,
     }
 }

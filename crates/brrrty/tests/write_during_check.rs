@@ -124,7 +124,7 @@ fn the_output_is_written_while_the_order_check_runs() {
     let s = site(MEMO);
     let out = s.traced();
     assert!(out.contains(STAGED), "{out}");
-    assert!(out.contains("Copied 2"), "{out}");
+    assert!(out.contains("Wrote 3 files, copied 2 files"), "{out}");
     assert_eq!(files(&s.dir.path().join("_site")), ALL);
     assert_eq!(s.read("b/index.html"), "/b/!|page");
     assert_eq!(s.read("assets/deep/s.css"), "css");
@@ -176,7 +176,7 @@ fn a_copy_of_a_file_the_check_writes_again_is_not_used() {
         return;
     }
     let s = site(
-        "const seen = [];\nconst shout = (u) => { seen.push(u); const t = Date.now(); while (Date.now() < t + 150); fs.writeFileSync(\"src/assets/t.txt\", \"made\"); return u; };",
+        "const seen = [];\nconst shout = (u) => { seen.push(u); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150); fs.writeFileSync(\"src/assets/t.txt\", \"made\"); return u; };",
     );
     let out = s.traced();
     assert!(!out.contains(STAGED), "{out}");

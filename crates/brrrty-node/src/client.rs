@@ -3671,7 +3671,12 @@ fn spawn(mut cmd: Command) -> std::io::Result<Spawned> {
             Ok(())
         });
     }
-    let child = cmd.spawn();
+    widen(&frames_r);
+    let child = cmd.spawn().inspect(|c| {
+        if let Some(stdin) = &c.stdin {
+            widen(stdin);
+        }
+    });
     // The parent's write ends close here, so the reads end when Node's do.
     drop(cmd);
     drop(frames_w);
@@ -3682,6 +3687,25 @@ fn spawn(mut cmd: Command) -> std::io::Result<Spawned> {
         Box::new(err_r),
         Some(Box::new(answers_w)),
     ))
+}
+
+/// The bytes a pipe to or from Node holds: what an unprivileged process may ask of Linux.
+#[cfg(unix)]
+const PIPE_SIZE: libc::c_int = 1 << 20;
+
+/// Let the pipe hold more than the 64 KiB it starts with. A page's HTML goes through a pipe for
+/// every transform, and Node, which writes its replies synchronously, does nothing else while the
+/// pipe is full and this process's reader waits for a processor. A pipe that can't be made larger
+/// works as it is.
+#[cfg(unix)]
+fn widen(pipe: &impl std::os::fd::AsRawFd) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the descriptor is open, as `pipe` owns it.
+    unsafe {
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIPE_SIZE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (pipe, PIPE_SIZE);
 }
 
 /// A started Node: the process, its replies, its stderr, and where
@@ -4205,5 +4229,19 @@ mod cpu_time {
             "123 (node (worker) x) S 1 123 123 0 -1 4194560 1000 0 0 0 250 70 0 0 20 0 11 0 5 1 2";
         assert_eq!(super::cpu_ticks_from_stat(stat), Some((250, 70)));
         assert_eq!(super::cpu_ticks_from_stat("garbage"), None);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod pipe_tests {
+    /// A transform's reply is a page: 64 KiB, what a pipe holds at first, is two or three.
+    #[test]
+    fn a_pipe_to_node_holds_many_pages() {
+        use std::os::fd::AsRawFd;
+        let (r, _w) = std::io::pipe().unwrap();
+        super::widen(&r);
+        // SAFETY: the descriptor is open, as `r` owns it.
+        let size = unsafe { libc::fcntl(r.as_raw_fd(), libc::F_GETPIPE_SZ) };
+        assert_eq!(size, super::PIPE_SIZE);
     }
 }

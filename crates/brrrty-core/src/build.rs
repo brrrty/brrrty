@@ -47,6 +47,7 @@ use crate::render::{
     names_js, override_engines,
 };
 use crate::reorders::{self, LayoutMove, Reach, View};
+use crate::staged::{Staged, StagedPage};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
@@ -6363,8 +6364,49 @@ fn build_once(
     }
     // A function whose results depended on the order of calls makes any
     // page's result from it differ from 11ty's: write nothing.
+    // 11ty renders a page without output too, and what a custom Liquid tag writes there is in other
+    // pages: its refusal counts, whether or not a page reads its content.
+    let unwritten: Vec<usize> = (0..prepared.len())
+        .filter(|&i| !writes(&prepared[i]) && pipeline.runs_liquid_tag(&jobs[i].job))
+        .collect();
+    // The check takes a while on a large site: write the output meanwhile, unless something was
+    // refused already. A problem may leave out pages or, with `strict`, the copies.
+    let whole = ready.iter().all(Result::is_ok)
+        && !has_error(&report)
+        && layout_refusals.is_empty()
+        && unwritten.is_empty();
+    let early = whole
+        && !mode.dry_run
+        && !mode.survey
+        && unported.is_none()
+        && opts.js.order_check
+        && opts.write_to.is_none()
+        && rayon::current_num_threads() > 1;
+    let mut staged = None;
     if let Some(c) = &js_calls {
-        c.verify();
+        if early {
+            let pages: Option<Vec<StagedPage<'_>>> = ready
+                .iter()
+                .flatten()
+                .map(|(i, dest, html, _, _)| {
+                    Some(StagedPage {
+                        rel: dest.strip_prefix(&out).ok()?,
+                        html,
+                        template: input_rel.join(&prepared[*i].source.input_path),
+                    })
+                })
+                .collect();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let check = || {
+                c.verify();
+                let failed = !js_stop(Some(c)).is_empty();
+                stop.store(failed, std::sync::atomic::Ordering::Relaxed);
+            };
+            let write = || Staged::write(opts, &root, &out, &pages?, &discovery.copies, &stop);
+            staged = rayon::join(check, write).1;
+        } else {
+            c.verify();
+        }
     }
     let stop = js_stop(js_calls.as_ref());
     if !stop.is_empty() {
@@ -6544,8 +6586,15 @@ fn build_once(
         }
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
+    let placed = staged
+        .filter(|_| ready.iter().all(Result::is_ok))
+        .and_then(|s| s.place(&out));
+    if placed.is_some() && crate::trace::enabled() {
+        eprintln!("note: the output was written while the order check ran");
+    }
+    let (hashes, copied) = placed.unzip();
     // Written on the writer threads: see `io_threads`.
-    let results: Vec<Written> = crate::io_threads::install(|| {
+    let in_place = |ready: Vec<Ready<'_>>| {
         ready
             .into_par_iter()
             .map(|r| -> Written {
@@ -6576,7 +6625,16 @@ fn build_once(
                 Ok((i, hash))
             })
             .collect()
-    });
+    };
+    let results: Vec<Written> = match hashes {
+        Some(hashes) => ready
+            .iter()
+            .flatten()
+            .zip(hashes)
+            .map(|(r, hash)| Ok((r.0, hash)))
+            .collect(),
+        None => crate::io_threads::install(|| in_place(ready)),
+    };
     // The pages of one template often fail the same way: say it once. A page
     // that isn't written reports its own problem only when another page's
     // problem points to it.
@@ -6639,12 +6697,7 @@ fn build_once(
     report
         .problems
         .extend(random_notes(&prepared, &randomness, &written_pages));
-    // 11ty renders a page without output too, and what a custom Liquid tag writes there is in other
-    // pages: its refusal counts, whether or not a page reads its content.
-    pointed.extend(
-        (0..prepared.len())
-            .filter(|&i| !writes(&prepared[i]) && pipeline.runs_liquid_tag(&jobs[i].job)),
-    );
+    pointed.extend(unwritten);
     let mut explained: BTreeSet<usize> = BTreeSet::new();
     while let Some(j) = pointed.pop() {
         if writes(&prepared[j]) || !contents.renders(j) || !explained.insert(j) {
@@ -6710,14 +6763,16 @@ fn build_once(
         })
         .collect();
     // With the config unported, a passthrough copy may be a file 11ty processes: copy none.
-    let pt = match unported {
-        Some(_) => crate::passthrough::PassthroughResult {
+    let pt = match (copied, unported) {
+        (Some(done), _) => done,
+        (None, Some(_)) => crate::passthrough::PassthroughResult {
             copied: 0,
             unchanged: 0,
             files: Vec::new(),
+            planned: Vec::new(),
             problems: Vec::new(),
         },
-        None => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
+        (None, None) => copy_passthrough_avoiding(opts, &discovery.copies, &pages, mode.dry_run),
     };
     report.passthrough = pt.files;
     if let Some(b) = &bundles {
