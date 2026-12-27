@@ -524,9 +524,10 @@ fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path, cache: &P
 }
 
 /// A Markdown page of the site in `site`, for a content edit: the first by name in the folder with
-/// the most of them. Only pages with front matter count, as a README has none.
+/// the most of them. Pages with front matter come first, as a README has none; without any, one in
+/// a folder of the site's will do.
 fn page_to_edit(site: &Path) -> Option<PathBuf> {
-    fn look(dir: &Path, best: &mut Option<(usize, PathBuf)>) {
+    fn look(dir: &Path, titled: bool, best: &mut Option<(usize, PathBuf)>) {
         let mut entries: Vec<PathBuf> = fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -540,11 +541,13 @@ fn page_to_edit(site: &Path) -> Option<PathBuf> {
             let kind = fs::symlink_metadata(&p).map(|m| m.file_type());
             if kind.as_ref().is_ok_and(|k| k.is_dir()) {
                 if name != "node_modules" && !name.starts_with(['.', '_']) {
-                    look(&p, best);
+                    look(&p, titled, best);
                 }
             } else if kind.is_ok_and(|k| k.is_file())
                 && name.ends_with(".md")
-                && fs::read(&p).is_ok_and(|b| b.starts_with(b"---\n") || b.starts_with(b"---\r\n"))
+                && (!titled
+                    || fs::read(&p)
+                        .is_ok_and(|b| b.starts_with(b"---\n") || b.starts_with(b"---\r\n")))
             {
                 pages.push(p);
             }
@@ -553,9 +556,12 @@ fn page_to_edit(site: &Path) -> Option<PathBuf> {
             *best = Some((pages.len(), pages.swap_remove(0)));
         }
     }
-    let mut best = None;
-    look(site, &mut best);
-    best.map(|(_, p)| p)
+    [true, false].into_iter().find_map(|titled| {
+        let mut best = None;
+        look(site, titled, &mut best);
+        best.map(|(_, p)| p)
+            .filter(|p| titled || p.parent() != Some(site))
+    })
 }
 
 /// Runs `f` with a line added to `page`, and puts the page back.
@@ -2503,6 +2509,28 @@ esac
         );
         let wrote = |name: &str| fs::read_to_string(out.join(name).join("where.txt")).unwrap();
         assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
+    #[test]
+    fn a_page_with_front_matter_is_edited_before_one_without() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let p = dir.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let page = || {
+            let p = page_to_edit(dir.path())?;
+            Some(p.strip_prefix(dir.path()).unwrap().display().to_string())
+        };
+        write("README.md", "read me\n");
+        write("node_modules/a/b.md", "---\n---\n");
+        write("_includes/b.md", "---\n---\n");
+        assert_eq!(page(), None);
+        write("src/one/index.md", "no front matter\n");
+        assert_eq!(page().as_deref(), Some("src/one/index.md"));
+        write("src/z.md", "---\ntitle: z\n---\n");
+        assert_eq!(page().as_deref(), Some("src/z.md"));
     }
 
     /// A first build finds an empty cache folder, and the one after it the first one's cache and
