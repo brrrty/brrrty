@@ -1164,11 +1164,16 @@ function configRecorder() {
       runI18n(fn, options);
       return;
     }
-    // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+    // Native HtmlBase carries the `pathPrefix` itself, or an empty `baseHref`; any other one
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
-    const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+    const emptyHref = native === "htmlbase" && options?.baseHref === "";
+    const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
-      if (native === "htmlbase") addNativeFilters(native, HTML_BASE_FILTERS);
+      if (native === "htmlbase") {
+        addNativeFilters(native, HTML_BASE_FILTERS);
+        // 11ty adds the plugin once, so the first call's `baseHref` stands.
+        if (emptyHref && !values.nativePlugins?.includes(native)) values.htmlBaseEmptyHref = true;
+      }
       if (native === "render") addNativeFilters(native, ["renderContent"]);
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
@@ -1834,15 +1839,39 @@ function configRecorder() {
         order.forEach((was, now) => (place[was] = now));
         const moved = (list) => list.map((i) => place[i]);
         const at = (list) => order.map((i) => list[i]);
-        return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        if (sorts === null) return call();
+        const { result, settled } = watchSort(sorts, call);
+        if (!settled) sorts = null;
+        return result;
       };
+      // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if
+      // what it calls answers alike each time. The pages the other way round are tried still, to
+      // see that it does: not one of `orders`, whose first may be the usual one again.
+      let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
-      for (const order of [...orders, usual]) {
-        result = await inOrder(order);
+      let tried = 1;
+      if (sorts !== null) {
+        tried++;
+        try {
+          if (!sameCopy(first, copyOf(await inOrder([...usual].reverse())))) sorts = null;
+        } catch {
+          sorts = null;
+        }
+      }
+      // 11ty may never add the pages the other way round, so what that gives decides nothing but
+      // this: unless it is the same, every order is tried after all.
+      const left = [...(sorts === null ? orders : []), usual];
+      while (left.length > 0) {
+        const settled = sorts !== null;
+        result = await inOrder(left.shift());
+        tried++;
+        // Its sort left pages tied only this time.
+        if (settled && sorts === null) left.push(...orders, usual);
         if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
@@ -1867,7 +1896,7 @@ function configRecorder() {
       }
       record(result);
       if (trace) {
-        process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
+        process.stderr.write(`note: collection ${name} tried in ${tried} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
       }
       return result;
     };

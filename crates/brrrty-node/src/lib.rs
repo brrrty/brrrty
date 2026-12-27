@@ -11,6 +11,7 @@ mod find;
 mod replay;
 mod source_file;
 pub mod stack;
+mod walk_memo;
 mod wire;
 
 pub use client::{RunMode, Worker, WorkerError, encode, stop_all};

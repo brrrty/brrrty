@@ -6,6 +6,7 @@ mod corpus;
 mod corpus_report;
 mod doc_displaced;
 mod fixtures;
+mod nanoid;
 #[cfg(test)]
 mod release_workflow;
 mod settings;

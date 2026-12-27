@@ -48,15 +48,16 @@ pub struct TemplateVars {
 /// Builds a template's [`TemplateVars`] when a call needs them: most functions never read
 /// `this.ctx`, so nothing is built (or sent to Node) until one does.
 #[derive(Clone)]
-pub struct VarsSource(std::rc::Rc<dyn Fn() -> TemplateVars>);
+pub struct VarsSource(std::rc::Rc<dyn Fn() -> Arc<TemplateVars>>);
 
 impl VarsSource {
-    pub fn new(f: impl Fn() -> TemplateVars + 'static) -> Self {
+    pub fn new(f: impl Fn() -> Arc<TemplateVars> + 'static) -> Self {
         Self(std::rc::Rc::new(f))
     }
 
-    /// The variables, built now.
-    pub fn build(&self) -> TemplateVars {
+    /// The variables as they are now: the same `Arc` as before where the template knows that
+    /// none changed, so that who reads them needn't again.
+    pub fn build(&self) -> Arc<TemplateVars> {
         (self.0)()
     }
 }

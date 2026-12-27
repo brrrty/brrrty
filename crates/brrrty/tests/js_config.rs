@@ -1086,16 +1086,16 @@ fn a_function_reading_this_ctx_runs_once_per_call() {
     );
 }
 
-/// Reading `this.ctx` where the function's source doesn't name it can't be seen ahead of the
-/// call, so it refuses rather than guess.
+/// Reading `this.ctx` where nothing in the function's source says it could can't be seen ahead
+/// of the call, so it refuses rather than guess. A helper given `this` is seen (the
+/// `js-config-nunjucks-this-ctx` fixture).
 #[test]
-fn reading_this_ctx_through_a_helper_refuses() {
+fn reading_this_ctx_through_eval_refuses() {
     if !has_node() {
         return;
     }
-    let config = r#"const get = (t, k) => t[k];
-module.exports = function (eleventyConfig) {
-  eleventyConfig.addShortcode("h", function () { return get(this, "c" + "tx").title; });
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addShortcode("h", function () { return eval(["th", "is.c", "tx.title"].join("")); });
   return { dir: { input: "src" } };
 };
 "#;
@@ -15285,4 +15285,29 @@ fn a_feed_is_skipped_with_a_warning_when_njk_is_not_a_format() {
     assert!(t.path().join("_site/p/index.html").exists(), "{s}");
     assert!(!t.path().join("_site/feed.xml").exists(), "{s}");
     assert!(s.contains("eleventy-plugin-feed-t-atom.njk"), "{s}");
+}
+
+/// With `baseHref: ""` the HTML `<base>` plugin's default base is not the one the RSS plugin's
+/// own copy would have, so the two together are refused.
+#[test]
+fn html_base_plugin_with_an_empty_base_href_and_rss_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"), { baseHref: \"\" });\n  return { dir: { input: \"src\" } };\n};\n",
+        ),
+        ("src/index.njk", "<a href=\"/a//b/\">a</a>"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("baseHref"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }

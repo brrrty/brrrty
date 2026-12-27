@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.198 - 2026-12-27
+
+- `HtmlBasePlugin` given an empty `baseHref` is no longer refused. With the RSS plugin as well, it still is (#1199, #1260).
+- Builds that make many small filter or shortcode calls are faster. One test site went from 4.3 s to 2.0 s. A function that changes a built-in prototype still stops the build, but the message may now name up to 20 calls it could have been, and a change that is made and undone between two checks is no longer seen (#1183, #1251, #1257).
+- An `addCollection` callback that only filters pages and sorts them with no ties now runs 3 times, not once for each order the pages could be in (up to 19). This relies on the site's own functions in the sort key answering alike for the same page (#1184, #1250).
+
+## 0.2.197 - 2026-12-26
+
+- A computed function that writes onto other pages' data, as a backlinks plugin does, now builds where the order 11ty adds pages in is known and each page has only one computed value that reads `collections`. Before, every such page was refused. Some writes are still refused, for example from a function that waits (#1166, #1234).
+- A JavaScript template that reads every page's content is now rendered after the other pages, not once for each page it reads. One site with such `.ejs` templates went from 97-163 s to about 26 s (#1175, #1238).
+- The order check now runs while the layouts render, which makes some builds faster. A function in a layout or transform that reads what the page contents' calls left, such as a list every page adds to, is no longer refused (#1175, #1239).
+
 ## 0.2.196 - 2026-12-26
 
 - A plugin's `_renderFunction` replacement is now used for `compileOptions.permalink`, as in 11ty. Before, `eleventy-sass` with its revision hash option stopped the build. `this.config` in `addExtension` functions now answers `in`, key listing and writes correctly or stops with an error (#1092, #1208).
