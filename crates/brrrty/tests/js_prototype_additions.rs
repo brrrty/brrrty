@@ -122,6 +122,24 @@ fn an_addition_a_template_names_is_refused() {
 }
 
 #[test]
+fn an_addition_a_virtual_template_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(HIDDEN, &[("src/index.njk", PAGE)]);
+    let config = t.path().join("eleventy.config.js");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "eleventyConfig.addTemplateFormats",
+        "eleventyConfig.addTemplate(\"v.njk\", \"{{ [1].lastItem() }}\");\n  eleventyConfig.addTemplateFormats",
+    );
+    fs::write(config, text).unwrap();
+    let o = build(t.path());
+    let all = self::text(&o);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("virtual"), "{all}");
+}
+
+#[test]
 fn an_enumerable_addition_is_refused() {
     if !has_node() {
         return;

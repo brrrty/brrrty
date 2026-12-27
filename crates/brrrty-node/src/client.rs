@@ -3428,11 +3428,11 @@ impl JsRuntime for Worker {
     fn verify(&mut self) -> JsResult<()> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
-        let images_held = match self.request(
+        let (images_held, added) = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
-            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            JsResult::Ok(d) => crate::added::reply(&d.value),
             other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
@@ -3442,6 +3442,9 @@ impl JsRuntime for Worker {
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
+        if let Some(why) = crate::added::used_by_a_template(&self.root, &added) {
+            return JsResult::Refused(Refusal { why, impure: true });
+        }
         if trace() && self.stats.vars.1 > 0 {
             let (written, calls) = self.stats.vars;
             eprintln!(
