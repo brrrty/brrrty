@@ -20,20 +20,24 @@ pub(crate) fn reply(value: &Value) -> (bool, Vec<(String, String)>) {
     let Value::Object(o) = value else {
         return (matches!(value, Value::Bool(true)), Vec::new());
     };
-    let text = |v: &Value| match v {
-        Value::String(s) => Some(s.to_string()),
-        _ => None,
+    let text = |v: &Value| {
+        if let Value::String(s) = v {
+            Some(s.to_string())
+        } else {
+            None
+        }
     };
-    let added = match o.get("added") {
-        Some(Value::Array(a)) => a
-            .iter()
-            .filter_map(|pair| match pair {
-                Value::Array(p) => Some((text(p.first()?)?, text(p.get(1)?)?)),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let mut added = Vec::new();
+    if let Some(Value::Array(pairs)) = o.get("added") {
+        for pair in pairs.iter() {
+            if let Value::Array(p) = pair
+                && let (Some(name), Some(label)) =
+                    (p.first().and_then(text), p.get(1).and_then(text))
+            {
+                added.push((name, label));
+            }
+        }
+    }
     (matches!(o.get("images"), Some(Value::Bool(true))), added)
 }
 
