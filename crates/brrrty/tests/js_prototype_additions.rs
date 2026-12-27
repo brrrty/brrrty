@@ -250,6 +250,58 @@ fn an_addition_javascript_front_matter_names_is_refused() {
     );
 }
 
+/// A config whose `foo` extension runs a file's first line as code, and whose
+/// `up` filter calls the package the first time.
+const RUNS_CONTENT: &str = r#"const compiler = require("compiler");
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => {
+    compiler();
+    return String(s).toUpperCase();
+  });
+  eleventyConfig.addTemplateFormats("foo");
+  eleventyConfig.addExtension("foo", {
+    compile: (content) => (data) => String(new Function("data", "return " + content.trim().split("\n")[0])(data)),
+  });
+};
+"#;
+
+#[test]
+fn an_addition_a_page_of_a_custom_extension_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "a.foo",
+        &[
+            ("eleventy.config.js", RUNS_CONTENT),
+            ("src/a.foo", "---\ntags: t\n---\ntypeof [1].lastItem\n"),
+            (
+                "src/m.njk",
+                "---\n---\n{% for p in collections.t %}{{ p.content | up }}{% endfor %}",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_addition_a_layout_of_a_custom_extension_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "l.foo",
+        &[
+            ("eleventy.config.js", RUNS_CONTENT),
+            (
+                "src/_includes/l.foo",
+                "data.content + typeof [1].lastItem\n",
+            ),
+            ("src/index.njk", PAGE),
+            ("src/z.njk", "---\nlayout: l.foo\n---\nz"),
+        ],
+    );
+}
+
 #[test]
 fn an_addition_only_an_unused_file_names_is_allowed() {
     if !has_node() {
