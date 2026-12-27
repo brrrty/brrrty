@@ -21,9 +21,9 @@ use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
     AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
-    JsTemplateLoad, Local, OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem,
-    is_js, js_help, js_object, key_line, load_global, merge, page_data, reserved_keys,
-    reserved_problem, run_deferred,
+    JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global, frozen_keys,
+    frozen_problem, is_js, js_help, js_object, key_line, load_global, merge, page_data,
+    reserved_keys, reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
@@ -50,7 +50,7 @@ use crate::reorders::{self, LayoutMove, Reach, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::UnitGuard;
-use brrrty_js::traps::{self, Outcome};
+use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
 #[derive(Debug)]
@@ -2996,6 +2996,57 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
+/// Whether what computed functions write onto other pages can be followed on this site: the order
+/// 11ty runs them in is known (`ordered`), and no function reads Brrrty's own copy of the
+/// collections.
+fn writes_followable(pages: &[Prepared], ordered: bool) -> bool {
+    // 11ty runs every page's first such value before any page's second, and Brrrty a page at a
+    // time. A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
+    ordered
+        && pages
+            .iter()
+            .all(|p| p.deferred.len() <= 1 && p.deferred.iter().all(AfterCollections::is_function))
+}
+
+/// Puts what a computed function wrote onto pages in their data, noting which in `written`.
+/// `Err`: why it can't be.
+fn apply_writes(
+    pages: &mut [Prepared],
+    writes: Vec<PageWrite>,
+    written: &mut BTreeSet<usize>,
+) -> Result<(), String> {
+    // Each page by what the worker tells it by. `None`: two pages have the same.
+    let mut by_name: HashMap<[String; 3], Option<usize>> = HashMap::new();
+    let name = |v: &Value| format!("{v:?}");
+    for (i, p) in pages.iter().enumerate() {
+        if let Some(page) = p.data.get("page") {
+            let key = ["inputPath", "url", "outputPath"].map(|k| name(&page.get(k)));
+            by_name
+                .entry(key)
+                .and_modify(|at| *at = None)
+                .or_insert(Some(i));
+        }
+    }
+    for w in writes {
+        let Some(&Some(j)) = by_name.get(&w.page.each_ref().map(name)) else {
+            return Err("and Brrrty can't tell which page".to_string());
+        };
+        let target = &mut pages[j];
+        if target.source.withheld.iter().any(|(k, _)| *k == w.key)
+            || target.deferred.iter().any(|d| d.root() == w.key)
+        {
+            return Err(format!(
+                "and the own `{}` of {} isn't one Brrrty has yet",
+                w.key,
+                target.source.shown.display()
+            ));
+        }
+        target.data.insert(w.key, w.value);
+        written.insert(j);
+    }
+    Ok(())
+}
+
 /// What a page's reads of `collections` are checked against.
 #[derive(Clone, Copy, Default)]
 struct CollectionsState<'a> {
@@ -3903,7 +3954,7 @@ fn build_once(
     }
     let events = events.filter(|_| writes).map(|(e, _)| e);
 
-    let discovery = match discover(opts) {
+    let mut discovery = match discover(opts) {
         Ok(d) => d,
         Err(p) => {
             report.problems.push(p);
@@ -4406,6 +4457,35 @@ fn build_once(
         .chain(&discovery.unsupported)
         .cloned()
         .collect();
+    // 11ty warns about a virtual template in a format the project doesn't list and builds nothing
+    // for it. A file at that path isn't a template either: 11ty copies it as it is.
+    let mut unlisted = |rel: &Path, report: &mut BuildReport| {
+        let name = rel.file_name().unwrap_or_default().to_string_lossy();
+        if crate::discover::template_kind(&opts.config, &name).is_some() {
+            return false;
+        }
+        let formats = match &opts.config.template_formats {
+            Some(f) => f.join(", "),
+            None => "liquid, md, njk, html, 11ty.js".to_string(),
+        };
+        let copied = input.join(rel).is_file();
+        if copied && !discovery.copies.iter().any(|c| c == rel) {
+            discovery.copies.push(rel.to_path_buf());
+        }
+        report.problems.push(
+            Problem::warning(
+                codes::TEMPLATE_FORMAT_UNLISTED,
+                format!(
+                    "a virtual template (`addTemplate`) isn't built: its format isn't one of the project's template formats ({formats}){}",
+                    if copied { "; the file at the same path is copied as it is" } else { "" }
+                ),
+            )
+            .with_path(input_rel.join(rel))
+            .with_help("add its format to `templateFormats`, or call `addTemplateFormats`"),
+        );
+        true
+    };
+    let mut added: HashSet<PathBuf> = HashSet::new();
     for t in &opts.config.virtual_templates {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
@@ -4423,7 +4503,7 @@ fn build_once(
             continue;
         }
         // A later call with the same path replaces nothing in 11ty: it stops the build.
-        if virtuals.contains_key(&rel) {
+        if !added.insert(rel.clone()) {
             report.problems.push(
                 Problem::error(
                     codes::TEMPLATE_UNREADABLE,
@@ -4434,6 +4514,9 @@ fn build_once(
                 )
                 .with_path(input_rel.join(&rel)),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());
@@ -4460,6 +4543,9 @@ fn build_once(
                 .with_path(input_rel.join(&rel))
                 .with_help("11ty stops the whole build here (\"A virtual template had the same path as a file on the file system\"). Give the feed another `input_path`, or rename the file."),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());
@@ -5367,12 +5453,37 @@ fn build_once(
     if prepared.iter().any(|p| !p.deferred.is_empty()) {
         let mut refused: Vec<bool> = vec![false; prepared.len()];
         let mut late: Vec<usize> = Vec::new();
-        for (i, p) in prepared.iter_mut().enumerate() {
-            if p.deferred.is_empty() {
+        // Pages a computed function wrote onto.
+        let mut written: BTreeSet<usize> = BTreeSet::new();
+        // Whether a function wrote onto a page.
+        let mut wrote = false;
+        // A function failed after writes: what the later ones would see isn't known.
+        let mut lost = false;
+        // Where writes can't be followed they aren't at all: each function that writes is refused.
+        let mut follow = writes_followable(&prepared, order_unknown.is_none());
+        // Where they are, these calls are in 11ty's order, so what one leaves for the next is what
+        // it is there: they stay in that order in the replay check.
+        let calls = follow.then(|| brrrty_js::functions::Unit::new("4 computed"));
+        // What they all wrote comes back with the last call, for Brrrty needs it only then.
+        let last = prepared.iter().rposition(|p| !p.deferred.is_empty());
+        for i in 0..prepared.len() {
+            if prepared[i].deferred.is_empty() {
                 continue;
             }
-            let result = if collections_value.is_some() {
-                let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
+            let mut writes = None;
+            let p = &mut prepared[i];
+            let result = if lost {
+                Err(Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    "a computed function before this page's failed after one wrote onto other pages' data",
+                )
+                .with_path(&p.source.shown)
+                .following("Fix the problem reported above."))
+            } else if collections_value.is_some() {
+                let _unit = match &calls {
+                    Some(calls) => UnitGuard::resume(calls),
+                    None => UnitGuard::enter(format!("4 computed {}", p.label())),
+                };
                 let before = brrrty_js::traps::swap_reads(Default::default());
                 // A function is handed the data whole, and what it reads of it isn't seen.
                 let unseen = p.deferred.iter().any(AfterCollections::is_function);
@@ -5382,6 +5493,12 @@ fn build_once(
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
+                    match follow {
+                        false => FollowWrites::No,
+                        true if last == Some(i) => FollowWrites::Send,
+                        true => FollowWrites::Note,
+                    },
+                    &mut writes,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
@@ -5431,9 +5548,29 @@ fn build_once(
                 }
                 Err(problem)
             };
+            wrote |= writes.is_some();
+            let result = result.and_then(|()| {
+                // Empty but for the last call's.
+                let Some(writes) = writes.filter(|w| !w.is_empty()) else {
+                    return Ok(());
+                };
+                let shown = prepared[i].source.shown.clone();
+                apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("a computed function writes onto other pages' data, {why}"),
+                    )
+                    .with_path(&shown)
+                    .with_help("Build the list in a collection (`addCollection`) instead, and read it from there.")
+                })
+            });
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
+                    lost |= wrote;
+                    // The worker's copies are as they were before this call, or `lost`.
+                    follow = false;
+                    let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.
                     if let Some(log) = log {
@@ -5451,7 +5588,7 @@ fn build_once(
                 .zip(&prepared)
                 .enumerate()
                 .map(|(i, (item, p))| {
-                    let late = late.binary_search(&i).is_ok();
+                    let late = late.binary_search(&i).is_ok() || written.contains(&i);
                     OldItem {
                         versions: item.iter().cloned().collect(),
                         data: late.then(|| {
@@ -5461,6 +5598,7 @@ fn build_once(
                             data
                         }),
                         output_path: None,
+                        own: IndexMap::new(),
                         lacks: late
                             .then(|| p.source.withheld.iter().map(|(k, _)| k.clone()).collect()),
                     }

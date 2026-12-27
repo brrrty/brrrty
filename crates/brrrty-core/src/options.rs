@@ -1217,7 +1217,8 @@ pub struct CollectionOutput {
 pub struct ItemWrite {
     /// Index into [`CollectionInput::pages`].
     pub page: usize,
-    /// Set on the item's `data` rather than on the item itself.
+    /// Set on the item's `data` rather than on the item itself: there it is
+    /// `outputPath` (text) or a property of the function's own.
     pub in_data: bool,
     pub key: String,
     pub value: brrrty_js::Value,

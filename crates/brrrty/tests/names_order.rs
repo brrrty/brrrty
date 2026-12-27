@@ -3,7 +3,8 @@
 //! shows the order is refused.
 
 use std::fs;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
@@ -81,12 +82,31 @@ fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 fn build(t: &tempfile::TempDir) -> (Output, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+    build_with(t, "build", &[])
+}
+
+/// `brrrty <command>`, stopped if it takes minutes: a filter that waits on the clock must not hang it.
+fn build_with(t: &tempfile::TempDir, command: &str, env: &[(&str, &str)]) -> (Output, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
-        .arg("build")
+        .arg(command)
         .env_remove("BRRRTY_NODE")
-        .output()
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .expect("run brrrty");
+    let pid = child.id();
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished.recv_timeout(Duration::from_secs(120)).is_err() {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    });
+    drop(child.stdin.take());
+    let o = child.wait_with_output().expect("run brrrty");
+    let _ = done.send(());
+    let _ = watchdog.join();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
@@ -612,4 +632,110 @@ fn name_pages_in_the_collections_are_refused_with_a_config_collection() {
     assert_eq!(o.status.code(), Some(1), "{out}");
     assert!(out.contains("config's collections"), "{out}");
     assert_eq!(written(&t, "tags/post/index.html"), None);
+}
+
+/// A cache-busting filter: the first time of each URL is kept, a few milliseconds apart.
+const BUST: &str = r#"module.exports = function (c) {
+  const seen = {};
+  c.addFilter("bust", (url) => {
+    if (!seen[url]) {
+      const t = Date.now();
+      while (Date.now() < t + 5);
+      seen[url] = Date.now();
+    }
+    return url + "?v=" + seen[url];
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// Ten builds in a row, none of them made again one page at a time.
+fn builds_ten_times(t: &tempfile::TempDir, pages: &[&str]) {
+    for n in 0..10 {
+        let _ = fs::remove_dir_all(t.path().join("_site"));
+        let (o, out) = build_with(t, "build", &[("BRRRTY_JS_TRACE", "1")]);
+        assert!(o.status.success(), "run {n}: {out}");
+        assert!(!out.contains("one page at a time"), "run {n}: {out}");
+        for page in pages {
+            assert!(written(t, page).is_some(), "run {n}: no {page}: {out}");
+        }
+    }
+}
+
+#[test]
+fn a_time_remembered_for_each_url_is_not_taken_for_the_order_of_calls() {
+    if !has_node() {
+        return;
+    }
+    // The layout asks for `/b.css` after one page read the clock for `/a.css` and another for
+    // `/b.css`: a replay that runs the layout first must still give it the time of `/b.css`.
+    let t = site(&[
+        ("eleventy.config.js", BUST),
+        (
+            "src/_includes/l.njk",
+            "{{ '/b.css' | bust }}{{ content | safe }}",
+        ),
+        (
+            "src/one.njk",
+            "---\nlayout: l.njk\n---\n{{ '/a.css' | bust }}",
+        ),
+        ("src/two.njk", "{{ '/b.css' | bust }}"),
+    ]);
+    builds_ten_times(&t, &["one/index.html", "two/index.html"]);
+}
+
+#[test]
+fn a_filter_that_remembers_the_time_builds_the_name_pages_on_every_run() {
+    if !has_node() {
+        return;
+    }
+    let data = |tag: &str| format!("module.exports = {{ tags: ['{tag}'], layout: 'l.njk' }};");
+    let (posts, notes) = (data("post"), data("note"));
+    let t = site(&[
+        ("eleventy.config.js", BUST),
+        ("src/posts/posts.11tydata.js", &posts),
+        ("src/notes/notes.11tydata.js", &notes),
+        (
+            "src/_includes/l.njk",
+            "{{ '/a.css' | bust }}{{ '/b.css' | bust }}{{ content | safe }}",
+        ),
+        (
+            "src/tags.njk",
+            &tag_pages(&format!("layout: l.njk\n{EXCLUDED}"), "{{ tag }}"),
+        ),
+    ]);
+    builds_ten_times(&t, &["tags/post/index.html", "posts/a/index.html"]);
+    let (_, out) = build_with(&t, "doctor", &[]);
+    assert!(out.contains("All "), "{out}");
+}
+
+#[test]
+fn a_filter_that_reads_the_clock_many_times_shows_each_order_the_same_times() {
+    if !has_node() {
+        return;
+    }
+    // More reads than a waiting call gets before its stopped clock moves: it must move the same
+    // way in every order tried.
+    let config = r#"module.exports = function (c) {
+  c.addFilter("many", (n) => {
+    let t;
+    for (let i = 0; i < n; i++) {
+      t = new Date().getTime();
+      for (let k = 0, x = 0; k < 3000; k++) x += k;
+    }
+    return t;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        (
+            "src/tags.njk",
+            &tag_pages(EXCLUDED, "{{ tag }} {{ 1500 | many }}"),
+        ),
+    ]);
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    assert!(written(&t, "tags/post/index.html").is_some(), "{out}");
 }

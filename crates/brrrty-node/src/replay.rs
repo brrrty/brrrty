@@ -75,6 +75,8 @@ pub(crate) struct Loads {
 /// The requests the first run made once the data had loaded.
 pub(crate) struct Calls {
     pub records: Vec<Record>,
+    /// See [`feeds`]: made once, for both replays.
+    pub feeds: Vec<Option<usize>>,
     pub load_handles: u64,
     /// The files the calls looked for and didn't find, and how often (see [`hide`]).
     pub missed: Json,
@@ -532,6 +534,11 @@ fn parse(text: &str) -> Json {
 }
 
 impl Calls {
+    /// The clock and random values to hand record `i`'s replay.
+    fn feed(&self, i: usize) -> Option<&str> {
+        self.records[self.feeds[i]?].clock.as_deref()
+    }
+
     /// Whether no request or reply names a function a call made, and no
     /// call changed a kept value: every request can be sent again as it
     /// is, ahead of the replies.
@@ -623,6 +630,47 @@ impl Calls {
         }
         units
     }
+}
+
+/// What makes two records the same call: the function and what it was given. The rest of the
+/// request says which page asks.
+fn call_key(r: &Record) -> (Option<u32>, String) {
+    let args = parse(&r.text).get("args").map(Json::to_string);
+    (r.handle, args.unwrap_or_default())
+}
+
+/// The record whose clock and random values each record's replay is handed: its own, or, for a
+/// call that read none, the same call's on another page. A function that remembers the time for
+/// its arguments then remembers the same one whichever page calls it first.
+///
+/// Matching calls means reading their arguments, which can be large: only a function that read
+/// the clock in some calls and not in others has any to match.
+pub(crate) fn feeds(records: &[Record]) -> Vec<Option<usize>> {
+    let handles = |read: bool| -> HashSet<Option<u32>> {
+        records
+            .iter()
+            .filter(|r| r.op == "call" && r.clock.is_some() == read)
+            .map(|r| r.handle)
+            .collect()
+    };
+    let (read, not) = (handles(true), handles(false));
+    let matched =
+        |r: &Record| r.op == "call" && read.contains(&r.handle) && not.contains(&r.handle);
+    let mut first: HashMap<(Option<u32>, String), usize> = HashMap::new();
+    for (i, r) in records.iter().enumerate() {
+        if r.clock.is_some() && matched(r) {
+            first.entry(call_key(r)).or_insert(i);
+        }
+    }
+    records
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match r.clock {
+            Some(_) => Some(i),
+            None if matched(r) => first.get(&call_key(r)).copied(),
+            None => None,
+        })
+        .collect()
 }
 
 fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
@@ -761,7 +809,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                         Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::Call(i) => {
                             let r = &calls.records[i];
-                            let (id, line) = w.line_for(&r.text, r.clock.as_deref());
+                            let (id, line) = w.line_for(&r.text, calls.feed(i));
                             if !r.one_way {
                                 ids.push_back(id);
                             }
@@ -970,7 +1018,7 @@ impl State<'_> {
             return w.write_line(&line).map_err(Failure::Runtime);
         }
         w.answers_feed = Some(r.answers.iter().cloned().collect());
-        let got = send(w, text, r.clock.as_deref());
+        let got = send(w, text, self.calls.feed(i));
         w.answers_feed = None;
         let got = got?;
         // A function made by a call is matched up with the first run's as

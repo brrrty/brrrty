@@ -17,6 +17,7 @@ use brrrty_js::runtime::{
     JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
     RuntimeFailure, Settle, TemplateId, This, Waited,
 };
+use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
 use crate::decode::decode_with;
@@ -2174,6 +2175,10 @@ impl Worker {
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
         }
+        if reply.get("dropShared").is_some() {
+            // The worker forgot them; ids go on rising, so none is reused.
+            self.table.forget();
+        }
         if let Some(t) = reply.get("thrown") {
             return JsResult::Thrown(js_error(t, &self.root));
         }
@@ -2183,10 +2188,6 @@ impl Worker {
                 invalid: true,
                 ..JsError::default()
             });
-        }
-        if reply.get("dropShared").is_some() {
-            // The worker forgot them; ids go on rising, so none is reused.
-            self.table.forget();
         }
         if let Some(r) = reply.get("refused") {
             return JsResult::Refused(Refusal {
@@ -2400,6 +2401,11 @@ fn call_request(
         match set {
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
+        }
+        match brrrty_js::traps::follows_writes() {
+            FollowWrites::No => {}
+            FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
+            FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -3186,16 +3192,15 @@ impl JsRuntime for Worker {
                 );
             }
         }
+        // The order Node started them in, not the order the render threads
+        // took their replies: the replay check's orders are made from this
+        // one, and must differ from it.
+        let mut records = std::mem::take(&mut self.call_log);
+        records.sort_by_key(|r| r.at);
         let calls = Arc::new(crate::replay::Calls {
             missed,
-            records: {
-                // The order Node started them in, not the order the render
-                // threads took their replies: the replay check's orders are
-                // made from this one, and must differ from it.
-                let mut records = std::mem::take(&mut self.call_log);
-                records.sort_by_key(|r| r.at);
-                records
-            },
+            feeds: crate::replay::feeds(&records),
+            records,
             load_handles: self.load_handles,
             slowest: self.slowest,
             dynamic: std::mem::take(&mut self.table.dynamic),

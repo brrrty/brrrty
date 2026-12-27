@@ -9157,7 +9157,7 @@ fn js_collection_returning_kept_changed_items_names_the_cause() {
         return;
     }
     let config = r#"let cache;
-const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.extra = 1; return p; }));
+const all = (c) => (cache ??= c.getFilteredByGlob("src/p/*.md").map((p) => { p.url = "/x/"; return p; }));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addCollection("first", (c) => all(c));
   eleventyConfig.addCollection("second", (c) => all(c).filter(() => true));
@@ -12325,6 +12325,11 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         "delete p.data.title;",
         "p.data.page.fileSlug = 'x';",
         "p.url = '/x/';",
+        "p.date = new Date(0);",
+        "p.templateContent = 'x';",
+        "p.__proto__ = { n: 1 };",
+        "p.fn = () => 1;",
+        "p.copy = posts[0].data;",
         "p.outputPath = 1;",
         "Object.defineProperty(p.data, 'late', { get: () => 1 });",
     ] {
@@ -12344,6 +12349,77 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
         out.contains("getFilteredByGlob()") && out.contains("getSortedByDate()"),
         "{out}"
     );
+}
+
+/// A property a callback sets on its items (`p.year`) is on the live page everywhere it is held.
+/// The expected output is real 11ty 3.1.8's (corpus probe `1165-own`).
+#[test]
+fn js_collection_properties_it_sets_on_its_items_are_read_back() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("dated", (api) => {
+    const list = api.getFilteredByTag("post");
+    for (const p of list) p.label = "L" + p.fileSlug;
+    return list;
+  });
+  c.addCollection("sorted", (api) =>
+    api.getFilteredByGlob("src/p/*.md").sort((a, b) => {
+      a.year = a.date.getUTCFullYear();
+      b.year = b.date.getUTCFullYear();
+      return b.date - a.date;
+    }));
+  c.addCollection("later", (api) =>
+    api.getFilteredByTag("post").map((p) => `${p.label}/${p.year}`));
+  c.addCollection("again", (api) => {
+    const list = api.getFilteredByTag("post");
+    for (const p of list) {
+      p.label += "!";
+      p.meta = { slug: p.fileSlug, tags: ["x", p.year] };
+    }
+    return list;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("package.json", r#"{"type":"commonjs"}"#),
+            ("eleventy.config.js", config),
+            (
+                "src/p/one.md",
+                "---\ntags: post\ndate: 2020-03-01\nlabel: own\n---\n{{ label }}\n",
+            ),
+            (
+                "src/p/two.md",
+                "---\ntags: post\ndate: 2021-03-01\n---\ntwo\n",
+            ),
+            (
+                "src/a.njk",
+                "{% for p in collections.dated %}{{ p.label }} {% endfor %}|{% for p in collections.sorted %}{{ p.year }} {% endfor %}|{% for p in collections.post %}{{ p.label }} {{ p.year }} {{ p.meta.slug }} {{ p.meta.tags | join(\",\") }} {{ p.data.label }};{% endfor %}|{% for p in collections.all %}{{ p.year }},{% endfor %}|{{ collections.later | join(\" \") }}\n",
+            ),
+            (
+                "src/b.liquid",
+                "{% for p in collections.again %}{{ p.label }} {{ p.year }} {{ p.meta.slug }};{% endfor %}\n",
+            ),
+            (
+                "src/pg.njk",
+                "---\npagination:\n  data: collections.dated\n  size: 1\n  alias: it\npermalink: /pg/{{ it.fileSlug }}.txt\n---\n{{ it.label }} {{ it.year }}\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(
+        read("a/index.html"),
+        "Lone! Ltwo! |2021 2020 |Lone! 2020 one x,2020 own;Ltwo! 2021 two x,2021 ;|2020,2021,,,,|Lone/2020 Ltwo/2021\n"
+    );
+    assert_eq!(read("b/index.html"), "Lone! 2020 one;Ltwo! 2021 two;\n");
+    assert_eq!(read("pg/one.txt"), "Lone! 2020\n");
+    assert_eq!(read("pg/two.txt"), "Ltwo! 2021\n");
+    assert_eq!(read("p/one/index.html"), "<p>own</p>\n");
 }
 
 /// A value a callback wrote stays the callback's own object: what a later callback does to it is
@@ -15033,4 +15109,180 @@ module.exports = (config) => {
         assert!(out.contains("an Entry object"), "{name}: {out}");
         assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
     }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/formats-1196-virtual`): what a plugin adds with
+/// `addTemplateFormats` and `addTemplate` joins the returned `templateFormats` list, which
+/// `brrrty init` ports into the Rhai config.
+#[test]
+fn a_plugins_formats_and_templates_join_the_ported_template_formats() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "node_modules/css-plugin/index.js",
+            r#"module.exports = (c) => {
+  c.addTemplateFormats("css");
+  c.addExtension("css", { outputFileExtension: "css", compile: async (text) => async () => text.toUpperCase() });
+  c.addTemplate("v.md", "virtual\n", {});
+};
+"#,
+        ),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(require("css-plugin"), {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/b.njk", "n {{ 1 + 1 }}\n"),
+        ("src/c.html", "h\n"),
+        ("src/x.css", "a{}\n"),
+    ]);
+    let o = run(t.path(), "init", &["-y"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let rhai = fs::read_to_string(t.path().join("brrrty.config.rhai")).unwrap();
+    assert!(rhai.contains("templateFormats"), "{rhai}");
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).ok();
+    assert_eq!(out("x.css").as_deref(), Some("A{}\n"), "{}", text(&o));
+    assert_eq!(out("v/index.html").as_deref(), Some("<p>virtual</p>\n"));
+    assert!(out("a/index.html").is_some() && out("b/index.html").is_some());
+    assert!(out("c/index.html").is_none());
+}
+
+/// Build `files` with `config` as `.eleventy.js` twice: read by Node as it is, and ported by
+/// `brrrty init`. Both must build.
+fn build_plain_and_ported(
+    files: &[(&str, &str)],
+) -> Vec<(&'static str, tempfile::TempDir, String)> {
+    ["node", "init"]
+        .into_iter()
+        .map(|how| {
+            let t = if how == "node" {
+                let (t, o) = build_with(files, &[]);
+                assert!(o.status.success(), "{how}: {}", text(&o));
+                return (how, t, text(&o));
+            } else {
+                site(files)
+            };
+            let o = run(t.path(), "init", &["-y"]);
+            assert!(o.status.success(), "{how}: {}", text(&o));
+            let o = run(t.path(), "build", &[]);
+            assert!(o.status.success(), "{how}: {}", text(&o));
+            (how, t, text(&o))
+        })
+        .collect()
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1224-virtual-other` and `probes/virtual-1196-edges`):
+/// a virtual template in a format `templateFormats` doesn't list isn't built, with a warning that
+/// names it. A file at that path is copied as it is, not a conflict.
+#[test]
+fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            "node_modules/virtual-plugin/index.js",
+            r#"module.exports = (c) => {
+  c.addTemplateFormats("liquid");
+  c.addTemplate("v.njk", "virtual {{ 1 + 1 }}", {});
+  c.addTemplate("w.html", "w", {});
+  c.addTemplate("u.txt", "u", {});
+  c.addTemplate("disk.njk", "virtual", {});
+  c.addTemplate("l.liquid", "l", {});
+};
+"#,
+        ),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(require("virtual-plugin"), {});
+  return { templateFormats: ["md"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/disk.njk", "disk {{ 1 }}\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        let at = |p: &str| t.path().join("_site").join(p);
+        for (path, page) in [
+            ("v.njk", "v"),
+            ("w.html", "w"),
+            ("u.txt", "u"),
+            ("disk.njk", "disk"),
+        ] {
+            assert!(!at(page).exists(), "{how}: {page}: {out}");
+            assert!(out.contains(&format!("src/{path}")), "{how}: {path}: {out}");
+        }
+        for page in ["a", "l"] {
+            assert!(at(page).join("index.html").exists(), "{how}: {page}: {out}");
+        }
+        assert_eq!(
+            fs::read_to_string(at("disk.njk")).expect(&out),
+            "disk {{ 1 }}\n",
+            "{how}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-dup`): two virtual templates with one path stop
+/// the build, whether or not their format is listed.
+#[test]
+fn two_unlisted_virtual_templates_with_one_path_stop_the_build() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) {
+  c.addTemplate("v.njk", "1", {});
+  c.addTemplate("v.njk", "2", {});
+  return { templateFormats: ["md"] };
+};
+"#,
+            ),
+            ("a.md", "md\n"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("Virtual template conflict"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-feed`): the RSS plugin's feed is a virtual
+/// `.njk` template, so it isn't built either when `templateFormats` leaves `njk` out.
+#[test]
+fn a_feed_is_skipped_with_a_warning_when_njk_is_not_a_format() {
+    if !has_node() {
+        return;
+    }
+    let throws = "export const feedPlugin = () => { throw new Error('the package ran as JS'); };\nexport default () => { throw new Error('the package ran as JS'); };\n";
+    let mut files = rss_stub("3.1.0", throws);
+    files.push((
+        "eleventy.config.mjs".into(),
+        format!(
+            "import {{ feedPlugin }} from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {{ c.addPlugin(feedPlugin, {FEED_OPTIONS}); return {{ templateFormats: [\"md\"] }}; }};\n"
+        ),
+    ));
+    files.push(("p.md".into(), "---\ntags: posts\n---\nbody".into()));
+    let (t, o) = build_files(&files, &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    assert!(t.path().join("_site/p/index.html").exists(), "{s}");
+    assert!(!t.path().join("_site/feed.xml").exists(), "{s}");
+    assert!(s.contains("eleventy-plugin-feed-t-atom.njk"), "{s}");
 }
