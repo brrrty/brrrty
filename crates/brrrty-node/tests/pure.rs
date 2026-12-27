@@ -898,3 +898,190 @@ fn a_function_lets_a_list_go_only_when_its_text_proves_it() {
         assert_eq!(got, *want, "{src}");
     }
 }
+
+/// Collection callbacks, and what `sortsAll` says of them: how many pages it keeps of the sorted
+/// list (0: maybe all), or nothing when the text doesn't prove that only the sort settles the order.
+const SORT_CASES: &[(&str, Option<i64>)] = &[
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date).slice(0, 5)",
+        Some(5),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => a.date - b.date).reverse().slice(0, 5)",
+        Some(-5),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date).slice(1, 5)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date).slice(0, most)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date).slice(0, 5 - 9)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) =>\n  ms(b.data.updated || b.date) - ms(a.data.updated || a.date)).slice(0, 20)",
+        Some(20),
+    ),
+    (
+        "function (api) { return api.getAll().filter(function (p) { return p.data.title; }).sort(function (x, y) { return y.date - x.date; }).map((p, i) => [p, i]); }",
+        Some(0),
+    ),
+    (
+        "(api) => { const all = api.getAll(); for (const p of all) { work(p); } return all.sort((a, b) => b.date - a.date); }",
+        Some(0),
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { if (!p.url) continue; out.push(p); } return out.sort((a, b) => b.date - a.date); }",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => (a.data.n || 0) - (b.data.n || 0))",
+        Some(0),
+    ),
+    // comparisons that aren't of one number for each page
+    (
+        "(api) => api.getAll().sort((a, b) => (a.data.n || 0) - (b.data.n || 1))",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => a.date - b.data.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => a.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => a.date > b.date ? 1 : -1)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => a.date - b.date || 1)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => ms({ a }) - ms({ b }))",
+        None,
+    ),
+    ("(api) => api.getAll().sort(byDate)", None),
+    ("(api) => api.getAll().sort()", None),
+    // the order seen before the sort, or beside it
+    ("(api) => api.getAll()", None),
+    (
+        "(api) => api.getAll().filter((p, i) => i > 2).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((...p) => p[1] > 2).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter(function (p) { return arguments[1] > 2; }).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter(live).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => p !== api.getAll()[0]).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => n++ < 5).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().slice(0, 9).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().sort((a, b) => b.date - a.date).concat(api.getAll())",
+        None,
+    ),
+    (
+        "(api) => { const seen = new Set(); return api.getAll().filter((p) => !seen.has(p.url)).sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const all = api.getAll(); const top = all[0]; return all.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { if (out.length < 5) out.push(p); } return out.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { if (out.push(p) > 5) work(p); } return out.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { out.push(p); break; } return out.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { var last; if (last) out.push(p); last = p; } return out.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { if (kept.last) out.push(p); kept.last = p; } return out.sort((a, b) => b.date - a.date); }",
+        None,
+    ),
+    (
+        "(api) => { const out = []; for (const p of api.getAll()) { out.push(p); } return out.sort((a, b) => b.date - out[0].date); }",
+        None,
+    ),
+    (
+        "async (api) => api.getAll().sort((a, b) => b.date - a.date)",
+        None,
+    ),
+];
+
+#[test]
+fn a_collection_callback_sorts_all_it_lists_when_its_text_proves_it() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = SORT_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        r#"{}
+const out = {}.map((s) => {{ const p = sortsAll((0, eval)("(" + s + ")")); return p && (p.fromEnd ? -p.keep : p.keep); }});
+// Sorted lists of keys, how many are kept, and whether those are the same from any order.
+const by = (a, b) => a - b;
+const settled = [
+  [[1, 2, 3], 0], [[1, 2, 2], 0], [[1, 2, 2], 1], [[1, 2, 2], 2], [[1, 1, 2], -1], [[1, 1, 2], -2],
+  [[1, NaN, 2], 0], [[1, 2, NaN], 1], [[2, 1, 3], 0], [[], 0], [[1], 4], [[1, 2], 2], [[1, 2, 2], 9],
+].map(([list, keep]) => oneOrder(list, by, {{ keep: Math.abs(keep), fromEnd: keep < 0 }}));
+Array.prototype.sort = function () {{ return this; }};
+console.log(JSON.stringify([out, settled, sortsAll((api) => api.getAll().sort((a, b) => b.date - a.date))]));
+"#,
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let (got, settled, patched): (Vec<Option<i64>>, Vec<bool>, Option<i64>) =
+        serde_json::from_slice(&o.stdout).unwrap();
+    let wrong: Vec<String> = SORT_CASES
+        .iter()
+        .zip(got)
+        .filter(|((_, want), got)| got != want)
+        .map(|((src, _), got)| format!("{got:?}: {src}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (t, f) = (true, false);
+    assert_eq!(settled, [t, f, t, f, t, f, f, f, f, t, t, t, f]);
+    assert_eq!(patched, None, "a patched `sort`");
+}

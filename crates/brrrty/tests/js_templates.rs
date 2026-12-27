@@ -1917,6 +1917,102 @@ fn get_all_tried_in_every_order_reads_the_items_and_records_the_result_once() {
     );
 }
 
+/// 30 pages, each with a date of its own, over three sets of JavaScript data files, and a
+/// `latest` collection that is what `body` returns from `api`.
+fn latest_site(body: &str, day: impl Fn(usize) -> usize) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addCollection(\"latest\", (api) => {{ {body} }});\n}};\n"
+    );
+    let t = three_sets_site(&[], "return [];");
+    fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+    for i in 0..30 {
+        let set = ["a", "b", "c"][i % 3];
+        fs::write(
+            t.path().join(format!("src/{set}/p{i:02}.md")),
+            format!("---\ndate: 2024-01-{:02}\n---\np{i}\n", day(i)),
+        )
+        .unwrap();
+    }
+    fs::write(
+        t.path().join("src/index.njk"),
+        "---\ndate: 2023-01-01\n---\n{% for p in collections.latest %}{{ p.fileSlug }} {% endfor %}",
+    )
+    .unwrap();
+    t
+}
+
+/// How many orders the trace says `latest` was tried in, after a build that gives `want`.
+fn latest_tried(t: &tempfile::TempDir, want: &str) -> usize {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(read(t.path(), "index.html"), want, "{out}");
+    let note = "note: collection latest tried in ";
+    let rest = out
+        .lines()
+        .find_map(|l| l.strip_prefix(note))
+        .unwrap_or_else(|| panic!("no trial: {out}"));
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+const WORK_ON_EACH: &str = "const all = []; for (const item of api.getAll()) { let n = 0; for (let i = 0; i < 1000; i++) n += i; if (n > 0) all.push(item); } return all.sort((a, b) => b.date - a.date).slice(0, 5);";
+
+/// A sort in which no two pages tie gives one list whatever order they come in, so a callback
+/// that does its work on each page isn't run again for every order (brrrty#1184).
+#[test]
+fn a_callback_that_sorts_with_no_ties_is_not_run_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let tried = latest_tried(
+        &latest_site(WORK_ON_EACH, |i| i + 1),
+        "p29 p28 p27 p26 p25 ",
+    );
+    assert!(tried <= 3, "tried in {tried} orders");
+    // Pages that tie after the ones it keeps change nothing.
+    let tied = latest_site(WORK_ON_EACH, |i| if i < 20 { 1 } else { i });
+    let tried = latest_tried(&tied, "p29 p28 p27 p26 p25 ");
+    assert!(tried <= 3, "tried in {tried} orders");
+}
+
+/// Without that proof every order is tried still, and a result that follows it is refused.
+#[test]
+fn a_callback_whose_sort_does_not_settle_the_order_is_tried_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let refused = |t: tempfile::TempDir| {
+        let out = text(&build(t.path(), &["--no-order-check"]));
+        assert!(
+            out.contains("getAll() gives pages in the order 11ty added them"),
+            "{out}"
+        );
+        assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    };
+    // The fifth and the sixth tie.
+    refused(latest_site(
+        WORK_ON_EACH,
+        |i| if i == 25 { 25 } else { i + 1 },
+    ));
+    // What is sorted follows which page is first: only an order with a page of `b` first shows it.
+    refused(latest_site(
+        "return api.getAll().filter((p, i, all) => !all.find((q) => q.fileSlug).inputPath.includes(\"/b/\")).sort((a, b) => b.date - a.date).slice(0, 5);",
+        |i| i + 1,
+    ));
+    // The keys don't say it all: the sort is by the month, which all but one page share.
+    let same = latest_site(
+        "return api.getAll().sort((a, b) => b.date.getMonth() - a.date.getMonth()).map((p) => p.date.getFullYear()).slice(0, 1).filter((y) => y < 0);",
+        |i| i + 1,
+    );
+    assert!(latest_tried(&same, "") > 3);
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
