@@ -15286,3 +15286,28 @@ fn a_feed_is_skipped_with_a_warning_when_njk_is_not_a_format() {
     assert!(!t.path().join("_site/feed.xml").exists(), "{s}");
     assert!(s.contains("eleventy-plugin-feed-t-atom.njk"), "{s}");
 }
+
+/// With `baseHref: ""` the HTML `<base>` plugin's default base is not the one the RSS plugin's
+/// own copy would have, so the two together are refused.
+#[test]
+fn html_base_plugin_with_an_empty_base_href_and_rss_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ feed: false });\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"), { baseHref: \"\" });\n  return { dir: { input: \"src\" } };\n};\n",
+        ),
+        ("src/index.njk", "<a href=\"/a//b/\">a</a>"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("baseHref"), "{s}");
+    assert!(!t.path().join("_site/index.html").exists(), "{s}");
+}

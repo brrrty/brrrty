@@ -1164,11 +1164,16 @@ function configRecorder() {
       runI18n(fn, options);
       return;
     }
-    // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+    // Native HtmlBase carries the `pathPrefix` itself, or an empty `baseHref`; any other one
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
-    const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+    const emptyHref = native === "htmlbase" && options?.baseHref === "";
+    const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
-      if (native === "htmlbase") addNativeFilters(native, HTML_BASE_FILTERS);
+      if (native === "htmlbase") {
+        addNativeFilters(native, HTML_BASE_FILTERS);
+        // 11ty adds the plugin once, so the first call's `baseHref` stands.
+        if (emptyHref && !values.nativePlugins?.includes(native)) values.htmlBaseEmptyHref = true;
+      }
       if (native === "render") addNativeFilters(native, ["renderContent"]);
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });

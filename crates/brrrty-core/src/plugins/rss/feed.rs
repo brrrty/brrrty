@@ -845,12 +845,12 @@ fn from_js() -> bool {
 
 /// `htmlBaseUrl(url, baseOverride, pageUrlOverride)`, whose default base is the config's
 /// `pathPrefix`.
-fn html_base_url(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
+fn html_base_url(href: &str, prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
     let base = if base.js_truthy() {
         base.to_js_string()
     } else {
-        prefix.to_string()
+        href.to_string()
     };
     if base == "/" {
         return Ok(input.clone());
@@ -877,12 +877,18 @@ fn html_base_url(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -
 /// `transformWithHtmlBase(content, baseOverride, pageUrlOverride)`: with the
 /// default base `/` it returns `content` unchanged; otherwise it
 /// rewrites the URLs in the HTML like 11ty's HtmlBase plugin.
-fn transform_with_html_base(prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
+fn transform_with_html_base(
+    href: &str,
+    prefix: &str,
+    input: &Value,
+    args: &[Value],
+    ctx: &FilterCtx,
+) -> Res {
     let base = arg(args, 0);
     let base = if base.js_truthy() {
         base.to_js_string()
     } else {
-        prefix.to_string()
+        href.to_string()
     };
     if base == "/" {
         return Ok(input.clone());
@@ -951,8 +957,13 @@ fn feed_head(input: &Value, args: &[Value], _ctx: &FilterCtx) -> Res {
 
 /// The HTML `<base>` plugin's filters for a config whose `pathPrefix` is `prefix`, without
 /// the RSS plugin's.
-pub(crate) fn html_base_filters(prefix: &str) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+pub(crate) fn html_base_filters(
+    plugin: super::HtmlBase,
+    prefix: &str,
+) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     let (p1, p2, p3) = (prefix.to_string(), prefix.to_string(), prefix.to_string());
+    let h2 = plugin.href(prefix).to_string();
+    let h3 = h2.clone();
     vec![
         (
             "addPathPrefixToFullUrl",
@@ -962,19 +973,19 @@ pub(crate) fn html_base_filters(prefix: &str) -> Vec<(&'static str, brrrty_liqui
         ),
         (
             "htmlBaseUrl",
-            Arc::new(move |i: &Value, a: &[Value], c: &FilterCtx| html_base_url(&p2, i, a, c)),
+            Arc::new(move |i: &Value, a: &[Value], c: &FilterCtx| html_base_url(&h2, &p2, i, a, c)),
         ),
         (
             "transformWithHtmlBase",
             Arc::new(move |i: &Value, a: &[Value], c: &FilterCtx| {
-                transform_with_html_base(&p3, i, a, c)
+                transform_with_html_base(&h3, &p3, i, a, c)
             }),
         ),
     ]
 }
 
 pub(crate) fn universal_filters() -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
-    let mut v = html_base_filters("/");
+    let mut v = html_base_filters(super::HtmlBase::PathPrefix, "/");
     v.extend::<Vec<(&'static str, brrrty_liquid::ArgsFilterFn)>>(vec![
         ("eleventyFeedHasUrl", Arc::new(feed_has_url)),
         ("eleventyFeedSortByDate", Arc::new(feed_sort_by_date)),

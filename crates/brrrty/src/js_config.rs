@@ -329,7 +329,13 @@ pub fn apply(
         match name.as_str() {
             "idattribute" => config.id_attribute = true,
             "inputpathtourl" => config.input_path_to_url = true,
-            "htmlbase" => config.html_base = true,
+            "htmlbase" => {
+                config.html_base = Some(if val("htmlBaseEmptyHref").is_some() {
+                    brrrty_core::plugins::rss::HtmlBase::Empty
+                } else {
+                    brrrty_core::plugins::rss::HtmlBase::PathPrefix
+                });
+            }
             "render" => config.render_plugin = true,
             _ => {}
         }
@@ -783,6 +789,16 @@ pub fn apply(
             }
             config.problems.push(p);
         }
+    }
+    // Its default base under these is the prefix, not `""`; which of the two plugins 11ty
+    // keeps depends on the order they are added.
+    if config.html_base == Some(brrrty_core::plugins::rss::HtmlBase::Empty)
+        && (config.rss_filters || !config.feeds.is_empty())
+    {
+        blocking.push(format!(
+            "{}: the HTML `<base>` plugin with `baseHref: \"\"` and the RSS plugin, which Brrrty doesn't run together yet",
+            shown.display()
+        ));
     }
     if !blocking.is_empty() && config.unported.is_none() {
         config.unported = Some(

@@ -290,7 +290,7 @@ pub struct ConfigOptions {
     /// The `pathPrefix` the JS config returned, when it isn't `/`: the `url` filter adds it.
     pub path_prefix: Option<String>,
     /// `addPlugin(EleventyHtmlBasePlugin)`: its filters (a feed or the RSS filters add them too).
-    pub html_base: bool,
+    pub html_base: Option<crate::plugins::rss::HtmlBase>,
     /// `addPlugin(IdAttributePlugin)`: headings get `id`s on pages written to `.html`.
     pub id_attribute: bool,
     /// `addPlugin(InputPathToUrlTransformPlugin)`: links to source files become page URLs on

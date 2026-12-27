@@ -123,10 +123,32 @@ impl FeedOptions {
     }
 }
 
+/// The `baseHref` of the config's HTML `<base>` plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlBase {
+    /// The default: the config's `pathPrefix`. A base of `/` changes nothing.
+    PathPrefix,
+    /// `baseHref: ""`: not `/`, so URLs go through the `url` filter, which normalizes them.
+    Empty,
+}
+
+impl HtmlBase {
+    /// `opts.baseHref` under the config's `pathPrefix`.
+    pub fn href(self, prefix: &str) -> &str {
+        match self {
+            HtmlBase::PathPrefix => prefix,
+            HtmlBase::Empty => "",
+        }
+    }
+}
+
 /// The filters `addPlugin(EleventyHtmlBasePlugin)` adds: `htmlBaseUrl` and
 /// `addPathPrefixToFullUrl`, and `transformWithHtmlBase`, for a config whose `pathPrefix` is `prefix`.
-pub fn html_base_filters(prefix: &str) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
-    feed::html_base_filters(prefix)
+pub fn html_base_filters(
+    plugin: HtmlBase,
+    prefix: &str,
+) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
+    feed::html_base_filters(plugin, prefix)
 }
 
 /// The filters the plugin, and the HTML `<base>` plugin it adds, register
