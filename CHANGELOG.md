@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.199 - 2026-12-27
+
+- A template that a custom engine (`addExtension`) renders can now reverse or sort a list in place, and the pages 11ty renders after it get the list in its new order. Before, those pages were refused. Some are still refused, for example layouts of several pages that sort or reverse one list. A site whose engine keeps a list it was given is built twice (#1167, #1237).
+- A computed function that writes onto other pages' data, as `@photogabble/eleventy-plugin-interlinker` does, now builds where the order 11ty adds the pages in is not known, including one that waits for promises. Some writes are still refused, such as two pages adding to one list where 11ty's order is not fixed. The order check now tries up to 32 orders for these sites, which makes their builds slower (#1166, #1241).
+- A function in the config or a plugin that adds a member to a built-in prototype while pages render, as dart-sass does on its first compile, no longer stops the build when nothing but code naming the member could see it. Where it is still refused, the message now says which member changed (#1201, #1265).
+- A Nunjucks shortcode or filter that hands `this` to a helper which reads `this.ctx` now gets the template's variables. Before, it was refused (#1200, #1264).
+- Later builds of a site whose functions walk the data files' values are faster: that it does is now remembered in the user's cache folder, instead of being worked out again in every build (#1185, #1259).
+
 ## 0.2.198 - 2026-12-27
 
 - `HtmlBasePlugin` given an empty `baseHref` is no longer refused. With the RSS plugin as well, it still is (#1199, #1260).
