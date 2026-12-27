@@ -1094,3 +1094,170 @@ fn garbage_collections_do_not_grow_with_every_render() {
     let (_, out) = built_with(&config, &files, &[("BRRRTY_JS_TRACE", "1")]);
     assert_eq!(count(&out), (1, 40), "{out}");
 }
+
+/// What the layouts of pages `a`, `b`... give, each a custom engine's function named in `layouts`.
+fn laid_out(
+    state: &str,
+    does: &[(&str, &str)],
+    layouts: &[&str],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let includes: Vec<(String, &str)> = does
+        .iter()
+        .map(|(n, _)| (format!("_includes/{n}.tt"), *n))
+        .collect();
+    let pages: Vec<(String, String)> = layouts
+        .iter()
+        .zip('a'..)
+        .map(|(l, p)| (format!("{p}.njk"), format!("---\nlayout: {l}\n---\n{p}")))
+        .collect();
+    let mut files: Vec<(&str, &str)> = includes.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    files.extend(pages.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    files.extend([
+        ("_includes/base.njk", "<b>{{ content | safe }}</b>"),
+        (
+            "_includes/reads.njk",
+            "{{ collections.post | titles }}/{{ content | safe }}",
+        ),
+        ("_includes/inner.tt", "---\nlayout: base.njk\n---\nsorts"),
+        ("_includes/under.tt", "---\nlayout: reads.njk\n---\nsorts"),
+        ("_includes/chain.tt", "---\nlayout: shows.tt\n---\nsorts"),
+    ]);
+    built(&engine(state, does), &files)
+}
+
+const SORTS_TT: (&str, &str) = ("sorts", "(d) => titles(d.collections.post.sort(rank))");
+const RANK: &str = "const rank = (a, b) => b.data.rank - a.data.rank;";
+
+/// 11ty renders a page's layout once. Real 11ty 3.1.8 gives each of these.
+#[test]
+fn a_custom_engines_layout_that_reorders_a_list_runs_once() {
+    if !has_node() {
+        return;
+    }
+    let turns = "titles(d.collections.post.reverse())";
+    for (what, turn, text) in [
+        (
+            "a counter",
+            format!("(d) => {turns} + (++n)"),
+            "two,three,one1",
+        ),
+        (
+            "only the first",
+            format!("(d) => (n++ ? \"later\" : {turns})"),
+            "two,three,one",
+        ),
+        (
+            "a log of urls",
+            format!("(d) => {{ log.push(d.page.url); {turns}; return log.join(\"|\"); }}"),
+            "/a/",
+        ),
+    ] {
+        let (page, out) = laid_out(
+            "let n = 0; const log = [];",
+            &[("turn", &turn)],
+            &["turn.tt"],
+        );
+        assert_eq!(page("a").as_deref(), Some(text), "{what}: {out}");
+    }
+}
+
+/// What the layout of one page notes, the layout of another shows.
+#[test]
+fn what_a_layout_that_reorders_a_list_adds_to_a_log_is_added_once() {
+    if !has_node() {
+        return;
+    }
+    let turn = "(d) => { log.push(titles(d.collections.post)); d.collections.post.reverse(); return \"t\"; }";
+    let (page, out) = laid_out(
+        "const log = [];",
+        &[("turn", turn), ("log", "(d) => log.join(\"|\")")],
+        &["turn.tt", "log.tt"],
+    );
+    assert_eq!(page("a").as_deref(), Some("t"), "{out}");
+    assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
+}
+
+/// Each of them shows the list sorted, whichever 11ty renders first.
+#[test]
+fn layouts_of_several_pages_that_sort_one_list_the_same_way_build() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = laid_out(RANK, &[SORTS_TT], &["sorts.tt", "sorts.tt", "inner.tt"]);
+    for (p, text) in [("a", SORTED), ("b", SORTED), ("c", "<b>two,one,three</b>")] {
+        assert_eq!(page(p).as_deref(), Some(text), "{p}: {out}");
+    }
+}
+
+/// Finding out that they show the same from the sorted list leaves nothing behind in the site's code.
+#[test]
+fn layouts_that_sort_one_list_and_add_to_a_log_add_once() {
+    if !has_node() {
+        return;
+    }
+    let sorts = "(d) => { log.push(d.page.url); return titles(d.collections.post.sort(rank)); }";
+    let (page, out) = laid_out(
+        &format!("{RANK} const log = [];"),
+        &[("sorts", sorts), ("log", "(d) => String(log.length)")],
+        &["sorts.tt", "sorts.tt", "log.tt"],
+    );
+    expect(page("a"), SORTED, &out);
+    expect(page("b"), SORTED, &out);
+    expect(page("c"), "2", &out);
+}
+
+/// 11ty gives the second layout the list as the first one left it.
+#[test]
+fn layouts_that_sort_one_list_and_show_the_order_before_are_refused() {
+    if !has_node() {
+        return;
+    }
+    for (what, sorts) in [
+        (
+            "before the sort",
+            "(d) => { const t = titles(d.collections.post); d.collections.post.sort(rank); return t; }",
+        ),
+        (
+            "remembered by url",
+            "(d) => { const t = (byUrl[d.page.url] ??= titles(d.collections.post)); d.collections.post.sort(rank); return t; }",
+        ),
+        (
+            "a counter",
+            "(d) => titles(d.collections.post.sort(rank)) + (++n)",
+        ),
+    ] {
+        let (page, out) = laid_out(
+            &format!("{RANK} const byUrl = {{}}; let n = 0;"),
+            &[("sorts", sorts)],
+            &["sorts.tt", "sorts.tt"],
+        );
+        assert!(
+            page("a").is_none() || page("b").is_none(),
+            "{what}: neither is refused: {out}"
+        );
+        if what == "a counter" {
+            continue;
+        }
+        expect(page("a"), "one,three,two", &format!("{what}: {out}"));
+        expect(page("b"), SORTED, &format!("{what}: {out}"));
+    }
+}
+
+/// The outer layout of a page shows the list as the inner one left it.
+#[test]
+fn a_layout_around_one_that_sorts_a_list_never_shows_the_order_before() {
+    if !has_node() {
+        return;
+    }
+    for (layout, text) in [
+        ("chain.tt", SORTED),
+        ("under.tt", "two,one,three/two,one,three"),
+    ] {
+        let (page, out) = laid_out(RANK, &[SORTS_TT, SHOWS], &[layout]);
+        expect(page("a"), text, &format!("{layout}: {out}"));
+        assert!(
+            page("a").is_some() || out.contains("collection `post`"),
+            "{out}"
+        );
+    }
+}
