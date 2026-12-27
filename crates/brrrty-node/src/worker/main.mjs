@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
+import childProcess, { spawnSync } from "node:child_process";
 import { Worker as Thread } from "node:worker_threads";
 import vm from "node:vm";
 import inspector from "node:inspector";
@@ -253,7 +253,8 @@ const root = process.cwd();
 // the calls after them each have counts of their own (`missedFiles`).
 // Only the answers count, never a file's time: it doesn't say who wrote the file, or whether the
 // build had seen it (a handler's tool may leave a file it made before as it is).
-const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
+// `wrote`: the site's code changed a file, or ran a program that may have.
+const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: false };
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
   const lstat = fs.lstatSync.bind(fs);
@@ -296,13 +297,17 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
   const gone = (p, call) =>
     Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
   const promised = Symbol.for("nodejs.util.promisify.custom");
-  const replace = (obj, name, make) => {
-    const real = obj[name];
+  // Some functions (`exec`, `execFile`, `fs.exists`) have a form of their own for
+  // `util.promisify`, with other arguments and answers than its general one. That form is wrapped
+  // too, never made up here: by `make`, or by `makePromised` where its answers need reading.
+  const wrap = (real, make, makePromised) => {
     const made = make(real);
-    // `util.promisify(fs.exists)` gives a function of its own.
-    if (real[promised]) made[promised] = (p) => new Promise((resolve) => made(p, resolve));
-    const { [promised]: _, ...rest } = Object.getOwnPropertyDescriptors(real);
-    obj[name] = Object.defineProperties(made, rest);
+    const own = Object.getOwnPropertyDescriptors(real);
+    if (own[promised]) own[promised].value = wrap(real[promised], makePromised);
+    return Object.defineProperties(made, own);
+  };
+  const replace = (obj, name, make, makePromised = make) => {
+    obj[name] = wrap(obj[name], make, makePromised);
   };
   // A replay runs the `eleventy.before` handlers again while the build's pages read what they
   // wrote. Writing a file empties it first, so one that would only get what it holds already is
@@ -333,6 +338,26 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
     replace(fs.promises, "writeFile", (real) => function (p, data, options) {
       return holds(p, data, options) ? Promise.resolve() : real.call(this, p, data, options);
     });
+  }
+  if (!replay) {
+    const wrote = (real) => function (...args) {
+      fileMisses.wrote = true;
+      return real.apply(this, args);
+    };
+    const changes = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
+    for (const n of changes) {
+      for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
+        if (typeof obj[name] === "function") replace(obj, name, wrote);
+      }
+    }
+    replace(fs, "createWriteStream", wrote);
+    const opens = (real) => function (p, flags, ...rest) {
+      const { O_WRONLY, O_RDWR, O_CREAT } = fs.constants;
+      if (typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & (O_WRONLY | O_RDWR | O_CREAT)) !== 0) fileMisses.wrote = true;
+      return real.call(this, p, flags, ...rest);
+    };
+    for (const [obj, name] of [[fs, "open"], [fs, "openSync"], [fs.promises, "open"]]) replace(obj, name, opens);
+    for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) replace(childProcess, n, wrote);
   }
   replace(fs, "existsSync", (real) => function (p) {
     if (hidden(p)) return false;
@@ -387,6 +412,11 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false };
       if (!found) missed(p);
       cb(found);
     });
+  }, (real) => async function (p) {
+    if (hidden(p)) return false;
+    const found = await real.call(this, p);
+    if (!found) missed(p);
+    return found;
   });
 }
 const reads = new Set();
@@ -6413,15 +6443,22 @@ async function handle(req) {
     case "missedFiles": {
       // The files the site's code was told aren't there since this was last asked, and how
       // often: those that are there now, as the replays find the others missing by themselves.
+      // For the replay of the contents' calls (`contents`), which runs while the build goes on,
+      // those that may be there by then too: all but the folders. Not when a call changed a
+      // file: that replay waits for the end, and the counts with it.
+      const { wrote } = fileMisses;
+      if (req.contents === true && wrote) return { ok: null, wrote };
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
-          return fs.lstatSync(p, { throwIfNoEntry: false })?.isFile() === true;
+          const now = fs.lstatSync(p, { throwIfNoEntry: false });
+          return now === undefined ? req.contents === true : now.isFile();
         } catch {
           return false;
         }
       });
       fileMisses.counts.clear();
-      return { ok: null, missed };
+      fileMisses.wrote = false;
+      return { ok: null, missed, wrote };
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
