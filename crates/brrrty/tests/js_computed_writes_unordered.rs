@@ -319,6 +319,19 @@ fn a_list_added_to_after_the_call_returned_is_refused() {
     );
 }
 
+/// With three folders there are more orders than the check's two workers take: the others try the rest.
+#[test]
+fn a_function_that_gives_the_same_in_every_order_is_followed_with_three_folders() {
+    if has_node() {
+        let posts = ["a/a1", "b/b1", "b/b2", "c/c1"];
+        let body = format!("if (slug[0] === 'b') {{ await null; {ADD} }}");
+        assert_eq!(
+            build_posts(&posts, "", &body, &[]).as_deref(),
+            Ok("b1 b2;;;;")
+        );
+    }
+}
+
 /// A function that a call returns has the replay check go one request at a time.
 #[test]
 fn it_is_checked_too_where_a_call_makes_a_function() {

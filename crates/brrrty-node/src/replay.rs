@@ -50,7 +50,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,7 +66,10 @@ use crate::wire::{DynamicDef, Line};
 pub(crate) const ADDS: &str = r#","writes":"add","at":"#;
 
 /// With more orders than this to start them in, they aren't checked, and the check fails.
-pub(crate) const MOST_STARTS: usize = 8;
+const MOST_STARTS: usize = 32;
+
+/// How many of them are tried at the same time, beside the two replays.
+const STARTERS: usize = 3;
 
 /// The orders one replay takes.
 #[derive(Clone, Copy)]
@@ -201,6 +204,60 @@ impl Handle {
     /// ([`Orders::reverse`]) or rotated by one, then waits for the calls.
     pub fn start(boot: Boot, orders: Orders) -> Handle {
         let (tx, rx) = mpsc::channel();
+        Handle::spawn(tx, move |live, cancelled| {
+            work(&boot, orders, rx, live, cancelled)
+        })
+    }
+
+    /// Start the replays for the orders in [`Calls::starts`] that the two of the whole build don't
+    /// take, a few at a time. Each has a Node of its own: what a function keeps from one order would
+    /// hide what it does in the next.
+    pub fn start_others(boot: &Boot, loads: &Arc<Loads>, calls: &Arc<Calls>) -> Vec<Handle> {
+        let many = calls.starts.as_ref().map_or(0, |s| s.len());
+        if many > MOST_STARTS {
+            return Vec::new();
+        }
+        let next = Arc::new(AtomicUsize::new(2));
+        let starter = |_| {
+            let (boot, loads, calls) = (boot.clone(), loads.clone(), calls.clone());
+            let next = next.clone();
+            Handle::spawn(mpsc::channel().0, move |live, cancelled| {
+                loop {
+                    let start = next.fetch_add(1, Ordering::SeqCst);
+                    if start >= many {
+                        return Ok(());
+                    }
+                    // All it is sent is known already.
+                    let (tx, rx) = mpsc::channel();
+                    let ahead = calls.lines.iter().filter(|l| l.goes_ahead());
+                    let _ = tx.send(Msg::Loads(loads.clone()));
+                    for line in ahead {
+                        let _ = tx.send(Msg::Line(line.text.clone()));
+                    }
+                    let _ = tx.send(Msg::Run(calls.clone()));
+                    let orders = Orders {
+                        reverse: true,
+                        start,
+                        only_start: true,
+                    };
+                    let done = work(&boot, orders, rx, live, cancelled);
+                    if done.is_err() {
+                        // One is enough.
+                        next.store(many, Ordering::SeqCst);
+                        return done;
+                    }
+                }
+            })
+        };
+        (0..many.saturating_sub(2).min(STARTERS))
+            .map(starter)
+            .collect()
+    }
+
+    fn spawn(
+        tx: Sender<Msg>,
+        work: impl FnOnce(&Mutex<Option<u32>>, &AtomicBool) -> Result<(), Failure> + Send + 'static,
+    ) -> Handle {
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -213,7 +270,7 @@ impl Handle {
                 let done = done.clone();
                 let (live, cancelled) = (live.clone(), cancelled.clone());
                 move || {
-                    let _ = done.send(work(&boot, orders, rx, &live, &cancelled));
+                    let _ = done.send(work(&live, &cancelled));
                 }
             });
         if let Err(e) = spawned {

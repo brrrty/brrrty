@@ -2500,29 +2500,10 @@ impl Worker {
         Ok(self.replayed)
     }
 
-    /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take, each in a
-    /// Node of its own: what a function keeps from one order would hide what it does in the next.
+    /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take.
     fn start_others(&mut self, calls: &Arc<crate::replay::Calls>) {
-        let many = self.starts.as_ref().map_or(0, |s| s.len());
-        let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
-            return;
-        };
-        if many > crate::replay::MOST_STARTS {
-            return;
-        }
-        for start in 2..many {
-            let orders = crate::replay::Orders {
-                reverse: true,
-                start,
-                only_start: true,
-            };
-            let r = crate::replay::Handle::start(boot.clone(), orders);
-            r.loads(loads.clone());
-            for line in calls.lines.iter().filter(|l| l.goes_ahead()) {
-                r.line(line.text.clone());
-            }
-            r.run(calls.clone());
-            self.starters.push(r);
+        if let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) {
+            self.starters = crate::replay::Handle::start_others(boot, loads, calls);
         }
     }
 
