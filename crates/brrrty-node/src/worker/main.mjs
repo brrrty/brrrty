@@ -2758,7 +2758,7 @@ function takeWrote() {
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
       if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
-      lookAtDate(d);
+      if (datesInData.size > 0) lookAtDate(d);
     }
     st.touchedDates = new Map();
     out ||= st.wrote;
