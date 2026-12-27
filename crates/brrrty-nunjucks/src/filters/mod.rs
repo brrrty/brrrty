@@ -288,7 +288,8 @@ fn page(scope: &Rc<Scope>) -> Option<Value> {
 }
 
 /// The template's variables as `this.ctx`: the data and what the template set at its top level.
-/// One that can't be a plain [`Value`] is withheld, so that reading it refuses.
+/// One that can't be a plain [`Value`] is withheld, so that reading it refuses. For
+/// [`CtxVars::handed`](crate::context::CtxVars::handed), which keeps them.
 fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::TemplateVars {
     let mut out = brrrty_js::TemplateVars::default();
     if let Value::Object(base) = vars.base() {

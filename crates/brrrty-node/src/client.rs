@@ -822,7 +822,8 @@ impl SentVars {
         })
     }
 
-    /// Write the set `text` to `out`: whole the first time, by its id after.
+    /// Write the set `text` to `out`: whole the first time, by its id after. `from` is what it was
+    /// written from, where that gives it again.
     fn write(&mut self, text: &str, from: Option<Written>, out: &mut String) {
         let known = from
             .as_ref()
