@@ -894,7 +894,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if !r.unchecked && !same_body(&got.body, &r.body) {
+                if !r.unchecked && !got.left && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
                         r.handle.map(u64::from),
@@ -1061,7 +1061,7 @@ impl State<'_> {
         let got = got?;
         // A function made by a call is matched up with the first run's as
         // it first appears.
-        let same = if r.unchecked {
+        let same = if r.unchecked || got.left {
             // It ran on what a call sent with it had changed: the first
             // run made nothing of its reply.
             true

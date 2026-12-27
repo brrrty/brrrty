@@ -92,6 +92,13 @@ function freshState() {
     imagePass: false,
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
+    // The render set nothing but the globals it set first (see contained.mjs). Of a replay: it may
+    // leave such a render out, and did.
+    contained: false,
+    mayLeave: false,
+    left: false,
+    // The global a render that was left out sets, which this request read.
+    readLeft: null,
     wrote: false,
     // The lists the call that is running reordered, each with its elements in the order before,
     // or null when a reorder is a write like any other (see `listReorder`).
@@ -215,7 +222,8 @@ function out(text, hold = false) {
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
 // function a call made, "s" for a reply of a call that provably neither
 // read nor changed state other calls share (see `touchesNoState`), "i"
-// for a page's pass of eleventy-img's transform (see `imagesHeld`), "q"
+// for a page's pass of eleventy-img's transform (see `imagesHeld`), "e" for a render a replay may
+// leave out and "l" for one it left out (see contained.mjs), "q"
 // for a question of the worker's own. The
 // header carries what differs between two runs of the same request (its
 // id, and the clock and random values it read); the body is the rest, so
@@ -1307,6 +1315,7 @@ if (loadHooks) {
               if (strict !== null) {
                 navigationText(file, source, strict);
                 imageText(file, source, strict);
+                ejsText(file, source, strict);
                 return { ...r, source: strict };
               }
               cantVouch(`${file !== null ? relFile(file) : url} is not in strict mode, and has code that strict mode changes`);
@@ -1346,9 +1355,11 @@ if (loadHooks) {
       }
       navigationText(rest[0], written, content);
       imageText(rest[0], written, content);
+      ejsText(rest[0], written, content);
       const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
+      ejsLoaded(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -1359,9 +1370,11 @@ if (loadHooks) {
     compileStandIn = function (content, ...rest) {
       navigationText(rest[0], content, content);
       imageText(rest[0], content, content);
+      ejsText(rest[0], content, content);
       const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
+      ejsLoaded(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -3272,6 +3285,7 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
     }
     return original.apply(this, args);
   });
+  if (isNative(original)) dateSetters.set(name, Date.prototype[name]);
 }
 
 // What prints an object would show a stand-in's getters: it is handed the value itself, in a copy
@@ -4278,7 +4292,10 @@ function decodeWire(w, def) {
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
     const v = decodeWire(x, def);
-    if (v !== x) place(w, k, v);
+    if (v !== x) {
+      noteFunction(k, v);
+      place(w, k, v);
+    }
   }
   return w;
 }
@@ -4307,6 +4324,7 @@ function fromMarker(w, tag, def) {
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
+      if (typeof handles[w.$f] === "object") liveInstances = true;
       return handles[w.$f];
     case "$t":
       return new Trap(w.$t, w.u === undefined ? 0 : w.u);
@@ -4340,7 +4358,11 @@ function fromMarker(w, tag, def) {
         keptObjects.add(o);
         idOf.set(o, id);
       }
-      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
+      for (const [k, x] of w.$o) {
+        const v = decodeWire(x, def);
+        noteFunction(k, v);
+        place(o, k, v);
+      }
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -4361,6 +4383,7 @@ function changeKept(w, def) {
   keptObjects.add(o);
   const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
+  for (const [k, v] of entries) noteFunction(k, v);
   for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
     if (p !== undefined && frozenByUs.has(p) && !staysRight(p, entries)) redo("the data of a page changed after a function read it");
   }
@@ -4932,7 +4955,16 @@ function customInstance(ext, inputPath, content, layout = false) {
         });
       }
       const fn = await compiled;
-      return fn === undefined ? fn : fn(data);
+      if (fn === undefined) return fn;
+      const st = S();
+      const names = REPLAY_ROLE && !st.mayLeave ? null : containedNames(userFn, data);
+      if (names !== null && REPLAY_ROLE) {
+        leaveBehind(names);
+        st.left = true;
+        return "";
+      }
+      st.contained = names !== null;
+      return fn(data);
     },
   };
 }
@@ -7060,6 +7092,9 @@ async function handleRequest(req, after) {
     s.stateFree = false;
     s.imagePass = false;
     s.imageOnly = false;
+    s.contained = false;
+    s.mayLeave = req.op === "render" && req.contained === true;
+    s.left = false;
     activeIds.add(req.id);
     try {
       if (defProblem !== null) {
@@ -7107,8 +7142,15 @@ async function handleRequest(req, after) {
     const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
     // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
     // follows the time.
+    // A global a render that was left out sets was read, by this request or by what an earlier one
+    // left running: its value follows the order of the calls.
+    const read = s.readLeft ?? baseState.readLeft;
+    s.readLeft = baseState.readLeft = null;
+    if (read !== null) reply = { refused: `reads \`${read}\`, a global another template sets`, impure: true };
+    const isContained = req.op === "render" && s.contained && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
+    if (isContained && process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the replays may leave out the render of ${eleventyInputPath(templates[req.template].file)}\n`);
     const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
-    frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
+    frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : isContained ? "e" : s.left && read === null ? "l" : "r", req.id, reply, clock);
     if (calling) checkImageOptions();
     // What the call changed, checked once its reply is on its way.
     if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {

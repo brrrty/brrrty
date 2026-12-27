@@ -242,12 +242,12 @@ fn only_a_render_that_is_proven_is_left_out() {
         // What it changes may be a built-in's, or shared.
         "<% o7 = {}; k7 = page.fileSlug; o7[k7] = 1; %>1",
         "<% Math.m10 = 1; %>1",
-        "<% x11 = []; for (const p of [1, 2]) { x11.push(p); x11 = JSON; } %>1",
+        "<% x11 = []; for (const p of [1]) { x11.push(p); x11 = JSON; } %>1",
         // The clock, random numbers, and other code.
         "<%= new Date() ? 1 : 2 %>",
         "<%= Math.random() ? 1 : 2 %>",
         "<%= new Function('return 1')() %>",
-        "<%- include('part') %>",
+        "<%- include('_includes/part') %>",
         "<% x15 = /1/.test('1'); %><%= x15 %>",
         "<% try { m16 = 1; } catch { } %>1",
         "<% var m17 = 1; %><%= m17 %>",

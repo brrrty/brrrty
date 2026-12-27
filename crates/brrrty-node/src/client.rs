@@ -48,6 +48,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/images.mjs"),
     "\n",
+    include_str!("worker/contained.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
@@ -189,6 +191,11 @@ pub(crate) struct Frame {
     /// else: the replay check has nothing to learn from it either, if the
     /// worker says so when the calls have ended (see `verify`).
     pub images: bool,
+    /// The worker proved that all the render can do to another call is leave
+    /// globals it sets: a replay may leave it out, and watch those instead.
+    pub contained: bool,
+    /// A replay's worker left the render out: there is no reply to compare.
+    pub left: bool,
 }
 
 impl Frame {
@@ -1435,6 +1442,15 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
+                let mut text = req.text;
+                // One page after another, the replay may only find what 11ty's own order hides:
+                // there each render runs again, as a refusal rests on what it gives.
+                if !self.serial
+                    && frame.as_ref().is_some_and(|f| f.contained)
+                    && let Some(rest) = text.strip_prefix('{')
+                {
+                    text = format!("{{\"contained\":true,{rest}");
+                }
                 self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
@@ -1443,7 +1459,7 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: req.text.into_boxed_str(),
+                    text: text.into_boxed_str(),
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
@@ -3760,7 +3776,7 @@ fn read_frames_to(
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
                 let body = it.next()?.parse::<usize>().ok()?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q"))
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "e" | "l" | "q"))
                     .then_some((kind, id, clock, body))
             });
         let Some((kind, id, clock_len, body_len)) = fields else {
@@ -3805,6 +3821,8 @@ fn read_frames_to(
                 made: kind == "f",
                 state_free: kind == "s",
                 images: kind == "i",
+                contained: kind == "e",
+                left: kind == "l",
             }
         });
         // A frame a ticket waits for goes to it; any other to the worker.
