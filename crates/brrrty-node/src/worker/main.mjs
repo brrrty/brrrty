@@ -5776,8 +5776,12 @@ function guardedThis(target, set) {
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
 const NEEDS_CTX = "\u0001needs-ctx";
-// Whether a function's source mentions `ctx` or `getVariables`: the only functions Brrrty sends
-// a Nunjucks template's variables to. Decided before the call, so a call never runs twice.
+// Whether a function may read a Nunjucks template's variables, by its source: the only functions
+// Brrrty sends them to. It mentions `ctx` or `getVariables`, or uses `this` other than as
+// `this.name`, so something else gets hold of it (`helper(this)`, `this["c" + "tx"]`). A `this` in
+// a string or a comment counts too: that only sends variables nobody reads. Decided before the
+// call, so a call never runs twice.
+const MAY_READ_CTX = /\b(ctx|getVariables)\b|\bthis\b(?!\s*\??\.\s*[\p{ID_Start}_$#\\])/u;
 const readsCtxCache = new WeakMap();
 function readsCtx(fn) {
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
@@ -5787,7 +5791,7 @@ function readsCtx(fn) {
     try {
       src = Function.prototype.toString.call(fn);
     } catch {}
-    r = /\b(ctx|getVariables)\b/.test(src);
+    r = MAY_READ_CTX.test(src);
     readsCtxCache.set(fn, r);
   }
   return r;
@@ -5856,9 +5860,8 @@ function nunjucksThis(target, sent, set, njk) {
     throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
   if (njk.lazy) {
-    // Nothing was sent, and the function's source didn't mention `ctx` or `getVariables` (see
-    // `readsCtx`), so a read here is through something Brrrty can't see ahead of the call (a
-    // helper, `this["c"+"tx"]`). The call is never repeated: refuse.
+    // Nothing was sent, as nothing in the function's source says it could get here (see
+    // `readsCtx`; `eval` can). The call is never repeated: refuse.
     const need = () => {
       throw refuse(
         "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",

@@ -1,0 +1,7 @@
+---
+title: C
+---
+{% set top = "TOP" %}{% hv "top" %} {% hv "title" %} {% hv "later" %}
+{% for i in [1] %}{% set inloop = "LOOP" %}{% hv "inloop" %}{% endfor %}
+{% hpv "top" %}body{% endhpv %} {{ "f" | hfv("title") }} {% bv "top" %}
+{% set later = "LATER" %}
