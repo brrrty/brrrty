@@ -1086,16 +1086,16 @@ fn a_function_reading_this_ctx_runs_once_per_call() {
     );
 }
 
-/// Reading `this.ctx` where the function's source doesn't name it can't be seen ahead of the
-/// call, so it refuses rather than guess.
+/// Reading `this.ctx` where nothing in the function's source says it could can't be seen ahead
+/// of the call, so it refuses rather than guess. A helper given `this` is seen (the
+/// `js-config-nunjucks-this-ctx` fixture).
 #[test]
-fn reading_this_ctx_through_a_helper_refuses() {
+fn reading_this_ctx_through_eval_refuses() {
     if !has_node() {
         return;
     }
-    let config = r#"const get = (t, k) => t[k];
-module.exports = function (eleventyConfig) {
-  eleventyConfig.addShortcode("h", function () { return get(this, "c" + "tx").title; });
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addShortcode("h", function () { return eval(["th", "is.c", "tx.title"].join("")); });
   return { dir: { input: "src" } };
 };
 "#;
