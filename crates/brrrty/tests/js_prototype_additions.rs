@@ -14,34 +14,41 @@ fn has_node() -> bool {
     ok
 }
 
-/// A site whose `scss` render function runs `patch` the first time it's
-/// called, with a page that calls a filter on a data file's value.
+/// A site whose `scss` render function calls a package that runs `patch` the
+/// first time, with a page that calls a filter on a data file's value.
 fn site(patch: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
-    let config = format!(
+    let package = format!(
         r#"let done = false;
-module.exports = function (eleventyConfig) {{
-  eleventyConfig.addFilter("up", (s) => String(s).toUpperCase());
-  eleventyConfig.addTemplateFormats("scss");
-  eleventyConfig.addExtension("scss", {{
-    outputFileExtension: "css",
-    compile(content) {{
-      return () => {{
-        if (!done) {{
-          done = true;
-          {patch}
-        }}
-        return content.toUpperCase();
-      }};
-    }},
-  }});
+module.exports = () => {{
+  if (done) return;
+  done = true;
+  {patch}
 }};
 "#
     );
+    let config = r#"const compiler = require("compiler");
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("up", (s) => String(s).toUpperCase());
+  eleventyConfig.addFilter("last", require("./last.js"));
+  eleventyConfig.addTemplateFormats("scss");
+  eleventyConfig.addExtension("scss", {
+    outputFileExtension: "css",
+    compile(content) {
+      return () => {
+        compiler();
+        return content.toUpperCase();
+      };
+    },
+  });
+};
+"#;
     let rhai = "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n";
     let mut all = vec![
         ("brrrty.config.rhai", rhai),
-        ("eleventy.config.js", config.as_str()),
+        ("eleventy.config.js", config),
+        ("last.js", "module.exports = (a) => a[a.length - 1];\n"),
+        ("node_modules/compiler/index.js", package.as_str()),
         ("src/_data/word.js", "module.exports = { a: \"hi\" };\n"),
         ("src/style.scss", "a { b: c }\n"),
     ];
@@ -121,6 +128,129 @@ fn an_addition_a_template_names_is_refused() {
         ],
         &["Array.prototype.lastItem", "last.njk"],
     );
+}
+
+/// Refused because `file` uses the name the package adds.
+fn refused_for(file: &str, files: &[(&str, &str)]) {
+    refused(HIDDEN, files, &["Array.prototype.lastItem", file]);
+}
+
+#[test]
+fn an_addition_an_included_script_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "inline.js",
+        &[
+            (
+                "src/index.njk",
+                "---\n---\n{{ word.a | up }}{% include \"inline.js\" %}",
+            ),
+            (
+                "src/_includes/inline.js",
+                "var n = {{ [1, 2].lastItem() if [].lastItem else 0 }};",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_addition_an_include_in_a_dot_folder_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let rhai = "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n#{ dir: #{ includes: \".parts\" } }\n";
+    for (page, part) in [("src/index.njk", "n.njk"), ("src/index.liquid", "n.liquid")] {
+        refused_for(
+            part,
+            &[
+                ("brrrty.config.rhai", rhai),
+                (
+                    page,
+                    &format!("---\n---\n{{{{ word.a | up }}}}{{% include \"{part}\" %}}"),
+                ),
+                (&format!("src/.parts/{part}"), "n{{ word.list.lastItem }}"),
+            ],
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_addition_an_include_in_a_linked_folder_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        HIDDEN,
+        &[
+            (
+                "src/index.njk",
+                "---\n---\n{{ word.a | up }}{% include \"n.njk\" %}",
+            ),
+            (".shared/n.njk", "n{{ 1 if [].lastItem else 0 }}"),
+        ],
+    );
+    std::os::unix::fs::symlink("../.shared", t.path().join("src/_includes")).unwrap();
+    let o = build(t.path());
+    let all = text(&o);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("Array.prototype.lastItem"), "{all}");
+}
+
+#[test]
+fn an_addition_another_filter_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "last.js",
+        &[
+            (
+                "src/index.njk",
+                "---\n---\n{{ word.a | up }}{{ [1, 2] | last }}",
+            ),
+            (
+                "last.js",
+                "module.exports = (a) => (a.lastItem ? a.lastItem() : \"none\");\n",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_addition_a_computed_string_of_a_data_file_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "src.11tydata.js",
+        &[
+            ("src/index.njk", "---\n---\n{{ word.a | up }}{{ n }}"),
+            (
+                "src/src.11tydata.js",
+                "module.exports = { eleventyComputed: { n: \"{{ 1 if [].lastItem else 0 }}\" } };\n",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_addition_only_an_unused_file_names_is_allowed() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        HIDDEN,
+        &[
+            ("src/index.njk", PAGE),
+            ("notes.txt", "lastItem"),
+            ("src/_includes/unused.njk", "{{ [1].lastItem() }}"),
+        ],
+    );
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
 }
 
 #[test]
