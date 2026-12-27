@@ -263,7 +263,9 @@ impl SiteConfig {
             virtual_templates: Vec::new(),
             rss_filters: self.rss_filters,
             rss_version: self.rss_version,
-            html_base: self.html_base,
+            html_base: self
+                .html_base
+                .then_some(brrrty_core::plugins::rss::HtmlBase::PathPrefix),
             path_prefix: None,
             id_attribute: self.id_attribute,
             input_path_to_url: self.input_path_to_url,

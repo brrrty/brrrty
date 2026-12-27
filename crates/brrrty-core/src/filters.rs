@@ -58,7 +58,7 @@ pub fn register_nunjucks_filters(
     js: &[JsConfigFilter],
     config: &[ConfigFilter],
     rss: Option<rss::RssVersion>,
-    html_base: bool,
+    html_base: Option<rss::HtmlBase>,
     path_prefix: Option<&str>,
 ) {
     engine.register_eleventy_filters_with(path_prefix);
@@ -83,12 +83,12 @@ pub fn register_nunjucks_filters(
                 engine.mark_async_filter(name);
             }
         }
-    } else if html_base {
-        for (name, f) in rss::html_base_filters(path_prefix.unwrap_or("/")) {
+    } else if let Some(plugin) = html_base {
+        for (name, f) in rss::html_base_filters(plugin, path_prefix.unwrap_or("/")) {
             engine.register_filter(name, shared(name, f, false));
         }
     }
-    if rss.is_some() || html_base {
+    if rss.is_some() || html_base.is_some() {
         // `addAsyncFilter` in 11ty's HTML `<base>` plugin.
         engine.mark_async_filter("transformWithHtmlBase");
     }

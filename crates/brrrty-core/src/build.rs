@@ -505,13 +505,13 @@ const ELEVENTY_JS_FUNCTIONS: &[&str] = &[
 /// plugin's, or the HTML `<base>` plugin's two alone.
 fn plugin_filters(
     rss: bool,
-    html_base: bool,
+    html_base: Option<crate::plugins::rss::HtmlBase>,
     prefix: &str,
 ) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     if rss {
         crate::plugins::rss::universal_filters()
-    } else if html_base {
-        crate::plugins::rss::html_base_filters(prefix)
+    } else if let Some(plugin) = html_base {
+        crate::plugins::rss::html_base_filters(plugin, prefix)
     } else {
         Vec::new()
     }
@@ -689,7 +689,7 @@ fn js_this_functions(
 fn js_filters(
     config: &[crate::options::ConfigFilter],
     rss: bool,
-    html_base: bool,
+    html_base: Option<crate::plugins::rss::HtmlBase>,
     path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
@@ -4033,8 +4033,14 @@ fn build_once(
     let transforms_filter = || {
         crate::plugins::render_transforms::filter(
             transforms_hook.clone(),
-            opts.config.rss_filters || !opts.config.feeds.is_empty() || opts.config.html_base,
-            opts.config.path_prefix.clone(),
+            opts.config.rss_filters
+                || !opts.config.feeds.is_empty()
+                || opts.config.html_base.is_some(),
+            // With `baseHref: ""` a call without a base is refused: the prefix is not its base.
+            opts.config
+                .path_prefix
+                .clone()
+                .filter(|_| opts.config.html_base != Some(crate::plugins::rss::HtmlBase::Empty)),
         )
     };
     engine.register_args_filter("renderTransforms", transforms_filter());
@@ -4118,8 +4124,9 @@ fn build_once(
             engine.register_args_filter(name, f);
         }
     }
-    if opts.config.html_base && !rss {
+    if let Some(plugin) = opts.config.html_base.filter(|_| !rss) {
         for (name, f) in crate::plugins::rss::html_base_filters(
+            plugin,
             opts.config.path_prefix.as_deref().unwrap_or("/"),
         ) {
             engine.register_args_filter(name, f);
@@ -7561,14 +7568,15 @@ pub(crate) fn run_transforms(
         html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     }
     // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
-    // the feed's base, and under a `pathPrefix` other than `/` for every page with the prefix.
+    // the feed's base, and for every page when the plugin's own base isn't `/` (a `pathPrefix`,
+    // or `baseHref: ""`).
     let html_base = match base {
         Some((base, page_url)) => Some((base, "/", page_url)),
-        None => config
-            .path_prefix
-            .as_deref()
-            .filter(|p| config.html_base && *p != "/")
-            .map(|p| (p, p, None)),
+        None => config.html_base.and_then(|plugin| {
+            let prefix = config.path_prefix.as_deref().unwrap_or("/");
+            let href = plugin.href(prefix);
+            (href != "/").then_some((href, prefix, None))
+        }),
     };
     if let Some((base, prefix, page_url)) = html_base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
