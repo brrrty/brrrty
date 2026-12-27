@@ -4283,15 +4283,15 @@ fn read_frames_to(
         };
         let read = match again {
             Some((head, ok)) => Ok((head, decode_ok.then_some(Ok(ok)))),
+            // A replay compares the text.
+            None if !decode_ok && kind != "q" => {
+                parse_head(body.as_bytes()).map(|head| (head, None))
+            }
             None => parse_reply(body.as_bytes()).map(|mut head| {
                 let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-                let ok = if decode_ok || kind == "q" {
-                    value.as_ref().map(|v| {
-                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
-                    })
-                } else {
-                    None
-                };
+                let ok = value.as_ref().map(|v| {
+                    decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                });
                 (head, ok)
             }),
         };
@@ -4391,6 +4391,38 @@ pub(crate) fn parse_reply(body: &[u8]) -> Result<Json, String> {
         .and_then(|v: Json| de.end().map(|()| v))
         .map_err(|e| format!("a reply that isn't JSON: {e}"))?;
     Ok(v)
+}
+
+/// The same without its `ok`, which is only checked to be JSON: far cheaper where that is large.
+fn parse_head(body: &[u8]) -> Result<Json, String> {
+    struct Head;
+    impl<'de> serde::de::Visitor<'de> for Head {
+        type Value = serde_json::Map<String, Json>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a reply")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut a: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut head = serde_json::Map::new();
+            while let Some(key) = a.next_key::<String>()? {
+                if key == "ok" {
+                    a.next_value::<serde::de::IgnoredAny>()?;
+                } else {
+                    head.insert(key, a.next_value()?);
+                }
+            }
+            Ok(head)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    de.disable_recursion_limit();
+    serde::Deserializer::deserialize_map(&mut de, Head)
+        .and_then(|head| de.end().map(|()| Json::Object(head)))
+        .map_err(|e| format!("a reply that isn't JSON: {e}"))
 }
 
 /// Pass Node's stderr through to Brrrty's, as it comes, keeping the last
