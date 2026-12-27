@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
-use brrrty_js::functions::{After, Link};
+use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
     JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
@@ -232,8 +232,6 @@ pub(crate) struct Record {
     pub label: Arc<str>,
     /// The page the render belongs to ([`brrrty_js::functions::Unit::page`]).
     pub page: Option<usize>,
-    /// See [`brrrty_js::functions::Unit::after`].
-    pub after: Option<Arc<OnceLock<After>>>,
     pub op: &'static str,
     /// The function called, when the request calls one.
     pub handle: Option<u32>,
@@ -1670,8 +1668,8 @@ impl Worker {
                 self.dropped |= dropped;
                 unchecked |= dropped;
             } else if logged(req.op) {
-                let (unit, label, page, after) = match brrrty_js::functions::unit() {
-                    Some(u) => (u.id, u.label, u.page, Some(u.after)),
+                let (unit, label, page) = match brrrty_js::functions::unit() {
+                    Some(u) => (u.id, u.label, u.page),
                     None => (
                         u64::MAX - self.call_log.len() as u64,
                         Arc::from(""),
@@ -1689,7 +1687,6 @@ impl Worker {
                     unit,
                     label,
                     page,
-                    after,
                     op: req.op,
                     handle: req.handle,
                     text: req.text.into_boxed_str(),
@@ -1749,7 +1746,6 @@ impl Worker {
                         }
                         brrrty_js::traps::note_reorder(brrrty_js::traps::Reorder {
                             list,
-                            after,
                             function: brrrty_js::functions::calling(),
                         });
                     }

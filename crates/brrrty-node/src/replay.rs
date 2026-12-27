@@ -42,10 +42,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use brrrty_js::functions::After;
 use brrrty_js::runtime::RuntimeFailure;
 use serde_json::{Value as Json, json};
 
@@ -507,7 +506,6 @@ enum Step {
 struct Unit {
     label: Arc<str>,
     page: Option<usize>,
-    after: Option<Arc<OnceLock<After>>>,
     records: Vec<usize>,
     /// Handles of functions made by calls that its requests use before its
     /// own replies made them: another unit must have made them.
@@ -641,7 +639,6 @@ impl Calls {
                 units.push(Unit {
                     label: r.label.clone(),
                     page: r.page,
-                    after: r.after.clone(),
                     records: Vec::new(),
                     needs: HashSet::new(),
                     whole: false,
@@ -775,74 +772,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
 }
 
 /// The order a replay runs `units` in, by index.
-///
-/// A page that reads another's rendered content comes after that page, as in 11ty: any other order
-/// says nothing of 11ty's, and may agree with a first run that had it wrong too.
 fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
-    let mut order = any_order_of(calls, units, interleave);
-    let after = |u: usize| units[u].after.as_ref().and_then(|a| a.get());
-    if calls.serial {
-        // One whose content wasn't there yet is tried again when all others are done.
-        order.sort_by_key(|&u| match after(u) {
-            Some(a) if a.again => (true, u),
-            _ => (false, 0),
-        });
-        return order;
-    }
-    if !interleave {
-        // 11ty renders the pages in the build's order. One that reads the content of a page to
-        // come, or of one that did so itself, it tries again when all others are done.
-        let mut last: HashSet<usize> = HashSet::new();
-        loop {
-            let known = last.len();
-            for u in units {
-                if let (Some(page), Some(a)) = (u.page, u.after.as_ref().and_then(|a| a.get()))
-                    && a.pages.iter().any(|p| *p > page || last.contains(p))
-                {
-                    last.insert(page);
-                }
-            }
-            if last.len() == known {
-                break;
-            }
-        }
-        order.sort_by_key(|&u| units[u].page.is_some_and(|p| last.contains(&p)));
-    }
-    if units
-        .iter()
-        .all(|u| u.after.as_ref().is_none_or(|a| a.get().is_none()))
-    {
-        return order;
-    }
-    let mut of_page: HashMap<usize, Vec<usize>> = HashMap::new();
-    for &u in &order {
-        if let Some(page) = units[u].page {
-            of_page.entry(page).or_default().push(u);
-        }
-    }
-    let mut met = vec![false; units.len()];
-    let mut placed = vec![false; units.len()];
-    let mut out = Vec::with_capacity(units.len());
-    // Each unit is met first, to place those before it, and then placed itself.
-    let mut todo: Vec<usize> = order.into_iter().rev().collect();
-    while let Some(&u) = todo.last() {
-        if met[u] {
-            todo.pop();
-            if !placed[u] {
-                placed[u] = true;
-                out.push(u);
-            }
-            continue;
-        }
-        met[u] = true;
-        let before = after(u).map_or(&[][..], |a| &a.pages);
-        let before = before.iter().filter_map(|p| of_page.get(p)).flatten();
-        todo.extend(before.copied().filter(|&b| !met[b]));
-    }
-    out
-}
-
-fn any_order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
     if interleave {
         (0..units.len()).rev().collect()
     } else {
@@ -1406,7 +1336,6 @@ mod difference_tests {
             images: false,
             link: Default::default(),
             lent: false,
-            after: None,
             at: 0,
             stood: 0,
         }
