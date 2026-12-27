@@ -45,6 +45,8 @@ pub(crate) struct ContentPage<'a> {
     pub places: Option<&'a Places>,
     /// 11ty renders it: false for a `permalink` map without `build`.
     pub renderable: bool,
+    /// A custom extension's `compile` renders it, at a known place in 11ty's order.
+    pub placed: bool,
 }
 
 impl ContentPage<'_> {
@@ -171,10 +173,14 @@ pub(crate) struct Contents {
 struct Left {
     /// The lists it reordered in place.
     made: Vec<Reorder>,
-    /// It handed all of `collections` to the site's code: what that read of them isn't known.
-    unseen: bool,
+    /// What it read of the `collections`, as far as is known: a custom extension's render says so.
+    seen: Reads,
     /// The lists and objects it read from collection items' data.
     through: Reads,
+    /// The times and random numbers its functions read.
+    draws: traps::Draws,
+    /// Each try at it, to the replay check ([`brrrty_js::functions::Unit::id`]).
+    units: Vec<u64>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -218,6 +224,8 @@ struct Run<'a, 'p> {
     with: With<'a>,
     pages: &'a [ContentPage<'p>],
     turns: Option<&'a Turns<'a>>,
+    /// Whether pages had content before this pass, which Node may have.
+    again: bool,
     left: Vec<Mutex<Left>>,
     live: Arc<Live>,
     waits: Mutex<Waits>,
@@ -261,28 +269,42 @@ impl Run<'_, '_> {
                 format!("5 content {}", page.label()),
                 i,
             );
+            let mut before = std::mem::take(&mut *lock(&self.left[i]));
+            before
+                .units
+                .extend(brrrty_js::functions::unit().map(|u| u.id));
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
+            let unnamed = traps::swap_unnamed(false);
             let others = traps::swap_reorders(follows.then(Vec::new));
             traps::swap_item_data(self.turns.is_some());
+            if let Some(turns) = self.turns {
+                traps::start_draws(turns.again().then_some(before.draws));
+            }
             let adding = self.with.bundles.map(|b| b.start(Render::Content(i)));
             let result = self.with.pipeline.content(job);
             drop(adding);
             let through = traps::swap_item_data(false);
+            let drew = traps::finish_draws();
             let made = traps::swap_reorders(others).unwrap_or_default();
             let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
-            *lock(&self.left[i]) = Left {
-                made,
-                unseen,
-                through,
-            };
+            let unnamed = traps::swap_unnamed(unnamed) || job.feed.is_some();
             drop(own);
             let highlight = recording.finish();
             let drawn = draws.finish();
+            let mut seen = drawn.reads.clone();
+            seen.all |= unnamed;
+            *lock(&self.left[i]) = Left {
+                made,
+                seen,
+                through,
+                draws: drew,
+                units: before.units,
+            };
             Attempt {
                 result,
                 reads: traps::take_item_reads(),
@@ -420,6 +442,9 @@ impl Run<'_, '_> {
         *lock(&self.states[i]) = Some(state);
         let done = matches!(fin, Final::Done(_));
         if self.live.cells[i].set(fin).is_ok() && done && self.live.items[i] != 0 {
+            if self.again {
+                traps::note_content_changed(self.live.items[i]);
+            }
             lock(&self.live.ready).push(self.live.items[i]);
         }
 
@@ -515,8 +540,9 @@ fn render_pass(
     turns: Option<&Turns<'_>>,
 ) -> Contents {
     let n = pages.len();
+    let again = before.is_some();
     // The pages to render, and the states of the others from the pass before.
-    let (redo, mut kept, left) = match before {
+    let (redo, mut kept, mut left) = match before {
         Some((b, flipped)) => {
             let redo = b.affected(&flipped);
             (redo, b.states.into_iter().map(Some).collect(), b.left)
@@ -556,10 +582,23 @@ fn render_pass(
         }
         states.push(Mutex::new(state));
     }
+    // Before any starts: none may read the content another had, and nothing the earlier renders read
+    // is used.
+    if again {
+        for i in (0..n).filter(|&i| redo[i]) {
+            for unit in std::mem::take(&mut left[i].units) {
+                brrrty_js::functions::supersede(unit);
+            }
+            if live.items[i] != 0 {
+                traps::note_content_changed(live.items[i]);
+            }
+        }
+    }
     let run = Run {
         with,
         pages,
         turns,
+        again,
         left: left.into_iter().map(Mutex::new).collect(),
         live,
         waits: Mutex::new(Waits {
@@ -629,9 +668,9 @@ impl Contents {
         }
     }
 
-    /// Whether page `i`'s render may have read the collections where Brrrty doesn't see it.
-    pub fn unseen(&self, i: usize) -> bool {
-        self.left[i].unseen
+    /// Whether page `i`'s render read the collection `name`, or may have.
+    pub fn shows(&self, i: usize, name: &str) -> bool {
+        self.left[i].seen.reads(name)
     }
 
     /// The lists and objects page `i`'s render read from collection items' data.
@@ -879,9 +918,7 @@ impl Contents {
             .zip(&self.left)
             .map(|(s, left)| -> Shows<'_> {
                 match s {
-                    State::Done { drawn, .. } => {
-                        Box::new(|name| left.unseen || drawn.reads.reads(name))
-                    }
+                    State::Done { .. } => Box::new(|name| left.seen.reads(name)),
                     State::Unrendered => Box::new(|_| false),
                     _ => Box::new(|_| true),
                 }
@@ -898,7 +935,8 @@ impl Contents {
                 },
                 made: &self.left[i].made,
                 unplaced: p.renderable
-                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_)),
+                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_))
+                    && !p.placed,
                 twice: self.twice[i],
             })
             .collect();

@@ -128,7 +128,7 @@ pub(crate) struct DynamicDef {
     pub line: Arc<str>,
     /// The definitions like it that it refers to, by root.
     pub needs: Vec<u32>,
-    /// The lines that set the links of the values in it, to send after it.
+    /// The lines that set the links and the content of the values in it, to send after it.
     pub links: Vec<Arc<str>>,
 }
 
@@ -217,6 +217,11 @@ pub(crate) struct Table {
     told: usize,
     /// The items defined without their content, by [`Item::ptr`].
     items: HashMap<usize, u32>,
+    /// Those whose content the worker has.
+    filled: HashMap<usize, u32>,
+    /// How many of the items that got other content it was told of
+    /// ([`brrrty_js::traps::content_changed_since`]).
+    changed: usize,
     /// Items defined since the last send: their content may be ready
     /// already.
     fresh: Vec<usize>,
@@ -442,7 +447,23 @@ impl Table {
         let ready = brrrty_js::traps::ready_since(self.reported);
         self.reported += ready.len();
         let fresh = std::mem::take(&mut self.fresh);
-        for ptr in ready.into_iter().chain(fresh) {
+        let changed = brrrty_js::traps::content_changed_since(self.changed);
+        self.changed += changed.len();
+        for ptr in &changed {
+            let Some(id) = self.filled.remove(ptr) else {
+                continue;
+            };
+            self.items.entry(*ptr).or_insert(id);
+            // Its page is rendering: a call that reads it must wait for the new content.
+            if !matches!(
+                brrrty_js::traps::peek_content(*ptr),
+                Some(brrrty_js::traps::Content::Ready(_))
+            ) {
+                let text = format!("{{\"op\":\"content\",\"id\":{id}}}");
+                self.content_line(id, text, added);
+            }
+        }
+        for ptr in ready.into_iter().chain(fresh).chain(changed) {
             let Some(&id) = self.items.get(&ptr) else {
                 continue;
             };
@@ -453,14 +474,28 @@ impl Table {
                 continue;
             };
             self.items.remove(&ptr);
+            self.filled.insert(ptr, id);
             let mut text = String::new();
             let _ = write!(text, "{{\"op\":\"content\",\"id\":{id},\"v\":");
             scalar(&mut text, &v);
             text.push('}');
-            let line = Line::new(Arc::from(text), self.flags[id as usize] & CHANGES);
-            self.lines.push(line.clone());
-            added.lines.push(line);
+            self.content_line(id, text, added);
         }
+    }
+
+    /// Add the line that gives the item `id` its content, or takes it back.
+    fn content_line(&mut self, id: u32, text: String, added: &mut Added) {
+        let text: Arc<str> = Arc::from(text);
+        let mut flags = self.flags[id as usize] & CHANGES;
+        // A replay defines the item when a call first needs it: its content goes after that.
+        let root = self.roots[id as usize];
+        if let Some(d) = self.dynamic.get_mut(&root) {
+            d.links.push(text.clone());
+            flags |= DYNAMIC;
+        }
+        let line = Line::new(text, flags);
+        self.lines.push(line.clone());
+        added.lines.push(line);
     }
 
     /// The object a worker's id stands for.

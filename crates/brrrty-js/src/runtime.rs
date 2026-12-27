@@ -767,15 +767,26 @@ pub trait JsRuntime: Send {
     ///
     /// `names` is asked first when the calls added members to the built-in
     /// prototypes that only code naming them can see.
-    fn verify_with(&mut self, names: &WhoNames<'_>) -> JsResult<()>;
-    /// [`Self::verify_with`] for a caller that can't say what names an added
-    /// member: any is refused.
+    ///
+    /// Each render of `left` ([`crate::functions::Unit::id`]) is given the lists in the order it left
+    /// them, but for the first to reorder a list. Gives those that then showed something else, or
+    /// reordered a list again, or that weren't checked: where 11ty rendered another page before them
+    /// that left the lists so, they may not be as in 11ty.
+    fn verify_with(&mut self, left: &[u64], names: &WhoNames<'_>) -> JsResult<Vec<u64>>;
+    /// [`Self::verify_with`] with no such render, for a caller that can't say
+    /// what names an added member: any is refused.
     fn verify(&mut self) -> JsResult<()> {
-        self.verify_with(&|added, _| {
+        let names: &WhoNames<'_> = &|added, _| {
             added
                 .first()
                 .map(|m| format!("a function the pages call adds `{}`", m.label))
-        })
+        };
+        match self.verify_with(&[], names) {
+            JsResult::Ok(_) => JsResult::Ok(()),
+            JsResult::Thrown(e) => JsResult::Thrown(e),
+            JsResult::Refused(r) => JsResult::Refused(r),
+            JsResult::Failed(f) => JsResult::Failed(f),
+        }
     }
 }
 

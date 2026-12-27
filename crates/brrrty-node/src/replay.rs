@@ -47,6 +47,7 @@
 //! collections, the computed data, the renders), so the calls made before it
 //! are replayed before it, in the replay's order, then those made after it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,7 +93,7 @@ pub(crate) struct Boot {
     pub run_mode: RunMode,
     /// Why the build's own worker walks, when Brrrty asked it to: the
     /// replays' workers do the same.
-    pub walk: Option<String>,
+    pub walk: Option<crate::walk_memo::Walk>,
 }
 
 /// How the first run loaded the data.
@@ -151,7 +152,7 @@ pub(crate) enum Failure {
     Runtime(RuntimeFailure),
     /// A replay's worker asks for the build to be run again, walking (see
     /// the worker's "Freezing"): why.
-    Again(String),
+    Again(crate::walk_memo::Walk),
 }
 
 /// The worker answers "not there" for these files as often as the first run was told so: the
@@ -164,7 +165,10 @@ fn hide(w: &mut Worker, missed: &Json) -> Result<(), Failure> {
 /// The reply, unless the worker asks for the build again.
 fn heard(frame: Frame) -> Result<Frame, Failure> {
     match frame.head.get("again") {
-        Some(why) => Err(Failure::Again(why.as_str().unwrap_or("").to_string())),
+        Some(why) => Err(Failure::Again(crate::walk_memo::Walk::asked(
+            why,
+            &frame.head,
+        ))),
         None => Ok(frame),
     }
 }
@@ -181,7 +185,7 @@ enum Msg {
 /// One of the replay check's workers, on a thread of its own.
 pub(crate) struct Handle {
     tx: Sender<Msg>,
-    result: Receiver<Result<(), Failure>>,
+    result: Receiver<Result<Vec<u64>, Failure>>,
     /// Its Node's process id while it runs, so a build that ends without
     /// the check stops it at once.
     live: Arc<Mutex<Option<u32>>>,
@@ -225,7 +229,7 @@ impl Handle {
                 loop {
                     let start = next.fetch_add(1, Ordering::SeqCst);
                     if start >= many {
-                        return Ok(());
+                        return Ok(Vec::new());
                     }
                     // All it is sent is known already.
                     let (tx, rx) = mpsc::channel();
@@ -256,7 +260,9 @@ impl Handle {
 
     fn spawn(
         tx: Sender<Msg>,
-        work: impl FnOnce(&Mutex<Option<u32>>, &AtomicBool) -> Result<(), Failure> + Send + 'static,
+        work: impl FnOnce(&Mutex<Option<u32>>, &AtomicBool) -> Result<Vec<u64>, Failure>
+        + Send
+        + 'static,
     ) -> Handle {
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
@@ -298,7 +304,8 @@ impl Handle {
         let _ = self.tx.send(Msg::Run(calls));
     }
 
-    pub fn finish(self) -> Result<(), Failure> {
+    /// The units with a [`Record::left`] that gave something else.
+    pub fn finish(self) -> Result<Vec<u64>, Failure> {
         self.result.recv().unwrap_or_else(|_| {
             Err(Failure::Runtime(RuntimeFailure {
                 message: "the replay check stopped".into(),
@@ -374,9 +381,9 @@ fn work(
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
     cancelled: &AtomicBool,
-) -> Result<(), Failure> {
+) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
@@ -385,7 +392,7 @@ fn work(
     let out = match rx.recv() {
         Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, orders, rx, cancelled),
         // The build ended without the check.
-        _ => Ok(()),
+        _ => Ok(Vec::new()),
     };
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -400,9 +407,9 @@ fn work_with(
     orders: Orders,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
-) -> Result<(), Failure> {
+) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // Replies are compared as text.
     w.decode.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -454,10 +461,11 @@ fn work_with(
                 if !calls.more || orders.only_start {
                     return done;
                 }
-                early = done;
+                // The renders to compare from the order they left are the layouts': none so far.
+                early = done.map(|_| ());
             }
             // The build ended without the check.
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(Vec::new()),
         }
     }
 }
@@ -990,7 +998,7 @@ pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<(), Failure> {
+fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Failure> {
     let interleave = orders.reverse;
     if let Some(starts) = &calls.starts
         && (starts.is_empty() || starts.len() > MOST_STARTS)
@@ -1044,6 +1052,8 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<(), Failure> 
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: calls.lines_sent,
+        other: Vec::new(),
+        moved: HashSet::new(),
     };
     for phase in &phases {
         for &i in &phase.lines {
@@ -1057,7 +1067,7 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<(), Failure> 
             break;
         }
     }
-    Ok(())
+    Ok(st.other)
 }
 
 /// The order a replay runs `units` in, by index.
@@ -1102,8 +1112,9 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
 const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
-/// order of `steps`, ahead of their replies, and compare each reply as it comes.
-fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
+/// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
+/// [`Handle::finish`]'s.
+fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -1131,6 +1142,10 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
         // since the reply before (`BRRRTY_JS_TRACE`).
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
+        let mut other = Vec::new();
+        let mut moved = HashSet::new();
+        // What the renders sent with a [`Record::left`] should give, in the order they were sent.
+        let mut wants: VecDeque<Json> = VecDeque::new();
         let out = 'all: {
             for (done, step) in steps.iter().enumerate() {
                 while sent < steps.len() && sent - done < AHEAD {
@@ -1146,7 +1161,16 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                         }
                         &Step::Call(i) => {
                             let r = &calls.records[i];
-                            let (id, line) = w.line_for(&r.text, calls.feed(i));
+                            let own;
+                            let text: &str = if !r.left.is_empty() {
+                                let (t, want) = from_left(r, &mut moved);
+                                wants.push_back(want);
+                                own = t;
+                                &own
+                            } else {
+                                &r.text
+                            };
+                            let (id, line) = w.line_for(text, calls.feed(i));
                             if !r.one_way {
                                 ids.push_back(id);
                             }
@@ -1208,14 +1232,19 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                         Err(e) => break 'all Err(e),
                     }
                 }
-                if !r.unchecked && !same_body(&got.body, &r.body) {
+                if !r.left.is_empty() {
+                    let want = wants.pop_front();
+                    if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
+                        other.push(r.unit);
+                    }
+                } else if !r.unchecked && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
                         r.handle.map(u64::from),
                     ));
                 }
             }
-            Ok(())
+            Ok(other)
         };
         w.answers_feed = None;
         w.answer_on(None);
@@ -1252,6 +1281,10 @@ struct State<'c> {
     defined: HashSet<u32>,
     /// The lines that change items were sent up to here, by index into [`Calls::lines`].
     changed: usize,
+    /// See [`Handle::finish`].
+    other: Vec<u64>,
+    /// The lists that renders of this replay have reordered (see [`from_left`]).
+    moved: HashSet<u64>,
 }
 
 /// Replay one request at a time: for a build where requests name functions
@@ -1370,8 +1403,9 @@ impl State<'_> {
         }
     }
 
-    /// Request `i` in this worker's terms, once the worker has the dynamic definitions it needs.
-    fn request(&mut self, w: &mut Worker, i: usize) -> Result<String, Failure> {
+    /// `text`, request `i`'s, in this worker's terms, once the worker has the dynamic definitions it
+    /// needs.
+    fn request(&mut self, w: &mut Worker, i: usize, text: &str) -> Result<String, Failure> {
         let r = &self.calls.records[i];
         for root in &r.dynamic {
             if self.defined.contains(root) {
@@ -1387,9 +1421,9 @@ impl State<'_> {
             }
         }
         Ok(if r.names_made {
-            self.rewrite(&parse(&r.text), true).to_string()
+            self.rewrite(&parse(text), true).to_string()
         } else {
-            r.text.to_string()
+            text.to_string()
         })
     }
 
@@ -1397,7 +1431,10 @@ impl State<'_> {
     fn together(&mut self, w: &mut Worker, order: &[usize]) -> Result<(), Failure> {
         let mut texts = Vec::with_capacity(order.len());
         for &i in order {
-            texts.push((self.request(w, i)?, self.calls.feed(i)));
+            texts.push((
+                self.request(w, i, &self.calls.records[i].text)?,
+                self.calls.feed(i),
+            ));
         }
         let got = send(w, &together_text(texts.into_iter()), None)?;
         let calls = self.calls;
@@ -1410,7 +1447,13 @@ impl State<'_> {
     /// Send the first run's request `i` again, and compare the reply.
     fn step(&mut self, w: &mut Worker, i: usize) -> Result<(), Failure> {
         let r = &self.calls.records[i];
-        let text = &self.request(w, i)?;
+        let (plain, want) = if !r.left.is_empty() {
+            let (text, want) = from_left(r, &mut self.moved);
+            (Cow::Owned(text), want)
+        } else {
+            (Cow::Borrowed(&*r.text), Json::Null)
+        };
+        let text = &self.request(w, i, &plain)?;
         if r.one_way {
             let (_, line) = w.line_for(text, None);
             return w.write_line(&line).map_err(Failure::Runtime);
@@ -1424,6 +1467,17 @@ impl State<'_> {
         let same = if r.unchecked {
             // It ran on what a call sent with it had changed: the first
             // run made nothing of its reply.
+            true
+        } else if !r.left.is_empty() {
+            // Functions it made still go by their places.
+            let same = if r.made || got.made {
+                self.same(&want, &result(&got.body))
+            } else {
+                want == result(&got.body)
+            };
+            if !same {
+                self.other.push(r.unit);
+            }
             true
         } else if r.made || got.made {
             self.same(&result(&r.body), &result(&got.body))
@@ -1489,8 +1543,39 @@ fn result(body: &str) -> Json {
         o.remove("itemKeys");
         // Told once each, by the build's worker alone.
         o.remove("held");
+        // What a render read isn't what it gives: one that remembers a text reads less.
+        o.remove("names");
     }
     j
+}
+
+/// The request of a call with a [`Record::left`], in a replay where renders reordered the lists
+/// `moved` before it, and the reply it should get. Those lists are given as they were left, as in
+/// 11ty, and the others as they were made: this call is then the first to reorder them.
+fn from_left(r: &Record, moved: &mut HashSet<u64>) -> (String, Json) {
+    let id = |m: &Json| m.get("list").and_then(Json::as_u64);
+    let given: Vec<&Json> = r
+        .left
+        .iter()
+        .filter(|m| id(m).is_some_and(|l| moved.contains(&l)))
+        .collect();
+    let text = match r.text.strip_prefix('{') {
+        Some(rest) if !given.is_empty() => {
+            format!("{{\"left\":{},{rest}", json!(given))
+        }
+        _ => r.text.to_string(),
+    };
+    let mut want = result(&r.body);
+    if let Json::Object(o) = &mut want
+        && let Some(Json::Array(mut moves)) = o.remove("moves")
+    {
+        moves.retain(|m| id(m).is_some_and(|l| !moved.contains(&l)));
+        moved.extend(moves.iter().filter_map(id));
+        if !moves.is_empty() {
+            o.insert("moves".into(), Json::Array(moves));
+        }
+    }
+    (text, want)
 }
 
 /// Whether two replies are the same. (A thrown error is its name and
@@ -1641,6 +1726,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
+            left: Vec::new(),
             at: 0,
             stood: 0,
         }

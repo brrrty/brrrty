@@ -1378,6 +1378,65 @@ fn a_seeded_math_random_matches_the_harness_preload() {
     );
 }
 
+/// A function made from text draws at its own place, though the worker's stand-in for `Function` made
+/// it: Pug's templates are such functions.
+#[test]
+fn a_seeded_math_random_in_a_function_made_from_text_matches_the_harness_preload() {
+    if !has_node() {
+        return;
+    }
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    let t = site(&[
+        ("package.json", "{\"type\":\"commonjs\"}"),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "const { one } = require(\"./old.js\");
+const make = (text) => Function(text)();
+module.exports = (c) => {
+  c.addTemplateFormats(\"tt\");
+  c.addExtension(\"tt\", { compile: (text) => { const draw = make(text); return () => draw(one(1)); } });
+  return { dir: { input: \"src\" } };
+};
+",
+        ),
+        // Strict mode would change it, so the build walks.
+        (
+            "old.js",
+            "exports.one = function (a) { a = 2; return arguments[0]; };",
+        ),
+        ("src/a.tt", "return (n) => `${n} ${Math.random()}`;"),
+    ]);
+    let script = "let e; require('./eleventy.config.js')({ addTemplateFormats() {}, addExtension(_, o) { e = o; } });
+console.log(e.compile(fs.readFileSync('src/a.tt', 'utf8'))());";
+    let eleventy = Command::new("node")
+        .args(["--require", shim, "-e", script])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    // Each build is made again for the numbers it drew. Where the walk the cache folder promised was
+    // used up by then, the worker finds the file itself, and only there is its stand-in in place.
+    let cache = tempfile::tempdir().unwrap();
+    let env = [
+        ("BRRRTY_JS_RANDOM_SEED", "1"),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    for n in 1..=3 {
+        let o = build(t.path(), &[], &env);
+        assert!(o.status.success(), "{}", text(&o));
+        let page = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert_eq!(
+            page.trim(),
+            String::from_utf8_lossy(&eleventy.stdout).trim(),
+            "build {n}"
+        );
+    }
+}
+
 #[test]
 fn a_computed_key_inside_shared_global_data_stays_the_pages_own() {
     if !has_node() {
