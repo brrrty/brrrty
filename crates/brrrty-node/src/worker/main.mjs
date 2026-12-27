@@ -2079,8 +2079,11 @@ function listOf(copy) {
 }
 
 class RenderScope {
-  constructor(data) {
+  // `left`: the replay gives the render these lists in another order than they are defined in, as
+  // `end` tells of them.
+  constructor(left = []) {
     this.over = false;
+    this.left = new Map(left.map(({ list, order }) => [list, order]));
     // Its wrappers, and its copies of the lists, by the value Brrrty defined. Once it is over, the
     // wrappers by references that don't keep them: what the site's code kept of it is then only
     // what it still has.
@@ -2152,7 +2155,7 @@ class RenderScope {
     if (Array.isArray(v)) {
       // Only a list Brrrty defined can be told of, and a trap in one stays one.
       if (!idOf.has(v) || trappedLists.has(v)) return watch(v);
-      const copy = v.slice();
+      const copy = this.start(v).slice();
       this.copies.set(v, copy);
       ownLists.set(copy, { of: v, scope: this });
       p = new Proxy(copy, this.handler);
@@ -2166,6 +2169,12 @@ class RenderScope {
       targetOf.set(p, v);
     }
     return this.keep(v, p);
+  }
+
+  // The order the render is given the list in.
+  start(of) {
+    const order = this.left.get(idOf.get(of));
+    return order === undefined ? of : order.map((i) => of[i]);
   }
 
   // The page's `collections`; `fresh`: a new wrapper each time, as a paginated page has.
@@ -2195,7 +2204,8 @@ class RenderScope {
   end() {
     const moves = [];
     for (const [of, copy] of this.copies) {
-      if (copy.length === of.length && copy.every((x, i) => Object.is(x, of[i]))) continue;
+      const start = this.start(of);
+      if (copy.length === of.length && copy.every((x, i) => Object.is(x, start[i]))) continue;
       const places = new Map();
       of.forEach((x, i) => (places.has(x) ? places.get(x).push(i) : places.set(x, [i])));
       const order = copy.map((x) => places.get(x)?.shift());
@@ -5524,12 +5534,13 @@ const LAYOUT_PAGE =
 // assigned, then `render` called and awaited.
 // `follows`: Brrrty follows what it does to the order of a list; else that is a write. A custom
 // engine's render has lists of its own either way (see `RenderScope`).
-async function renderTemplate(t, data, first, follows = false) {
+async function renderTemplate(t, data, first, follows = false, left = undefined) {
   const st = S();
   st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
-  const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(data) : null;
+  const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
+  if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
   try {
     return await renderWith(t, data, first, scope, follows);
   } finally {
@@ -7097,7 +7108,7 @@ async function handle(req) {
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
       const first = req.first === undefined ? undefined : fromWire(req.first);
-      return renderTemplate(t, data, first, req.follows === true);
+      return renderTemplate(t, data, first, req.follows === true, req.left);
     }
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per

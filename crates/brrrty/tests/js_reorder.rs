@@ -1201,9 +1201,9 @@ fn layouts_that_sort_one_list_and_add_to_a_log_add_once() {
         &[("sorts", sorts), ("log", "(d) => String(log.length)")],
         &["sorts.tt", "sorts.tt", "log.tt"],
     );
-    expect(page("a"), SORTED, &out);
-    expect(page("b"), SORTED, &out);
-    expect(page("c"), "2", &out);
+    assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
+    assert_eq!(page("b").as_deref(), Some(SORTED), "{out}");
+    assert_eq!(page("c").as_deref(), Some("2"), "{out}");
 }
 
 /// 11ty gives the second layout the list as the first one left it.
@@ -1256,8 +1256,42 @@ fn a_layout_around_one_that_sorts_a_list_never_shows_the_order_before() {
         let (page, out) = laid_out(RANK, &[SORTS_TT, SHOWS], &[layout]);
         expect(page("a"), text, &format!("{layout}: {out}"));
         assert!(
-            page("a").is_some() || out.contains("collection `post`"),
+            page("a").is_some() || out.contains("sorts or reverses a list in place"),
             "{out}"
         );
     }
+}
+
+/// An item's `data` holds the same `collections`, in the new order too.
+#[test]
+fn a_layout_that_reverses_a_list_and_reads_it_through_an_item_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let turn = "(d) => { const l = d.collections.post; l.reverse(); return titles(l[0].data.collections.post); }";
+    let (page, out) = laid_out("", &[("turn", turn)], &["turn.tt"]);
+    expect(page("a"), "two,three,one", &out);
+}
+
+/// Only the order check can tell that the layouts show the same whichever is first.
+#[test]
+fn layouts_that_sort_one_list_are_refused_without_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(RANK, &[SORTS_TT]);
+    let files = |rhai: &'static str| {
+        [
+            ("../brrrty.config.rhai", rhai),
+            ("_includes/sorts.tt", "sorts"),
+            ("a.njk", "---\nlayout: sorts.tt\n---\na"),
+            ("b.njk", "---\nlayout: sorts.tt\n---\nb"),
+        ]
+    };
+    let on = "config.set_js_config(\"node\");\n";
+    let off = "config.set_js_config(\"node\");\nconfig.set_order_check(false);\n";
+    let (page, out) = built(&config, &files(on));
+    assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
+    let (page, out) = built(&config, &files(off));
+    assert_eq!((page("a"), page("b")), (None, None), "{out}");
 }

@@ -743,7 +743,19 @@ pub trait JsRuntime: Send {
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
     /// difference.
-    fn verify(&mut self) -> JsResult<()>;
+    fn verify(&mut self) -> JsResult<()> {
+        match self.verify_from(&[]) {
+            JsResult::Ok(_) => JsResult::Ok(()),
+            JsResult::Thrown(e) => JsResult::Thrown(e),
+            JsResult::Refused(r) => JsResult::Refused(r),
+            JsResult::Failed(f) => JsResult::Failed(f),
+        }
+    }
+    /// [`JsRuntime::verify`], which gives each render of `left` ([`crate::functions::Unit::id`]) the
+    /// lists in the order it left them. Gives those that then showed something else, or reordered a
+    /// list again, or that weren't checked: where 11ty rendered another page before them that left
+    /// the lists so, they may not be as in 11ty.
+    fn verify_from(&mut self, left: &[u64]) -> JsResult<Vec<u64>>;
 }
 
 #[cfg(test)]

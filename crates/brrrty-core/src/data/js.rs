@@ -785,12 +785,16 @@ impl JsCalls {
 
     /// Run the replay check (see [`JsRuntime::verify`]): when a call's
     /// result depended on the calls before it, the build stops.
-    pub fn verify(&self) {
-        let r = self.with(|rt| rt.verify());
-        if let JsResult::Refused(r) = r {
-            let r = Refusal { impure: true, ..r };
-            self.note_refusal(&r);
+    /// `left` and the result are as in [`JsRuntime::verify_from`].
+    pub fn verify(&self, left: &[u64]) -> Vec<u64> {
+        match self.with(|rt| rt.verify_from(left)) {
+            JsResult::Ok(other) => return other,
+            JsResult::Refused(r) => {
+                self.note_refusal(&Refusal { impure: true, ..r });
+            }
+            JsResult::Thrown(_) | JsResult::Failed(_) => {}
         }
+        left.to_vec()
     }
 
     /// Every file the data's code read so far.
@@ -2392,7 +2396,7 @@ mod tests {
         ) -> JsResult<Decoded> {
             unreachable!()
         }
-        fn verify(&mut self) -> JsResult<()> {
+        fn verify_from(&mut self, _left: &[u64]) -> JsResult<Vec<u64>> {
             unreachable!()
         }
     }

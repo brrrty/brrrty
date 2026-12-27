@@ -132,7 +132,7 @@ enum Msg {
 /// One of the replay check's workers, on a thread of its own.
 pub(crate) struct Handle {
     tx: Sender<Msg>,
-    result: Receiver<Result<(), Failure>>,
+    result: Receiver<Result<Vec<u64>, Failure>>,
     /// Its Node's process id while it runs, so a build that ends without
     /// the check stops it at once.
     live: Arc<Mutex<Option<u32>>>,
@@ -195,7 +195,8 @@ impl Handle {
         let _ = self.tx.send(Msg::Run(calls));
     }
 
-    pub fn finish(self) -> Result<(), Failure> {
+    /// The units with a [`Record::from_left`] that gave something else.
+    pub fn finish(self) -> Result<Vec<u64>, Failure> {
         self.result.recv().unwrap_or_else(|_| {
             Err(Failure::Runtime(RuntimeFailure {
                 message: "the replay check stopped".into(),
@@ -271,9 +272,9 @@ fn work(
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
     cancelled: &AtomicBool,
-) -> Result<(), Failure> {
+) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
@@ -282,7 +283,7 @@ fn work(
     let out = match rx.recv() {
         Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
         // The build ended without the check.
-        _ => Ok(()),
+        _ => Ok(Vec::new()),
     };
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -297,9 +298,9 @@ fn work_with(
     reverse: bool,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
-) -> Result<(), Failure> {
+) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // Replies are compared as text.
     w.decode.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -350,7 +351,7 @@ fn work_with(
                 return replay(w, &calls, reverse);
             }
             // The build ended without the check.
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(Vec::new()),
         }
     }
 }
@@ -673,7 +674,7 @@ pub(crate) fn feeds(records: &[Record]) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
+fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<Vec<u64>, Failure> {
     w.deadline = Some(deadline(calls.slowest));
     // The clock and random values the first run's calls read, by kind,
     // in the order it read them.
@@ -717,6 +718,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: 0,
+        other: Vec::new(),
     };
     for phase in &phases {
         for &i in &phase.lines {
@@ -728,7 +730,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         let order = order_of(calls, &units, interleave);
         stepped(w, &mut st, &units, &order, interleave)?;
     }
-    Ok(())
+    Ok(st.other)
 }
 
 /// The order a replay runs `units` in, by index.
@@ -774,7 +776,7 @@ const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes.
-fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
+fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -802,6 +804,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
         // since the reply before (`BRRRTY_JS_TRACE`).
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
+        let mut other = Vec::new();
         let out = 'all: {
             for (done, &step) in steps.iter().enumerate() {
                 while sent < steps.len() && sent - done < AHEAD {
@@ -861,14 +864,18 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if !r.unchecked && !same_body(&got.body, &r.body) {
+                if r.from_left {
+                    if !r.unchecked && !same_from_left(&got.body, &r.body) {
+                        other.push(r.unit);
+                    }
+                } else if !r.unchecked && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
                         r.handle.map(u64::from),
                     ));
                 }
             }
-            Ok(())
+            Ok(other)
         };
         w.answers_feed = None;
         w.answer_on(None);
@@ -900,6 +907,8 @@ struct State<'c> {
     defined: HashSet<u32>,
     /// The lines that change items were sent up to here, by index into [`Calls::lines`].
     changed: usize,
+    /// See [`Handle::finish`].
+    other: Vec<u64>,
 }
 
 /// Replay one request at a time: for a build where requests name functions
@@ -1027,6 +1036,17 @@ impl State<'_> {
             // It ran on what a call sent with it had changed: the first
             // run made nothing of its reply.
             true
+        } else if r.from_left {
+            // Functions it made still go by their places.
+            let same = if r.made || got.made {
+                self.same(&without_moves(&r.body), &result(&got.body))
+            } else {
+                same_from_left(&got.body, &r.body)
+            };
+            if !same {
+                self.other.push(r.unit);
+            }
+            true
         } else if r.made || got.made {
             self.same(&result(&r.body), &result(&got.body))
         } else {
@@ -1090,6 +1110,21 @@ fn result(body: &str) -> Json {
         o.remove("names");
     }
     j
+}
+
+/// The first run's reply `body` as a render gives it that finds the lists as this one left them, if
+/// it does nothing more to them.
+fn without_moves(body: &str) -> Json {
+    let mut j = result(body);
+    if let Json::Object(o) = &mut j {
+        o.remove("moves");
+    }
+    j
+}
+
+/// Whether `got`, of a [`Record::from_left`], is what the first run gave.
+fn same_from_left(got: &str, first: &str) -> bool {
+    result(got) == without_moves(first)
 }
 
 /// Whether two replies are the same. (A thrown error is its name and
@@ -1236,6 +1271,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
+            from_left: false,
             at: 0,
             stood: 0,
         }

@@ -254,6 +254,8 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
+    /// The replay gives it its lists in the order its render left them (see [`left_lists`]).
+    pub from_left: bool,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -756,6 +758,46 @@ fn reordered(
     let list = lists.get(moved.get("arg")?.as_u64()? as usize)?.clone()?;
     let after = in_order(&list, moved)?;
     Some((list, after))
+}
+
+/// Has the replay give the renders of each unit in `units` the lists in the order the unit left them.
+/// Gives the units it can't: what they left isn't one order.
+fn left_lists(records: &mut [Record], units: &[u64]) -> Vec<u64> {
+    let mut cant = Vec::new();
+    for &unit in units {
+        // By list.
+        let mut left: Vec<Json> = Vec::new();
+        let mut one = true;
+        for r in records.iter().filter(|r| r.unit == unit && !r.unchecked) {
+            let body = parse_reply(r.body.as_bytes()).unwrap_or(Json::Null);
+            for moved in body
+                .get("moves")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+            {
+                match left.iter().find(|l| l.get("list") == moved.get("list")) {
+                    Some(l) => one &= l == moved,
+                    None => left.push(moved.clone()),
+                }
+            }
+        }
+        if !one || left.is_empty() {
+            cant.push(unit);
+            continue;
+        }
+        let left = Json::Array(left);
+        for r in records
+            .iter_mut()
+            .filter(|r| r.unit == unit && r.op == "render")
+        {
+            if let Some(rest) = r.text.strip_prefix('{') {
+                r.text = format!("{{\"left\":{left},{rest}").into();
+                r.from_left = true;
+            }
+        }
+    }
+    cant
 }
 
 /// `list` in the `order` of `moved`.
@@ -1457,6 +1499,7 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    from_left: false,
                 });
                 unchecked |= dropped;
             }
@@ -3219,7 +3262,7 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
-    fn verify(&mut self) -> JsResult<()> {
+    fn verify_from(&mut self, left: &[u64]) -> JsResult<Vec<u64>> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
         let images_held = match self.request(
@@ -3231,7 +3274,7 @@ impl JsRuntime for Worker {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
                     JsResult::Failed(f) => JsResult::Failed(f),
-                    _ => JsResult::Ok(()),
+                    _ => JsResult::Ok(left.to_vec()),
                 };
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
@@ -3256,7 +3299,7 @@ impl JsRuntime for Worker {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
         }
         let Some(replays) = self.replays.take() else {
-            return JsResult::Ok(());
+            return JsResult::Ok(left.to_vec());
         };
         if images_held {
             let all = self.call_log.len();
@@ -3277,6 +3320,7 @@ impl JsRuntime for Worker {
         // what the site's code remembers just as it did here, and hide that the render which counts
         // got something 11ty, which renders the page once, never made.
         records.retain(|r| !brrrty_js::functions::is_superseded(r.unit));
+        let mut other = left_lists(&mut records, left);
         let calls = Arc::new(crate::replay::Calls {
             missed,
             feeds: crate::replay::feeds(&records),
@@ -3305,7 +3349,7 @@ impl JsRuntime for Worker {
         let (a, b) = if self.serial {
             drop(a);
             b.run(calls);
-            (Ok(()), b.finish())
+            (Ok(Vec::new()), b.finish())
         } else {
             a.run(calls.clone());
             b.run(calls);
@@ -3317,8 +3361,15 @@ impl JsRuntime for Worker {
                 checking.elapsed().as_secs_f64()
             );
         }
-        match a.and(b) {
-            Ok(()) => JsResult::Ok(()),
+        let found = a.and_then(|mut a| {
+            a.extend(b?);
+            Ok(a)
+        });
+        match found {
+            Ok(found) => {
+                other.extend(found);
+                JsResult::Ok(other)
+            }
             Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
