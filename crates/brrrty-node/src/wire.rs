@@ -649,7 +649,7 @@ fn same_text<'v>(v: &'v Value, last: &Value, parts: &mut Vec<(usize, &'v Value)>
                     .zip(b.iter())
                     .all(|((k, x), (l, y))| k == l && same_text(x, y, parts))
         }
-        // A function, or something that stands for an object of the site's.
+        // value-wildcard-ok: two kinds, or one that isn't plain, is written out instead
         _ => false,
     }
 }
