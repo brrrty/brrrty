@@ -59,7 +59,7 @@ fn engine(config: &[ConfigFilter], rss: bool) -> Engine {
         &[],
         config,
         rss.then_some(Default::default()),
-        false,
+        None,
         None,
     );
     e

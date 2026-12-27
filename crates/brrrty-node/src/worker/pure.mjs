@@ -86,14 +86,15 @@ const REGEX_AFTER_WORDS = new Set(["return", "typeof", "in", "instanceof", "new"
 const UNSURE_WORDS = new Set(["of", "let", "yield", "await", "async"]);
 const LINE_END = /[\n\r\u2028\u2029]/;
 
-// The tokens of `src` (`{ t: "id" | "p" | "x", v, nl }`; `x` is a literal, `nl` says a line ended
-// before it), or null when something isn't followed: the caller then calls the function every
+// The tokens of `src` (`{ t: "id" | "p" | "x", v, nl, at, raw }`; `x` is a literal, `nl` says a line
+// ended before it, `at` is where it starts, `raw` the text of a string or number), or null when something isn't followed: the caller then calls the function every
 // time. A template is a literal, then `+ ( ... ) + literal` for each `${}` part.
 function pureTokens(src) {
   const out = [];
   let nl = false;
-  const push = (t, v) => {
-    out.push({ t, v, nl });
+  let start = 0;
+  const push = (t, v, raw) => {
+    out.push({ t, v, nl, at: start, raw });
     nl = false;
   };
   let i = 0;
@@ -138,6 +139,7 @@ function pureTokens(src) {
   };
   function step() {
     const c = src[i];
+    start = i;
     if (/\s/.test(c)) {
       if (LINE_END.test(c)) nl = true;
       i++;
@@ -165,7 +167,7 @@ function pureTokens(src) {
       }
       if (i >= n || bannedText(src.slice(from, i))) return false;
       i++;
-      push("x", "s");
+      push("x", "s", src.slice(from - 1, i));
       return true;
     }
     if (c === "`") {
@@ -182,7 +184,7 @@ function pureTokens(src) {
     if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] || ""))) {
       const m = /^(?:0[xob][0-9a-f_]+n?|(?:(?:0|[1-9][0-9_]*)(?:n|\.[0-9_]*)?|\.[0-9_]+)(?:e[+-]?[0-9_]+)?)/i.exec(src.slice(i, i + 400));
       if (m === null || isId(src[i + m[0].length] || "")) return false;
-      push("x", "n");
+      push("x", "n", m[0]);
       i += m[0].length;
       return true;
     }
@@ -1147,4 +1149,226 @@ function onlyListsPages(fn, held = () => false) {
     return true;
   };
   return lambda(list) && at === tokens.length && (deep.length === 0 || held(deep));
+}
+
+// Whether a collection callback's result follows the order of the pages only through one sort:
+//   (api) => api.getAll().filter((page) => TEST).sort((a, b) => KEY(b) - KEY(a)).slice(0, 5)
+//   (api) => { const out = []; for (const page of api.getAll()) { ...; out.push(page); }
+//     return out.sort(...); }
+// or null when its text doesn't prove it. Nothing else may see where a page is in a list: a test
+// takes only the page, a loop only pushes onto the list, and neither ends early nor keeps anything
+// in a variable of its own from one page to the next. The code they call is the site's, but it gets
+// one page at a time. As for every trial of the orders, it is taken to give one page one answer.
+//
+// The sort compares by the difference of one number for each page, the same text for both. When no
+// two of those are the same (`oneOrder` looks, as the callback runs), the sorted list is the same
+// from any order, and so is what the callback makes of it, whatever that is.
+//
+// `cmp` is the comparison's text. When only the first pages of the sorted list are kept (the last,
+// with `fromEnd`), `keep` is how many, and 0 when it may be all.
+function sortsAll(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return null;
+  if (["sort", "filter", "push", Symbol.iterator].some((m) => isPatched(m))) return null;
+  const src = Function.prototype.toString.call(fn);
+  const tokens = pureTokens(src);
+  if (tokens === null) return null;
+  // `var` outlives a turn of its loop.
+  const never = new Set(["arguments", "eval", "with", "this", "super", "async", "await", "yield", "var", "import"]);
+  if (tokens.some((t, k) => t.t === "id" && never.has(t.v) && !isMember(tokens, k))) return null;
+  const is = (k, v, t = "p") => tokens[k] !== undefined && tokens[k].t === t && tokens[k].v === v;
+  const isName = (k) => tokens[k] !== undefined && tokens[k].t === "id" && !PURE_KEYWORDS.has(tokens[k].v) && !NOT_NAMES.has(tokens[k].v);
+  let at = 0;
+  const take = (...vs) => {
+    if (!vs.every((v, n) => is(at + n, v, /^\w/.test(v) ? "id" : "p"))) return false;
+    at += vs.length;
+    return true;
+  };
+  // The callback's own names, which hold the pages in order: only what is followed here has them.
+  const own = new Set();
+  const free = (from, to) => {
+    for (let k = from; k < to; k++) if (tokens[k].t === "id" && own.has(tokens[k].v) && !isMember(tokens, k)) return false;
+    return true;
+  };
+  // Whether the code from `from` to `to` sets only names it declares itself.
+  const setsOwn = (from, to) => {
+    const declared = new Set();
+    for (let k = from; k < to; k++) if ((is(k, "let", "id") || is(k, "const", "id")) && isName(k + 1)) declared.add(tokens[k + 1].v);
+    const local = (k) => k >= from && k < to && isName(k) && !isMember(tokens, k) && declared.has(tokens[k].v);
+    for (let k = from; k < to; k++) {
+      if (is(k, "delete", "id") && !isMember(tokens, k)) return false;
+      if (tokens[k].t !== "p" || !ASSIGN_OPS.has(tokens[k].v)) continue;
+      const before = ["++", "--"].includes(tokens[k].v) && !endsValue(tokens, k - 1) && local(k + 1) && ![".", "?.", "["].some((v) => is(k + 2, v));
+      if (!local(k - 1) && !before) return false;
+    }
+    return true;
+  };
+  // The parameters and the body of the function that fills `from` to `to`, or null.
+  const inline = (from, to) => {
+    if (is(to - 1, ",")) to--;
+    let k = from;
+    const plain = is(k, "function", "id");
+    if (plain) k += isName(k + 1) ? 2 : 1;
+    if (!plain && isName(k) && is(k + 1, "=>")) return { params: [k, k + 1], body: [k + 2, to] };
+    if (!is(k, "(")) return null;
+    const close = pureClose(tokens, k);
+    if (close < 0 || (plain ? !is(close + 1, "{") : !is(close + 1, "=>"))) return null;
+    return { params: [k + 1, close], body: [close + (plain ? 1 : 2), to] };
+  };
+  // `api.getAll()` with any filters, or a list made before. A filter gets the page and no more.
+  const source = () => {
+    if (isName(at) && own.has(tokens[at].v) && tokens[at].v !== api) at++;
+    else if (!take(api, ".", "getAll", "(", ")")) return false;
+    while (take(".", "filter", "(")) {
+      const close = pureClose(tokens, at - 1);
+      const test = close < 0 ? null : inline(at, close);
+      if (test === null || !free(at, close) || !setsOwn(at, close)) return false;
+      for (let k = test.params[0], depth = 0; k < test.params[1]; k++) {
+        if (isOpen(tokens[k])) depth++;
+        else if (isClose(tokens[k])) depth--;
+        else if (is(k, "...") || (depth === 0 && is(k, ","))) return false;
+      }
+      at = close + 1;
+    }
+    return true;
+  };
+  // `for (const page of LIST) { ... }`
+  const loop = () => {
+    if (!(take("for", "(", "const") || take("for", "(", "let")) || !isName(at) || own.has(tokens[at].v)) return false;
+    at++;
+    if (!take("of") || !source() || !take(")") || !is(at, "{")) return false;
+    const close = pureClose(tokens, at);
+    if (close < 0 || !setsOwn(at, close)) return false;
+    for (let k = at + 1; k < close; k++) {
+      if (tokens[k].t !== "id" || isMember(tokens, k)) continue;
+      if (["break", "return"].includes(tokens[k].v)) return false;
+      if (!own.has(tokens[k].v)) continue;
+      // `out.push(...)` on its own: what it gives is how many there are so far.
+      const statement = [";", "{", "}", ")"].some((v) => is(k - 1, v)) || is(k - 1, "else", "id") || startsStatement(tokens, k);
+      const head = is(k - 1, ")") ? tokens[pureOpener(tokens, k - 1) - 1] : null;
+      if (!statement || tokens[k].v === api || (head && !(head.t === "id" && ["if", "for", "while"].includes(head.v)))) return false;
+      if (!is(k + 1, ".") || !is(k + 2, "push", "id") || !is(k + 3, "(")) return false;
+      const end = pureClose(tokens, k + 3);
+      if (end < 0 || !(is(end + 1, ";") || is(end + 1, "}") || startsStatement(tokens, end + 1))) return false;
+    }
+    at = close + 1;
+    return true;
+  };
+  // `(a, b) => KEY(a) - KEY(b)`: one text, but for the name.
+  const difference = (from, to) => {
+    const f = inline(from, to);
+    if (f === null || !free(from, to)) return false;
+    let [k, end] = f.body;
+    const [p] = f.params;
+    const last = is(f.params[1] - 1, ",") ? f.params[1] - 1 : f.params[1];
+    if (last - p !== 3 || !isName(p) || !is(p + 1, ",") || !isName(p + 2) || tokens[p].v === tokens[p + 2].v) return false;
+    if (is(k, "{")) {
+      if (pureClose(tokens, k) !== end - 1 || !is(k + 1, "return", "id")) return false;
+      k += 2;
+      end -= is(end - 2, ";") ? 2 : 1;
+    }
+    let minus = -1;
+    for (let j = k, depth = 0; j < end; j++) {
+      const { t, v } = tokens[j];
+      if (isOpen(tokens[j])) {
+        if (v === "{") return false;
+        depth++;
+      } else if (isClose(tokens[j])) depth--;
+      else if (depth === 0 && t === "p" && v === "-" && minus < 0) minus = j;
+      else if (depth === 0 && t === "p" && v !== "." && v !== "?.") return false;
+      else if (depth === 0 && t === "id" && PURE_KEYWORDS.has(v) && v !== "new" && !isMember(tokens, j)) return false;
+      if (t === "p" && (ASSIGN_OPS.has(v) || v === "=>")) return false;
+      if (t === "x" && tokens[j].raw === undefined) return false;
+      if (t === "id" && v === "function" && !isMember(tokens, j)) return false;
+    }
+    if (minus <= k || end - minus !== minus - k + 1) return false;
+    let sides = null;
+    for (let j = k; j < minus; j++) {
+      const x = tokens[j];
+      const y = tokens[j + minus - k + 1];
+      if (x.t !== y.t) return false;
+      const param = (n) => !isMember(tokens, n) && isName(n) && (tokens[n].v === tokens[p].v || tokens[n].v === tokens[p + 2].v);
+      if (param(j) || param(j + minus - k + 1)) {
+        if (!param(j) || !param(j + minus - k + 1) || x.v === y.v) return false;
+        sides ??= x.v;
+        if (sides !== x.v) return false;
+      } else if (x.v !== y.v || x.raw !== y.raw) return false;
+    }
+    return sides !== null;
+  };
+  // Of the function itself: its one parameter, and its block or expression.
+  const whole = inline(0, tokens.length);
+  if (whole === null || whole.params[1] - whole.params[0] !== 1 || !isName(whole.params[0])) return null;
+  const api = tokens[whole.params[0]].v;
+  own.add(api);
+  at = whole.body[0];
+  if (take("{")) {
+    if (pureClose(tokens, at - 1) !== tokens.length - 1) return null;
+    while (!take("return")) {
+      if (is(at, "for", "id")) {
+        if (!loop()) return null;
+        continue;
+      }
+      if (!(take("const") || take("let")) || !isName(at) || own.has(tokens[at].v)) return null;
+      const name = tokens[at++].v;
+      if (!take("=") || !(take("[", "]") || source())) return null;
+      own.add(name);
+      if (!take(";") && !tokens[at]?.nl) return null;
+    }
+  }
+  if (!source() || !take(".", "sort", "(")) return null;
+  const close = pureClose(tokens, at - 1);
+  if (close < 0 || !difference(at, close)) return null;
+  const cmp = src.slice(tokens[at].at, tokens[close].at).trim();
+  at = close + 1;
+  if (!free(at, tokens.length)) return null;
+  const found = { cmp, keep: 0, fromEnd: false };
+  if (isPatched("reverse") || isPatched("slice")) return found;
+  while (take(".", "reverse", "(", ")")) found.fromEnd = !found.fromEnd;
+  if (take(".", "slice", "(") && is(at, "n", "x") && tokens[at].raw === "0" && is(at + 1, ",") && is(at + 2, "n", "x") && is(at + 3, ")") && /^\d+$/.test(tokens[at + 2].raw)) {
+    found.keep = Number(tokens[at + 2].raw);
+  }
+  if (found.keep === 0) found.fromEnd = false;
+  return found;
+}
+
+// Whether the `keep` first pages of `list` (or last, or all: see `sortsAll`), which `cmp` sorted,
+// are the same from any order: `cmp` gives the difference of two numbers, so they are when each is
+// less than the next. Those not kept may tie, but one that is no number has no place at all.
+function oneOrder(list, cmp, { keep, fromEnd }) {
+  const n = list.length;
+  // A sort puts these last without asking.
+  if (list.includes(undefined)) return false;
+  for (let i = 0; i + 1 < n; i++) {
+    const d = Number(cmp(list[i], list[i + 1]));
+    if (!(d <= 0)) return false;
+    if (d === 0 && (keep === 0 || (fromEnd ? i + 1 >= n - keep : i < keep))) return false;
+  }
+  return true;
+}
+
+// Runs `call`, which runs a callback `sorts` tells of (see `sortsAll`), and gives what it gives and
+// whether its sort settled the order.
+function watchSort(sorts, call) {
+  const { sort } = Array.prototype;
+  if (!Object.getOwnPropertyDescriptor(Array.prototype, "sort").writable) return { result: call(), settled: false };
+  // Of every sort by that text, should what the callback calls have one too.
+  let settled = null;
+  const watched = {
+    sort(...args) {
+      const list = Reflect.apply(sort, this, args);
+      const [cmp] = args;
+      if (typeof cmp === "function" && Function.prototype.toString.call(cmp) === sorts.cmp) settled = settled !== false && oneOrder(list, cmp, sorts);
+      return list;
+    },
+  }.sort;
+  ownBuiltIns.add(watched);
+  // Set and put back by assignment: `Object.defineProperty` on a built-in prototype sends the build
+  // back (see `definedOnWatched`), and this leaves the property as it was.
+  Array.prototype.sort = watched;
+  try {
+    const result = call();
+    return { result, settled: settled === true };
+  } finally {
+    Array.prototype.sort = sort;
+  }
 }

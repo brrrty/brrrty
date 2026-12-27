@@ -23,6 +23,7 @@ use serde_json::{Value as Json, json};
 use crate::decode::decode_with;
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
+use crate::walk_memo::{self, Walk, WalkMemo};
 use crate::wire::{Added, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
@@ -126,7 +127,7 @@ fn logged(op: &str) -> bool {
 /// answered: less than any pipe holds.
 const PIPE_SAFE: usize = 4000;
 
-/// How long a wait for a reply looks for it before sleeping.
+/// How long a wait for a reply looks for it before sleeping, when no other request waits.
 const SPIN: Duration = Duration::from_micros(60);
 
 /// How often a wait for a reply checks that Node still runs.
@@ -267,11 +268,13 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// Whether the request drew from `Math.random` (see `ambient` in the worker).
+    /// Whether the request drew from `Math.random` or `crypto` (see `ambient` in the worker).
     fn drew_random(&self) -> bool {
-        self.clock
-            .as_deref()
-            .is_some_and(|c| c.contains("[\"random\","))
+        self.clock.as_deref().is_some_and(|c| {
+            ["random", "bytes", "uuid", "int"]
+                .iter()
+                .any(|kind| c.contains(&format!("[\"{kind}\",")))
+        })
     }
 }
 
@@ -318,13 +321,17 @@ impl Mux {
         deadline: Option<Duration>,
     ) -> Result<Frame, String> {
         // Most replies come within microseconds: look for one a few times
-        // before sleeping, which costs more than the wait.
+        // before sleeping, which costs more than the wait. Not behind other requests: Node
+        // answers those first, and looking takes the processor time it needs for that.
+        let alone = locked(&self.routes).len() <= 1;
         let spun = Instant::now();
         loop {
             match rx.try_recv() {
                 Ok(r) => return r,
                 Err(mpsc::TryRecvError::Disconnected) => break,
-                Err(mpsc::TryRecvError::Empty) if spun.elapsed() < SPIN => std::hint::spin_loop(),
+                Err(mpsc::TryRecvError::Empty) if alone && spun.elapsed() < SPIN => {
+                    std::hint::spin_loop()
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -702,12 +709,24 @@ pub struct Worker {
     /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
     last_template: Option<(u64, bool)>,
     next_ticket: u64,
+    sent_vars: SentVars,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
     frozen: bool,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
+    /// Whether it was started walking.
+    started_walking: bool,
+    /// Where the build's own worker notes that this folder's builds walk; `None` for the
+    /// replay check's.
+    memo: Option<Memo>,
+}
+
+/// A folder's entry in the [`WalkMemo`]: what it holds for, and where it is kept.
+struct Memo {
+    key: u64,
+    folder: Option<PathBuf>,
 }
 
 /// What a worker's requests cost so far.
@@ -733,6 +752,8 @@ struct Stats {
     /// The wait of the calls, by the function called (its handle): how many calls, and the
     /// wait, shared evenly over a ticket's requests.
     by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
+    /// How often a template's variables were written as text, and for how many calls.
+    vars: (u64, u64),
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -754,6 +775,97 @@ struct Request<'a> {
     /// The arguments that are lists, by place, for a call that may reorder one
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
+    /// Where in `text` the template's variables are (see [`SentVars`]).
+    ctx: Option<Ctx>,
+}
+
+/// A template's variables in a request.
+struct Ctx {
+    at: std::ops::Range<usize>,
+    /// What the text there was written from, where that gives the same text again.
+    from: Option<Written>,
+}
+
+/// What a set of variables was written from. It is written the same while all of this is: the
+/// `Arc` is held, so nothing in it changes and no other takes its address.
+#[derive(Clone)]
+struct Written {
+    vars: Arc<brrrty_js::TemplateVars>,
+    /// [`Table::forgotten`] then.
+    forgotten: u64,
+    /// [`brrrty_js::traps::stood`] then.
+    stood: usize,
+    again: crate::wire::Again,
+}
+
+impl Written {
+    fn is(&self, vars: &Arc<brrrty_js::TemplateVars>, forgotten: u64, stood: usize) -> bool {
+        Arc::ptr_eq(&self.vars, vars) && self.forgotten == forgotten && self.stood == stood
+    }
+}
+
+/// The sets of a template's variables the worker was sent last, as text: a set is most of a call's
+/// request, and a page's calls mostly have the same one. A request that has one of these names it
+/// by its id. Only on the wire: the replay check keeps, and sends, the whole request.
+#[derive(Default)]
+struct SentVars {
+    sets: VecDeque<SentSet>,
+    next: u64,
+}
+
+struct SentSet {
+    id: u64,
+    text: Box<str>,
+    /// What it was last written from.
+    from: Option<Written>,
+}
+
+/// How many sets each side keeps, the first sent dropped first (`VARS_MAX` in the worker).
+const VARS_MAX: usize = 64;
+
+impl SentVars {
+    /// The text that was written from `vars`, if writing them now gives the same, and from what.
+    fn known(
+        &self,
+        vars: &Arc<brrrty_js::TemplateVars>,
+        forgotten: u64,
+        stood: usize,
+    ) -> Option<(&SentSet, &Written)> {
+        self.sets.iter().rev().find_map(|s| {
+            let from = s.from.as_ref()?;
+            from.is(vars, forgotten, stood).then_some((s, from))
+        })
+    }
+
+    /// Write the set `text` to `out`: whole the first time, by its id after. `from` is what it was
+    /// written from, where that gives it again.
+    fn write(&mut self, text: &str, from: Option<Written>, out: &mut String) {
+        let known = from
+            .as_ref()
+            .and_then(|f| self.known(&f.vars, f.forgotten, f.stood))
+            .map(|(s, _)| s.id);
+        let id = known.or_else(|| {
+            let set = self.sets.iter_mut().rev().find(|s| *s.text == *text)?;
+            if from.is_some() {
+                set.from = from.clone();
+            }
+            Some(set.id)
+        });
+        if let Some(id) = id {
+            let _ = write!(out, "{{\"$vars\":{id}}}");
+            return;
+        }
+        self.next += 1;
+        if self.sets.len() == VARS_MAX {
+            self.sets.pop_front();
+        }
+        self.sets.push_back(SentSet {
+            id: self.next,
+            text: text.into(),
+            from,
+        });
+        let _ = write!(out, "{{\"$vars\":{},\"v\":{text}}}", self.next);
+    }
 }
 
 /// The list a reply's `reordered` is about, and the same in its new order.
@@ -837,6 +949,7 @@ impl<'a> Request<'a> {
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
+            ctx: None,
         }
     }
 }
@@ -864,7 +977,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true, None)
+        Worker::start_checked(node, root, run_mode, replay, true, None, None)
     }
 
     /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
@@ -894,7 +1007,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(&node.path, root, run_mode, None, order_check, None)
+        Worker::start_checked(&node.path, root, run_mode, None, order_check, None, None)
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -916,7 +1029,7 @@ impl Worker {
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
             .then(|| Walk::because("the config names an event that runs before the build"));
-        Worker::start_checked(node, root, run_mode, None, order_check, walk)
+        Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
 
     fn start_checked(
@@ -926,13 +1039,22 @@ impl Worker {
         replay: Option<&crate::replay::Boot>,
         order_check: bool,
         walk: Option<Walk>,
+        config: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
-        let walk = match replay {
-            Some(boot) => boot.walk.clone(),
-            None => walk_roots().starting(root).or(walk),
+        let memo = replay.is_none().then(|| Memo {
+            key: walk_roots().key(node, root, run_mode, config),
+            folder: walk_memo::folder(root),
+        });
+        let walk = match (replay, &memo) {
+            (Some(boot), _) => boot.walk.clone(),
+            (None, Some(m)) => walk_roots()
+                .starting(root, m.key, m.folder.as_deref())
+                .or(walk),
+            (None, None) => walk,
         };
+        let started_walking = walk.is_some();
         let cannot =
             |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.display()));
         let source =
@@ -1053,13 +1175,45 @@ impl Worker {
             deadline: None,
             last_template: None,
             next_ticket: 0,
+            sent_vars: SentVars::default(),
             stats: Stats {
                 started: Some(Instant::now()),
                 ..Stats::default()
             },
             frozen: false,
             walks: None,
+            started_walking,
+            memo,
         })
+    }
+
+    /// This build was sent back: this folder's next ones walk.
+    fn sent_back(&self, walk: Walk) {
+        if let Some(m) = &self.memo {
+            let walk = Walk {
+                why: format!("this folder's last build was sent back: {}", walk.why),
+                ..walk
+            };
+            walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), walk);
+        }
+    }
+
+    /// Note whether this build froze the data files' values or had to walk them, for the
+    /// next one. Not where it was started walking: it didn't find out.
+    fn note_walk(&self) {
+        let Some(m) = &self.memo else {
+            return;
+        };
+        if self.frozen {
+            walk_roots().froze(&self.root, m.folder.as_deref());
+        } else if let Some(why) = &self.walks
+            && !self.started_walking
+            // The user's asking says nothing about the site.
+            && std::env::var_os("BRRRTY_JS_EXPORTS").is_none_or(|v| v != "walk")
+        {
+            let why = format!("an earlier build of this folder walked: {why}");
+            walk_roots().walked(&self.root, m.key, m.folder.as_deref(), why);
+        }
     }
 
     /// The request that opens a page with `data`, and the page's number.
@@ -1316,7 +1470,15 @@ impl Worker {
                         let _ = write!(lines, "\"feed\":{drew},");
                     }
                 }
-                lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
+                match &req.ctx {
+                    Some(Ctx { at, from }) => {
+                        lines.push_str(&req.text[1..at.start]);
+                        let set = &req.text[at.clone()];
+                        self.sent_vars.write(set, from.clone(), &mut lines);
+                        lines.push_str(&req.text[at.end..]);
+                    }
+                    None => lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text)),
+                }
                 lines.push('\n');
                 if !req.one_way {
                     routes.insert(id, tx.clone());
@@ -1425,6 +1587,7 @@ impl Worker {
                     // go again, the values with them.
                     if results.iter().all(|r| matches!(r, JsResult::Ok(_))) {
                         self.table.forget();
+                        self.sent_vars.sets.clear();
                         return Finished::Again;
                     }
                     break;
@@ -1726,6 +1889,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut guard: Option<&[(&str, &str)]> = None;
+                let mut ctx = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1740,7 +1904,11 @@ impl Worker {
                     This::Guarded(..) => "text",
                     This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
-                let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                // Most calls are a Nunjucks template's: what is the same in all of them is left out,
+                // as reading a request is a good part of what a small call costs.
+                if safe_string != "keep" {
+                    let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                }
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -1752,43 +1920,58 @@ impl Worker {
                         guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
-                        let mut o = match n.base {
-                            Value::Object(o) => (**o).clone(),
-                            _ => Default::default(),
-                        };
-                        if let Some(vars) = n.vars {
-                            o.insert(
-                                "ctx".to_string(),
-                                Value::Object(Arc::new(vars.values.clone())),
-                            );
-                        }
                         text.push_str(",\"this\":");
-                        // The variables may hold `collections`, which a function may be handed.
-                        self.table.argument(
-                            &Value::Object(Arc::new(o)),
-                            true,
-                            &mut text,
-                            &mut added,
-                        )?;
-                        guard = Some(n.guard);
-                        let _ = write!(
-                            text,
-                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
-                            n.filter,
-                            n.vars.is_none()
-                        );
-                        let withheld = n.vars.map_or(&[][..], |v| &v.withheld[..]);
-                        for (i, (k, why)) in withheld.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
+                        match n.base {
+                            Value::Object(o) => {
+                                self.table.own_object(o, &mut text, &mut added)?;
                             }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, why);
-                            text.push(']');
+                            _ => text.push_str("{}"),
                         }
-                        text.push_str("]}");
+                        if let Some(vars) = n.vars {
+                            text.push_str(",\"ctx\":");
+                            let start = text.len();
+                            let forgotten = self.table.forgotten();
+                            let stood = brrrty_js::traps::stood();
+                            self.stats.vars.1 += 1;
+                            let from = if let Some((set, from)) =
+                                self.sent_vars.known(vars, forgotten, stood)
+                            {
+                                text.push_str(&set.text);
+                                from.again.used();
+                                Some(from.clone())
+                            } else {
+                                self.stats.vars.0 += 1;
+                                // They may hold `collections`, which a function may be handed.
+                                let again =
+                                    self.table.own_object(&vars.values, &mut text, &mut added)?;
+                                again.map(|again| Written {
+                                    vars: vars.clone(),
+                                    forgotten,
+                                    stood,
+                                    again,
+                                })
+                            };
+                            ctx = Some(Ctx {
+                                at: start..text.len(),
+                                from,
+                            });
+                        }
+                        guard = Some(n.guard);
+                        match n.vars {
+                            None => {
+                                let kind = if n.filter { "filter" } else { "shortcode" };
+                                let _ = write!(text, ",\"njk\":\"{kind}\"");
+                            }
+                            Some(vars) => {
+                                let _ = write!(
+                                    text,
+                                    ",\"njk\":{{\"filter\":{},\"withheld\":",
+                                    n.filter
+                                );
+                                pairs(&mut text, &vars.withheld);
+                                text.push('}');
+                            }
+                        }
                     }
                     This::JavascriptFunctions => text.push_str(",\"javascriptFunctions\":true"),
                     This::Opaque(what) => {
@@ -1827,8 +2010,20 @@ impl Worker {
                     text.push(']');
                 }
                 // Whose template is calling: the worker finds that page's
-                // own data among the collections' items by it.
-                if let Some((page, number)) = brrrty_js::functions::own_page() {
+                // own data among the collections' items by it, where it is handed any.
+                let plain = |a: &Value| {
+                    matches!(
+                        a,
+                        Value::Undefined
+                            | Value::Null
+                            | Value::Bool(_)
+                            | Value::Number(_)
+                            | Value::String(_)
+                    )
+                };
+                if !args.iter().all(plain)
+                    && let Some((page, number)) = brrrty_js::functions::own_page()
+                {
                     text.push_str(",\"own\":");
                     self.table.argument(&page, false, &mut text, &mut added)?;
                     if let Some(n) = number {
@@ -1861,6 +2056,7 @@ impl Worker {
                 let req = Request {
                     added,
                     lists,
+                    ctx,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2307,8 +2503,7 @@ impl Worker {
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
-            let walk = Walk::asked(why, &reply);
-            walk_roots().sent_back(&self.root, walk);
+            self.sent_back(Walk::asked(why, &reply));
             let mut f = self.fail(&format!(
                 "the JavaScript worker has to check the data files' values after every call ({})",
                 why.as_str().unwrap_or("")
@@ -2320,6 +2515,7 @@ impl Worker {
         if reply.get("dropShared").is_some() {
             // The worker forgot them; ids go on rising, so none is reused.
             self.table.forget();
+            self.sent_vars.sets.clear();
         }
         if let Some(t) = reply.get("thrown") {
             return JsResult::Thrown(js_error(t, &self.root));
@@ -3380,16 +3576,20 @@ impl JsRuntime for Worker {
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
+        if trace() && self.stats.vars.1 > 0 {
+            let (written, calls) = self.stats.vars;
+            eprintln!(
+                "note: the templates' variables were written {written} times for {calls} calls that read them"
+            );
+        }
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
-        if self.frozen {
-            walk_roots().froze(&self.root);
-        }
+        self.note_walk();
         let missed = match self.missed_files() {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        // The corpus harness's seeded `Math.random` (see `seededRandom` in the worker) gives
+        // The corpus harness's seeded draws (see `seededStreams` in the worker) give
         // each call the next number, so which page gets which follows the order of the calls,
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.
@@ -3508,7 +3708,7 @@ impl JsRuntime for Worker {
             }
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
             Err(crate::replay::Failure::Again(walk)) => {
-                walk_roots().sent_back(&self.root, walk.clone());
+                self.sent_back(walk.clone());
                 let mut f = self.fail(&format!(
                     "the JavaScript worker has to check the data files' values after every call ({})",
                     walk.why
@@ -3635,93 +3835,11 @@ fn script_at(path: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The project folders whose builds found they must walk the data files'
-/// values after each call rather than freeze them (see the worker's
-/// "Freezing"): a build there starts that way.
+/// The builds that walk (see [`WalkMemo`]), as this process has them.
 fn walk_roots() -> MutexGuard<'static, WalkMemo> {
     static ROOTS: std::sync::LazyLock<Mutex<WalkMemo>> =
         std::sync::LazyLock::new(|| Mutex::new(WalkMemo::default()));
     ROOTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// A build that walks.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Walk {
-    pub why: String,
-    /// Every render of a custom engine is given the same lists: one kept a list, so a render
-    /// can't have its own (see `RenderScope` in the worker).
-    pub shared_lists: bool,
-}
-
-impl Walk {
-    fn because(why: &str) -> Walk {
-        Walk {
-            why: why.to_string(),
-            shared_lists: false,
-        }
-    }
-
-    /// What a worker's reply asks for, whose `again` is `why`.
-    pub(crate) fn asked(why: &Json, reply: &Json) -> Walk {
-        Walk {
-            why: why.as_str().unwrap_or("").to_string(),
-            shared_lists: reply.get("shared").is_some(),
-        }
-    }
-}
-
-/// Which folders' builds walk, and for how long. A build that was sent
-/// back runs again walking; the build after that tries the freeze again
-/// (under `brrrty serve` the code may have been fixed). A folder sent
-/// back again and again walks for twice as many builds each time, up to
-/// 64, so a site that can't be frozen stops paying for the try.
-#[derive(Default)]
-pub(crate) struct WalkMemo {
-    roots: HashMap<PathBuf, Walks>,
-}
-
-struct Walks {
-    walk: Walk,
-    /// How many builds still start walking.
-    left: u32,
-    /// How many it was the last time the folder was sent back.
-    last: u32,
-}
-
-impl WalkMemo {
-    const MOST: u32 = 64;
-
-    /// A build of `root` was sent back, to run again as `walk` says.
-    pub(crate) fn sent_back(&mut self, root: &Path, walk: Walk) {
-        let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
-            walk: walk.clone(),
-            left: 0,
-            last: 0,
-        });
-        // Several of one build's requests may say so.
-        if w.left > 0 {
-            w.walk.shared_lists |= walk.shared_lists;
-            return;
-        }
-        w.walk = walk;
-        w.last = (w.last * 2).clamp(1, Self::MOST);
-        w.left = w.last;
-    }
-
-    /// How the build of `root` that starts now walks, if it does.
-    pub(crate) fn starting(&mut self, root: &Path) -> Option<Walk> {
-        let w = self.roots.get_mut(root)?;
-        if w.left == 0 {
-            return None;
-        }
-        w.left -= 1;
-        Some(w.walk.clone())
-    }
-
-    /// A build of `root` froze and passed.
-    pub(crate) fn froze(&mut self, root: &Path) {
-        self.roots.remove(root);
-    }
 }
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
@@ -4193,45 +4311,6 @@ mod before_event {
 }
 
 #[cfg(test)]
-mod walk_memo {
-    use super::{Walk, WalkMemo};
-    use std::path::Path;
-
-    /// A build sent back runs again walking, and the one after tries the
-    /// freeze again; a folder sent back every time walks for longer and
-    /// longer, and one that freezes is forgotten.
-    #[test]
-    fn a_folder_sent_back_walks_for_a_while_not_for_good() {
-        let root = Path::new("/site");
-        let mut m = WalkMemo::default();
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, Walk::because("why"));
-        // Several requests of the one build may say so.
-        m.sent_back(root, Walk::because("another request"));
-        assert_eq!(m.starting(root), Some(Walk::because("why")));
-        // The build after the rerun tries again.
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, Walk::because("again"));
-        assert_eq!(m.starting(root), Some(Walk::because("again")));
-        assert_eq!(m.starting(root), Some(Walk::because("again")));
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, Walk::because("third"));
-        let walked = std::iter::from_fn(|| m.starting(root)).count();
-        assert_eq!(walked, 4);
-        for _ in 0..10 {
-            m.sent_back(root, Walk::because("more"));
-            while m.starting(root).is_some() {}
-        }
-        m.sent_back(root, Walk::because("most"));
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 64);
-        // A build that froze and passed starts over.
-        m.froze(root);
-        m.sent_back(root, Walk::because("new"));
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 1);
-    }
-}
-
-#[cfg(test)]
 mod skipped_definition {
     use super::*;
 
@@ -4305,6 +4384,7 @@ mod skipped_definition {
 #[cfg(test)]
 mod guard_once {
     use super::*;
+    use brrrty_js::TemplateVars;
     use brrrty_js::functions::NunjucksThis;
 
     const GUARD: &[(&str, &str)] = &[
@@ -4363,6 +4443,136 @@ mod guard_once {
             "{} vs {old_guarded}: {later}",
             later.len()
         );
+    }
+
+    /// The text of a set of variables names the values the worker has by id: once it forgot
+    /// them, the same variables are written again, with the ids they have then.
+    #[test]
+    fn variables_are_written_again_when_the_worker_forgot_the_values_in_them() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k].a; }, spoil: function (o) { n++; o.a = 2; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let (Value::Function(get), Value::Function(spoil)) =
+            (d.value.get("get"), d.value.get("spoil"))
+        else {
+            panic!("functions")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let site = Value::from_json(&serde_json::json!({"a": 1}));
+        let mut vars = TemplateVars::default();
+        vars.values.insert("site".to_string(), site.clone());
+        let vars = Arc::new(vars);
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let read = |w: &mut Worker| {
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(&vars),
+                filter: true,
+            };
+            let args = [Value::String("site".into())];
+            let JsResult::Ok(d) = w.call(get, This::Nunjucks(&this), &args, Settle::AsIs) else {
+                panic!("the call works")
+            };
+            assert_eq!(d.value, Value::Number(1.0));
+            w.stats.vars.0
+        };
+        assert_eq!(read(&mut w), 1);
+        assert_eq!(read(&mut w), 1);
+        let spoiled = w.call(spoil, This::Value(&base), &[site], Settle::AsIs);
+        assert!(matches!(spoiled, JsResult::Refused(_)), "{spoiled:?}");
+        assert_eq!(read(&mut w), 2);
+        assert_eq!(read(&mut w), 2);
+    }
+
+    /// The variables of a template are most of a request that has them, and the same in each call
+    /// a page makes: they go to Node once.
+    #[test]
+    fn a_templates_variables_are_sent_once_while_they_stay_the_same() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k]; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let Value::Function(get) = d.value.get("get") else {
+            panic!("a function")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut call = |vars: &TemplateVars, key: &str| {
+            let vars = &Arc::new(vars.clone());
+            let before = w.stats.sent;
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(vars),
+                filter: true,
+            };
+            let JsResult::Ok(d) = w.call(
+                get,
+                This::Nunjucks(&this),
+                &[Value::String(key.into())],
+                Settle::AsIs,
+            ) else {
+                panic!("the call works")
+            };
+            (d.value, w.stats.sent - before)
+        };
+        let mut vars = TemplateVars::default();
+        for i in 0..100 {
+            vars.values
+                .insert(format!("name{i}"), Value::Number(f64::from(i)));
+        }
+        let (value, first) = call(&vars, "name7");
+        assert_eq!(value, Value::Number(7.0));
+        let (value, second) = call(&vars, "name8");
+        assert_eq!(value, Value::Number(8.0));
+        assert!(second * 4 < first, "{second} bytes, after {first}");
+        // Set again by the template: the function sees what they are now, and then before.
+        let old = vars.clone();
+        vars.values
+            .insert("name8".to_string(), Value::String("new".into()));
+        assert_eq!(call(&vars, "name8").0, Value::String("new".into()));
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        // More sets of them than either side keeps.
+        for i in 0..100 {
+            vars.values
+                .insert("name8".to_string(), Value::Number(f64::from(1000 + i)));
+            assert_eq!(call(&vars, "name8").0, Value::Number(f64::from(1000 + i)));
+        }
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        assert_eq!(call(&vars, "name8").0, Value::Number(1099.0));
+        assert_eq!(w.verify(), JsResult::Ok(()));
     }
 }
 
