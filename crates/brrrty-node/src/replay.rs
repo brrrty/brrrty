@@ -775,7 +775,8 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
 const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
-/// order of `steps`, ahead of their replies, and compare each reply as it comes.
+/// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
+/// [`Handle::finish`]'s.
 fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));

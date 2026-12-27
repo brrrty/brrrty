@@ -1295,3 +1295,38 @@ fn layouts_that_sort_one_list_are_refused_without_the_order_check() {
     let (page, out) = built(&config, &files(off));
     assert_eq!((page("a"), page("b")), (None, None), "{out}");
 }
+
+/// Whether a layout in which a filter sorts gives the same from the sorted list takes a second render.
+/// The layouts of other pages never show what that one adds. Real 11ty 3.1.8 gives each of these.
+#[test]
+fn what_a_layout_with_a_filters_sort_adds_to_a_log_is_added_once() {
+    if !has_node() {
+        return;
+    }
+    let config = engine(
+        "const log = [];
+  c.addFilter(\"note\", (u) => { log.push(u); return \"n\"; });
+  c.addFilter(\"log\", () => log.join(\"|\"));",
+        &[("log", "(d) => log.join(\"|\")")],
+    );
+    let notes = format!("{{{{ page.url | note }}}}{SORTS}");
+    for (what, last) in [("an engine", "log.tt"), ("a filter", "log.njk")] {
+        let b = format!("---\nlayout: {last}\n---\nb");
+        let (page, out) = built(
+            &config,
+            &[
+                ("_includes/notes.njk", &notes),
+                ("_includes/log.tt", "log"),
+                ("_includes/log.njk", "{{ '' | log }}"),
+                ("a.njk", "---\nlayout: notes.njk\n---\na"),
+                ("b.njk", &b),
+            ],
+        );
+        assert_eq!(
+            page("a").as_deref(),
+            Some("ntwo,one,three"),
+            "{what}: {out}"
+        );
+        assert_eq!(page("b").as_deref(), Some("/a/"), "{what}: {out}");
+    }
+}
