@@ -42,9 +42,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use brrrty_js::functions::After;
 use brrrty_js::runtime::RuntimeFailure;
 use serde_json::{Value as Json, json};
 
@@ -506,10 +507,15 @@ enum Step {
 struct Unit {
     label: Arc<str>,
     page: Option<usize>,
+    after: Option<Arc<OnceLock<After>>>,
     records: Vec<usize>,
     /// Handles of functions made by calls that its requests use before its
     /// own replies made them: another unit must have made them.
     needs: HashSet<u64>,
+    /// Its calls run with none of another's in between, in either replay: it has a list the config
+    /// keeps ([`Record::lent`]). Calls in turn would never run one render's sort of it before
+    /// another's first look at it.
+    whole: bool,
 }
 
 /// Every function handle in `j`: `{"$f": n}` forms, and with `fields`, a
@@ -635,12 +641,15 @@ impl Calls {
                 units.push(Unit {
                     label: r.label.clone(),
                     page: r.page,
+                    after: r.after.clone(),
                     records: Vec::new(),
                     needs: HashSet::new(),
+                    whole: false,
                 });
                 units.len() - 1
             });
             units[u].records.push(i);
+            units[u].whole |= r.lent;
         }
         if !with_needs {
             return units;
@@ -766,7 +775,55 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
 }
 
 /// The order a replay runs `units` in, by index.
+///
+/// A page that reads another's rendered content comes after that page, as in 11ty: any other order
+/// says nothing of 11ty's, and may agree with a first run that had it wrong too.
 fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
+    let mut order = any_order_of(calls, units, interleave);
+    let after = |u: usize| units[u].after.as_ref().and_then(|a| a.get());
+    if calls.serial {
+        // One whose content wasn't there yet is tried again when all others are done.
+        order.sort_by_key(|&u| match after(u) {
+            Some(a) if a.again => (true, u),
+            _ => (false, 0),
+        });
+        return order;
+    }
+    if units
+        .iter()
+        .all(|u| u.after.as_ref().is_none_or(|a| a.get().is_none()))
+    {
+        return order;
+    }
+    let mut of_page: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &u in &order {
+        if let Some(page) = units[u].page {
+            of_page.entry(page).or_default().push(u);
+        }
+    }
+    let mut met = vec![false; units.len()];
+    let mut placed = vec![false; units.len()];
+    let mut out = Vec::with_capacity(units.len());
+    // Each unit is met first, to place those before it, and then placed itself.
+    let mut todo: Vec<usize> = order.into_iter().rev().collect();
+    while let Some(&u) = todo.last() {
+        if met[u] {
+            todo.pop();
+            if !placed[u] {
+                placed[u] = true;
+                out.push(u);
+            }
+            continue;
+        }
+        met[u] = true;
+        let before = after(u).map_or(&[][..], |a| &a.pages);
+        let before = before.iter().filter_map(|p| of_page.get(p)).flatten();
+        todo.extend(before.copied().filter(|&b| !met[b]));
+    }
+    out
+}
+
+fn any_order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
     if interleave {
         (0..units.len()).rev().collect()
     } else {
@@ -790,8 +847,14 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
         let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
         while !active.is_empty() {
             for slot in active.iter_mut() {
-                sequence.push(units[slot.0].records[slot.1]);
-                slot.1 += 1;
+                let unit = &units[slot.0];
+                let to = if unit.whole {
+                    unit.records.len()
+                } else {
+                    slot.1 + 1
+                };
+                sequence.extend_from_slice(&unit.records[slot.1..to]);
+                slot.1 = to;
             }
             active.retain(|(u, at)| *at < units[*u].records.len());
         }
@@ -1010,14 +1073,18 @@ fn stepped(
         while !active.is_empty() {
             let mut progressed = false;
             for slot in active.iter_mut() {
-                let (u, at) = *slot;
-                let i = units[u].records[at];
-                if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
-                    continue;
+                let unit = &units[slot.0];
+                while let Some(&i) = unit.records.get(slot.1) {
+                    if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
+                        break;
+                    }
+                    st.step(w, i)?;
+                    slot.1 += 1;
+                    progressed = true;
+                    if !unit.whole {
+                        break;
+                    }
                 }
-                st.step(w, i)?;
-                slot.1 += 1;
-                progressed = true;
             }
             active.retain(|(u, at)| *at < units[*u].records.len());
             if !progressed && !active.is_empty() {
@@ -1319,6 +1386,8 @@ mod difference_tests {
             unchecked: false,
             images: false,
             link: Default::default(),
+            lent: false,
+            after: None,
             at: 0,
             stood: 0,
         }

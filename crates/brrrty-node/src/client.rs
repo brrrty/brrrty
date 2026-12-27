@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
-use brrrty_js::functions::Link;
+use brrrty_js::functions::{After, Link};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
     JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
@@ -232,6 +232,8 @@ pub(crate) struct Record {
     pub label: Arc<str>,
     /// The page the render belongs to ([`brrrty_js::functions::Unit::page`]).
     pub page: Option<usize>,
+    /// See [`brrrty_js::functions::Unit::after`].
+    pub after: Option<Arc<OnceLock<After>>>,
     pub op: &'static str,
     /// The function called, when the request calls one.
     pub handle: Option<u32>,
@@ -258,6 +260,8 @@ pub(crate) struct Record {
     pub images: bool,
     /// The link of a call ([`brrrty_js::functions::Link`]).
     pub link: Link,
+    /// It took or gave a list the config keeps (see [`LentLists`]).
+    pub lent: bool,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -784,18 +788,17 @@ struct Request<'a> {
     link: Link,
 }
 
-/// What became of Brrrty's copies of the lists the config's filters keep and give again
-/// (`lentLists` in the worker, which numbers them). A filter that sorts one in place sorts the
-/// site's own list, as in 11ty: the copies made before then have an order 11ty shows no more.
+/// The lists the config's filters keep and give again (`lentLists` in the worker, which numbers
+/// them and counts how often each changed). A filter that sorts one in place sorts the site's own
+/// list, as in 11ty. Whether what a page has of it is out of date by then, the worker tells; here
+/// is what the site's code may have kept of Brrrty's copies.
 #[derive(Default)]
 struct LentLists {
-    /// How often each list changed after it was given.
-    changes: HashMap<u64, u32>,
-    /// How often each list was given to each render, but for the calls that only handed it to the
-    /// next.
-    given: HashMap<(u64, Option<u64>), u32>,
-    /// A list given under a link's token, until the next call has taken it.
-    handed: HashMap<u64, (u64, Option<u64>)>,
+    /// How often each list changed, as far as replies told.
+    changes: HashMap<u64, u64>,
+    /// The links' tokens a list was given under that the next call has yet to take, by the render
+    /// that waits.
+    handed: HashMap<u64, Option<u64>>,
     /// The lists of which the site's code may have kept a copy.
     held: HashSet<u64>,
     /// The site's code may hold a copy that isn't what 11ty has.
@@ -803,51 +806,55 @@ struct LentLists {
 }
 
 impl LentLists {
-    /// The list was given to `unit`, under the token `keep` if a call is to take it. How often it
-    /// had changed.
-    fn gave(&mut self, list: u64, unit: Option<u64>, keep: Option<u64>) -> u32 {
-        *self.given.entry((list, unit)).or_default() += 1;
-        if let Some(token) = keep {
-            self.handed.insert(token, (list, unit));
-        }
-        self.changes.get(&list).copied().unwrap_or(0)
-    }
-
-    /// The call the token was for has the list itself.
-    fn taken(&mut self, token: u64) {
-        if let Some(n) = self
-            .handed
-            .remove(&token)
-            .and_then(|to| self.given.get_mut(&to))
-        {
-            *n -= 1;
-        }
-    }
-
-    /// Those of the links `open` that wait with a list.
-    fn waiting(&self, mut open: Vec<u64>) -> Vec<u64> {
-        open.retain(|token| self.handed.contains_key(token));
+    /// Those of the links `open` that wait with a list in `unit`.
+    fn waiting(&self, mut open: Vec<u64>, unit: Option<u64>) -> Vec<u64> {
+        open.retain(|token| self.handed.get(token) == Some(&unit));
         open
     }
 
-    /// The list changed in a call of `unit`. Whether that render has a copy from before, other
-    /// than those the links `open` wait with: the calls they are for get the list itself.
-    fn changed(&mut self, list: u64, unit: Option<u64>, open: &[u64]) -> bool {
-        *self.changes.entry(list).or_default() += 1;
-        self.clash |= self.held.contains(&list);
-        let waiting = open
-            .iter()
-            .filter(|token| self.handed.get(token) == Some(&(list, unit)))
-            .count();
-        self.given
-            .get(&(list, unit))
-            .is_some_and(|n| *n as usize > waiting)
+    /// The list has changed `changes` times. Replies are read in any order.
+    fn changed(&mut self, list: u64, changes: u64) {
+        let known = self.changes.entry(list).or_default();
+        if changes > *known {
+            *known = changes;
+            self.clash |= self.held.contains(&list);
+        }
     }
 
     /// The site's code may have kept a copy.
     fn kept(&mut self, copy: Copied) {
         self.held.insert(copy.list);
         self.clash |= self.changes.get(&copy.list).copied().unwrap_or(0) != copy.changes;
+    }
+}
+
+/// What a reply says of the lists the config's filters keep (`lentCall` in the worker): each with
+/// how often it has changed.
+struct LentReply {
+    /// The one the call gave.
+    gave: Option<(u64, u64)>,
+    /// It took the one the call before it gave, not a copy.
+    took: bool,
+    /// Those that changed.
+    resorted: Vec<(u64, u64)>,
+    /// What the render has of one of them isn't in the order the list is in now.
+    outdated: bool,
+}
+
+impl LentReply {
+    fn of(frame: &Frame) -> LentReply {
+        let list = |v: &Json| Some((v.get(0)?.as_u64()?, v.get(1)?.as_u64()?));
+        let head = &frame.head;
+        LentReply {
+            gave: head.get("lent").and_then(list),
+            took: head.get("took").is_some(),
+            resorted: head
+                .get("resorted")
+                .and_then(Json::as_array)
+                .map(|l| l.iter().filter_map(list).collect())
+                .unwrap_or_default(),
+            outdated: head.get("outdated").and_then(Json::as_bool) == Some(true),
+        }
     }
 }
 
@@ -1663,9 +1670,14 @@ impl Worker {
                 self.dropped |= dropped;
                 unchecked |= dropped;
             } else if logged(req.op) {
-                let (unit, label, page) = match brrrty_js::functions::unit() {
-                    Some(u) => (u.id, u.label, u.page),
-                    None => (u64::MAX - self.call_log.len() as u64, Arc::from(""), None),
+                let (unit, label, page, after) = match brrrty_js::functions::unit() {
+                    Some(u) => (u.id, u.label, u.page, Some(u.after)),
+                    None => (
+                        u64::MAX - self.call_log.len() as u64,
+                        Arc::from(""),
+                        None,
+                        None,
+                    ),
                 };
                 let dropped = frame
                     .as_ref()
@@ -1677,6 +1689,7 @@ impl Worker {
                     unit,
                     label,
                     page,
+                    after,
                     op: req.op,
                     handle: req.handle,
                     text: req.text.into_boxed_str(),
@@ -1696,6 +1709,11 @@ impl Worker {
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
                     link: req.link,
+                    lent: frame.as_ref().is_some_and(|f| {
+                        ["lent", "took", "resorted"]
+                            .iter()
+                            .any(|key| f.head.get(key).is_some())
+                    }),
                 }));
                 unchecked |= dropped;
             }
@@ -1716,17 +1734,9 @@ impl Worker {
             }
             let frame_dropped = frame.head.get("dropShared").is_some();
             let moved = frame.head.get("reordered").cloned();
-            let number = |key: &str| frame.head.get(key).and_then(Json::as_u64);
-            let lent = number("lent");
-            let resorted: Vec<u64> = frame
-                .head
-                .get("resorted")
-                .and_then(Json::as_array)
-                .map(|l| l.iter().filter_map(Json::as_u64).collect())
-                .unwrap_or_default();
-            let took = frame.head.get("took").is_some();
+            let lent = LentReply::of(&frame);
             let mut r = self.interpret(frame, &what);
-            if let Some(refused) = self.follow_lent(req.link, took, &resorted, lent, &r) {
+            if let Some(refused) = self.follow_lent(req.link, &lent, &r) {
                 r = JsResult::Refused(refused);
             }
             if let Some(moved) = moved
@@ -1975,9 +1985,15 @@ impl Worker {
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
                 }
-                let open = self.lent.waiting(brrrty_js::functions::open_links());
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                let open = self.lent.waiting(brrrty_js::functions::open_links(), unit);
                 if !open.is_empty() {
                     let _ = write!(text, ",\"open\":{open:?}");
+                }
+                if let Some(unit) = unit
+                    && (link.keep.is_some() || link.owned.is_some() || !open.is_empty())
+                {
+                    let _ = write!(text, ",\"render\":{unit}");
                 }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
@@ -2433,31 +2449,28 @@ impl Worker {
     }
 
     /// Follow the lists the config's filters keep and give again (`lentLists` in the worker)
-    /// through a call's reply: `lent` is the one it gave, `resorted` those it changed, of the one
-    /// it was handed and those that wait for a later call of the expression. Why the call is refused, where Brrrty's copies of that list would show.
+    /// through a call's reply. Why the call is refused, where Brrrty's copies of one would show.
     fn follow_lent(
         &mut self,
         link: Link,
-        took: bool,
-        resorted: &[u64],
-        lent: Option<u64>,
+        lent: &LentReply,
         r: &JsResult<Decoded>,
     ) -> Option<Refusal> {
-        let unit = brrrty_js::functions::unit().map(|u| u.id);
-        if took && let Some(token) = link.owned {
-            self.lent.taken(token);
+        if lent.took
+            && let Some(token) = link.owned
+        {
+            self.lent.handed.remove(&token);
         }
-        let mut shown = false;
-        if !resorted.is_empty() {
-            let open = self.lent.waiting(brrrty_js::functions::open_links());
-            for &list in resorted {
-                shown |= self.lent.changed(list, unit, &open);
-            }
+        for &(list, changes) in &lent.resorted {
+            self.lent.changed(list, changes);
         }
-        if let (Some(list), JsResult::Ok(d)) = (lent, r)
+        if let (Some((list, changes)), JsResult::Ok(d)) = (lent.gave, r)
             && matches!(d.value, Value::Array(_))
         {
-            let changes = self.lent.gave(list, unit, link.keep);
+            if let Some(token) = link.keep {
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                self.lent.handed.insert(token, unit);
+            }
             self.table.note_copied(&d.value, Copied { list, changes });
         }
         let name = brrrty_js::functions::calling()
@@ -2472,7 +2485,7 @@ impl Worker {
                 impure: true,
             });
         }
-        shown.then(|| Refusal {
+        lent.outdated.then(|| Refusal {
             why: format!(
                 "{name} changes a list the config keeps, which this page was given before: in 11ty what the page has of it changes too, which Brrrty can't follow, so {advice}"
             ),

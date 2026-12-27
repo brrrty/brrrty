@@ -283,9 +283,23 @@ impl Run<'_, '_> {
             drop(own);
             let highlight = recording.finish();
             let drawn = draws.finish();
+            let reads = traps::take_item_reads();
+            let pages: BTreeSet<usize> = reads
+                .iter()
+                .filter(|(_, outcome)| matches!(outcome, Outcome::Ready))
+                .filter_map(|(id, _)| self.live.ids.get(id).copied())
+                .filter(|j| *j != i)
+                .collect();
+            let again = !lock(&self.pending[i]).is_empty();
+            if again || !pages.is_empty() {
+                brrrty_js::functions::note_after(brrrty_js::functions::After {
+                    pages: pages.into_iter().collect(),
+                    again,
+                });
+            }
             Attempt {
                 result,
-                reads: traps::take_item_reads(),
+                reads,
                 held: self
                     .with
                     .names

@@ -198,7 +198,7 @@ pub(crate) type Refs = std::sync::Arc<std::sync::RwLock<Vec<Value>>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Copied {
     pub list: u64,
-    pub changes: u32,
+    pub changes: u64,
 }
 
 /// The lists and objects the workers have, by address. Each is held, so

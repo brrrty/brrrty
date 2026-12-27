@@ -372,6 +372,8 @@ pub struct Unit {
     /// page's content or layouts: the order a serial build renders pages in
     /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
     pub page: Option<usize>,
+    /// What it read of other pages' rendered content, once it is known.
+    pub after: Arc<std::sync::OnceLock<After>>,
 }
 
 impl Unit {
@@ -381,8 +383,27 @@ impl Unit {
             id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             label: label.into(),
             page: None,
+            after: Arc::default(),
         }
     }
+}
+
+/// The renders one render comes after in 11ty, as it reads the content they give.
+#[derive(Debug, Default)]
+pub struct After {
+    /// The pages it read the content of, by their place in the build's list of pages.
+    pub pages: Vec<usize>,
+    /// It is a page's second try or a later one: 11ty makes those after every other page's first.
+    pub again: bool,
+}
+
+/// Note what the render this thread is in comes after.
+pub fn note_after(after: After) {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow() {
+            let _ = u.after.set(after);
+        }
+    });
 }
 
 /// Marks the calls made on this thread, until it drops, as one render
