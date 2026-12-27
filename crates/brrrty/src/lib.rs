@@ -6,6 +6,7 @@ pub mod doctor;
 pub mod init;
 pub mod js_config;
 pub mod options;
+pub mod order_record;
 pub mod report;
 pub mod serve;
 
