@@ -1537,13 +1537,6 @@ function configRecorder() {
     }
     return out;
   };
-  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
-  // collect the page: Brrrty has already used them, so a write to one is refused.
-  const REREAD = new Set([
-    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
-    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
-    "templateEngineOverride",
-  ]);
   // The keys an item has of its own: 11ty reads these to build and place the page, or Brrrty
   // makes them itself, so a write to one is refused (`outputPath` aside). Any other key is a
   // property of the callback's own, which only templates and functions read.

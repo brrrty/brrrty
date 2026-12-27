@@ -668,6 +668,8 @@ function strictByTree(text) {
 const rawBinding = typeof process.binding === "function" ? process.binding.bind(process) : null;
 const VmScript = vm.Script;
 const InspectorSession = inspector.Session;
+// Taken before the site can put its own in its place.
+const inspectValue = util.inspect;
 const RawFunction = Function;
 let acornModule;
 
@@ -1624,6 +1626,183 @@ function noteWrite() {
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
 
+// The keys of an item's `data` that 11ty reads again to build, place or collect the page: Brrrty
+// has already used them, so a write to one is refused.
+const REREAD = new Set([
+  "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
+  "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
+  "templateEngineOverride",
+]);
+
+// What computed functions that read the collections wrote onto the data of the pages there, by
+// that data: each key to the computed key whose functions write it. The value stays theirs, so a
+// later call may change it where it is.
+const pageSlots = new WeakMap();
+// The lists and plain objects in those values, to the same computed key.
+const writtenBy = new WeakMap();
+// The lists and objects such functions returned: each is in its own page's data in 11ty, so one
+// also written onto a page would show there what later calls add to it.
+const returned = new WeakSet();
+
+// Notes a value one of them returned, and says whether it holds a list or object written onto a
+// page.
+function returnsWritten(value, met = new Set()) {
+  const v = unwrapProxy(value);
+  if (!isObject(v) || met.has(v) || isItem(v)) return false;
+  met.add(v);
+  if (writtenBy.has(v)) return true;
+  returned.add(v);
+  return Object.values(v).some((x) => returnsWritten(x, met));
+}
+
+// Whether what a function returned is still waiting: it is a promise that hasn't settled, or
+// something else with a `then`, which only settles later.
+function stillWaits(value) {
+  if (!isObject(value)) return false;
+  if (!utilTypes.isPromise(value)) return typeof value.then === "function";
+  return /^[^{]*\{\s*<pending>/.test(inspectValue(value, { depth: 0, customInspect: false, getters: false }));
+}
+
+// The pages in a `collections` object, worked out once for all the calls that are given it: each
+// item's data to the item, the same by page (see `dataKeyOf`), the data written onto, and whether a
+// function given it has waited (see `stillWaits`). It is looked at under any guard, so nothing
+// counts as a read of the site's.
+const pagesIn = new WeakMap();
+
+function collectionPages(data) {
+  const unguarded = (v) => guardTarget.get(v) ?? unwrapProxy(v);
+  const given = ownDescriptor(data, "collections")?.value;
+  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set(), waited: false };
+  const collections = unguarded(given);
+  let pages = pagesIn.get(collections);
+  if (pages !== undefined) return pages;
+  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set(), waited: false }));
+  for (const k of Reflect.ownKeys(collections)) {
+    const value = reflectOwnDescriptor(collections, k)?.value;
+    const list = isObject(value) ? unguarded(value) : null;
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      const raw = unwrapProxy(item);
+      const d = isObject(raw) ? ownDescriptor(raw, "data")?.value : undefined;
+      if (!isObject(d)) continue;
+      const theirs = unwrapProxy(d);
+      pages.items.set(theirs, raw);
+      const which = dataKeyOf(theirs);
+      if (which !== null) pages.byPage.set(which, theirs);
+      if (pageSlots.has(theirs)) pages.written.add(theirs);
+    }
+  }
+  return pages;
+}
+
+// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
+// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
+// the worker's copy of the item, which later calls are given too, and is sent back with the last
+// call's value (see `all`).
+function pageWrites(own, by) {
+  const pages = collectionPages(own);
+  const { items, byPage, written } = pages;
+  // The page's own item: in 11ty its data is the very object the function is given.
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  for (const key of pageSlots.get(self)?.keys() ?? []) own[key] = self[key];
+
+  const followable = (v, inside = new Set()) => {
+    if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
+    v = unwrapProxy(v);
+    if (items.has(v)) return false;
+    if (isItem(v)) return true;
+    // An object Brrrty sent, or a function returned, is in other data too, where a later change to
+    // it wouldn't show.
+    if (idOf.has(v) || returned.has(v)) return false;
+    if (isDateValue(v)) return true;
+    if (inside.has(v) || utilTypes.isProxy(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
+    inside.add(v);
+    const ok = Reflect.ownKeys(v).every((k) => {
+      const d = ownDescriptor(v, k);
+      return typeof k === "string" && "value" in d && followable(d.value, inside);
+    });
+    inside.delete(v);
+    return ok;
+  };
+  const noteOwn = (value, met = new Set()) => {
+    const v = unwrapProxy(value);
+    if (!isObject(v) || met.has(v) || isItem(v)) return;
+    met.add(v);
+    writtenBy.set(v, by);
+    for (const x of Object.values(v)) noteOwn(x, met);
+  };
+  // What this call set. The function may still change it, which nothing sees: it made it.
+  const set = [];
+  let open = true;
+  // Whether it wrote once it, or a call before it, had waited.
+  let late = false;
+
+  return {
+    // Whether this call wrote onto a page.
+    get wrote() {
+      return set.length > 0;
+    },
+    // Whether it can't be followed because it, or one before it, waited.
+    get outOfOrder() {
+      return pages.waited && (late || written.size > 0);
+    },
+    follows(target, key, value) {
+      // 11ty starts every page's function before any goes on after a wait, so only what one does
+      // before it returns is in the order of the pages.
+      if (!open || pages.waited) {
+        if (items.has(target === own ? self : target) || writtenBy.has(target)) late = true;
+        return false;
+      }
+      const data = target === own ? self : target;
+      if (data !== undefined && items.has(data)) {
+        if (typeof key !== "string" || REREAD.has(key) || !followable(value)) return false;
+        let slots = pageSlots.get(data);
+        if (slots === undefined) pageSlots.set(data, (slots = new Map()));
+        // 11ty runs every page's first computed key before any page's second.
+        if (slots.has(key) && slots.get(key) !== by) return false;
+        slots.set(key, by);
+        written.add(data);
+        if (data !== target) data[key] = value;
+      } else if (writtenBy.get(target) !== by || !followable(value)) {
+        return false;
+      }
+      noteOwn(value);
+      set.push(value);
+      return true;
+    },
+    // The function returned `value`.
+    returns(value) {
+      open = false;
+      pages.waited ||= stillWaits(value);
+    },
+    // Looks at what the call set as it left it. False when it can't be followed.
+    settle() {
+      for (const value of set) {
+        if (!followable(value)) return false;
+        noteOwn(value);
+      }
+      return true;
+    },
+    // Everything written onto the pages, once the last function has run, as
+    // `[inputPath, url, outputPath, key, value]`; null when a value can't be followed. Only now: a
+    // function may change a list it kept with no write seen here, and nothing reads it in between
+    // but the functions, which are given the worker's own.
+    all() {
+      const out = [];
+      for (const data of written) {
+        const item = items.get(data);
+        for (const key of pageSlots.get(data).keys()) {
+          const value = data[key];
+          if (!followable(value)) return null;
+          out.push([item.inputPath, item.url, item.page?.outputPath ?? item.outputPath, key, value]);
+        }
+      }
+      return out;
+    },
+  };
+}
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1775,7 +1954,8 @@ const membrane = {
     return d;
   },
   set(t, k, v) {
-    if (itemWrites === null || !itemWrites.follows(t, k, unwrapProxy(v))) noteWrite();
+    const follower = itemWrites ?? S().follower ?? null;
+    if (follower === null || !follower.follows(t, k, unwrapProxy(v))) noteWrite();
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -5933,6 +6113,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     const reordered = follows ? (S().reordered = new Map()) : null;
     try {
       value = fn.apply(self, handed);
+      S().follower?.returns(value);
     } finally {
       S().reordered = null;
       if (reordered !== null) {
@@ -6794,14 +6975,52 @@ async function handle(req) {
       // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
       const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
       // A computed value is set where it goes; a plain permalink isn't.
-      const r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
-      if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
+      const follower = req.writes === undefined ? null : pageWrites(p.data, req.set);
+      // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
+      const without = (reply) => {
+        if (follower === null || !follower.wrote) return reply;
+        dropPersistent();
+        return { ...reply, dropShared: true };
+      };
+      S().follower = follower;
+      let r;
+      try {
+        r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+      } catch (e) {
+        if (e instanceof Stale) throw e;
+        return without(failedReply(e));
+      } finally {
+        S().follower = null;
+      }
+      if (follower?.outOfOrder) {
+        return without({
+          refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
+          dropShared: r.dropShared,
+        });
+      }
+      if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
+      let writes = null;
+      if (follower !== null) {
+        const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
+        if (!follower.settle()) return without(cant);
+        if (returnsWritten(r.value)) {
+          return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
+        }
+        if (req.writes === "all") {
+          writes = follower.all();
+          if (writes === null) return without(cant);
+          if (writes.length === 0) writes = null;
+        } else if (follower.wrote) {
+          writes = [];
+        }
+      }
       if (typeof req.set === "string") {
-        if (throughList(p.data, req.set)) return { refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` };
+        if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
         ownPath(p.data, req.set);
         lodashSet(p.data, req.set, r.value);
       }
-      return { okText: r.okText };
+      if (writes === null) return { okText: r.okText };
+      return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
     }
     case "pageSet": {
       const p = getPage(req.page);

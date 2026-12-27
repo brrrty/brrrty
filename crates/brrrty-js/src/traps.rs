@@ -34,7 +34,7 @@
 //! made again because its page's data changed (see [`stand_for`]). A runtime
 //! that was given an earlier one keeps it, as it is now.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -426,6 +426,32 @@ pub fn note_unnamed() {
 /// `to`.
 pub fn swap_unnamed(to: bool) -> bool {
     UNNAMED.with(|r| r.replace(to))
+}
+
+/// What a computed function may do with the data of the pages in its collections.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum FollowWrites {
+    /// Read it: a write is refused.
+    #[default]
+    No,
+    /// Write onto it. The worker keeps what is written, and says that something was.
+    Note,
+    /// The same, for the last such call: it sends back what they all wrote.
+    Send,
+}
+
+thread_local! {
+    static FOLLOW_WRITES: Cell<FollowWrites> = const { Cell::new(FollowWrites::No) };
+}
+
+/// What computed functions called on this thread may do from now on. Gives what it was.
+pub fn swap_follow_writes(to: FollowWrites) -> FollowWrites {
+    FOLLOW_WRITES.with(|f| f.replace(to))
+}
+
+/// What a computed function called now may do (see [`swap_follow_writes`]).
+pub fn follows_writes() -> FollowWrites {
+    FOLLOW_WRITES.with(Cell::get)
 }
 
 /// How many reorders are noted since [`swap_reorders`].
