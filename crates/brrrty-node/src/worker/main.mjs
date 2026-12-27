@@ -297,13 +297,17 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
   const gone = (p, call) =>
     Object.assign(new Error(`ENOENT: no such file or directory, ${call} '${p}'`), { code: "ENOENT", errno: -2, syscall: call, path: String(p) });
   const promised = Symbol.for("nodejs.util.promisify.custom");
-  const replace = (obj, name, make) => {
-    const real = obj[name];
+  // Some functions (`exec`, `execFile`, `fs.exists`) have a form of their own for
+  // `util.promisify`, with other arguments and answers than its general one. That form is wrapped
+  // too, never made up here: by `make`, or by `makePromised` where its answers need reading.
+  const wrap = (real, make, makePromised) => {
     const made = make(real);
-    // `util.promisify(fs.exists)` gives a function of its own.
-    if (real[promised]) made[promised] = (p) => new Promise((resolve) => made(p, resolve));
-    const { [promised]: _, ...rest } = Object.getOwnPropertyDescriptors(real);
-    obj[name] = Object.defineProperties(made, rest);
+    const own = Object.getOwnPropertyDescriptors(real);
+    if (own[promised]) own[promised].value = wrap(real[promised], makePromised);
+    return Object.defineProperties(made, own);
+  };
+  const replace = (obj, name, make, makePromised = make) => {
+    obj[name] = wrap(obj[name], make, makePromised);
   };
   // A replay runs the `eleventy.before` handlers again while the build's pages read what they
   // wrote. Writing a file empties it first, so one that would only get what it holds already is
@@ -408,6 +412,11 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
       if (!found) missed(p);
       cb(found);
     });
+  }, (real) => async function (p) {
+    if (hidden(p)) return false;
+    const found = await real.call(this, p);
+    if (!found) missed(p);
+    return found;
   });
 }
 const reads = new Set();
