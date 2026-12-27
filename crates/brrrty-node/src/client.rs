@@ -3529,7 +3529,7 @@ struct Walks {
 impl WalkMemo {
     const MOST: u32 = 64;
 
-    /// A build of `root` was sent back.
+    /// A build of `root` was sent back, to run again as `walk` says.
     pub(crate) fn sent_back(&mut self, root: &Path, walk: Walk) {
         let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
             walk: walk.clone(),
@@ -3546,7 +3546,7 @@ impl WalkMemo {
         w.left = w.last;
     }
 
-    /// A build of `root` starts: why it walks, if it does.
+    /// How the build of `root` that starts now walks, if it does.
     pub(crate) fn starting(&mut self, root: &Path) -> Option<Walk> {
         let w = self.roots.get_mut(root)?;
         if w.left == 0 {
