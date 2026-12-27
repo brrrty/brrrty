@@ -2240,6 +2240,7 @@ class RenderScope {
 
 // Node's own garbage collector, run to the end.
 let collectGarbage;
+let ownTurn;
 let finding = null;
 const gcLeaves = process.env.BRRRTY_JS_TEST_GC_LEAVES !== undefined;
 delete process.env.BRRRTY_JS_TEST_GC_LEAVES;
@@ -2255,6 +2256,25 @@ function lookIsDue() {
   const renders = scopesEnded - firstReorder;
   const since = scopesEnded - scopesLooked;
   return since > 0 && (renders <= EVERY_RENDER || since * 8 >= renders);
+}
+
+// The first of `given` that something holds, after a collection. One collection can leave what nothing
+// holds (in one build of four of a site with 250 pages), and the next one or two always took it, so
+// what is there is collected again. No code of the site's runs in between: it
+// could let go of what it kept.
+function stillHeld(given) {
+  const there = () => given.filter(({ ref }) => ref.deref() !== undefined);
+  let held = there();
+  for (let i = 0; i < 5 && held.length > 0; i++) {
+    // Reading a reference keeps its object until the microtasks of the turn have run. Those of a
+    // context with a queue of its own run now.
+    ownTurn ??= vm.createContext({}, { microtaskMode: "afterEvaluate" });
+    vm.runInContext("0", ownTurn);
+    collectGarbage();
+    given = held;
+    held = there();
+  }
+  return held[0];
 }
 
 // Look for wrappers of the renders that are over which the site's code still has. Requests that ask
@@ -2274,7 +2294,7 @@ function findKept() {
         collectGarbage();
         looks++;
         scopesLooked = scopesEnded;
-        const kept = overScopes.flat().find(({ ref }) => ref.deref() !== undefined);
+        const kept = stillHeld(overScopes.flat());
         if (kept !== undefined) keepsList(kept.of);
         overScopes = [];
         resolve();
