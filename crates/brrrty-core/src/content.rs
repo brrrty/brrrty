@@ -189,6 +189,35 @@ struct Waits {
     waiters: HashMap<usize, Vec<usize>>,
     /// For each page, how many pages it still waits for.
     count: Vec<usize>,
+    /// How many renders are running or about to.
+    active: usize,
+    /// The pages that render again only once nothing else does ([`Run::draft`]).
+    last: Vec<bool>,
+    /// Those of them whose content to wait for is there.
+    parked: Vec<usize>,
+}
+
+impl Waits {
+    /// The page has all the content it waited for: whether it can render again now. One that goes
+    /// last is parked instead.
+    fn wake(&mut self, i: usize) -> bool {
+        if self.last[i] {
+            self.parked.push(i);
+            return false;
+        }
+        self.active += 1;
+        true
+    }
+
+    /// A render ended: the parked pages to render now, if it was the last one running.
+    fn ended(&mut self) -> Vec<usize> {
+        self.active -= 1;
+        if self.active > 0 {
+            return Vec::new();
+        }
+        self.active = self.parked.len();
+        std::mem::take(&mut self.parked)
+    }
 }
 
 struct Run<'a, 'p> {
@@ -208,7 +237,21 @@ struct Run<'a, 'p> {
 }
 
 impl Run<'_, '_> {
+    /// Render page `i`, which [`Waits::active`] counts already, and then what waited for it.
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
+        self.draft(i, scope);
+        let parked = lock(&self.waits).ended();
+        for j in parked {
+            scope.spawn(move |s| self.render(j, s));
+        }
+    }
+
+    /// One try at page `i`. A JavaScript template stops at the first content that isn't there, so
+    /// a draft names only one page of all those it reads. Rendering again after each of them would
+    /// take a render per page read, so a page whose second draft misses content too waits until
+    /// nothing else renders, like the pages 11ty tries again after every other template. That
+    /// can't leave a page waiting for good: once nothing renders, all the parked ones do.
+    fn draft<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         let page = &self.pages[i];
         let job = Job {
             data: self.turns.and_then(|t| t.data(i)).unwrap_or(page.job.data),
@@ -337,10 +380,12 @@ impl Run<'_, '_> {
                 }
             } else {
                 waits.count[i] = count;
+                waits.last[i] = !before.is_empty();
                 *before = pending;
                 drop(before);
+                let now = count == 0 && waits.wake(i);
                 drop(waits);
-                if count == 0 {
+                if now {
                     scope.spawn(move |s| self.render(i, s));
                 }
                 return;
@@ -409,7 +454,7 @@ impl Run<'_, '_> {
             list.into_iter()
                 .filter(|&j| {
                     waits.count[j] -= 1;
-                    waits.count[j] == 0
+                    waits.count[j] == 0 && waits.wake(j)
                 })
                 .collect()
         };
@@ -559,6 +604,9 @@ fn render_pass(
         waits: Mutex::new(Waits {
             waiters: HashMap::new(),
             count: vec![0; n],
+            active: (0..n).filter(|&i| pages[i].renderable && redo[i]).count(),
+            last: vec![false; n],
+            parked: Vec::new(),
         }),
         states,
         yaml,

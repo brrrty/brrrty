@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.196 - 2026-12-26
+
+- A plugin's `_renderFunction` replacement is now used for `compileOptions.permalink`, as in 11ty. Before, `eleventy-sass` with its revision hash option stopped the build. `this.config` in `addExtension` functions now answers `in`, key listing and writes correctly or stops with an error (#1092, #1208).
+- A Liquid shortcode or paired shortcode can now read `this.ctx`. Before, it got undefined, which stopped the build or, with `this.ctx?.x`, wrote a wrong page with no error (#1127, #1213).
+- A property that a collection callback sets on its items, such as `item.year`, is now there for later templates and functions, as in 11ty. Before, the collection was refused (#1165, #1232).
+- After `brrrty init`, a plugin's template formats and virtual templates are no longer dropped, for example a stylesheet that was never written, with no error. A virtual template in a format the project doesn't list is now skipped with a warning, as in 11ty. This includes the RSS plugin's feed when `njk` isn't listed, which Brrrty wrote before. A site that now processes more formats this way can reach a refusal it didn't before (#1196, #1203, #1224).
+- A filter that remembers `Date.now()` no longer makes pages that list the names in `collections` build on one run and be refused on the next, or hang the build (#1151, #1219).
+- `locale_url` given the url of a `permalink: false` page now does what 11ty does. Before, it stopped the build (#1197, #1226).
+- A page built without `collections` now says why, instead of saying that 11ty stops the build at a data function (#1129, #1217).
+
 ## 0.2.195 - 2026-12-26
 
 - A build on 0.2.193 or 0.2.194 could use all the machine's memory and be killed, when a filter was given a list of pages on a site with a lot of global data. That is fixed (#1192, #1193, #1194).

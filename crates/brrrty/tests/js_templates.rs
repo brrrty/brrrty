@@ -2050,3 +2050,102 @@ fn a_buffer_in_data_refuses_only_the_page_that_reads_it_outside_node() {
     assert!(said.contains("loud.11ty.js"), "{said}");
     assert!(!said.contains("quiet.11ty.js"), "{said}");
 }
+
+/// 12 posts whose content is ready one after another, and what `extra` adds.
+fn slow_posts_site(extra: &[(&str, &str)]) -> tempfile::TempDir {
+    let posts: Vec<(String, String)> = (0..12)
+        .map(|i| {
+            (
+                format!("src/posts/p{i:02}.njk"),
+                format!(
+                    "---\ntags: post\ndate: 2024-01-{:02}\n---\n{{% wait {} %}}p{i}",
+                    i + 1,
+                    i * 20
+                ),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addAsyncShortcode(\"wait\", (ms) => new Promise((r) => setTimeout(() => r(\"\"), ms))); };\n",
+        ),
+    ];
+    files.extend(posts.iter().map(|(p, b)| (p.as_str(), b.as_str())));
+    files.extend_from_slice(extra);
+    site(&files)
+}
+
+/// How many `render` requests Node got, from a traced build that must work.
+fn traced_renders(dir: &Path) -> usize {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    out.lines()
+        .filter_map(|l| l.strip_prefix("note:   render: "))
+        .filter_map(|l| l.split(' ').next()?.parse().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no render count: {out}"))
+}
+
+const ALL_POSTS: &str = "data.collections.post.map((p) => p.templateContent.trim()).join(\",\")";
+
+fn posts_joined() -> String {
+    let all: Vec<String> = (0..12).map(|i| format!("p{i}")).collect();
+    all.join(",")
+}
+
+/// A JavaScript template stops at the first post whose content isn't rendered yet, so it names one
+/// post at a time. Rendering it again after each one took a render per post, and the replay check
+/// ran them all again: 100 s on a site of 6,800 posts that 11ty builds in 14 s.
+#[test]
+fn a_javascript_template_that_reads_every_posts_content_is_not_rendered_once_per_post() {
+    if !has_node() {
+        return;
+    }
+    let body = format!("module.exports = (data) => {ALL_POSTS};\n");
+    let t = slow_posts_site(&[("src/stats.11ty.js", &body)]);
+    let renders = traced_renders(t.path());
+    assert_eq!(read(t.path(), "stats/index.html"), posts_joined());
+    assert!(renders <= 3, "{renders} renders of one template");
+}
+
+/// A page that waits for all the others still gives its content to a page that reads it, and two
+/// such pages don't wait for each other.
+#[test]
+fn pages_that_wait_for_every_post_can_be_read_by_others() {
+    if !has_node() {
+        return;
+    }
+    let body = |tag: &str, more: &str| {
+        format!(
+            "module.exports = {{ data: {{ tags: \"{tag}\" }}, render: (data) => {ALL_POSTS}{more} }};\n"
+        )
+    };
+    let a = body("a", "");
+    let b = body("b", " + \"|\" + data.collections.a[0].templateContent");
+    let t = slow_posts_site(&[
+        ("src/a.11ty.js", &a),
+        ("src/b.11ty.js", &b),
+        (
+            "src/c.njk",
+            "{% for p in collections.b %}{{ p.templateContent | safe }}{% endfor %}!",
+        ),
+    ]);
+    let renders = traced_renders(t.path());
+    let all = posts_joined();
+    assert_eq!(read(t.path(), "a/index.html"), all);
+    assert_eq!(read(t.path(), "b/index.html"), format!("{all}|{all}"));
+    assert_eq!(read(t.path(), "c/index.html"), format!("{all}|{all}!"));
+    assert!(renders <= 7, "{renders} renders of two templates");
+}
