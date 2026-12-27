@@ -74,7 +74,8 @@ function ejsLoaded(m, file) {
 // Whether the plugin's own code called the function that asks: not another library that a site
 // put in its place (`eleventyLibraryOverride`), which may do more.
 function calledByPlugin() {
-  if (Error.prepareStackTrace !== nodePrepare || !(Error.stackTraceLimit >= 4)) return false;
+  const prepare = Error.prepareStackTrace;
+  if ((prepare !== nodePrepare && prepare !== ownPrepare) || !(Error.stackTraceLimit >= 4)) return false;
   // The error itself, this function, the stand-in, its caller.
   const caller = String(new Error().stack).split("\n")[3] ?? "";
   return [...ejsFiles].some((file) => /ejsConfig\.js$/.test(file) && (caller.includes(`(${file}:`) || caller.includes(`at ${file}:`)));

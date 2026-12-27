@@ -3080,6 +3080,8 @@ if (!walkOnly) {
 // as it happens, so the property is looked at after every request
 // (`checkStackHook`).
 const nodePrepare = Error.prepareStackTrace;
+// The worker's stand-in for it, once it is in place.
+let ownPrepare = null;
 let stackGetter = null;
 let stackSetter = null;
 
@@ -3187,6 +3189,7 @@ if (!walkOnly) {
     defineProperty(standIn, "name", { value: nodePrepare.name, configurable: true });
     defineProperty(standIn, "length", { value: nodePrepare.length, configurable: true });
     disguise(standIn, nodePrepare);
+    ownPrepare = standIn;
     let current = standIn;
     const d = ownDescriptor(Error, "prepareStackTrace");
     stackGetter = function () {
