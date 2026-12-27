@@ -2015,6 +2015,24 @@ fn a_callback_whose_sort_does_not_settle_the_order_is_tried_in_every_order() {
     assert!(latest_tried(&same, "") > 3);
 }
 
+/// 11ty never adds the pages of one folder the other way round, so a result (or an error) that only
+/// that gives refuses nothing: every order it can add them in is tried instead.
+#[test]
+fn a_callback_that_differs_only_with_the_pages_reversed_is_tried_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    for answer in ["return false", "throw new Error(\"reversed\")"] {
+        let t = latest_site("", |i| i + 1);
+        let config = format!(
+            "let last;\nconst fine = (p) => {{ const was = last; last = p.fileSlug; if (was === \"p03\" && last === \"p00\") {answer}; return true; }};\nmodule.exports = function (c) {{\n  c.addCollection(\"latest\", (api) => api.getAll().filter((p) => fine(p)).sort((a, b) => a.date - b.date).slice(0, 5));\n}};\n"
+        );
+        fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+        let tried = latest_tried(&t, " p00 p01 p02 p03 ");
+        assert!(tried > 3, "tried in {tried} orders");
+    }
+}
+
 /// The proof takes the site's own functions to answer alike for the same page, and the second order
 /// checks that. This one answers by the page it saw before, and the first of the other orders the
 /// data files allow is the usual one again here: only the pages the other way round tell.

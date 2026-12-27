@@ -1840,8 +1840,9 @@ function configRecorder() {
         if (!settled) sorts = null;
         return result;
       };
-      // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if what
-      // it calls answers alike each time. Two opposite orders are tried still, to see that it does.
+      // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if
+      // what it calls answers alike each time. The pages the other way round are tried still, to
+      // see that it does: not one of `orders`, whose first may be the usual one again.
       let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
@@ -1849,13 +1850,23 @@ function configRecorder() {
       // The usual order again at the end: its result is the one that is kept.
       let result;
       let tried = 1;
-      let left = [...(sorts ? orders.slice(0, 1) : orders), usual];
+      if (sorts !== null) {
+        tried++;
+        try {
+          if (!sameCopy(first, copyOf(await inOrder([...usual].reverse())))) sorts = null;
+        } catch {
+          sorts = null;
+        }
+      }
+      // 11ty may never add the pages the other way round, so what that gives decides nothing but
+      // this: unless it is the same, every order is tried after all.
+      const left = [...(sorts === null ? orders : []), usual];
       while (left.length > 0) {
         const settled = sorts !== null;
         result = await inOrder(left.shift());
         tried++;
-        // Its sort left pages tied only this time: every order is tried after all.
-        if (settled && sorts === null) left = [...orders, usual];
+        // Its sort left pages tied only this time.
+        if (settled && sorts === null) left.push(...orders, usual);
         if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
