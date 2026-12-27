@@ -270,4 +270,41 @@ fn after_handlers_get_output_paths_through_a_symlink() {
             output.display()
         );
     }
+
+    // And the paths as written: 11ty's are the output folder as named, then
+    // the page's file, like `page.outputPath`.
+    fs::write(
+        site.join("eleventy.config.js"),
+        r#"const fs = require("node:fs");
+module.exports = function (eleventyConfig) {
+  eleventyConfig.on("eleventy.after", ({ results }) => {
+    fs.writeFileSync("paths.txt", results.map((r) => r.outputPath).sort().join("\n"));
+  });
+  return { dir: { input: "src" } };
+};
+"#,
+    )
+    .expect("config");
+    let absolute = link.join("out").display().to_string();
+    for (output, named) in [
+        ("_site", "./_site"),
+        ("../outside", "../outside"),
+        (&absolute, &absolute),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(link.join("site"))
+            .args(["build", "--input", "src", "--output", output])
+            .output()
+            .expect("run brrrty");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(link.join("site/paths.txt")).expect("paths.txt"),
+            format!("{named}/about/index.html\n{named}/index.html"),
+            "--output {output}"
+        );
+    }
 }
