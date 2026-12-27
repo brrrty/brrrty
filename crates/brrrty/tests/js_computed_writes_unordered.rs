@@ -59,6 +59,7 @@ fn build_posts(posts: &[&str], before: &str, body: &str, args: &[&str]) -> Resul
         ("package.json", "{\"type\":\"commonjs\"}"),
         ("src/a/a.11tydata.js", data),
         ("src/b/b.11tydata.js", data),
+        ("src/c/c.11tydata.js", data),
         ("src/list.njk", list),
     ]
     .into_iter()
@@ -264,6 +265,57 @@ fn a_variable_other_pages_change_during_a_wait_is_refused() {
     refused_in_the_middle(
         "let last;",
         "if (slug[0] === 'b') { last = slug; await null; (on('a1').seen ??= []).push(last); }",
+    );
+}
+
+/// The probe `1241s-first-own`: 11ty gives `none` when the second folder's data file loads first, for
+/// `b1` is the first page of all then, and `had` otherwise.
+#[test]
+fn a_page_that_is_first_when_its_folder_loads_first_is_refused() {
+    refused_in_the_middle(
+        "",
+        "if (slug === 'b1') return all.some((p) => p.data.seen) ? 'had' : 'none';
+    if (slug !== 'list') on(slug).seen = [slug];",
+    );
+}
+
+/// The same with a count (`1241s-first-count`).
+#[test]
+fn a_page_that_counts_what_the_other_folder_adds_is_refused() {
+    refused_in_the_middle(
+        "",
+        "if (slug === 'b1') return all.filter((p) => p.data.seen).length > 0;
+    if (slug !== 'list') on(slug).seen = [slug];",
+    );
+}
+
+/// The same through a variable (`1241s-first-var`). The list's own page always comes before the
+/// folders', so each folder's first page is second in one order only.
+#[test]
+fn a_count_that_only_one_order_changes_is_refused() {
+    if has_node() {
+        let posts = ["a/a1", "a/a2", "b/b1", "b/b2", "c/c1", "c/c2"];
+        for first in ["a1", "b1", "c1"] {
+            let body = format!("n++; if (slug === '{first}') on('a2').seen = [n === 2];");
+            let err = build_posts(&posts, "let n = 0;", &body, &[]).expect_err("refused");
+            assert!(err.contains(CHANGES), "{first}: {err}");
+        }
+    }
+}
+
+/// The probe `1241s-made-late`: 11ty lists `b1` on `a1`. The call has returned by then.
+#[test]
+fn a_list_added_to_after_the_call_returned_is_refused() {
+    let late = |wait: &str| {
+        format!(
+            "if (slug === 'b1') {{ const l = on('a1').seen = []; (async () => {{ {wait}; l.push(slug); }})(); }}"
+        )
+    };
+    refused_in_the_middle("", &late("for (let i = 0; i < 20; i++) await null"));
+    refused_in_the_middle("", &late("await wait(20)"));
+    refused_in_the_middle(
+        "",
+        &late("await require('fs').promises.readFile(__filename)"),
     );
 }
 
