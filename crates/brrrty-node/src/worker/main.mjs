@@ -466,6 +466,10 @@ let again = null;
 // they are frozen, and a failed write is what the worker looks for.
 let exportsMode = "walk";
 
+// The build that runs again is to give every render of a custom engine the same lists (see
+// `RenderScope`).
+let againShared = false;
+
 function cantVouch(why) {
   if (unprovable === null) unprovable = why;
   if (exportsMode === "frozen" && again === null) again = why;
@@ -475,6 +479,10 @@ function cantVouch(why) {
 // walk: strict mode may have changed what a file loaded as strict did.
 function redo(why) {
   if (again === null) again = why;
+}
+
+function askAgain() {
+  return againShared ? { again, shared: true } : { again };
 }
 
 // Set once something may tell strict code from sloppy: no file is loaded
@@ -551,6 +559,8 @@ const walkOnly = process.env.BRRRTY_JS_EXPORTS === "walk";
 // Why, when Brrrty asked: this folder's last build was sent back.
 if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY ? `this folder's last build was sent back: ${process.env.BRRRTY_JS_WALK_WHY}` : "BRRRTY_JS_EXPORTS=walk");
 delete process.env.BRRRTY_JS_EXPORTS;
+const sharedLists = process.env.BRRRTY_JS_LISTS === "shared";
+delete process.env.BRRRTY_JS_LISTS;
 delete process.env.BRRRTY_JS_WALK_WHY;
 if (!loadHooks) cantVouch("this Node has no module load hooks (before 22.15), so the worker can't see every file that loads");
 if (/(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-(default-)?config-file|--inspect[\w-]*)([=\s]|$)/.test(`${process.execArgv.join(" ")} ${process.env.NODE_OPTIONS || ""}`)) {
@@ -1666,11 +1676,9 @@ function listReorder(native, t, r, see) {
     const { reordered } = S();
     const own = ownLists.get(t);
     if (own !== undefined) {
-      reordersSeen = true;
       // Too late to tell of it.
-      if (own.scope.over) noteWrite();
-    }
-    else if (reordered === null) noteWrite();
+      if (own.scope.over) keepsList(own.of);
+    } else if (reordered === null) noteWrite();
     else if (!reordered.has(t)) reordered.set(t, before);
     for (let i = 0; i < after.length; i++) t[i] = after[i];
     return r;
@@ -1793,50 +1801,92 @@ const membrane = {
 // 11ty gives every render the same lists, so one that reverses or sorts a list in place changes it
 // for the pages after it. Such a render (`addExtension`'s `compile`) gets wrappers of its own, for
 // `collections` and for each list in the page's data, around copies of the lists: what it does to
-// their order is then its own, however long it waits, and Brrrty is told of it (`movesOf`) and hands
+// their order is then its own, however long it waits, and Brrrty is told of it (`end`) and hands
 // the new order to the pages 11ty would show it to.
 //
-// That is right only while no later render has the list another way than from Brrrty, so what the
-// site's code keeps must be known. A read through a wrapper whose render is over shows it. A list
-// that is only compared, or is the key of a map, is never read: for that the wrappers of the renders
-// that are over are looked for once the garbage collector ran (`findKept`), from the first reorder on.
+// That is right only while the site's code keeps none of those wrappers: 11ty's next render has the
+// same list again, not another one. So a wrapper that is used once its render is over, that is the key
+// of a weak collection, or that the garbage collector finds still held (`findKept`) sends the build
+// back (`keepsList`), and it runs again with one wrapper of each list for every render, as `watch`
+// gives them. A reorder is a write there, and refused.
 
 // The lists of the renders, by the copy the render has: `{ of, scope }`.
 const ownLists = new WeakMap();
-let reordersSeen = false;
-// Whether a list can be reached through an object of a render's data (`holdThrough`).
-const reachesList = new WeakMap();
-// The renders that are over: whether each was given a list, and its wrappers, by references that
-// don't keep them.
+// The wrappers of what 11ty gives every render, with the value each is of.
+const sharedWrappers = new WeakMap();
+// Whether a list can be reached through an object of a render's data (`reachesList`).
+const reaches = new WeakMap();
+// The wrappers of the renders that are over, by references that don't keep them.
 let overScopes = [];
+// How many renders ended, and how many of them when the garbage collector last ran for them.
+let scopesEnded = 0;
+let scopesLooked = 0;
+let looks = 0;
 
-// The site's code may have kept a wrapper of `value`, and with it any list in it. What is in a
-// collection item isn't the render's own (see `RenderScope.watch`). Says whether there is a list.
-function holdThrough(value) {
+function keepsList(of) {
+  if (process.env.BRRRTY_JS_TRACE) {
+    process.stderr.write(`note: kept after its render: ${Array.isArray(of) ? "a list" : `an object with ${Object.keys(of).slice(0, 8).join(", ")}`}\n`);
+  }
+  againShared = true;
+  redo("a custom engine keeps a list its render was given");
+}
+
+// Whether there is a list in `value`. What is in a collection item isn't the render's own (see
+// `RenderScope.watch`).
+function reachesList(value) {
   const start = guardTarget.get(value) ?? value;
   if (!isObject(start)) return false;
-  const known = reachesList.get(start);
+  const known = reaches.get(start);
   if (known !== undefined) return known;
   let any = false;
   const seen = new Set();
   const todo = [value];
-  while (todo.length > 0) {
+  while (todo.length > 0 && !any) {
     const v = todo.pop();
     const o = guardTarget.get(v) ?? v;
     if (!isObject(o) || seen.has(o) || (o === v && utilTypes.isProxy(o))) continue;
     seen.add(o);
-    if (Array.isArray(o)) {
-      any = true;
-      noteHeldList(o);
-    } else if (!isPlainObject11ty(o) || isItem(o)) continue;
-    for (const k of Object.keys(o)) {
-      const d = reflectOwnDescriptor(o, k);
-      if (d && isObject(d.value)) todo.push(d.value);
+    if (Array.isArray(o)) any = true;
+    else if (isPlainObject11ty(o) && !isItem(o)) {
+      for (const k of Object.keys(o)) {
+        const d = reflectOwnDescriptor(o, k);
+        if (d && isObject(d.value)) todo.push(d.value);
+      }
     }
   }
-  reachesList.set(start, any);
+  reaches.set(start, any);
   return any;
 }
+
+// The garbage collector doesn't show the key of a weak collection, nor what a `WeakRef` is of.
+{
+  const noteKey = (k) => {
+    const of = isObject(k) ? sharedWrappers.get(k) : undefined;
+    if (of !== undefined) keepsList(of);
+  };
+  for (const [proto, name] of [
+    [WeakMap.prototype, "set"],
+    [WeakSet.prototype, "add"],
+  ]) {
+    const native = proto[name];
+    const { [name]: standIn } = {
+      [name](k, v) {
+        if (this !== sharedWrappers) noteKey(k);
+        return Reflect.apply(native, this, [k, v]);
+      },
+    };
+    disguise(standIn, native);
+    Object.defineProperty(proto, name, { value: standIn, writable: true, configurable: true, enumerable: false });
+  }
+}
+const OwnWeakRef = WeakRef;
+globalThis.WeakRef = new Proxy(OwnWeakRef, {
+  construct(t, args, as) {
+    const of = isObject(args[0]) ? sharedWrappers.get(args[0]) : undefined;
+    if (of !== undefined) keepsList(of);
+    return Reflect.construct(t, args, as);
+  },
+});
 
 // The list Brrrty defined where a render left its copy in that order, else the copy.
 function listOf(copy) {
@@ -1887,16 +1937,14 @@ class RenderScope {
     };
   }
 
-  // A read of `of` after the render ended: the code that kept the wrapper sees the list in the order the
-  // render left it, which is 11ty's only while no page reorders one.
+  // A read of `of` after the render ended.
   late(of) {
-    if (!holdThrough(of) || !reordersSeen) return;
-    if (requestContext.getStore() === undefined || S().closed) noteWrite();
-    throw refuse("reads a list or the data that an earlier render was given, which pages have since sorted or reversed in place");
+    if (reachesList(of)) keepsList(of);
   }
 
+  // `p`, a wrapper of `of`, goes to the site's code.
   gave(p, of) {
-    if (!REPLAY_ROLE) this.given.push({ ref: new WeakRef(p), of });
+    if (!REPLAY_ROLE && reachesList(of)) this.given.push({ ref: new OwnWeakRef(p), of });
     return p;
   }
 
@@ -1906,7 +1954,8 @@ class RenderScope {
   }
 
   keep(v, p) {
-    this.wrappers.set(v, this.over ? new WeakRef(p) : p);
+    this.wrappers.set(v, this.over ? new OwnWeakRef(p) : p);
+    if (!REPLAY_ROLE) sharedWrappers.set(p, v);
     return this.gave(p, v);
   }
 
@@ -1928,6 +1977,8 @@ class RenderScope {
     } else {
       // An item is one for every page, and so is what is read through it.
       if (v instanceof OriginalDate || !isPlainObject11ty(v) || isItem(v)) return watch(v);
+      // Nothing in it can be in another order: it is one object for every render, as in 11ty.
+      if (!reachesList(v)) return watch(v);
       p = new Proxy(v, this.handler);
       targetOf.set(p, v);
     }
@@ -1984,8 +2035,11 @@ class RenderScope {
 
   close() {
     this.over = true;
-    if (!REPLAY_ROLE) overScopes.push({ given: this.given, lists: this.copies.size > 0 });
-    for (const [v, p] of this.wrappers) this.wrappers.set(v, new WeakRef(p));
+    if (!REPLAY_ROLE && this.given.length > 0) {
+      overScopes.push(this.given);
+      scopesEnded++;
+    }
+    for (const [v, p] of this.wrappers) this.wrappers.set(v, new OwnWeakRef(p));
     this.copies.clear();
     this.given = [];
   }
@@ -1996,8 +2050,18 @@ let collectGarbage;
 let finding = null;
 const realSetImmediate = setImmediate;
 
-// Look for wrappers of the renders that are over which the site's code still has, and note the lists
-// they give. Requests that ask at the same time share one look.
+// Whether to look for what the renders so far left. Each look costs a whole garbage collection, so
+// there is one after each of the first renders, and then only as the renders grow by an eighth.
+// What is kept to the end is found by the last look, before the replay check. What is kept for less is
+// found by the look it is there for, or when it is read (`late`).
+const EVERY_RENDER = 16;
+function lookIsDue() {
+  const since = scopesEnded - scopesLooked;
+  return since > 0 && (scopesEnded <= EVERY_RENDER || since * 8 >= scopesEnded);
+}
+
+// Look for wrappers of the renders that are over which the site's code still has. Requests that ask
+// at the same time share one look.
 function findKept() {
   finding ??= new Promise((resolve, reject) => {
     // A reference that was just made or read keeps its object until the turn ends.
@@ -2009,12 +2073,10 @@ function findKept() {
           collectGarbage = vm.runInNewContext("gc");
         }
         collectGarbage();
-        for (const { given } of overScopes) {
-          for (const { ref, of } of given) {
-            if (ref.deref() === undefined || !holdThrough(of) || !process.env.BRRRTY_JS_TRACE) continue;
-            process.stderr.write(`note: kept after its render: ${Array.isArray(of) ? "a list" : `an object with ${Object.keys(of).slice(0, 8).join(", ")}`}\n`);
-          }
-        }
+        looks++;
+        scopesLooked = scopesEnded;
+        const kept = overScopes.flat().find(({ ref }) => ref.deref() !== undefined);
+        if (kept !== undefined) keepsList(kept.of);
         overScopes = [];
         resolve();
       } catch (e) {
@@ -4127,7 +4189,7 @@ if (!walkOnly) {
       if (name === "uncaughtException" || name === "unhandledRejection") {
         checkWatcher();
         if (again !== null) {
-          for (const stop of waiting) stop({ again });
+          for (const stop of waiting) stop(askAgain());
           return true;
         }
       }
@@ -5282,7 +5344,7 @@ async function renderTemplate(t, data, first, follows = false) {
   st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
-  const scope = t.ownLists === true && !plainReads ? new RenderScope(data) : null;
+  const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(data) : null;
   try {
     return await renderWith(t, data, first, scope, follows);
   } finally {
@@ -6611,6 +6673,10 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue(out, register)) };
     }
     case "exportsFinal": {
+      if (overScopes.length > 0) await findKept();
+      if (process.env.BRRRTY_JS_TRACE && !replaying && scopesEnded > 0) {
+        process.stderr.write(`note: ${looks} garbage collections to look for lists that ${scopesEnded} renders left\n`);
+      }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
@@ -6635,7 +6701,7 @@ async function handle(req) {
       if (nodeModule.wrap("X") !== WRAP_SAMPLE && (exportsMode === "frozen" || strictified.size > 0)) {
         redo("the site's code changes how Node wraps CommonJS modules");
       }
-      if (again !== null) return { again };
+      if (again !== null) return askAgain();
       {
         const late = lateWrite();
         if (late) return { refused: late.refused, impure: true };
@@ -6970,7 +7036,7 @@ async function handleRequest(req, after) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
-      frame("r", req.id, { again }, null);
+      frame("r", req.id, askAgain(), null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
@@ -7024,7 +7090,7 @@ async function handleRequest(req, after) {
     }
     if (watcher !== null) checkWatcher();
     checkStackHook();
-    if (again !== null) reply = { again };
+    if (again !== null) reply = askAgain();
     if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
       brokenTicket = req.t;
     }
@@ -7049,7 +7115,10 @@ async function handleRequest(req, after) {
       reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
       s.itemKeys.clear();
     }
-    if (reordersSeen && overScopes.some((o) => o.lists)) await findKept();
+    if (again === null && lookIsDue()) {
+      await findKept();
+      if (again !== null) reply = askAgain();
+    }
     if (newlyHeld.length) {
       if (!REPLAY_ROLE) reply.held = newlyHeld;
       newlyHeld = [];

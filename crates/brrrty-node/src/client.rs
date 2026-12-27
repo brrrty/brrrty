@@ -857,7 +857,7 @@ impl Worker {
         config: &Path,
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
-            .then(|| "the config names an event that runs before the build".to_string());
+            .then(|| Walk::because("the config names an event that runs before the build"));
         Worker::start_checked(node, root, run_mode, None, order_check, walk)
     }
 
@@ -867,7 +867,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
         order_check: bool,
-        walk: Option<String>,
+        walk: Option<Walk>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
@@ -892,9 +892,12 @@ impl Worker {
         } else {
             cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
         }
-        if let Some(why) = &walk {
+        if let Some(walk) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
-            cmd.env("BRRRTY_JS_WALK_WHY", why);
+            cmd.env("BRRRTY_JS_WALK_WHY", &walk.why);
+            if walk.shared_lists {
+                cmd.env("BRRRTY_JS_LISTS", "shared");
+            }
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
@@ -2237,7 +2240,8 @@ impl Worker {
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
-            walk_roots().sent_back(&self.root, why.as_str().unwrap_or(""));
+            let walk = Walk::asked(why, &reply);
+            walk_roots().sent_back(&self.root, walk);
             let mut f = self.fail(&format!(
                 "the JavaScript worker has to check the data files' values after every call ({})",
                 why.as_str().unwrap_or("")
@@ -3341,10 +3345,11 @@ impl JsRuntime for Worker {
                 })
             }
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
-            Err(crate::replay::Failure::Again(why)) => {
-                walk_roots().sent_back(&self.root, &why);
+            Err(crate::replay::Failure::Again(walk)) => {
+                walk_roots().sent_back(&self.root, walk.clone());
                 let mut f = self.fail(&format!(
-                    "the JavaScript worker has to check the data files' values after every call ({why})"
+                    "the JavaScript worker has to check the data files' values after every call ({})",
+                    walk.why
                 ));
                 f.again = true;
                 self.failed = Some(f.clone());
@@ -3477,6 +3482,32 @@ fn walk_roots() -> MutexGuard<'static, WalkMemo> {
     ROOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A build that walks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Walk {
+    pub why: String,
+    /// Every render of a custom engine is given the same lists: one kept a list, so a render
+    /// can't have its own (see `RenderScope` in the worker).
+    pub shared_lists: bool,
+}
+
+impl Walk {
+    fn because(why: &str) -> Walk {
+        Walk {
+            why: why.to_string(),
+            shared_lists: false,
+        }
+    }
+
+    /// What a worker's reply asks for, whose `again` is `why`.
+    pub(crate) fn asked(why: &Json, reply: &Json) -> Walk {
+        Walk {
+            why: why.as_str().unwrap_or("").to_string(),
+            shared_lists: reply.get("shared").is_some(),
+        }
+    }
+}
+
 /// Which folders' builds walk, and for how long. A build that was sent
 /// back runs again walking; the build after that tries the freeze again
 /// (under `brrrty serve` the code may have been fixed). A folder sent
@@ -3488,7 +3519,7 @@ pub(crate) struct WalkMemo {
 }
 
 struct Walks {
-    why: String,
+    walk: Walk,
     /// How many builds still start walking.
     left: u32,
     /// How many it was the last time the folder was sent back.
@@ -3499,29 +3530,30 @@ impl WalkMemo {
     const MOST: u32 = 64;
 
     /// A build of `root` was sent back.
-    pub(crate) fn sent_back(&mut self, root: &Path, why: &str) {
+    pub(crate) fn sent_back(&mut self, root: &Path, walk: Walk) {
         let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
-            why: String::new(),
+            walk: walk.clone(),
             left: 0,
             last: 0,
         });
         // Several of one build's requests may say so.
         if w.left > 0 {
+            w.walk.shared_lists |= walk.shared_lists;
             return;
         }
-        w.why = why.to_string();
+        w.walk = walk;
         w.last = (w.last * 2).clamp(1, Self::MOST);
         w.left = w.last;
     }
 
     /// A build of `root` starts: why it walks, if it does.
-    pub(crate) fn starting(&mut self, root: &Path) -> Option<String> {
+    pub(crate) fn starting(&mut self, root: &Path) -> Option<Walk> {
         let w = self.roots.get_mut(root)?;
         if w.left == 0 {
             return None;
         }
         w.left -= 1;
-        Some(w.why.clone())
+        Some(w.walk.clone())
     }
 
     /// A build of `root` froze and passed.
@@ -4000,7 +4032,7 @@ mod before_event {
 
 #[cfg(test)]
 mod walk_memo {
-    use super::WalkMemo;
+    use super::{Walk, WalkMemo};
     use std::path::Path;
 
     /// A build sent back runs again walking, and the one after tries the
@@ -4011,28 +4043,28 @@ mod walk_memo {
         let root = Path::new("/site");
         let mut m = WalkMemo::default();
         assert_eq!(m.starting(root), None);
-        m.sent_back(root, "why");
+        m.sent_back(root, Walk::because("why"));
         // Several requests of the one build may say so.
-        m.sent_back(root, "another request");
-        assert_eq!(m.starting(root).as_deref(), Some("why"));
+        m.sent_back(root, Walk::because("another request"));
+        assert_eq!(m.starting(root), Some(Walk::because("why")));
         // The build after the rerun tries again.
         assert_eq!(m.starting(root), None);
-        m.sent_back(root, "again");
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
+        m.sent_back(root, Walk::because("again"));
+        assert_eq!(m.starting(root), Some(Walk::because("again")));
+        assert_eq!(m.starting(root), Some(Walk::because("again")));
         assert_eq!(m.starting(root), None);
-        m.sent_back(root, "third");
+        m.sent_back(root, Walk::because("third"));
         let walked = std::iter::from_fn(|| m.starting(root)).count();
         assert_eq!(walked, 4);
         for _ in 0..10 {
-            m.sent_back(root, "more");
+            m.sent_back(root, Walk::because("more"));
             while m.starting(root).is_some() {}
         }
-        m.sent_back(root, "most");
+        m.sent_back(root, Walk::because("most"));
         assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 64);
         // A build that froze and passed starts over.
         m.froze(root);
-        m.sent_back(root, "new");
+        m.sent_back(root, Walk::because("new"));
         assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 1);
     }
 }

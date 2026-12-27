@@ -3620,8 +3620,8 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
     }
 }
 
-/// The reruns the JavaScript runtime may ask for: the walk and the serial
-/// one, in either order, and a spare for each.
+/// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
+/// for every render, and the serial one, and a spare.
 const MAX_RERUNS: u32 = 4;
 
 /// [`build_once`] until no page meets a language that changes a grammar
@@ -3638,7 +3638,7 @@ fn build_in_pool(
     // it took a shortcut it can't stand behind for this site (see
     // `RuntimeFailure::again`), and the next one it starts here won't.
     let rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // The walk and the serial rerun each happen once, in either order.
+    // Each kind of rerun happens once, in any order (see `MAX_RERUNS`).
     let mut reruns = 0;
     let files = RerunFiles(opts.root_dir().ok());
     // Whether this run could begin: a later one starts with the config loaded again.

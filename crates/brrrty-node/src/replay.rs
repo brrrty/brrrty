@@ -54,7 +54,7 @@ pub(crate) struct Boot {
     pub run_mode: RunMode,
     /// Why the build's own worker walks, when Brrrty asked it to: the
     /// replays' workers do the same.
-    pub walk: Option<String>,
+    pub walk: Option<crate::client::Walk>,
 }
 
 /// How the first run loaded the data.
@@ -102,7 +102,7 @@ pub(crate) enum Failure {
     Runtime(RuntimeFailure),
     /// A replay's worker asks for the build to be run again, walking (see
     /// the worker's "Freezing"): why.
-    Again(String),
+    Again(crate::client::Walk),
 }
 
 /// The worker answers "not there" for these files as often as the first run was told so: the
@@ -115,7 +115,7 @@ fn hide(w: &mut Worker, missed: &Json) -> Result<(), Failure> {
 /// The reply, unless the worker asks for the build again.
 fn heard(frame: Frame) -> Result<Frame, Failure> {
     match frame.head.get("again") {
-        Some(why) => Err(Failure::Again(why.as_str().unwrap_or("").to_string())),
+        Some(why) => Err(Failure::Again(crate::client::Walk::asked(why, &frame.head))),
         None => Ok(frame),
     }
 }

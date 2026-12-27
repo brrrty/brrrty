@@ -237,8 +237,6 @@ pub(crate) struct Seen<'a> {
     pub made: &'a [Reorder],
     /// A JavaScript template, whose place among the others isn't known.
     pub unplaced: bool,
-    /// The site's Node renders it, and may keep the lists it is given.
-    pub in_node: bool,
     /// 11ty starts its render, gives up and starts again: what it reorders, it may twice.
     pub twice: bool,
 }
@@ -523,10 +521,6 @@ pub(crate) struct Turns<'a> {
     pub reorders: Reorders<'a>,
     stage: Stage,
     rounds: usize,
-    /// The pages Node renders were rendered while it looked for lists a render kept. It does from
-    /// the first one on that a render reordered: a page before that may have kept one, and let go
-    /// of it since.
-    looked: bool,
     /// The lists each page starts with.
     starts: Vec<Orders>,
     /// Its data with those, when they aren't as made.
@@ -546,7 +540,6 @@ impl<'a> Turns<'a> {
             reorders: Reorders::new(followed),
             stage: Stage::Settling,
             rounds: 0,
-            looked: false,
             starts: vec![Orders::default(); pages],
             data: vec![None; pages],
             refused: vec![false; pages],
@@ -630,26 +623,6 @@ impl<'a> Turns<'a> {
                 if !again.is_empty() {
                     self.stage = Stage::Settling;
                     return again;
-                }
-                if !self.looked && pages.iter().any(|p| p.made.iter().any(|r| r.by_render)) {
-                    self.looked = true;
-                    let mut lists = Vec::new();
-                    for r in pages.iter().flat_map(|p| p.made) {
-                        lists.extend(self.reorders.known(r));
-                    }
-                    let reach = &mut self.reorders.reach;
-                    let again: Vec<usize> = (0..pages.len())
-                        .filter(|&i| {
-                            pages[i].in_node
-                                && lists
-                                    .iter()
-                                    .any(|k| reach.shows(&pages[i].view, at(&k.made), &k.names))
-                        })
-                        .collect();
-                    if !again.is_empty() {
-                        self.stage = Stage::Settling;
-                        return again;
-                    }
                 }
                 let bad: Vec<usize> = changers
                     .iter()

@@ -889,10 +889,6 @@ impl Contents {
                 unplaced: p.renderable
                     && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_))
                     && !p.placed,
-                in_node: matches!(
-                    p.job.engines,
-                    Engines::Js(_) | Engines::MarkdownJs(_) | Engines::HtmlJs(_)
-                ),
                 twice: self.twice[i],
             })
             .collect();
