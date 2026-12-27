@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.197 - 2026-12-26
+
+- A computed function that writes onto other pages' data, as a backlinks plugin does, now builds where the order 11ty adds pages in is known and each page has only one computed value that reads `collections`. Before, every such page was refused. Some writes are still refused, for example from a function that waits (#1166, #1234).
+- A JavaScript template that reads every page's content is now rendered after the other pages, not once for each page it reads. One site with such `.ejs` templates went from 97-163 s to about 26 s (#1175, #1238).
+- The order check now runs while the layouts render, which makes some builds faster. A function in a layout or transform that reads what the page contents' calls left, such as a list every page adds to, is no longer refused (#1175, #1239).
+
 ## 0.2.196 - 2026-12-26
 
 - A plugin's `_renderFunction` replacement is now used for `compileOptions.permalink`, as in 11ty. Before, `eleventy-sass` with its revision hash option stopped the build. `this.config` in `addExtension` functions now answers `in`, key listing and writes correctly or stops with an error (#1092, #1208).
