@@ -336,6 +336,14 @@ mod tests {
         );
     }
 
+    /// On Node 22 a load hook of ours breaks a site that adds its own loader.
+    #[test]
+    fn the_preloads_add_no_module_hooks() {
+        for shim in [SHIM, SEED_SHIM] {
+            assert!(!shim.contains("registerHooks"));
+        }
+    }
+
     /// nanoid fills a pool for 128 ids and cuts each one from it. Brrrty's
     /// worker draws every id's bytes by itself (so ids don't follow the order
     /// of the calls), and 11ty's build must do the same to draw the same ones.

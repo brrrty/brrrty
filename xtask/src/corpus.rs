@@ -2305,64 +2305,63 @@ mod tests {
         assert_eq!(builds, REBUILDS);
     }
 
-    /// Both builds of one native corpus run, on stand-ins for 11ty and Brrrty
-    /// that write down the folder they built in: a site can print it, as a
-    /// source map does.
-    #[test]
-    fn both_builds_run_in_the_same_project_folder() {
+    /// One native corpus run in `dir`, on stand-ins for 11ty (the body of a
+    /// script that writes to `out`) and Brrrty (shell that writes to `$2`), of
+    /// a site that also has `files`. Gives the folder of the builds' outputs.
+    fn stand_in_run(dir: &Path, eleventy: &str, brrrty: &str, files: &[(&str, &str)]) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        fs::create_dir_all(repo.join("stand-in")).unwrap();
-        fs::write(
-            repo.join("package.json"),
-            r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in"}}"#,
-        )
-        .unwrap();
-        fs::write(
-            repo.join("stand-in/package.json"),
-            r#"{"name":"@11ty/eleventy","version":"3.0.0"}"#,
-        )
-        .unwrap();
-        fs::write(
-            repo.join("stand-in/cmd.cjs"),
+        let repo = dir.join("repo");
+        let cmd = format!(
             "const fs = require('fs');\n\
              const out = process.argv.find((a) => a.startsWith('--output=')).slice(9);\n\
-             fs.mkdirSync(out, { recursive: true });\n\
-             fs.writeFileSync(`${out}/where.txt`, process.cwd());\n",
-        )
-        .unwrap();
+             fs.mkdirSync(out, {{ recursive: true }});\n\
+             {eleventy}\n"
+        );
+        let own = [
+            // Copies a `file:` package into `node_modules`, not a link to it.
+            (".npmrc", "install-links=true\n"),
+            (
+                "package.json",
+                r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in"}}"#,
+            ),
+            (
+                "stand-in/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.0.0"}"#,
+            ),
+            ("stand-in/cmd.cjs", &cmd),
+        ];
+        for (name, text) in own.iter().chain(files) {
+            let file = repo.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
         for args in [
             &["init", "-q"][..],
             &["add", "."],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "t",
-            ],
+            &[&user[..], &["commit", "-qm", "t"]].concat(),
         ] {
             let ok = Command::new("git").arg("-C").arg(&repo).args(args).status();
             assert!(ok.unwrap().success());
         }
-        let brrrty = dir.path().join("brrrty");
+        let stub = dir.join("brrrty");
         fs::write(
-            &brrrty,
-            r#"#!/bin/sh
+            &stub,
+            format!(
+                r#"#!/bin/sh
 case "$1" in
-  doctor) echo '{"verdict":"ok","builds":true,"pages_total":1,"pages_building":1,"groups":[]}' ;;
+  doctor) echo '{{"verdict":"ok","builds":true,"pages_total":1,"pages_building":1,"groups":[]}}' ;;
   build)
     while [ "$1" != --output ]; do shift; done
-    mkdir -p "$2"; printf %s "$(pwd -P)" > "$2/where.txt" ;;
+    mkdir -p "$2"
+    {brrrty} ;;
 esac
-"#,
+"#
+            ),
         )
         .unwrap();
-        fs::set_permissions(&brrrty, fs::Permissions::from_mode(0o755)).unwrap();
-        let list = dir.path().join("sites.toml");
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let list = dir.join("sites.toml");
         fs::write(
             &list,
             format!(
@@ -2371,16 +2370,15 @@ esac
             ),
         )
         .unwrap();
-        let results = dir.path().join("results.json");
         run_corpus(
             Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
             Options {
                 list,
-                sites_dir: dir.path().join("sites"),
-                work_dir: dir.path().join("work"),
-                output_dir: dir.path().join("out"),
-                results: results.clone(),
-                brrrty: Some(brrrty),
+                sites_dir: dir.join("sites"),
+                work_dir: dir.join("work"),
+                output_dir: dir.join("out"),
+                results: dir.join("results.json"),
+                brrrty: Some(stub),
                 linux_brrrty: None,
                 only: Vec::new(),
                 limit: None,
@@ -2392,10 +2390,75 @@ esac
             },
         )
         .unwrap();
+        dir.join("out/o__a")
+    }
+
+    /// A site can print the folder it is built in, as a source map does.
+    #[test]
+    fn both_builds_run_in_the_same_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = stand_in_run(
+            dir.path(),
+            "fs.writeFileSync(`${out}/where.txt`, process.cwd());",
+            r#"printf %s "$(pwd -P)" > "$2/where.txt""#,
+            &[],
+        );
+        let wrote = |name: &str| fs::read_to_string(out.join(name).join("where.txt")).unwrap();
+        assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
+    /// With seeded `crypto` both builds make up the same names for temporary
+    /// folders, and the second must not find the first one's.
+    #[test]
+    fn each_build_starts_with_an_empty_temporary_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("made{}", dir.path().file_name().unwrap().display());
+        let out = stand_in_run(
+            dir.path(),
+            &format!(
+                "const tmp = require('os').tmpdir();\n\
+                 fs.mkdirSync(`${{tmp}}/{name}`);\n\
+                 fs.writeFileSync(`${{out}}/tmp.txt`, tmp);"
+            ),
+            &format!(
+                r#"tmp="${{TMPDIR:-/tmp}}"; mkdir "$tmp/{name}" && printf %s "$tmp" > "$2/tmp.txt""#
+            ),
+            &[],
+        );
         let wrote = |name: &str| {
-            fs::read_to_string(dir.path().join("out/o__a").join(name).join("where.txt")).unwrap()
+            fs::read_to_string(out.join(name).join("tmp.txt"))
+                .unwrap_or_else(|_| panic!("{name} could not make its temporary folder"))
         };
         assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
+    /// Brrrty's worker makes nanoid draw each id's bytes by itself, so 11ty
+    /// must run a nanoid that does too.
+    #[test]
+    fn both_builds_run_a_nanoid_without_its_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let nanoid = "const POOL_SIZE_MULTIPLIER = 128\n\
+             if (!pool || pool.length < bytes) {\n\
+             pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n}\n";
+        let out = stand_in_run(
+            dir.path(),
+            "fs.copyFileSync('node_modules/nanoid/index.js', `${out}/nanoid.txt`);",
+            r#"cp node_modules/nanoid/index.js "$2/nanoid.txt""#,
+            &[
+                (
+                    "package.json",
+                    r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in","nanoid":"file:./nanoid"}}"#,
+                ),
+                (
+                    "nanoid/package.json",
+                    r#"{"name":"nanoid","version":"5.0.0"}"#,
+                ),
+                ("nanoid/index.js", nanoid),
+            ],
+        );
+        let ran = |name: &str| fs::read_to_string(out.join(name).join("nanoid.txt")).unwrap();
+        assert!(!ran("_ref").contains("= 128"), "{}", ran("_ref"));
+        assert_eq!(ran("_ref"), ran("_brrrty"));
     }
 
     #[test]
