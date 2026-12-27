@@ -857,3 +857,28 @@ fn a_kept_result_beside_the_content_of_a_page_that_sorts_it_is_in_that_order() {
     expect(read("b"), &format!("{BY_RANK}/{BY_RANK}"), &out);
     expect(read("o"), BY_RANK, &out);
 }
+
+/// The same where one more page sorts the list: 11ty tries the page again after every other one,
+/// not only after the one it reads (corpus probe `1204zz-content3`).
+#[test]
+fn a_kept_result_beside_the_content_of_a_later_page_is_in_the_order_all_pages_leave_it_in() {
+    if !has_node() {
+        return;
+    }
+    let page =
+        "{{ collections.post | tagged(\"x\") | withText(collections.other[0].templateContent) }}";
+    // The page asks for the content before it is there, and tries again before the last page sorts.
+    let idle = |n: usize| "{{ \"\" | idle }}".repeat(n);
+    let other = format!(
+        "---\ntags: other\n---\n{}{{{{ collections.post | tagged(\"x\") | byRank | titles }}}}",
+        idle(20)
+    );
+    let late = format!("{}{TITLE_CHAIN}", idle(100));
+    for _ in 0..5 {
+        let (read, out) = built(
+            &format!("{MEMO}{BY_ARGUMENT}\n  c.addFilter(\"idle\", (s) => s);"),
+            &[("b.njk", page), ("o.njk", &other), ("z.njk", &late)],
+        );
+        expect(read("b"), &format!("{BY_TITLE}/{BY_RANK}"), &out);
+    }
+}
