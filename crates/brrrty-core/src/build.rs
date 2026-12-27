@@ -7046,7 +7046,7 @@ fn build_once(
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
         if !report.has_errors() {
-            let results = event_results(&report, &out, &root);
+            let results = event_results(&report, &out, &root, &shared.output_shown);
             if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
@@ -7087,9 +7087,15 @@ fn build_once(
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its
-/// `inputPath`, `outputPath` and `url` as 11ty names them (`./`-relative to the project folder)
-/// and its `content`, read back from the file.
-fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js::Value> {
+/// `inputPath`, `outputPath` and `url` as 11ty names them, and its `content`, read back from the
+/// file in `out`. `outputPath` is under the output folder as named (`output_shown`, like
+/// `page.outputPath`), not as `out` resolves it: a symlink may be on the way there.
+fn event_results(
+    report: &BuildReport,
+    out: &Path,
+    root: &Path,
+    output_shown: &str,
+) -> Vec<brrrty_js::Value> {
     use brrrty_js::Value;
     let dotted = |p: &Path| {
         let p = p.strip_prefix(root).unwrap_or(p);
@@ -7114,7 +7120,11 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
             );
             o.insert(
                 "outputPath".to_string(),
-                Value::String(dotted(&file).as_str().into()),
+                Value::String(
+                    format!("{output_shown}{}", slash_path(&page.output))
+                        .as_str()
+                        .into(),
+                ),
             );
             o.insert("url".to_string(), Value::String(page.url.as_str().into()));
             o.insert(
