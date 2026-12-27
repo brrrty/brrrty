@@ -289,6 +289,18 @@ async function filesWritten() {
   const until = rawNow() + 15000;
   while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
 }
+// Until the file work that the site's code started, and what it goes on to, has ended: none is left
+// for a few turns. 11ty has work of its own between loading the config and its first event, in which
+// a plugin's reads end; Brrrty has next to none. Bounded, as 11ty doesn't wait for them either.
+// (`CloseReq`: a promise's read closes its file last.)
+const FILE_WORK = new Set(["FSReqPromise", "FSReqCallback", "CloseReq"]);
+async function filesQuiet() {
+  const until = rawNow() + 1000;
+  for (let turns = 0; turns < 3 && rawNow() < until; turns++) {
+    await new Promise((r) => realSetImmediate(r));
+    if (process.getActiveResourcesInfo().some((r) => FILE_WORK.has(r))) turns = -1;
+  }
+}
 const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
