@@ -4148,11 +4148,14 @@ fn own_copy(v: &Value) -> Option<Value> {
         Value::Array(a) => Value::Array(Arc::new(
             a.iter().map(own_copy).collect::<Option<Vec<_>>>()?,
         )),
-        Value::Object(o) => Value::Object(Arc::new(
-            o.iter()
-                .map(|(k, x)| Some((k.clone(), own_copy(x)?)))
-                .collect::<Option<_>>()?,
-        )),
+        Value::Object(o) => {
+            // A clone keeps the keys' hashes.
+            let mut own = (**o).clone();
+            for x in own.values_mut() {
+                *x = own_copy(x)?;
+            }
+            Value::Object(Arc::new(own))
+        }
         Value::Undefined
         | Value::Null
         | Value::Bool(_)
