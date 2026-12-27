@@ -5781,8 +5781,8 @@ function builtInFilter(name) {
 let builtInPathPrefix = "/";
 const earlyWrappers = new Map();
 let templateSetupDone = false;
-function nunjucksThis(target, set, njk) {
-  const base = guardedThis(target, set);
+function nunjucksThis(target, sent, set, njk) {
+  const base = guardedThis(sent === null ? target : { ...target, ctx: sent.vars }, set);
   const withheld = new Map(njk.withheld);
   const readOnly = (what) => () => {
     throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
@@ -5805,10 +5805,13 @@ function nunjucksThis(target, set, njk) {
       has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
     });
   }
-  const ctx = new Proxy(target.ctx, {
-    get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(t, k, r))),
+  // Where a variable is (see `templateVars`).
+  const { own } = sent;
+  const at = own === null ? (t) => t : (t, k) => (hasOwn.call(own, k) ? own : t);
+  const ctx = new Proxy(sent.vars, {
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(at(t, k), k, r))),
     getOwnPropertyDescriptor: (t, k) => {
-      const d = reflectOwnDescriptor(t, k);
+      const d = reflectOwnDescriptor(at(t, k), k);
       if (d && "value" in d && d.configurable) d.value = watch(d.value);
       return d;
     },
@@ -5828,6 +5831,12 @@ function nunjucksThis(target, set, njk) {
   return new Proxy(base, {
     get: (t, k, r) => (k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
     has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+    // Not `sent.vars`, which other calls have too.
+    getOwnPropertyDescriptor: (t, k) => {
+      const d = reflectOwnDescriptor(t, k);
+      if (d && k === "ctx") d.value = ctx;
+      return d;
+    },
   });
 }
 
@@ -6331,20 +6340,41 @@ async function runFrontMatter(code, file, inputPath) {
 
 // The sets of a template's variables Brrrty sent last, by id: a call with the same ones as one
 // before names them (see `SentVars` in the client, which keeps as many).
+//
+// `vars` are the variables. Those that aren't plain (a date, a trap) are made anew for each call,
+// from `anew`, into `own`: a function may keep a date and change it when no call is watched, which
+// must not show in another call.
 const VARS_MAX = 64;
 const keptVars = new Map();
 function templateVars(w) {
   // A variable of that name comes in another form, or after the others.
-  if (Object.keys(w)[0] !== "$vars") return fromWire(w);
+  if (Object.keys(w)[0] !== "$vars") return { vars: fromWire(w), own: null };
+  let kept;
   if (w.v === undefined) {
-    const vars = keptVars.get(w.$vars);
-    if (vars === undefined) throw new Stale(w.$vars);
-    return vars;
+    kept = keptVars.get(w.$vars);
+    if (kept === undefined) throw new Stale(w.$vars);
+  } else {
+    const anew = [];
+    // Read before `fromWire`, which changes what it is given.
+    for (const [k, x] of w.v.$o ?? Object.entries(w.v)) if (!sameForAll(x)) anew.push([k, JSON.stringify(x)]);
+    kept = { vars: fromWire(w.v), anew };
+    if (keptVars.size === VARS_MAX) keptVars.delete(keptVars.keys().next().value);
+    keptVars.set(w.$vars, kept);
   }
-  const vars = fromWire(w.v);
-  if (keptVars.size === VARS_MAX) keptVars.delete(keptVars.keys().next().value);
-  keptVars.set(w.$vars, vars);
-  return vars;
+  if (kept.anew.length === 0) return { vars: kept.vars, own: null };
+  const own = {};
+  for (const [k, text] of kept.anew) place(own, k, decodeWire(JSON.parse(text), false));
+  return { vars: kept.vars, own };
+}
+
+// Whether a variable in its wire form is one that calls may share: a primitive, a kept value, or
+// a list or object of those.
+function sameForAll(x) {
+  if (x === null || typeof x !== "object") return true;
+  if (Array.isArray(x)) return x.every(sameForAll);
+  const keys = Object.keys(x);
+  if (keys.length !== 0 && keys[0].charCodeAt(0) === 36) return keys[0] === "$R" || keys[0] === "$u" || keys[0] === "$n";
+  return keys.every((k) => sameForAll(x[k]));
 }
 
 // `njk` of a request that sends none of the template's variables, by what is called.
@@ -6371,7 +6401,7 @@ function callFunction(req) {
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(req.ctx === undefined ? fromWire(req.this) : { ...fromWire(req.this), ctx: templateVars(req.ctx) }, set, njk)
+        ? nunjucksThis(fromWire(req.this), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
         : req.guard !== undefined
         ? guardedThis(fromWire(req.this), set)
         : fromWire(req.this);

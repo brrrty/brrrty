@@ -1105,7 +1105,7 @@ fn add_filters(
                     brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match nunjucks {
                     Some(filter) => {
-                        let call = |vars: Option<&brrrty_js::TemplateVars>| {
+                        let call = |vars: Option<&std::sync::Arc<brrrty_js::TemplateVars>>| {
                             brrrty_js::functions::with_safe_args(safe_args.clone(), || {
                                 caller.call(
                                     h,
