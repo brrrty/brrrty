@@ -6508,7 +6508,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             : JSON.stringify(sent)
           : href !== undefined
             ? JSON.stringify({ $url: href })
-            : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
+            : page !== null
+              ? computedText(fn, result)
+              : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
     } catch (e) {
       if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
       throw e;
@@ -6520,6 +6522,26 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (menu !== null) menu.replies.set(menu.key, text);
     return { okText: text, value: result, moved };
   }
+}
+
+// The last large value each computed function gave (see `givenValues`).
+const lastComputed = new WeakMap();
+const sendApart = (id, text) => out(`\x1eBRRRTY p ${id} 0 ${Buffer.byteLength(text, "utf8")}\n${text}`, HOLDS);
+
+// The text of `value`, which the computed function `fn` gave. One that describes the whole site is
+// often the same on the next page: then it isn't encoded again.
+function computedText(fn, value) {
+  let last = lastComputed.get(fn);
+  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart);
+  if (last === undefined || wire !== last.wire) {
+    const text = JSON.stringify(wire);
+    if (text.length < LARGE_REPLY || !standsAlone(text)) return text;
+    last = { wire, text, id: null };
+    lastComputed.set(fn, last);
+  }
+  // The page's data holds it from here on, and other values may hold that.
+  if (isObject(value)) givenValues.set(value, last);
+  return last.text;
 }
 
 // The `href` of a `URL` (the class itself, not a subclass), or undefined for any other value.

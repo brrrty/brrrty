@@ -20,7 +20,7 @@ use brrrty_js::runtime::{
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
-use crate::decode::decode_with;
+use crate::decode::{Piece, Pieces, decode_with, whole};
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, WalkMemo};
@@ -3959,8 +3959,10 @@ struct Large {
 
 impl Large {
     fn new(body: &Arc<str>, head: &Json, ok: &Option<Result<Decoded, String>>) -> Large {
-        // Not one that refers to a value Brrrty has, or to a part of itself.
-        let own = !body.contains("{\"$R\":") && !body.contains("{\"$i\":");
+        // Not one that refers to a value Brrrty has, to one sent apart or to a part of itself.
+        let own = ["{\"$R\":", "{\"$P\":", "{\"$i\":"]
+            .iter()
+            .all(|mark| !body.contains(mark));
         Large {
             body: body.clone(),
             read: match ok {
@@ -4051,6 +4053,9 @@ fn read_frames_to(
     let mut r = BufReader::with_capacity(1 << 16, stdout);
     // The large replies that may come again, by the slot the worker named (see its `frame`).
     let mut large: HashMap<u32, Large> = HashMap::new();
+    // The values sent apart, and how many bytes of them since the last reply.
+    let mut pieces = Pieces::new();
+    let mut piece_bytes = 0;
     loop {
         let mut header = Vec::new();
         match r.read_until(b'\n', &mut header) {
@@ -4071,7 +4076,7 @@ fn read_frames_to(
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
                 let body = BodyAt::parse(it.next()?)?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q"))
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q" | "p"))
                     .then_some((kind, id, clock, body))
             });
         let Some((kind, id, clock_len, body_at)) = fields else {
@@ -4105,6 +4110,19 @@ fn read_frames_to(
                 return;
             }
         };
+        if kind == "p" {
+            piece_bytes += body.len();
+            let json = match parse_reply(body.as_bytes()) {
+                Ok(json) => json,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let text = body.to_string();
+            pieces.insert(id as u32, Piece { text, json });
+            continue;
+        }
         let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
         // A copy of what the same text gave before, where that is the same as reading it again.
         let again = match body_at {
@@ -4116,9 +4134,9 @@ fn read_frames_to(
             None => parse_reply(body.as_bytes()).map(|mut head| {
                 let value = head.as_object_mut().and_then(|o| o.remove("ok"));
                 let ok = if decode_ok || kind == "q" {
-                    value
-                        .as_ref()
-                        .map(|v| decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner())))
+                    value.as_ref().map(|v| {
+                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                    })
                 } else {
                     None
                 };
@@ -4128,16 +4146,27 @@ fn read_frames_to(
         if let (BodyAt::Here(_, Some(slot)), Ok((head, ok))) = (body_at, &read) {
             large.insert(slot, Large::new(&body, head, ok));
         }
+        // What the replay check compares has the pieces in it: another run numbers them its own way.
+        let named = !pieces.is_empty() && body.contains("{\"$P\":");
+        let full = match named.then(|| whole(&body, &pieces)).transpose() {
+            Ok(full) => full.map(Arc::from),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        let crossed_before = std::mem::take(&mut piece_bytes);
         let parsed = read.map(|(head, ok)| Frame {
             question: kind == "q",
             id,
             head,
             ok,
-            body,
-            crossed: match body_at {
-                BodyAt::Here(len, _) => len,
-                BodyAt::Again(_) => 0,
-            },
+            body: full.unwrap_or(body),
+            crossed: crossed_before
+                + match body_at {
+                    BodyAt::Here(len, _) => len,
+                    BodyAt::Again(_) => 0,
+                },
             clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
             made: kind == "f",
             state_free: kind == "s",
