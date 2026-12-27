@@ -2934,6 +2934,14 @@ let exportChange = null;
 let watchedObjects = new WeakSet();
 let definedOnWatched = false;
 
+function markDefinedOn(target) {
+  if (!isObject(target)) return;
+  // The prototypes are compared in full either way, so one of them doesn't
+  // call for the walk of the data.
+  if (PROTO_SET.has(target)) definedOnProto = true;
+  else if (watchedObjects.has(target)) definedOnWatched = true;
+}
+
 // Wrap a function of the reflection API: `before` sees its first argument.
 function wrapFirst(obj, name, before, after) {
   const original = obj[name];
@@ -3266,7 +3274,7 @@ for (const name of ["__defineGetter__", "__defineSetter__"]) {
   const original = Object.prototype[name];
   if (typeof original !== "function") continue;
   setFn(Object.prototype, name, function (...args) {
-    if (isObject(this) && watchedObjects.has(this)) definedOnWatched = true;
+    markDefinedOn(this);
     return original.apply(this, args);
   });
 }
@@ -3358,20 +3366,96 @@ const BUILTIN_PROTOS = [
   Function.prototype, OriginalDate.prototype, RegExp.prototype, Map.prototype, Set.prototype,
   Promise.prototype, Symbol.prototype, Error.prototype, Intl.DateTimeFormat.prototype,
 ];
-for (const p of BUILTIN_PROTOS) watchedObjects.add(p);
+const PROTO_SET = new Set(BUILTIN_PROTOS);
+// In the order of `BUILTIN_PROTOS`.
+const PROTO_NAMES = [
+  "Object", "Array", "String", "Number", "Boolean", "Function", "Date", "RegExp", "Map", "Set",
+  "Promise", "Symbol", "Error", "Intl.DateTimeFormat",
+];
+// Set by a call that defined a property on a built-in prototype: compare them all.
+let definedOnProto = false;
 
-function protosRecord() {
+function protosRecord(skip) {
   const out = [];
-  for (const p of BUILTIN_PROTOS) {
+  BUILTIN_PROTOS.forEach((p, n) => {
     for (const k of Reflect.ownKeys(p)) {
       const d = reflectOwnDescriptor(p, k);
+      if (skip && skip(n, p, k, d)) continue;
       out.push(k, d.value, d.get, d.set, d.enumerable, d.writable);
     }
     out.push(Object.getPrototypeOf(p));
-  }
+  });
   return out;
 }
 let startProtos = protosRecord();
+let startKeys = BUILTIN_PROTOS.map((p) => new Set(Reflect.ownKeys(p)));
+// The members added since the baseline that only code naming them can see
+// (dart-sass adds one on its first compile): name -> `Array.prototype.name`.
+// The build is refused if a template uses one of the names.
+const addedMembers = new Map();
+// The code and template strings Rust sent to run, which are in no file the site's code read.
+const ranTexts = [];
+const ranSeen = new Set();
+function noteRan(text, where) {
+  if (typeof text !== "string" || ranSeen.has(text)) return;
+  ranSeen.add(text);
+  ranTexts.push({ text, where });
+}
+// What the last `protosHarmed` found, for the message.
+let harmedMember = null;
+// Names that code calls or reads without naming them.
+const IMPLICIT_NAMES = new Set(["toJSON", "then", "toString", "valueOf", "toLocaleString", "constructor"]);
+
+// Whether the built-in prototypes changed in a way a template could see
+// without naming what changed. A new member that nothing enumerates (or one of
+// `Function.prototype`, as dart2js assigns), under a name nothing answered to
+// before, isn't one: it is noted in `addedMembers`.
+function protosHarmed() {
+  if (sameList(protosRecord(), startProtos)) return false;
+  const added = [];
+  const rest = protosRecord((n, p, k, d) => {
+    if (startKeys[n].has(k) || typeof k !== "string" || IMPLICIT_NAMES.has(k)) return false;
+    // Only a `for...in` over a function lists what a function inherits.
+    if (d.enumerable && p !== Function.prototype) return false;
+    const above = Object.getPrototypeOf(p);
+    if (above !== null && k in above) return false;
+    added.push([k, `${PROTO_NAMES[n]}.prototype.${k}`]);
+    return true;
+  });
+  if (!sameList(rest, startProtos)) {
+    harmedMember = changedMember(new Set(added.map(([, label]) => label)));
+    return true;
+  }
+  for (const [k, label] of added) addedMembers.set(k, label);
+  protoQuick = protoQuickRecord();
+  return false;
+}
+
+// The first member that was added, replaced or removed, for the message.
+function changedMember(unseen) {
+  for (let n = 0; n < BUILTIN_PROTOS.length; n++) {
+    const p = BUILTIN_PROTOS[n];
+    const now = new Set(Reflect.ownKeys(p));
+    for (const k of new Set([...startKeys[n], ...now])) {
+      if (startKeys[n].has(k) && now.has(k)) {
+        const at = startIndex(n, k);
+        const d = reflectOwnDescriptor(p, k);
+        if (sameList([d.value, d.get, d.set, d.enumerable, d.writable], startProtos.slice(at + 1, at + 6))) continue;
+      }
+      const label = `${PROTO_NAMES[n]}.prototype.${String(k)}`;
+      if (!startKeys[n].has(k) && (unseen.has(label) || addedMembers.has(k))) continue;
+      return label;
+    }
+  }
+  return null;
+}
+
+// Where the record of prototype `n`'s member `key` starts in `startProtos`.
+function startIndex(n, key) {
+  let at = 0;
+  for (let i = 0; i < n; i++) at += startKeys[i].size * 6 + 1;
+  return at + [...startKeys[n]].indexOf(key) * 6;
+}
 
 // The same check, quickly, for a call that defined no property through
 // `Object.defineProperty` and its kin (those are wrapped, and send the
@@ -3409,6 +3493,9 @@ let protoFile = null;
 // left set it would send a frozen build back on the first page call.
 function rebaselineProtos() {
   startProtos = protosRecord();
+  startKeys = BUILTIN_PROTOS.map((p) => new Set(Reflect.ownKeys(p)));
+  addedMembers.clear();
+  definedOnProto = false;
   protoQuick = protoQuickRecord();
   protoFile = null;
   definedOnWatched = false;
@@ -3808,7 +3895,17 @@ function whoChanged(list, among) {
 }
 
 function protosChanged(who) {
-  return `${who} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
+  const what = harmedMember === null ? "`Array.prototype` and the like" : `\`${harmedMember}\``;
+  return `${who} changes one of JavaScript's built-in prototypes (${what}), which 11ty's templates use and Brrrty's don't`;
+}
+
+function usesName(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`).test(text);
+}
+
+function addedMemberUsed(label, where, name) {
+  return `a function the pages call adds \`${label}\` while pages render, and ${where} uses the name \`${name}\`: what it sees there in 11ty depends on whether the function has run yet. Add it at the top of the config instead`;
 }
 
 // Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
@@ -3826,18 +3923,20 @@ function checkAfterCall(labelOf) {
   calledCount++;
   const complete = definedOnWatched;
   definedOnWatched = false;
+  const onProto = definedOnProto;
+  definedOnProto = false;
   if (complete && exportsMode === "frozen") {
     // Whether it changed anything, the walk says.
-    cantVouch("the site's code defines a property on a value a data file gave, or on a built-in prototype");
+    cantVouch("the site's code defines a property on a value a data file gave");
     return;
   }
   const now = rawNow();
   if (callsSince === 0) callsSince = now;
   addUnchecked(unwalked, labelOf);
   addUnchecked(uncompared, labelOf);
-  if (complete || compareMs <= COMPARE_SHARE * (now - callsSince)) {
+  if (onProto || complete || compareMs <= COMPARE_SHARE * (now - callsSince)) {
     comparedCount++;
-    if (complete ? !sameList(protosRecord(), startProtos) : !protosSame()) {
+    if ((onProto || complete || !protosSame()) && protosHarmed()) {
       exportChange = protosChanged(whoChanged(uncompared, "a function the pages call"));
       return;
     }
@@ -3871,7 +3970,7 @@ for (const [obj, name] of [
   [Object, "seal"],
 ]) {
   wrapFirst(obj, name, (target) => {
-    if (isObject(target) && watchedObjects.has(target)) definedOnWatched = true;
+    markDefinedOn(target);
     if (plainStandIn(target)) noteWrite();
   });
 }
@@ -4920,6 +5019,7 @@ function eleventyInputPath(file) {
 }
 
 function customInstance(ext, inputPath, content, layout = false) {
+  noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
   let inner;
@@ -5047,6 +5147,7 @@ function templateInputContent(entry, inputPath, error) {
 let lastCustomRender = null;
 
 function customPermalinkInstance(ext, file, permalink) {
+  noteRan(permalink, relFile(file));
   return {
     get describedRender() {
       return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
@@ -6443,7 +6544,7 @@ async function handle(req) {
       if (state.changed) {
         return { changedArgument: true };
       }
-      if (protoFile === null && (definedOnWatched ? !sameList(protosRecord(), startProtos) : !protosSame())) {
+      if (protoFile === null && (definedOnProto || !protosSame()) && protosHarmed()) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
@@ -6466,6 +6567,7 @@ async function handle(req) {
       // is an object literal; any other is a script whose top-level
       // declarations (var, let, const, function, class) become the data.
       cantVouch("front matter ran as JavaScript");
+      noteRan(String(req.code), `the front matter of ${String(req.inputPath)}`);
       const value = await runFrontMatter(String(req.code), req.path, String(req.inputPath));
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -6488,6 +6590,7 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
       const key = String(req.key);
       const code = String(req.code);
+      noteRan(code, `the \`webc:setup\` script of ${req.file}`);
       const earlier = setupRuns.get(key);
       if (earlier !== undefined && earlier.code === code) {
         // A later page: 11ty gives it the first page's setup, whatever its own data says.
@@ -6541,6 +6644,7 @@ async function handle(req) {
       // (sloppy mode, for `with`). A throw refuses, naming the expression.
       cantVouch("an expression ran as JavaScript");
       const code = String(req.code);
+      noteRan(code, `the expression \`${code}\``);
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
@@ -6693,7 +6797,7 @@ async function handle(req) {
         for (const [v, file] of loadedRoots) {
           if (!sameList(recheckRecord(v), loadRecords.get(v))) changed.push(relFile(file));
         }
-        protos = !sameList(protosRecord(), startProtos);
+        protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
         // failed write will be seen; walk otherwise.
         const freezing = changed.length === 0 && !protos && unprovable === null && (await watching);
@@ -6789,10 +6893,19 @@ async function handle(req) {
           };
         }
       }
-      if (!sameList(protosRecord(), startProtos)) {
+      if (protosHarmed()) {
         return { refused: protosChanged(uncompared.calls.length ? whoChanged(uncompared, "a function the pages call") : "a function from the data"), impure: true };
       }
-      return { ok: imagesHeld() };
+      if (addedMembers.size === 0) return { ok: imagesHeld() };
+      // Rust has the text of the templates it loaded and the files the site's code did; what else
+      // ran is here.
+      for (const [name, label] of addedMembers) {
+        const ran = ranTexts.find((t) => usesName(t.text, name));
+        if (ran) return { refused: addedMemberUsed(label, ran.where, name), impure: true };
+        const used = virtualTemplates.find((t) => usesName(t.content, name));
+        if (used) return { refused: addedMemberUsed(label, `the virtual template ${used.inputPath}`, name), impure: true };
+      }
+      return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
     }
     case "isPure":
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
