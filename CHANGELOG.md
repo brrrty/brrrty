@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.200 - 2026-12-27
+
+- A build after only content changed (Markdown, data files, copied files) no longer runs the order check, if the last full check passed. On most test sites this makes such builds much faster; a first build takes as long as before. A build that fails without the check is made again with it. `--order-check` or `config.set_order_check(true)` runs it every time. This needs Node 22.15 or newer (#1271, #1274).
+- Sites whose computed data puts the same large value on every page, such as a graph of the whole site or a file tree, build faster (#1211, #1267, #1277).
+- A site that uses `@11ty/eleventy-img` 6, or otherwise adds an `eleventy.before` handler while pages render, is no longer built twice. As in 11ty, such a handler doesn't run in that build (#1057, #1276).
+- `eleventy.after` handlers now get `outputPath` named as 11ty names it when a symlink is on the way to the output folder, or the output folder is outside the project. Before, it was an absolute path (#1090, #1279).
+
 ## 0.2.199 - 2026-12-27
 
 - A template that a custom engine (`addExtension`) renders can now reverse or sort a list in place, and the pages 11ty renders after it get the list in its new order. Before, those pages were refused. Some are still refused, for example layouts of several pages that sort or reverse one list. A site whose engine keeps a list it was given is built twice (#1167, #1237).
