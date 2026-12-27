@@ -519,3 +519,127 @@ fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
         expect(page("b"), SORTED, &out);
     }
 }
+
+/// A filter that keeps its result between pages, and filters that sort in place (brrrty#1204).
+const MEMO: &str = "const memo = {}; let saved;
+  c.addFilter(\"tagged\", (l, kind) => (memo[kind] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter(\"byTitle\", (l) => l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1)));
+  c.addFilter(\"flip\", (l) => l.reverse());
+  c.addFilter(\"save\", (l) => { saved = l; return \"s\"; });
+  c.addFilter(\"saved\", () => saved.map((p) => p.data.title).join());";
+
+const BY_RANK: &str = "two,one,three";
+const BY_TITLE: &str = "one,three,two";
+
+/// Real 11ty 3.1.8 on this shape: corpus probe `memo-sorted-by-next-filter`.
+#[test]
+fn a_filters_kept_result_is_sorted_by_the_next_filter_on_each_page() {
+    if !has_node() {
+        return;
+    }
+    let shown = |sort: &str| {
+        format!(
+            "{{% for p in collections.post | tagged(\"x\") | {sort} %}}{{{{ p.data.title }}}},{{% endfor %}}"
+        )
+    };
+    let (rank, title) = (shown("byRank"), shown("byTitle"));
+    let (page, out) = built(
+        MEMO,
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    assert_eq!(page("a"), Some(format!("{BY_RANK},")), "{out}");
+    assert_eq!(page("b"), Some(format!("{BY_TITLE},")), "{out}");
+    assert_eq!(page("c"), Some(format!("{BY_RANK},")), "{out}");
+}
+
+/// Another page's sort never comes between two filters of one expression.
+#[test]
+fn a_filter_after_the_sort_of_a_kept_result_gets_that_order() {
+    if !has_node() {
+        return;
+    }
+    let rank = "{{ collections.post | tagged(\"x\") | byRank | titles }}";
+    let title = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("a.njk", rank),
+            ("b.njk", title),
+            ("c.njk", rank),
+            ("d.njk", title),
+        ],
+    );
+    for (p, want) in [
+        ("a", BY_RANK),
+        ("b", BY_TITLE),
+        ("c", BY_RANK),
+        ("d", BY_TITLE),
+    ] {
+        assert_eq!(page(p).as_deref(), Some(want), "{p}: {out}");
+    }
+}
+
+/// Reversing the kept list on each page: what a page shows follows the pages before it.
+#[test]
+fn a_chain_whose_result_follows_the_page_order_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let flip = "{{ collections.post | tagged(\"x\") | flip | titles }}";
+    let plain = "{{ collections.post | tagged(\"x\") | titles }}";
+    let rank = "{{ collections.post | tagged(\"x\") | byRank | titles }}";
+    let sites: [&[(&str, &str)]; 3] = [
+        &[("a.njk", flip), ("b.njk", flip)],
+        &[("a.njk", flip), ("b.njk", flip), ("c.njk", flip)],
+        &[("a.njk", plain), ("b.njk", rank)],
+    ];
+    for files in sites {
+        let (page, out) = built(MEMO, files);
+        assert_eq!(page("a"), None, "{out}");
+        assert_eq!(page("b"), None, "{out}");
+        assert!(out.contains("run in another order"), "{out}");
+    }
+}
+
+/// A variable that holds the kept list shows its new order in 11ty: never the old one here.
+#[test]
+fn a_variable_with_a_kept_result_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        MEMO,
+        &[
+            (
+                "a.njk",
+                "{% set x = collections.post | tagged(\"x\") | byRank %}{{ collections.post | tagged(\"x\") | byTitle | titles }};{{ x | titles }}",
+            ),
+            ("b.njk", "{{ collections.post | titles | length }}"),
+        ],
+    );
+    expect(page("a"), &format!("{BY_TITLE};{BY_TITLE}"), &out);
+    assert!(page("b").is_some(), "{out}");
+}
+
+/// The config keeps the list a page's variable holds, and another page sorts it.
+#[test]
+fn a_kept_result_another_filter_saved_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    for give in ["{{ x | save }}", "{% set o = { l: x } %}{{ o | saveIn }}"] {
+        let first = format!("{{% set x = collections.post | tagged(\"x\") | byRank %}}{give}");
+        let (page, out) = built(
+            &format!("{MEMO}\n  c.addFilter(\"saveIn\", (o) => {{ saved = o.l; return \"s\"; }});"),
+            &[
+                ("a.njk", &first),
+                (
+                    "b.njk",
+                    "{{ collections.post | tagged(\"x\") | byTitle | titles }}",
+                ),
+                ("c.njk", "{{ '' | saved }}"),
+            ],
+        );
+        expect(page("c"), BY_TITLE, &out);
+    }
+}
