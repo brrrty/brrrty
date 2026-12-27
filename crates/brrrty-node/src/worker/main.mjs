@@ -3288,7 +3288,6 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
     }
     return original.apply(this, args);
   });
-  if (isNative(original)) dateSetters.set(name, Date.prototype[name]);
 }
 
 // What prints an object would show a stand-in's getters: it is handed the value itself, in a copy
@@ -4295,10 +4294,7 @@ function decodeWire(w, def) {
     const x = w[k];
     if (x === null || typeof x !== "object") continue;
     const v = decodeWire(x, def);
-    if (v !== x) {
-      noteFunction(k, v);
-      place(w, k, v);
-    }
+    if (v !== x) place(w, k, v);
   }
   return w;
 }
@@ -4327,7 +4323,7 @@ function fromMarker(w, tag, def) {
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
-      if (typeof handles[w.$f] === "object") liveInstances = true;
+      functionsInData = true;
       return handles[w.$f];
     case "$t":
       return new Trap(w.$t, w.u === undefined ? 0 : w.u);
@@ -4361,11 +4357,7 @@ function fromMarker(w, tag, def) {
         keptObjects.add(o);
         idOf.set(o, id);
       }
-      for (const [k, x] of w.$o) {
-        const v = decodeWire(x, def);
-        noteFunction(k, v);
-        place(o, k, v);
-      }
+      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -4386,7 +4378,6 @@ function changeKept(w, def) {
   keptObjects.add(o);
   const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
-  for (const [k, v] of entries) noteFunction(k, v);
   for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
     if (p !== undefined && frozenByUs.has(p) && !staysRight(p, entries)) redo("the data of a page changed after a function read it");
   }
@@ -7178,6 +7169,7 @@ async function handleRequest(req, after) {
 }
 
 recordImageBuiltIns();
+recordEjsBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.

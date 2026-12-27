@@ -9,8 +9,10 @@
 //
 // The text says what runs only where:
 // - the published plugin compiled it, straight with the published ejs and no option but its own;
-// - none of the built-ins it uses was replaced, and its data holds none of its names;
-// - no function in the build's data has the name of a method it calls.
+// - ejs's two files and JavaScript's own functions are what they were before the site's code ran,
+//   both when the template was compiled and now (`asPublished`);
+// - its data holds none of the names it sets;
+// - no function, and no instance of a class of the site's, was ever part of the data.
 // These are looked at in each worker, right before the render, so a call that changes one of them
 // makes the renders after it run, in whichever order that is.
 //
@@ -48,20 +50,33 @@ function ejsText(file, written, text) {
   else ejsFiles.delete(file);
 }
 
+// What `ejs/lib/utils.js` gave, by path, with its shape right after it ran.
+const ejsUtils = new Map();
+
 // `m` has just run `file`, and no other code has run since.
 function ejsLoaded(m, file) {
-  if (!ejsFiles.has(file) || !/[\\/]ejs\.js$/.test(file) || !ejsFiles.has(path.join(path.dirname(file), "utils.js"))) return;
+  if (!ejsFiles.has(file)) return;
   try {
+    if (/[\\/]utils\.js$/.test(file)) {
+      const uses = [];
+      recordShape(m.exports, uses);
+      ejsUtils.set(file, { lib: m.exports, uses });
+      return;
+    }
+    if (!/[\\/]ejs\.js$/.test(file)) return;
+    const utilsFile = path.join(path.dirname(file), "utils.js");
+    const utils = ejsUtils.get(utilsFile);
+    // What ejs was given for it: the site may have put something else in its place.
+    if (utils === undefined || !ejsFiles.has(utilsFile) || nodeModule._cache[utilsFile]?.exports !== utils.lib) return;
     const lib = m.exports;
     const own = lib.compile;
-    const uses = [];
+    // Of a site that changed ejs's functions before it loaded ejs, this is what they were.
+    const uses = [...utils.uses];
     const standIn = function compile(template, opts) {
+      // The compiled function keeps what it found: a change that is taken back later still counts.
+      const known = typeof template === "string" && asPublished(lib, uses) && calledByPlugin();
       const fn = own.apply(this, arguments);
-      try {
-        if (typeof template === "string" && calledByPlugin()) ejsCompiled.set(fn, { lib, uses, template, opts: { ...opts }, proof: undefined });
-      } catch {
-        // Not known: its renders run in the replays.
-      }
+      if (known) ejsCompiled.set(fn, { lib, uses, template, opts: { ...opts }, proof: undefined });
       return fn;
     };
     lib.compile = disguise(standIn, own);
@@ -70,6 +85,15 @@ function ejsLoaded(m, file) {
     // This runs inside the site's `require`, which must not see it fail.
   }
 }
+
+// Whether ejs, and all of JavaScript that it or a proven template runs, is as it was before the
+// site's code ran. ejs's own code calls functions no template names (`replace` for every
+// `<%= %>`), so this looks at all there are, not at those of one template.
+function asPublished(lib, uses) {
+  // ejs reads these of itself, when a site sets them.
+  return EJS_SETTINGS.every((k) => lib[k] === undefined) && sameShape(uses) && sameShape(ejsBuiltIns) && ejsKeys.every(([proto, n]) => Reflect.ownKeys(proto).length === n) && ejsSymbols.every(([proto, n]) => Object.getOwnPropertySymbols(proto).length === n);
+}
+const EJS_SETTINGS = ["delimiter", "openDelimiter", "closeDelimiter"];
 
 // Whether the plugin's own code called the function that asks: not another library that a site
 // put in its place (`eleventyLibraryOverride`), which may do more.
@@ -105,15 +129,12 @@ function containedNames(fn, data) {
   const made = ejsCompiled.get(fn);
   if (made === undefined) return null;
   try {
+    if (functionsInData || made.proof === null || !asPublished(made.lib, made.uses) || process.env.TZ !== startTimeZone) return null;
     const proof = proofOf(made);
-    if (proof === null || liveInstances || !sameShape(made.uses)) return null;
-    // ejs reads these of itself, when a site sets them.
-    if (["delimiter", "openDelimiter", "closeDelimiter"].some((k) => made.lib[k] !== undefined)) return null;
-    if (process.env.TZ !== startTimeZone || !asJavaScriptMadeThem()) return null;
+    if (proof === null) return null;
     for (const name of proof.given) if (!(name in data)) return null;
     for (const name of [...proof.sets, ...proof.uses, ...EJS_NAMES]) if (name in data) return null;
-    for (const name of proof.uses) if (!isOwnGlobal(name)) return null;
-    for (const name of [...proof.methods, ...IMPLICIT]) if (functionKeys.has(name) || isReplaced(name)) return null;
+    for (const name of [...proof.methods, ...IMPLICIT]) if (isAdded(name)) return null;
     for (const name of proof.sets) if (!isPlainGlobal(name)) return null;
     return proof.sets;
   } catch {
@@ -121,53 +142,58 @@ function containedNames(fn, data) {
   }
 }
 
-// What the names of a function in the data are, and whether it holds an instance of a class of
-// the site's, whose methods aren't its own keys (see `decodeWire`).
-const functionKeys = new Set();
-let liveInstances = false;
-function noteFunction(key, v) {
-  if (typeof v === "function") functionKeys.add(key);
-}
+// Whether a function, or an instance of a class of the site's, was part of a value Brrrty sent: it is
+// the site's code, however a template gets to it, and nothing sees a write to it (see `fromMarker`).
+let functionsInData = false;
 
-// Members JavaScript calls by itself.
-const IMPLICIT = ["toString", "valueOf", "toJSON"];
+// Members JavaScript calls by itself: `String(list)` calls `join`, `new Map(list)` calls `set`.
+const IMPLICIT = ["toString", "valueOf", "toJSON", "toISOString", "join", "set", "add"];
 // What ejs declares around the template.
 const EJS_NAMES = ["__append", "__line", "escapeFn", "__output", "include", "rethrow", "__lines", "__filename"];
 
 const COLLECTION_PROTOTYPES = [Map.prototype, Set.prototype];
-// The worker's own stand-ins for a date's `setDate` and the like, which notice a write to the
-// page's data, by name.
-const dateSetters = new Map();
-// Whether the site put a method of its own in the place of a built-in called `name`, or added one.
-function isReplaced(name) {
-  if (dateSetters.has(name)) return Date.prototype[name] !== dateSetters.get(name) || [...BUILT_IN_PROTOTYPES, ...COLLECTION_PROTOTYPES].some((proto) => name in proto);
-  if (isPatched(name)) return true;
-  return COLLECTION_PROTOTYPES.some((proto) => {
-    const d = reflectOwnDescriptor(proto, name);
-    return d !== undefined && [d.value, d.get].some((f) => typeof f === "function" && !isBuiltIn(f));
-  });
+
+// JavaScript's own functions, as the site's code finds them: `[object, key, value or getter, setter]`.
+const ejsBuiltIns = [];
+// The prototypes no key may be added to: a write to an object passes them.
+const ejsKeys = [];
+// Those no symbol may be added to: a built-in looks there for how to do its work.
+const ejsSymbols = [];
+// The names each prototype has.
+const ejsNames = new Map();
+
+// After the worker's own stand-ins are in place, and before any of the site's code runs.
+function recordEjsBuiltIns() {
+  const record = (o, k) => {
+    const d = reflectOwnDescriptor(o, k);
+    if (d !== undefined) ejsBuiltIns.push([o, k, "value" in d ? d.value : d.get, d.set]);
+  };
+  for (const name of [...NAMESPACES.keys(), ...CALLED, ...MADE, "Function", "RegExp"]) record(globalThis, name);
+  for (const [name, keys] of NAMESPACES) for (const k of keys) record(globalThis[name], k);
+  for (const k of ["create", "defineProperty"]) record(Object, k);
+  record(Array, Symbol.species);
+  // What decides which file `require` gives ejs.
+  for (const k of ["_load", "_resolveFilename"]) record(nodeModule, k);
+  record(nodeModule.prototype, "require");
+  // How lists, maps, sets and texts are walked.
+  const steps = [[], "", new Map(), new Set()].map((v) => Object.getPrototypeOf(v[Symbol.iterator]()));
+  const seen = new Set();
+  for (const proto of new Set([...BUILTIN_PROTOS, ...BUILT_IN_PROTOTYPES, ...DATE_PROTOTYPES, ...COLLECTION_PROTOTYPES, ...steps, Object.getPrototypeOf(steps[0])])) {
+    recordPrototype(proto, ejsBuiltIns, seen);
+    ejsNames.set(proto, new Set(Object.getOwnPropertyNames(proto)));
+    ejsSymbols.push([proto, Object.getOwnPropertySymbols(proto).length]);
+  }
+  for (const proto of [Object, Array, Date, Map, Set].map((c) => c.prototype)) ejsKeys.push([proto, Reflect.ownKeys(proto).length]);
 }
 
-// How lists, maps and texts are walked, and the prototypes a write to an object passes.
-const WALKED = [Array.prototype, String.prototype, Map.prototype, Set.prototype].flatMap((proto) => {
-  const steps = Object.getPrototypeOf(proto === String.prototype ? ""[Symbol.iterator]() : new proto.constructor()[Symbol.iterator]());
-  return [[proto, Symbol.iterator, proto[Symbol.iterator]], [steps, "next", steps.next]];
-});
-const PASSED = [Object.prototype, Array.prototype, Date.prototype, Map.prototype, Set.prototype].map((proto) => [proto, Reflect.ownKeys(proto).length]);
-function asJavaScriptMadeThem() {
-  return WALKED.every(([o, k, v]) => reflectOwnDescriptor(o, k)?.value === v) && PASSED.every(([o, n]) => Reflect.ownKeys(o).length === n);
+// Whether the site gave a built-in prototype a member called `name` that it doesn't have.
+function isAdded(name) {
+  for (const [proto, names] of ejsNames) if (hasOwn.call(proto, name) && !names.has(name)) return true;
+  return false;
 }
 
-// The globals there were before the site's code ran, by value.
-const firstGlobals = new Map(Reflect.ownKeys(globalThis).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)?.value]));
-function isOwnGlobal(name) {
-  const v = reflectOwnDescriptor(globalThis, name)?.value;
-  if (!firstGlobals.has(name)) return false;
-  if (typeof v === "function") return isBuiltIn(v);
-  if (v === undefined || typeof v === "number") return true;
-  // `JSON` and `Math`: the functions the proof allows of them.
-  return v === firstGlobals.get(name) && NAMESPACES.get(name).every((k) => isBuiltIn(v[k]));
-}
+// The globals there were before the site's code ran.
+const firstGlobals = new Set(Reflect.ownKeys(globalThis));
 
 // Whether an assignment to the undeclared `name` makes or changes a plain global.
 function isPlainGlobal(name) {
@@ -216,6 +242,8 @@ const GIVES_A_LIST = new Set(["split", "map", "filter", "flatMap", "sort", "reve
 
 // Whether some value has a function or an object of JavaScript's own under this name.
 function isBuiltInMember(name) {
+  // Of a collection item's `template`: the worker's own function.
+  if (name === "read") return true;
   return [...BUILT_IN_PROTOTYPES, ...DATE_PROTOTYPES, ...COLLECTION_PROTOTYPES].some((proto) => {
     if (!(name in proto)) return false;
     try {
@@ -250,6 +278,8 @@ class Containment {
     // It may have read a function of JavaScript's own (`"".split`, `list[key]`) as a value, and it
     // writes to elements of a list, which could then be one.
     this.readsBuiltIns = false;
+    // In an optional chain: what holds at each `?.` that may end it.
+    this.chain = null;
     this.writesElements = false;
   }
 
@@ -491,9 +521,10 @@ class Containment {
         }
         return "own";
       case "ChainExpression":
-        return this.value(node.expression);
+        return this.optionalChain(node.expression);
       case "MemberExpression": {
         const on = this.value(node.object);
+        if (node.optional) this.mayEnd();
         const name = this.member(node);
         if (name === null ? this.value(node.property) !== "number" : isBuiltInMember(name)) this.readsBuiltIns = true;
         return name === "length" && on === "own" ? "number" : "any";
@@ -556,9 +587,23 @@ class Containment {
     }
   }
 
+  // At a `?.` the rest of the chain, with its arguments and computed keys, may not run at all.
+  optionalChain(node) {
+    const outer = this.chain;
+    this.chain = [];
+    this.value(node);
+    this.state = this.join([this.state, ...this.chain]);
+    this.chain = outer;
+    return "any";
+  }
+  mayEnd() {
+    this.chain.push(new Map(this.state));
+  }
+
   call(node) {
     const { callee } = node;
     if (callee.type === "Identifier") {
+      if (node.optional) this.mayEnd();
       if (typeof this.find(callee.name) !== "string") this.no();
       if (callee.name !== "__append" && callee.name !== "escapeFn") {
         if (!CALLED.has(callee.name)) this.no();
@@ -572,11 +617,13 @@ class Containment {
     const on = callee.object;
     if (on.type === "Identifier" && NAMESPACES.has(on.name) && typeof this.find(on.name) === "string") {
       if (!NAMESPACES.get(on.name).includes(name)) this.no();
+      if (callee.optional || node.optional) this.mayEnd();
       this.uses.add(on.name);
       this.values(node.arguments);
       return on.name === "Object" ? "own" : on.name === "Math" ? "number" : "any";
     }
     const kind = this.value(on);
+    if (callee.optional || node.optional) this.mayEnd();
     this.methods.add(name);
     let args = node.arguments;
     if (OWN_METHODS.has(name)) {
