@@ -1378,13 +1378,7 @@ mod tests {
 
     #[test]
     fn a_large_value_that_is_almost_the_last_pages_is_written_as_itself() {
-        let first = page_with(0, value(graph()));
-        // The text of the second page's value, after the first page's.
-        let after = |second: Value| {
-            let mut t = Table::default();
-            sent(&mut t, &first);
-            sent(&mut t, &page_with(1, second))
-        };
+        let after = |second: Value| after(&value(graph()), &second);
         let changed = |change: &dyn Fn(&mut indexmap::IndexMap<String, Value>)| {
             let Value::Object(mut o) = value(graph()) else {
                 panic!()
@@ -1410,9 +1404,7 @@ mod tests {
             lines[0]
         );
         // `0 === -0`, and a function can tell them apart.
-        let mut t = Table::default();
-        sent(&mut t, &page_with(0, number(0.0)));
-        let lines = sent(&mut t, &page_with(1, number(-0.0)));
+        let lines = self::after(&number(0.0), &number(-0.0));
         assert!(lines[0].contains("{\"$n\":\"-0\"}"), "{}", lines[0]);
         // One object in two places stays one object.
         let node = value(json!({"id": 0, "text": "word ".repeat(40), "none": null}));
@@ -1441,6 +1433,60 @@ mod tests {
         let lines = after(watched.clone());
         brrrty_js::traps::unwatch(id);
         assert!(!lines[0].contains("$h"), "{}", lines[0]);
+    }
+
+    /// What page 1 with `second` sends after page 0 with `first`. It must be what it sends when the
+    /// last page's text isn't at hand, and take as many ids.
+    fn after(first: &Value, second: &Value) -> Vec<String> {
+        let (first, second) = (page_with(0, first.clone()), page_with(1, second.clone()));
+        let send = |compare: bool| {
+            let mut t = Table::default();
+            sent(&mut t, &first);
+            if !compare {
+                t.last_held.clear();
+            }
+            (sent(&mut t, &second), t.len())
+        };
+        let compared = send(true);
+        assert_eq!(compared, send(false));
+        compared.0
+    }
+
+    /// [`graph`] with one more key.
+    fn graph_with(key: &str, x: serde_json::Value) -> Value {
+        let mut g = graph();
+        g[key] = x;
+        value(g)
+    }
+
+    #[test]
+    fn a_key_the_worker_is_not_sent_takes_no_ids_on_the_next_page() {
+        for key in [
+            brrrty_js::traps::FRONT_MATTER,
+            brrrty_js::traps::UNPREPROCESSED,
+        ] {
+            let g = || graph_with("extra", json!({ key: {"a": [1]} }));
+            let lines = after(&g(), &g());
+            // `extra`, and nothing for what is in it.
+            assert!(lines[0].contains("{\"$h\":[43,0]}"), "{}", lines[0]);
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_withheld_key_is_not_taken_for_one_without() {
+        let withheld = value(graph());
+        let Value::Object(o) = &withheld else {
+            panic!()
+        };
+        let id = brrrty_js::traps::object_id(o);
+        brrrty_js::traps::withhold(id, Arc::from(["gone".to_string()]));
+        let lines = after(&withheld, &value(graph()));
+        // Nor the other way round.
+        let other = after(&value(graph()), &withheld);
+        brrrty_js::traps::release(id);
+        assert_eq!(lines.len(), 2, "its own text, then the page");
+        assert!(!lines[0].contains("gone"), "{}", lines[0]);
+        assert!(other[0].contains("gone"), "{}", other[0]);
     }
 
     /// A source whose items become ready one by one.
