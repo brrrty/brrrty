@@ -234,6 +234,8 @@ pub(crate) struct Table {
     reported: usize,
     /// The values sent as text (see [`Writer::held`]), with the key of each.
     held: HashMap<Arc<str>, u32>,
+    /// By key of the pages' data, the last value sent as text, with the key of its text.
+    last_held: HashMap<String, (Value, u32)>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
@@ -612,6 +614,46 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     Some(c)
 }
 
+/// Whether `v` is written as `last` was, a value that went as text ([`Writer::held`]): the same plain
+/// values, and no list or object that something is noted of by its address. With each of its lists
+/// and objects, and their addresses, in the order they are written.
+fn same_text<'v>(v: &'v Value, last: &Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
+    use brrrty_js::traps;
+    match (v, last) {
+        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        // `0` and `-0` are written apart.
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Date(a), Value::Date(b)) => {
+            let ms = |d: &brrrty_js::JsDate| d.time().map(|t| t.timestamp_millis());
+            ms(a) == ms(b)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            let p = Arc::as_ptr(a) as usize;
+            parts.push((p, v));
+            a.len() == b.len()
+                && traps::stands_for(p).is_none()
+                && a.iter().zip(b.iter()).all(|(x, y)| same_text(x, y, parts))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            let p = Arc::as_ptr(a) as usize;
+            parts.push((p, v));
+            a.len() == b.len()
+                && traps::stands_for(p).is_none()
+                && traps::links(a).is_none()
+                && traps::withheld_keys(a).is_none()
+                && !traps::is_watched(a)
+                && !traps::is_guarded_object(a)
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|((k, x), (l, y))| k == l && same_text(x, y, parts))
+        }
+        // A function, or something that stands for an object of the site's.
+        _ => false,
+    }
+}
+
 impl Writer<'_> {
     /// Write `v`; what it holds, as [`GUARDED`], [`DYNAMIC`], [`CHANGES`] and
     /// [`WATCHED`].
@@ -686,8 +728,19 @@ impl Writer<'_> {
     /// that is sent once for all the pages it is the same on, and the worker makes the value when
     /// a function first reads it there (see the worker's `Held`): `{"$h":[n, key]}`, where `n` is
     /// how many ids it takes, in its place as if it were written here.
-    fn held(&mut self, x: &Value, out: &mut String) -> Result<u8, String> {
+    ///
+    /// `name` is its key: on most pages it is the same as on the page before, which is seen without
+    /// writing it.
+    fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
         let ids = self.table.flags.len();
+        if let Some((last, key)) = self.table.last_held.get(name) {
+            let key = *key;
+            let mut parts = Vec::new();
+            if same_text(x, last, &mut parts) && self.number(&parts) {
+                self.refer_held(ids, key, out);
+                return Ok(0);
+            }
+        }
         let (referred, fresh, linked, needs) = (
             self.referred,
             self.table.fresh.len(),
@@ -726,11 +779,44 @@ impl Writer<'_> {
                 key
             }
         };
+        self.table
+            .last_held
+            .insert(name.to_string(), (x.clone(), key));
+        self.refer_held(ids, key, out);
+        Ok(flags)
+    }
+
+    /// Write that the value whose ids start at `ids` is the text `key`.
+    fn refer_held(&mut self, ids: usize, key: u32, out: &mut String) {
         // One held in another would come into the worker's view out of the order of the ids (see
         // its `objectAt`): what holds this one is written in its place.
         self.referred += 1;
         let _ = write!(out, "{{\"$h\":[{},{key}]}}", self.table.flags.len() - ids);
-        Ok(flags)
+    }
+
+    /// Give `parts`, the lists and objects of a value in the order they are written, the next ids,
+    /// as [`Writer::container`] does. `false`, with none given, where one has an id already (it is
+    /// in there twice, or was defined before): it is referred to by that.
+    fn number(&mut self, parts: &[(usize, &Value)]) -> bool {
+        let start = self.table.flags.len();
+        for (n, (p, _)) in parts.iter().enumerate() {
+            if self.table.ids.contains_key(p) {
+                for (p, _) in &parts[..n] {
+                    self.table.ids.remove(p);
+                }
+                return false;
+            }
+            self.table.ids.insert(*p, (start + n) as u32);
+        }
+        self.numbered.extend(parts.iter().map(|(p, _)| *p));
+        let end = start + parts.len();
+        let root = self.root;
+        self.table.flags.resize(end, 0);
+        self.table
+            .roots
+            .extend((start..end).map(|id| root.unwrap_or(id as u32)));
+        refs(&self.table.refs).extend(parts.iter().map(|(_, v)| (*v).clone()));
+        true
     }
 
     fn refer(&mut self, id: u32, out: &mut String) -> Result<u8, String> {
@@ -950,7 +1036,7 @@ impl Writer<'_> {
                 && matches!(x, Value::Object(_) | Value::Array(_))
                 && !READ_OFTEN.contains(&k.as_str())
             {
-                flags |= self.held(x, out)?;
+                flags |= self.held(k, x, out)?;
             } else {
                 flags |= self.value(x, place, out)?;
             }
