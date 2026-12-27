@@ -685,6 +685,11 @@ pub trait JsRuntime: Send {
     }
     /// Every file the site's code read or loaded so far, absolute.
     fn reads(&mut self) -> JsResult<Vec<PathBuf>>;
+    /// The files Node loaded as code (or as JSON, with `require` or `import`) so far, absolute.
+    /// `None` where that can't be told.
+    fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        None
+    }
     /// The global data files are loaded: each of their values that a later
     /// one changed (by its file), as it is now, which is what 11ty's pages
     /// see.

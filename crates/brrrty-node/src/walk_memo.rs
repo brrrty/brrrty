@@ -17,8 +17,8 @@ use serde_json::Value as Json;
 
 use crate::RunMode;
 
-/// The lockfiles of the package managers: what is installed follows them.
-const LOCKFILES: [&str; 6] = [
+/// The names of the package managers' lockfiles: what is installed follows them.
+pub const LOCKFILES: [&str; 6] = [
     "package-lock.json",
     "npm-shrinkwrap.json",
     "yarn.lock",
@@ -73,6 +73,16 @@ fn program(node: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Which Brrrty this is, and which file `node` runs, without reading them: another version, or
+/// another build of one, has another stamp.
+pub fn stamp(node: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    hash_stamp(std::env::current_exe().ok(), &mut h);
+    hash_stamp(program(node), &mut h);
+    h.finish()
+}
+
 /// Which file a program is, without reading it.
 fn hash_stamp(file: Option<PathBuf>, h: &mut DefaultHasher) {
     let file = file.map(|f| f.canonicalize().unwrap_or(f));
@@ -84,10 +94,15 @@ fn hash_stamp(file: Option<PathBuf>, h: &mut DefaultHasher) {
         .hash(h);
 }
 
-/// The folder the entries are kept in, or `None` where the user has no cache folder or it is in
-/// the project (a build writes only its output there). The worker finds its compile cache's
-/// folder the same way.
+/// The folder the entries are kept in (see [`cache_folder`]).
 pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
+    cache_folder(root, "walk-memo")
+}
+
+/// Brrrty's folder `name` in the user's cache folder, or `None` where there is none or it is in
+/// the project (a build writes only its output there). The worker finds the folder of its compile
+/// cache like this too.
+pub fn cache_folder(root: &Path, name: &str) -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v: &OsString| !v.is_empty());
     let cache = var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
         if cfg!(windows) {
@@ -103,7 +118,7 @@ pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
     if !cache.is_absolute() {
         return None;
     }
-    outside(&cache.join("brrrty").join("walk-memo"), root)
+    outside(&cache.join("brrrty").join(name), root)
 }
 
 /// `folder` as it resolves, or `None` where that is in `root`. The part of it that isn't made

@@ -23,3 +23,10 @@ pub fn phase(name: &str) {
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     eprintln!("brrrty: phase: {name} at {ms:.0} ms");
 }
+
+/// Say `what` where tracing is on.
+pub fn note(what: impl FnOnce() -> String) {
+    if on() {
+        eprintln!("note: {}", what());
+    }
+}

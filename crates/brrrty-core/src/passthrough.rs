@@ -20,6 +20,46 @@ pub(crate) struct PassthroughResult {
     pub problems: Vec<Problem>,
 }
 
+/// Which files a site's passthrough entries copy.
+pub struct Copies {
+    /// Files and folders.
+    paths: Vec<PathBuf>,
+    globs: Vec<Matcher>,
+}
+
+impl Copies {
+    /// `from` are the entries as [`crate::PassthroughEntry::from`] has them. One that isn't valid
+    /// copies nothing.
+    pub fn new<'a>(from: impl IntoIterator<Item = &'a str>) -> Copies {
+        let mut copies = Copies {
+            paths: Vec::new(),
+            globs: Vec::new(),
+        };
+        for entry in from {
+            if is_glob(entry) {
+                if !is_negated(entry) {
+                    let entry = entry.replace('\\', "/");
+                    copies
+                        .globs
+                        .extend(Matcher::new(entry.trim_start_matches("./")).ok());
+                }
+                continue;
+            }
+            let path = crate::options::normalize(Path::new(entry));
+            // The project itself is never copied.
+            if !path.as_os_str().is_empty() {
+                copies.paths.push(path);
+            }
+        }
+        copies
+    }
+
+    /// Whether the file at `rel`, relative to the project folder, is one of them.
+    pub fn has(&self, rel: &Path) -> bool {
+        self.paths.iter().any(|p| rel.starts_with(p)) || self.globs.iter().any(|g| g.is_match(rel))
+    }
+}
+
 /// Running state while walking passthrough entries.
 struct Copier<'a> {
     root: &'a Path,

@@ -72,14 +72,15 @@ impl Drop for ConfigFiles<'_> {
     }
 }
 
-/// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
+/// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`. `order_check`:
+/// whether the build runs the check, unless `watch` had it left out.
 pub fn apply(
     root: &Path,
     node: brrrty_node::AskedNode,
     config: &mut ConfigOptions,
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
-    order_check: bool,
+    (order_check, watch): (bool, Option<&crate::order_record::Watch>),
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
     let program = node.path().to_path_buf();
@@ -90,7 +91,8 @@ pub fn apply(
             codes::CONFIG_ERROR,
             format!("the 11ty config can't run: {missing}"),
         )]),
-        _ => Ok(()),
+        Some(Ok(info)) => Ok(Some(info)),
+        None => Ok(None),
     };
     // The config 11ty reads: the build script's `--config`, else the first default name.
     let named = brrrty_config::eleventy_cli::current_config(root);
@@ -117,13 +119,24 @@ pub fn apply(
     brrrty_js::rerun::begin(root);
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
-        let started =
-            brrrty_node::Worker::start_for_config(&program, root, run_mode, order_check, &file);
-        if let Err(problems) = is_node() {
+        let check = order_check && !brrrty_js::order_check::skipped(root);
+        let started = brrrty_node::Worker::start_for_config(&program, root, run_mode, check, &file);
+        // None of the site's code has run.
+        let discard = |started: Result<brrrty_node::Worker, _>| {
             if let Ok(worker) = started {
                 worker.discard();
             }
-            return Err(problems);
+        };
+        match is_node() {
+            Err(problems) => {
+                discard(started);
+                return Err(problems);
+            }
+            Ok(Some(node)) if watch.is_some_and(|w| w.runs_in(&node)) => {
+                discard(started);
+                continue;
+            }
+            Ok(_) => {}
         }
         let mut worker = started.map_err(|e| {
             vec![problem(

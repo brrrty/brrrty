@@ -87,6 +87,12 @@ fn the_configs_compiled_code_is_kept_for_the_next_build() {
     assert_eq!(build(t.path(), cache.path(), &[]), "A[]\n");
 }
 
+/// The files in the user's `cache` folder that aren't the order check's record.
+fn compiled(cache: &Path) -> usize {
+    let record = cache.join("brrrty").join("order-check");
+    files(cache) - if record.exists() { files(&record) } else { 0 }
+}
+
 #[test]
 fn nodes_own_compile_cache_variables_are_followed() {
     if !has_node() {
@@ -102,13 +108,13 @@ fn nodes_own_compile_cache_variables_are_followed() {
         cache.path(),
         &[("NODE_DISABLE_COMPILE_CACHE", Path::new("1"))],
     );
-    assert_eq!(files(cache.path()), 0);
+    assert_eq!(compiled(cache.path()), 0);
     build(
         t.path(),
         cache.path(),
         &[("NODE_COMPILE_CACHE", own.path())],
     );
-    assert_eq!(files(cache.path()), 0);
+    assert_eq!(compiled(cache.path()), 0);
     assert!(files(own.path()) > 0);
 }
 
