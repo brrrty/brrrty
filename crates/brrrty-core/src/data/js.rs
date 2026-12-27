@@ -793,6 +793,13 @@ impl JsCalls {
         }
     }
 
+    /// See [`JsRuntime::data_done`].
+    pub fn data_done(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.data_done();
+        }
+    }
+
     /// See [`JsRuntime::contents_done`].
     pub fn contents_done(&self) {
         if let Some(rt) = lock(&self.runtime).as_mut() {

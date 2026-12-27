@@ -2428,10 +2428,10 @@ impl Worker {
         Ok(frame.head["missed"].take())
     }
 
-    /// Have the replays run the calls made so far while the layouts render. `Err` is why they
-    /// run them with the others, at the end.
-    fn replay_contents(&mut self) -> Result<usize, &'static str> {
-        if self.failed.is_some() || !self.replays_started || self.call_log.is_empty() {
+    /// Have the replays run the calls made so far, and not run yet, while the build goes on. How
+    /// many; `Err` is why they run them with the others, later.
+    fn replay_so_far(&mut self) -> Result<usize, &'static str> {
+        if self.failed.is_some() || !self.replays_started || self.call_log.len() == self.replayed {
             return Err("there are none");
         }
         if self.call_log.iter().any(|r| r.images) {
@@ -2444,12 +2444,13 @@ impl Worker {
             return Err("one drew a seeded random number");
         }
         let mut records = self.call_log.clone();
-        records.sort_by_key(|r| r.at);
+        // Those the replays have come first already.
+        records[self.replayed..].sort_by_key(|r| r.at);
         let mut calls = crate::replay::Calls {
             missed: Json::Null,
             feeds: Vec::new(),
-            replayed: 0,
-            lines_sent: 0,
+            replayed: self.replayed,
+            lines_sent: self.lines_sent,
             more: true,
             contents_end: self.contents_end,
             records,
@@ -2474,14 +2475,14 @@ impl Worker {
         }
         calls.missed = frame.head["missed"].take();
         calls.feeds = crate::replay::feeds(&calls.records);
-        self.replayed = calls.records.len();
+        let before = std::mem::replace(&mut self.replayed, calls.records.len());
         self.lines_sent = calls.lines.len();
         self.call_log.clone_from(&calls.records);
         let calls = Arc::new(calls);
         for r in self.replays.iter().flatten() {
             r.run(calls.clone());
         }
-        Ok(self.replayed)
+        Ok(self.replayed - before)
     }
 
     /// Start the replay check's two workers: they load the data again, in
@@ -3407,6 +3408,14 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
+    fn data_done(&mut self) {
+        if self.serial || !self.order_check {
+            return;
+        }
+        let early = self.replay_so_far();
+        note_early(early, "pages");
+    }
+
     fn contents_done(&mut self) {
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.
@@ -3414,17 +3423,8 @@ impl JsRuntime for Worker {
             return;
         }
         self.contents_end = Some(self.next_id);
-        let early = self.replay_contents();
-        if trace() {
-            match early {
-                Ok(n) => {
-                    eprintln!("note: the order check runs {n} calls while the layouts render")
-                }
-                Err(why) => {
-                    eprintln!("note: the order check runs no calls while the layouts render: {why}")
-                }
-            }
-        }
+        let early = self.replay_so_far();
+        note_early(early, "layouts");
     }
 
     fn verify(&mut self) -> JsResult<()> {
@@ -3939,6 +3939,19 @@ fn own_copy(v: &Value) -> Option<Value> {
         | Value::Date(_) => v.clone(),
         _ => return None,
     })
+}
+
+/// Say what [`Worker::replay_so_far`] did (`BRRRTY_JS_TRACE`).
+fn note_early(early: Result<usize, &'static str>, rendered: &str) {
+    if !trace() {
+        return;
+    }
+    match early {
+        Ok(n) => eprintln!("note: the order check runs {n} calls while the {rendered} render"),
+        Err(why) => {
+            eprintln!("note: the order check runs no calls while the {rendered} render: {why}")
+        }
+    }
 }
 
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`

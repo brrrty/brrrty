@@ -739,6 +739,9 @@ pub trait JsRuntime: Send {
         permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
+    /// The data of every page is computed, and no page has rendered: what comes after is never
+    /// called before what came so far, in 11ty either. As [`JsRuntime::contents_done`].
+    fn data_done(&mut self) {}
     /// The content of every page has rendered, and no layout has: what comes after is never
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
