@@ -7944,12 +7944,10 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     };
     let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
     let mut done = run(first);
-    let order = calls
-        .filter(|c| rest.iter().all(Result::is_ok) && c.can_plan(&shown))
-        .and_then(|c| {
-            rest.iter().flatten().for_each(plan);
-            c.check_planned()
-        });
+    let order = calls.filter(|c| c.can_plan(&shown)).and_then(|c| {
+        rest.iter().flatten().for_each(plan);
+        c.check_planned()
+    });
     let Some(order) = order else {
         done.extend(run(rest));
         return done;
@@ -7957,9 +7955,10 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     // The replays take them in one order, so the build sends them in the reverse of it, though
     // several are on their way at a time.
     let places: HashMap<u64, usize> = order.iter().enumerate().map(|(n, u)| (*u, n)).collect();
-    let mut queue: Vec<(usize, usize, R)> = (rest.into_iter().flatten().enumerate())
+    let mut queue: Vec<(usize, usize, Result<R, E>)> = (rest.into_iter().enumerate())
         .map(|(at, r)| {
-            let place = unit(&r).and_then(|u| places.get(&u).copied());
+            let unit = r.as_ref().ok().and_then(&unit);
+            let place = unit.and_then(|u| places.get(&u).copied());
             (place.unwrap_or(usize::MAX), at, r)
         })
         .collect();
@@ -7973,7 +7972,7 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
                 let (place, at, r) = lock(&queue).next()?;
                 // Held to its end: one that makes no call still lets the next go.
                 let turn = (place != usize::MAX).then(|| Ahead::Turn(Turn::new(&turns, place)));
-                Some((at, last(r, turn)))
+                Some((at, r.and_then(|r| last(r, turn))))
             })
         })
         .collect();

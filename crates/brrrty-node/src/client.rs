@@ -1684,6 +1684,8 @@ impl Worker {
             let left_out = frame.as_ref().is_some_and(|f| f.state_free)
                 || (req.op == "call"
                     && req.handle.is_some_and(|h| self.replay_exempt.contains(&h)));
+            // The replays have the text of a planned call: one copy is enough.
+            let mut same_text = None;
             if let Some(u) = brrrty_js::functions::unit()
                 && self.calls_begun
                 && self.order_check
@@ -1717,6 +1719,7 @@ impl Worker {
                         a.unsure = Some(why.to_string());
                     }
                     a.made.insert(place, req.id);
+                    same_text = (*text == *req.text).then_some(text);
                     if let Some(slot) = locked(&a.planned.replies).get_mut(i) {
                         *slot = Some(body.clone());
                     }
@@ -1761,7 +1764,7 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: req.text.into(),
+                    text: same_text.unwrap_or_else(|| req.text.into()),
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
