@@ -18,6 +18,11 @@ fn has_node() -> bool {
 
 /// Notes whose computed `graph` lists every note, with `config`'s filters and `layout` around them.
 fn site(filters: &str, layout: &str) -> tempfile::TempDir {
+    site_with(filters, layout, "")
+}
+
+/// The same, with `js` as the notes' own JavaScript data.
+fn site_with(filters: &str, layout: &str, js: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let write = |rel: &str, body: &str| {
         let p = t.path().join(rel);
@@ -40,6 +45,7 @@ fn site(filters: &str, layout: &str) -> tempfile::TempDir {
   graph: async (data) => {
     const nodes = {};
     for (const n of data.collections.note || []) {
+      await n.template.read();
       nodes[n.url] = { title: n.data.title, url: n.url, links: ["/a/", "/b/"], text: "word ".repeat(400), at: new Date(0), none: undefined };
     }
     return { home: "/", nodes, links: [{ a: 1 }] };
@@ -52,6 +58,9 @@ fn site(filters: &str, layout: &str) -> tempfile::TempDir {
         "notes/notes.json",
         r#"{"tags": "note", "layout": "note.njk"}"#,
     );
+    if !js.is_empty() {
+        write("notes/notes.11tydata.js", js);
+    }
     for i in 0..PAGES {
         write(
             &format!("notes/n{i:02}.md"),
@@ -108,6 +117,31 @@ fn large_computed_data_crosses_once_not_once_per_page() {
     let replies = megabytes(&log, " MB of replies");
     assert!(sent < 0.4, "{sent} MB of definitions\n{log}");
     assert!(replies < 0.4, "{replies} MB of replies\n{log}");
+}
+
+/// A computed list of every note, with its data, is where Node meets each page's data first.
+#[test]
+fn a_list_that_holds_the_pages_data_does_not_bring_their_large_values_along() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with(
+        r#"  c.addFilter("third", (list) => list[3].meta.graph.nodes["/n03/"].title + "/" + list.length);"#,
+        "{% if page.url == '/n07/' %}{{ list | third }}{% endif %}",
+        r#"module.exports = { eleventyComputed: {
+  list: (data) => (data.collections.note || []).map((n) => ({ url: n.url, meta: n.data })),
+} };
+"#,
+    );
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap(),
+        "Note 3/24"
+    );
+    let sent = megabytes(&log, " MB) sent,");
+    assert!(sent < 0.4, "{sent} MB of definitions\n{log}");
 }
 
 /// Every way a function may look at another page's large value.
@@ -191,4 +225,49 @@ fn a_function_that_changes_another_pages_large_value_is_refused() {
     let log = text(&o);
     assert!(!o.status.success(), "{log}");
     assert!(log.contains("changes the data it is given"), "{log}");
+}
+
+/// 11ty computes every page's data before it renders the first page, so the order check runs those
+/// calls again while the pages render, not after them.
+#[test]
+fn the_order_check_runs_the_computed_datas_calls_while_the_pages_render() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  c.addFilter("shout", (s) => s.toUpperCase());"#,
+        "{{ content | shout | safe }}",
+    );
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("note: the order check runs ")
+                && l.ends_with(" calls while the pages render")
+                && !l.contains(" no calls ")),
+        "{log}"
+    );
+}
+
+/// What a filter sees of the computed functions' state is what all of them left, in every order.
+#[test]
+fn a_filter_may_read_what_every_computed_function_left() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with(
+        r#"  c.addFilter("seen", () => require("./state.js").size);"#,
+        "{{ '' | seen }}",
+        r#"const state = require("../state.js");
+module.exports = { eleventyComputed: { noted: (data) => { state.add(data.title); return data.title; } } };
+"#,
+    );
+    fs::write(t.path().join("state.js"), "module.exports = new Set();\n").unwrap();
+    let o = build(&t, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap(),
+        "24"
+    );
 }
