@@ -19,6 +19,11 @@ fn has_node() -> bool {
 /// computed function does with the page's `slug` and `on(slug)`, the data of a page. Gives the page
 /// that lists each post's `seen`, or what the build printed when it failed.
 fn build_with(before: &str, body: &str, args: &[&str]) -> Result<String, String> {
+    build_posts(&["a/a1", "a/a2", "b/b1", "b/b2"], before, body, args)
+}
+
+/// [`build_with`] with these posts, a day apart.
+fn build_posts(posts: &[&str], before: &str, body: &str, args: &[&str]) -> Result<String, String> {
     let t = tempfile::tempdir().unwrap();
     let config = format!(
         "module.exports = (c) => {{
@@ -36,7 +41,16 @@ fn build_with(before: &str, body: &str, args: &[&str]) -> Result<String, String>
 }};
 "
     );
-    let post = |n: usize| format!("---\ndate: 2020-01-0{n}\n---\nx\n");
+    let posts: Vec<(String, String)> = posts
+        .iter()
+        .zip(1..)
+        .map(|(post, day)| {
+            (
+                format!("src/{post}.md"),
+                format!("---\ndate: 2020-01-0{day}\n---\nx\n"),
+            )
+        })
+        .collect();
     let data = "module.exports = { tags: \"post\" };";
     let list = "---\neleventyExcludeFromCollections: true\n---\n{% for p in collections.post %}{{ p.data.seen | join(' ') if p.data.seen }};{% endfor %}";
     for (rel, body) in [
@@ -45,12 +59,11 @@ fn build_with(before: &str, body: &str, args: &[&str]) -> Result<String, String>
         ("package.json", "{\"type\":\"commonjs\"}"),
         ("src/a/a.11tydata.js", data),
         ("src/b/b.11tydata.js", data),
-        ("src/a/a1.md", &post(1)),
-        ("src/a/a2.md", &post(2)),
-        ("src/b/b1.md", &post(3)),
-        ("src/b/b2.md", &post(4)),
         ("src/list.njk", list),
-    ] {
+    ]
+    .into_iter()
+    .chain(posts.iter().map(|(p, b)| (p.as_str(), b.as_str())))
+    {
         let p = t.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
@@ -84,6 +97,17 @@ fn refused(before: &str, body: &str, why: &str) {
     if has_node() {
         let err = build_with(before, body, &[]).expect_err("the build is refused");
         assert!(err.contains(why), "{err}");
+    }
+}
+
+/// With `b1` to `b4` in the second folder: `b2` has pages of its own folder before and after it,
+/// whichever way round they run.
+#[track_caller]
+fn refused_in_the_middle(before: &str, body: &str) {
+    if has_node() {
+        let posts = ["a/a1", "a/a2", "b/b1", "b/b2", "b/b3", "b/b4"];
+        let err = build_posts(&posts, before, body, &[]).expect_err("the build is refused");
+        assert!(err.contains(CHANGES), "{err}");
     }
 }
 
@@ -208,6 +232,38 @@ fn a_list_a_function_keeps_and_adds_to_later_is_refused() {
         "const kept = [];",
         "if (slug === 'a1') on('a1').seen = kept; kept.push('x');",
         CHANGES,
+    );
+}
+
+/// The probe `1241r-hub`: in 11ty `b2` looks before any page has added, and finds nothing.
+#[test]
+fn a_page_that_reads_what_others_add_later_is_refused() {
+    refused_in_the_middle(
+        "",
+        "if (slug === 'b2') { on('a1').seen = [data.seen ? 'had' : 'none']; return 0; }
+    if (slug[0] !== 'b') return 0;
+    await all.find((p) => p.fileSlug === slug).template.read();
+    (on('b2').seen ??= []).push(slug);",
+    );
+}
+
+/// The same through what the function returns, and a step in (`1241r-read-late`).
+#[test]
+fn a_page_that_returns_what_others_add_later_is_refused() {
+    refused_in_the_middle(
+        "",
+        "if (slug === 'b2') { await null; return data.seen ? 'had' : 'none'; }
+    await null; await null;
+    if (slug[0] === 'b') (on('b2').seen ??= []).push(slug);",
+    );
+}
+
+/// The probe `1241r-closure`: 11ty gives `b4 b4 b4 b4`.
+#[test]
+fn a_variable_other_pages_change_during_a_wait_is_refused() {
+    refused_in_the_middle(
+        "let last;",
+        "if (slug[0] === 'b') { last = slug; await null; (on('a1').seen ??= []).push(last); }",
     );
 }
 
