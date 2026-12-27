@@ -1121,6 +1121,10 @@ fn laid_out(
         ("_includes/inner.tt", "---\nlayout: base.njk\n---\nsorts"),
         ("_includes/under.tt", "---\nlayout: reads.njk\n---\nsorts"),
         ("_includes/chain.tt", "---\nlayout: shows.tt\n---\nsorts"),
+        (
+            "_includes/around.tt",
+            "---\nlayout: changed.tt\n---\nchanged",
+        ),
     ]);
     built(&engine(state, does), &files)
 }
@@ -1241,6 +1245,65 @@ fn layouts_that_sort_one_list_and_show_the_order_before_are_refused() {
         expect(page("a"), "one,three,two", &format!("{what}: {out}"));
         expect(page("b"), SORTED, &format!("{what}: {out}"));
     }
+}
+
+/// In 11ty the first layout gets the list as it was made and the others as that one left it, so code
+/// that compares the orders it saw finds two. Real 11ty 3.1.8 gives each of these.
+#[test]
+fn layouts_that_sort_one_list_and_compare_its_orders_are_never_told_they_are_equal() {
+    if !has_node() {
+        return;
+    }
+    let changed = "(d) => { const l = d.collections.post, now = titles(l); const n = prev && prev !== now ? \"changed:\" : \"same:\"; prev = now; l.sort(rank); return n + titles(l); }";
+    let adds = "(d) => { const l = d.collections.post; seen.add(titles(l)); l.sort(rank); return titles(l); }";
+    let size = ("size", "() => String(seen.size)");
+    let transform = "c.addTransform(\"t\", (s) => s + (seen.size > 1 ? \"!\" : \"\"));";
+    let marked = format!("{SORTED}!");
+    let changes = format!("changed:{SORTED}");
+    let mut wrong = Vec::new();
+    for (what, more, does, layouts, wants) in [
+        (
+            "the layout of a second page",
+            "",
+            vec![("changed", changed)],
+            vec!["changed.tt", "changed.tt"],
+            vec![("b", changes.as_str())],
+        ),
+        (
+            "the outer layout of one page",
+            "",
+            vec![("changed", changed)],
+            vec!["around.tt"],
+            vec![("a", changes.as_str())],
+        ),
+        (
+            "the layout of a third page",
+            "",
+            vec![("adds", adds), size],
+            vec!["adds.tt", "adds.tt", "size.tt"],
+            vec![("c", "2")],
+        ),
+        (
+            "a transform",
+            transform,
+            vec![("adds", adds)],
+            vec!["adds.tt", "adds.tt"],
+            vec![("a", marked.as_str()), ("b", marked.as_str())],
+        ),
+    ] {
+        let state = format!("{RANK} let prev; const seen = new Set(); {more}");
+        let (page, out) = laid_out(&state, &does, &layouts);
+        for (p, want) in wants {
+            if let Some(text) = page(p).filter(|text| text != want) {
+                wrong.push(format!("{what}: {p} is {text}, not {want}"));
+            } else if page(p).is_none() {
+                // By what follows the lists, or by the order check.
+                let said = out.contains("in place") || out.contains("js-data-impure");
+                assert!(said, "{what}: {out}");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The outer layout of a page shows the list as the inner one left it.
