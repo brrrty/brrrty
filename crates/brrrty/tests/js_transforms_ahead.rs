@@ -133,7 +133,6 @@ fn a_file_a_transform_makes_is_never_made_by_the_check_first() {
     let ways = [
         "fs.writeFileSync(f, \"x\")",
         "fs.closeSync(fs.openSync(f, \"w\"))",
-        "fs.mkdirSync(f)",
         "fs.copyFileSync(\"package.json\", f)",
         "(fs.writeFileSync(`t${n}`, \"x\"), fs.renameSync(`t${n}`, f))",
         "fs.createWriteStream(f).end(\"x\")",

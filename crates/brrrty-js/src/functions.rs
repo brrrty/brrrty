@@ -109,6 +109,92 @@ pub enum ChainStop {
     Failed(String),
 }
 
+/// The order in which calls planned ahead ([`Ahead::Plan`]) are sent: each waits for those before it.
+#[derive(Default)]
+pub struct Turns {
+    /// The next to go, and those after it that need no turn any more.
+    state: Mutex<(usize, BTreeSet<usize>)>,
+    moved: std::sync::Condvar,
+}
+
+/// The place of one call in [`Turns`]: the next may go once it is dropped or [`Turn::pass`]ed.
+pub struct Turn {
+    turns: Arc<Turns>,
+    place: usize,
+}
+
+impl Turn {
+    pub fn new(turns: &Arc<Turns>, place: usize) -> Turn {
+        Turn {
+            turns: turns.clone(),
+            place,
+        }
+    }
+
+    fn wait(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.0 < self.place {
+            state = (self.turns.moved.wait(state)).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn pass(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.place >= state.0 {
+            state.1.insert(self.place);
+        }
+        loop {
+            let next = state.0;
+            if !state.1.remove(&next) {
+                break;
+            }
+            state.0 += 1;
+        }
+        self.turns.moved.notify_all();
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.pass();
+    }
+}
+
+/// How [`Caller::call_chain`] goes for the chain this thread calls next.
+pub enum Ahead {
+    /// It isn't made, only handed to the runtime as one that will be
+    /// ([`crate::runtime::JsRuntime::plan`]). The caller gets an error.
+    Plan,
+    /// It is made when its turn comes.
+    Turn(Turn),
+}
+
+thread_local! {
+    static AHEAD: RefCell<Option<Ahead>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, whose first chain of calls goes as `ahead` says.
+pub fn ahead<T>(ahead: Ahead, f: impl FnOnce() -> T) -> T {
+    AHEAD.with(|a| *a.borrow_mut() = Some(ahead));
+    let out = f();
+    let unused = AHEAD.with(|a| a.borrow_mut().take());
+    drop(unused);
+    out
+}
+
+/// What [`ahead`] says, for the chain that asks.
+pub fn take_ahead() -> Option<Ahead> {
+    AHEAD.with(|a| a.borrow_mut().take())
+}
+
+/// Wait for the turn, make the call go out with `send`, and let the next one go.
+pub fn in_turn<T>(turn: Option<Turn>, send: impl FnOnce() -> T) -> T {
+    if let Some(t) = &turn {
+        t.wait();
+    }
+    send()
+}
+
 static TIME_EACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// From now on this process calls the config's functions one at a time, also where a page's

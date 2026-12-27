@@ -20,7 +20,7 @@ import path from "node:path";
 import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
 import childProcess, { spawnSync } from "node:child_process";
-import { Worker as Thread } from "node:worker_threads";
+import threads from "node:worker_threads";
 import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
@@ -281,6 +281,13 @@ const root = process.cwd();
 // build had seen it (a handler's tool may leave a file it made before as it is).
 // `wrote`: the site's code changed a file, or ran a program that may have.
 const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: false };
+// The replays run the layouts' calls and the transforms while the build's own transforms run, and
+// may come to one before the build does (`leaveFiles`). Meanwhile they change no file: a write that
+// would change nothing is left out, and any other throws. What the replay gave is then not used
+// (`why`). `beside`: something of the site's runs where this can't see what it writes.
+const leaving = { on: false, why: null, beside: null };
+// For Brrrty's own thread: the site's are noted in `leaving`.
+const Thread = threads.Worker;
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
   const lstat = fs.lstatSync.bind(fs);
@@ -340,30 +347,136 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
   // left as it is: a page never reads it half written.
   if (replay) {
     const read = fs.readFileSync.bind(fs);
+    const same = (p, bytes) => {
+      const now = there(p);
+      return !!now && now.isFile() && now.size === bytes.length && read(p).equals(bytes);
+    };
     const holds = (p, data, options) => {
       const { encoding, flag } = typeof options === "string" ? { encoding: options } : (options ?? {});
       if ((flag ?? "w") !== "w" || counted(p) === null) return false;
       try {
         const bytes = typeof data === "string" ? Buffer.from(data, encoding ?? "utf8")
           : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
-        const now = bytes && there(p);
-        return !!now && now.isFile() && now.size === bytes.length && read(p).equals(bytes);
+        return bytes !== null && same(p, bytes);
       } catch {
         // The write itself says what is wrong.
         return false;
       }
     };
-    replace(fs, "writeFileSync", (real) => function (p, data, options) {
-      if (!holds(p, data, options)) return real.call(this, p, data, options);
-    });
-    replace(fs, "writeFile", (real) => function (p, data, ...rest) {
-      const cb = rest[rest.length - 1];
-      if (typeof cb === "function" && holds(p, data, rest.length > 1 ? rest[0] : undefined)) return void process.nextTick(cb, null);
-      return real.call(this, p, data, ...rest);
-    });
-    replace(fs.promises, "writeFile", (real) => function (p, data, options) {
-      return holds(p, data, options) ? Promise.resolve() : real.call(this, p, data, options);
-    });
+    const copied = (from, to, mode) => {
+      if ((mode ?? 0) !== 0 || counted(to) === null) return false;
+      try {
+        return same(to, read(from));
+      } catch {
+        return false;
+      }
+    };
+    const changes = (what) => {
+      if (!leaving.on) return;
+      leaving.why ??= what;
+      throw new Error(`Brrrty's order check leaves the files alone here (${what})`);
+    };
+    // `skip`: whether the call would change nothing. `args` are the call's, without a callback.
+    const guard = (obj, name, skip) => {
+      if (typeof obj[name] !== "function") return;
+      const sync = name.endsWith("Sync");
+      const promises = obj === fs.promises;
+      const make = (promised) => (real) => function (...args) {
+        const cb = !sync && !promised && typeof args[args.length - 1] === "function" ? args[args.length - 1] : null;
+        if (skip?.(...(cb ? args.slice(0, -1) : args))) {
+          if (cb) return void process.nextTick(cb, null);
+          return sync ? undefined : Promise.resolve();
+        }
+        if (promised) {
+          try {
+            changes(name);
+          } catch (e) {
+            return Promise.reject(e);
+          }
+        } else {
+          changes(name);
+        }
+        return real.apply(this, args);
+      };
+      replace(obj, name, make(promises), make(true));
+    };
+    // Of the forms of one function.
+    const all = (name, skip) => {
+      guard(fs, name, skip);
+      guard(fs, `${name}Sync`, skip);
+      guard(fs.promises, name, skip);
+    };
+    all("writeFile", holds);
+    all("copyFile", copied);
+    for (const n of ["appendFile", "rename", "unlink", "rm", "rmdir", "cp", "truncate", "ftruncate", "symlink", "link", "mkdtemp",
+      "chmod", "lchmod", "fchmod", "chown", "lchown", "fchown", "utimes", "lutimes", "futimes", "write", "writev"]) all(n);
+    guard(fs, "createWriteStream");
+    // Making a folder that is there changes nothing, but what it gives, or that it fails, stays.
+    const makes = (real, promised) => function (p, ...rest) {
+      let is = false;
+      try {
+        is = !!there(p)?.isDirectory();
+      } catch {
+        // The call itself says what is wrong.
+      }
+      if (!is) {
+        try {
+          changes("mkdir");
+        } catch (e) {
+          if (promised) return Promise.reject(e);
+          throw e;
+        }
+      }
+      return real.call(this, p, ...rest);
+    };
+    for (const n of ["mkdir", "mkdirSync"]) replace(fs, n, (real) => makes(real, false), (real) => makes(real, true));
+    replace(fs.promises, "mkdir", (real) => makes(real, true));
+    const { O_WRONLY, O_RDWR, O_CREAT } = fs.constants;
+    const opens = (real, promised) => function (p, flags, ...rest) {
+      if (typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & (O_WRONLY | O_RDWR | O_CREAT)) !== 0) {
+        try {
+          changes("open");
+        } catch (e) {
+          if (promised) return Promise.reject(e);
+          throw e;
+        }
+      }
+      return real.call(this, p, flags, ...rest);
+    };
+    for (const n of ["open", "openSync"]) replace(fs, n, (real) => opens(real, false), (real) => opens(real, true));
+    replace(fs.promises, "open", (real) => opens(real, true));
+    for (const n of ["spawnSync", "execSync", "execFileSync"]) guard(childProcess, n);
+    // One of these may still run when the replay is told to leave the files alone.
+    for (const n of ["spawn", "exec", "execFile", "fork"]) {
+      const runs = (real) => function (...args) {
+        leaving.beside ??= n;
+        changes(n);
+        return real.apply(this, args);
+      };
+      replace(childProcess, n, runs);
+    }
+    threads.Worker = class Worker extends threads.Worker {
+      constructor(...args) {
+        leaving.beside ??= "a worker thread";
+        changes("a worker thread");
+        super(...args);
+      }
+    };
+    // sharp writes files itself; an addon Brrrty doesn't know may.
+    const dlopen = process.dlopen;
+    process.dlopen = function (module, file, ...rest) {
+      const out = dlopen.call(this, module, file, ...rest);
+      if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
+        leaving.beside ??= "a native addon";
+      } else if (typeof module.exports?.pipeline === "function") {
+        const { pipeline } = module.exports;
+        module.exports.pipeline = function (options, ...more) {
+          if (options?.fileOut) changes("sharp");
+          return pipeline.call(this, options, ...more);
+        };
+      }
+      return out;
+    };
   }
   if (!replay) {
     const wrote = (real) => function (...args) {
@@ -7724,9 +7837,9 @@ async function handle(req) {
       // often: those that are there now, as the replays find the others missing by themselves.
       // For the replay of the contents' calls (`contents`), which runs while the build goes on,
       // those that may be there by then too: all but the folders. Not when a call changed a
-      // file: that replay waits for the end, and the counts with it.
+      // file: that replay waits for the end, and the counts with it, unless it `leaves` the files alone.
       const { wrote } = fileMisses;
-      if (req.contents === true && wrote) return { ok: null, wrote };
+      if (req.contents === true && wrote && req.leaves !== true) return { ok: null, wrote };
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
@@ -7742,6 +7855,13 @@ async function handle(req) {
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
       return { ok: null };
+    }
+    case "leaveFiles": {
+      // Turned off, whether anything tried to change one.
+      const why = leaving.why ?? leaving.beside;
+      leaving.on = req.on === true;
+      leaving.why = null;
+      return { ok: null, why };
     }
     case "callsBegin": {
       setupRuns.clear();
