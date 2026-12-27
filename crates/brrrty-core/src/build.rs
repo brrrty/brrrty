@@ -6057,6 +6057,93 @@ fn build_once(
         .then(|| shared_map.get())
         .flatten();
     let no_writes = crate::templates::Writes::default();
+    /// What the renders of one page's layouts read.
+    #[derive(Default)]
+    struct LayoutNotes {
+        through: std::cell::RefCell<traps::Reads>,
+        /// They may have read the collections where Brrrty doesn't see it.
+        unseen: std::cell::Cell<bool>,
+        /// By layout, in the last render.
+        chain: std::cell::RefCell<Vec<crate::render::LayoutReads>>,
+    }
+    let has_js_layout = |p: &Prepared| {
+        let js = |l: &Arc<LayoutFile>| matches!(l.kind, crate::layout::Kind::Js(_));
+        p.layouts().iter().any(js)
+    };
+    let run_layouts =
+        |i: usize, job: &Job<'_>, content: &Value, follow: bool, notes: &LayoutNotes| {
+            let p = &prepared[i];
+            // A JavaScript layout may read the collections, in Node.
+            let may_read = has_js_layout(p);
+            let mut tries = 0;
+            // Each try is a render of its own to the replay check.
+            let _unit = names
+                .is_some()
+                .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+            let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+            let _guard = traps::install(settled.clone());
+            // A function that reads an item's content the worker wasn't sent
+            // yet reads it as pending; every page has rendered by now, so the
+            // layouts run again, with the content sent this time.
+            loop {
+                let before = traps::swap_reads(Default::default());
+                let handed = traps::swap_handed(false);
+                let unnamed = traps::swap_unnamed(false);
+                let others = traps::swap_reorders(follow.then(Vec::new));
+                traps::swap_item_data(turns.is_some());
+                let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
+                notes.chain.borrow_mut().clear();
+                let rendered = pipeline.layouts(
+                    job,
+                    content,
+                    contents.reversed(i),
+                    contents.writes(i).unwrap_or(&no_writes),
+                    &mut notes.chain.borrow_mut(),
+                );
+                drop(adding);
+                notes.through.borrow_mut().add(traps::swap_item_data(false));
+                let made = traps::swap_reorders(others).unwrap_or_default();
+                let unseen = traps::swap_handed(handed) || may_read;
+                let unnamed = traps::swap_unnamed(unnamed);
+                notes.unseen.set(notes.unseen.get() || unnamed);
+                // What this render read, then back with what came before.
+                let mine = traps::swap_reads(Default::default());
+                let held = names
+                    .as_ref()
+                    .is_some_and(|n| n.shows(&mine) || unseen && !n.held.is_empty());
+                let mut all = before;
+                all.add(mine);
+                traps::swap_reads(all);
+                let reads = traps::take_item_reads();
+                if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
+                    tries += 1;
+                    continue;
+                }
+                let attempt = Attempt {
+                    result: rendered,
+                    reads,
+                    held,
+                    more: (),
+                };
+                break (attempt, made);
+            }
+        };
+    /// A page in whose layouts a filter reordered a list, to be rendered once more: do they give the
+    /// same from the order they left? 11ty makes no such render, so it waits until every page is done.
+    struct Repeat {
+        page: usize,
+        /// What the page gave, unless that failed.
+        first: Option<(String, Option<Value>)>,
+        added: Option<crate::plugins::bundle::Added>,
+        /// `None` when what they did can't be followed.
+        left: Option<(LayoutMove, Data)>,
+    }
+    let repeats: Mutex<Vec<Repeat>> = Mutex::default();
+    let added = |i: usize| bundles.as_deref().map(|b| b.added(Render::Layouts(i)));
+    let layout_job = |i: usize| Job {
+        data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
+        ..jobs[i].job
+    };
     let ready: Vec<Ready<'_>> = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
@@ -6097,77 +6184,13 @@ fn build_once(
                 }
             })?;
             // A JavaScript layout may read the collections, in Node.
-            let may_read = p
-                .layouts()
-                .iter()
-                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
-            let through = std::cell::RefCell::new(traps::Reads::default());
-            let unseen_reads = std::cell::Cell::new(false);
-            // What each layout read, in the last render.
-            let chain = std::cell::RefCell::new(Vec::new());
-            let run = |job: &Job<'_>, follow: bool| {
-                let mut tries = 0;
-                // Each try is a render of its own to the replay check.
-                let _unit = names
-                    .is_some()
-                    .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
-                let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
-                let _guard = traps::install(settled.clone());
-                // A function that reads an item's content the worker wasn't sent
-                // yet reads it as pending; every page has rendered by now, so the
-                // layouts run again, with the content sent this time.
-                loop {
-                    let before = traps::swap_reads(Default::default());
-                    let handed = traps::swap_handed(false);
-                    let unnamed = traps::swap_unnamed(false);
-                    let others = traps::swap_reorders(follow.then(Vec::new));
-                    traps::swap_item_data(turns.is_some());
-                    let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
-                    chain.borrow_mut().clear();
-                    let rendered = pipeline.layouts(
-                        job,
-                        content,
-                        contents.reversed(i),
-                        contents.writes(i).unwrap_or(&no_writes),
-                        &mut chain.borrow_mut(),
-                    );
-                    drop(adding);
-                    through.borrow_mut().add(traps::swap_item_data(false));
-                    let made = traps::swap_reorders(others).unwrap_or_default();
-                    let unseen = traps::swap_handed(handed) || may_read;
-                    let unnamed = traps::swap_unnamed(unnamed);
-                    unseen_reads.set(unseen_reads.get() || unnamed);
-                    // What this render read, then back with what came before.
-                    let mine = traps::swap_reads(Default::default());
-                    let held = names.as_ref().is_some_and(|n| {
-                        n.shows(&mine) || unseen && !n.held.is_empty()
-                    });
-                    let mut all = before;
-                    all.add(mine);
-                    traps::swap_reads(all);
-                    let reads = traps::take_item_reads();
-                    if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
-                        tries += 1;
-                        continue;
-                    }
-                    let attempt = Attempt {
-                        result: rendered,
-                        reads,
-                        held,
-                        more: (),
-                    };
-                    break (attempt, made);
-                }
-            };
-            // Layouts that reorder a list are checked as a page's content is (see
-            // [`crate::reorders`]).
+            let may_read = has_js_layout(p);
+            let notes = LayoutNotes::default();
+            let run = |job: &Job<'_>, follow| run_layouts(i, job, content, follow, &notes);
+            // Layouts that reorder a list are checked (see [`crate::reorders`]).
             let render = |job: &Job<'_>| {
                 let Some(turns) = &turns else {
                     return run(job, false).0;
-                };
-                let added = || {
-                    let b = bundles.as_deref();
-                    b.map(|b| b.added(Render::Layouts(i)))
                 };
                 let (first, made) = run(job, true);
                 if made.is_empty() {
@@ -6183,7 +6206,7 @@ fn build_once(
                     if let (true, Some(unit)) = (all, unit)
                         && let Some(mut moved) = turns.reorders.layout_move(i, &last, &made)
                     {
-                        moved.rendered = Some(Rendered { unit, layouts: chain.take() });
+                        moved.rendered = Some(Rendered { unit, layouts: notes.chain.take() });
                         lock(&layout_moves).push(moved);
                         return first;
                     }
@@ -6197,7 +6220,6 @@ fn build_once(
                         ..first
                     };
                 }
-                let first_added = added();
                 let left = {
                     let mut turns = lock(turns);
                     let last = turns.last.clone();
@@ -6206,17 +6228,14 @@ fn build_once(
                         (m, data)
                     })
                 };
-                if let Some((moved, data)) = left {
-                    let (again, more) = run(&Job { data: &data, ..*job }, true);
-                    let same = more.is_empty()
-                        && matches!((&first.result, &again.result), (Ok(a), Ok(b)) if a.html == b.html && a.js == b.js)
-                        && first_added == added();
-                    if same {
-                        lock(&layout_moves).push(moved);
-                        return first;
-                    }
-                }
-                run(job, false).0
+                let gave = first.result.as_ref().ok();
+                lock(&repeats).push(Repeat {
+                    page: i,
+                    first: gave.map(|o| (o.html.clone(), o.js.clone())),
+                    added: added(i),
+                    left,
+                });
+                first
             };
             let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
             let Attempt {
@@ -6225,10 +6244,7 @@ fn build_once(
                 ..
             } = any_order::render(
                 names.as_ref(),
-                &Job {
-                    data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
-                    ..jobs[i].job
-                },
+                &layout_job(i),
                 places,
                 render,
             );
@@ -6239,8 +6255,8 @@ fn build_once(
             let layout_drawn = LayoutDrawn {
                 drawn,
                 seen,
-                unseen: unseen_reads.get(),
-                through: through.take(),
+                unseen: notes.unseen.get(),
+                through: notes.through.take(),
                 reads: reads
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
@@ -6384,6 +6400,55 @@ fn build_once(
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })
         .collect();
+    let repeats = repeats.into_inner().unwrap_or_else(|e| e.into_inner());
+    let refused: HashMap<usize, Problem> = repeats
+        .into_par_iter()
+        .filter_map(|r| {
+            let (i, p) = (r.page, &prepared[r.page]);
+            let content = contents.content(i).ok()?;
+            let label = format!("layout {}", p.label());
+            let _unit = UnitGuard::enter_page(format!("6 {label}"), i);
+            // Nothing it gives is used, so its calls aren't the replay check's either.
+            if let Some(u) = brrrty_js::functions::unit() {
+                brrrty_js::functions::supersede(u.id);
+            }
+            let _draws = PageGuard::enter(&p.source.shown, label);
+            let notes = LayoutNotes::default();
+            let job = layout_job(i);
+            if let Some((moved, data)) = r.left {
+                let (again, more) = run_layouts(i, &Job { data: &data, ..job }, content, true, &notes);
+                let same = more.is_empty()
+                    && matches!((&r.first, &again.result), (Some((html, js)), Ok(b)) if *html == b.html && *js == b.js)
+                    && r.added == added(i);
+                if same {
+                    lock(&layout_moves).push(moved);
+                    return None;
+                }
+            }
+            // Refused as any other change to the data, which the pages that show the list hear of.
+            let problem = match run_layouts(i, &job, content, false, &notes).0.result {
+                Err((problem, undefined)) => check(i, &undefined).unwrap_or(problem),
+                Ok(_) => Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    "a layout of this page reorders a list in place in some of its renders and not in others, which Brrrty can't follow",
+                )
+                .with_path(&p.source.shown)
+                .with_help("Sort a copy in the filter (`[...list].sort()`)."),
+            };
+            Some((i, problem))
+        })
+        .collect();
+    let mut ready = ready;
+    for r in ready.iter_mut() {
+        if let Ok((i, ..)) = r
+            && let Some(problem) = refused.get(i)
+        {
+            if let Some(log) = log {
+                log.problem(&prepared[*i].source.shown, problem);
+            }
+            *r = Err(Refused::Page(problem.clone(), None));
+        }
+    }
     crate::trace::phase("pages rendered");
     if let Some(plugin) = &highlight {
         let unforeseen = plugin.unforeseen();
@@ -6393,7 +6458,6 @@ fn build_once(
         }
     }
     // Which pages 11ty writes differently on every build.
-    let mut ready = ready;
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
     for (i, _, _, _, d) in ready.iter_mut().flatten() {
         layout_drawn[*i] = Some(std::mem::take(d));
