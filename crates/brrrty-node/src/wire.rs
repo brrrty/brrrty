@@ -235,7 +235,14 @@ pub(crate) struct Table {
 /// How long the text of a value is, at least, to be held as text (see [`Writer::held`]).
 const HELD_MIN: usize = 4096;
 
-/// The keys of an item's `data` the worker itself reads.
+/// Whether `o` is the data of a page, wherever it is met first: under an item's `data`, or in a list
+/// a computed function made (`all.map((n) => ({ meta: n.data }))`).
+fn is_page_data(o: &indexmap::IndexMap<String, Value>) -> bool {
+    !o.contains_key("inputPath")
+        && matches!(o.get("page"), Some(Value::Object(p)) if p.contains_key("inputPath"))
+}
+
+/// The keys of a page's data the worker itself reads.
 const READ_OFTEN: [&str; 4] = ["page", "pagination", "collections", "eleventyComputed"];
 
 /// Where a value is being written.
@@ -258,8 +265,6 @@ struct Writer<'t> {
     needs: Vec<u32>,
     /// The addresses the definition being written numbered.
     numbered: Vec<usize>,
-    /// The `data` of the item being written, by [`brrrty_js::traps::object_id`].
-    item_data: Option<usize>,
     /// How many values written were ones defined before.
     referred: usize,
 }
@@ -302,7 +307,6 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
-            item_data: None,
             referred: 0,
         };
         let r = match data {
@@ -330,7 +334,6 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
-            item_data: None,
             referred: 0,
         };
         let r = w.value(v, Place::Request, out).map(note_watched);
@@ -355,7 +358,6 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
-            item_data: None,
             referred: 0,
         };
         let r = w.object(o, Place::Request, out, false);
@@ -426,7 +428,6 @@ impl Table {
                     root: None,
                     needs: Vec::new(),
                     numbered: Vec::new(),
-                    item_data: None,
                     referred: 0,
                 };
                 match w.value(v, Place::Request, &mut text) {
@@ -643,7 +644,7 @@ impl Writer<'_> {
         }
     }
 
-    /// Write `x`, the value of a key of an item's `data`. A large one (a graph of the site, a
+    /// Write `x`, the value of a key of a page's data (see [`is_page_data`]). A large one (a graph of the site, a
     /// file tree: what a computed function gives every page) goes as text, in a line of its own
     /// that is sent once for all the pages it is the same on, and the worker makes the value when
     /// a function first reads it there (see the worker's `Held`): `{"$h":[n, key]}`, where `n` is
@@ -855,12 +856,7 @@ impl Writer<'_> {
         }
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));
         out.push_str(if escaped { "{\"$o\":[" } else { "{" });
-        let holds =
-            place == Place::Definition && self.item_data == Some(brrrty_js::traps::object_id(o));
-        let item = place == Place::Definition
-            && ["inputPath", "url", "page"]
-                .iter()
-                .all(|k| o.contains_key(*k));
+        let holds = place == Place::Definition && is_page_data(o);
         let mut first = true;
         let mut entry = |out: &mut String, k: &str| {
             if !first {
@@ -912,9 +908,6 @@ impl Writer<'_> {
             {
                 flags |= self.held(x, out)?;
             } else {
-                if let ("data", Value::Object(d), true) = (k.as_str(), x, item) {
-                    self.item_data = Some(brrrty_js::traps::object_id(d));
-                }
                 flags |= self.value(x, place, out)?;
             }
             if escaped {
