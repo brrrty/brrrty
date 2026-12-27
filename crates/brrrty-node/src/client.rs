@@ -1186,7 +1186,7 @@ impl Worker {
         })
     }
 
-    /// This build was sent back: this folder's next ones walk.
+    /// This build was sent back: it runs again as `walk` says, and this folder's next ones walk.
     fn sent_back(&self, walk: Walk) {
         if let Some(m) = &self.memo {
             let walk = Walk {

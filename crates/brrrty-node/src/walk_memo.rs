@@ -246,8 +246,8 @@ impl WalkMemo {
             .or_insert_with(|| key(node, root, run_mode, config))
     }
 
-    /// A build of `root` was sent back: it runs again walking, and that is the first of the
-    /// builds that do.
+    /// A build of `root` was sent back: it runs again as `walk` says, and that is the first of the
+    /// builds that walk.
     pub(crate) fn sent_back(&mut self, root: &Path, key: u64, folder: Option<&Path>, walk: Walk) {
         // Several of one build's requests may say so.
         if let Some(said) = self.reruns.get_mut(root) {
