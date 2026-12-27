@@ -1181,33 +1181,38 @@ fn what_a_layout_that_reorders_a_list_adds_to_a_log_is_added_once() {
     assert_eq!(page("b").as_deref(), Some("one,three,two"), "{out}");
 }
 
-/// Each of them shows the list sorted, whichever 11ty renders first.
+/// 11ty runs the layouts of all pages side by side, so a list may be sorted by one while another waits:
+/// no order check runs them so. Real 11ty 3.1.8 gives `b` two orders where it waits in between.
 #[test]
-fn layouts_of_several_pages_that_sort_one_list_the_same_way_build() {
+fn layouts_of_several_pages_that_sort_one_list_are_refused() {
     if !has_node() {
         return;
     }
-    let (page, out) = laid_out(RANK, &[SORTS_TT], &["sorts.tt", "sorts.tt", "inner.tt"]);
-    for (p, text) in [("a", SORTED), ("b", SORTED), ("c", "<b>two,one,three</b>")] {
-        assert_eq!(page(p).as_deref(), Some(text), "{p}: {out}");
+    let waits = "async (d) => { const l = d.collections.post, was = titles(l); await new Promise((r) => setTimeout(r, 5)); const same = was === titles(l); l.sort(rank); return titles(l) + same; }";
+    for (what, sorts, layouts) in [
+        ("they wait", waits, ["sorts.tt", "sorts.tt"]),
+        ("they only sort", SORTS_TT.1, ["sorts.tt", "sorts.tt"]),
+        (
+            "one has a layout of its own",
+            SORTS_TT.1,
+            ["sorts.tt", "inner.tt"],
+        ),
+    ] {
+        let (page, out) = laid_out(RANK, &[("sorts", sorts)], &layouts);
+        assert_eq!((page("a"), page("b")), (None, None), "{what}: {out}");
+        assert!(out.contains("side by side"), "{what}: {out}");
     }
 }
 
-/// Finding out that they show the same from the sorted list leaves nothing behind in the site's code.
+/// The layouts of one page run one after the other, so one that waits has the list to itself.
 #[test]
-fn layouts_that_sort_one_list_and_add_to_a_log_add_once() {
+fn a_layout_of_one_page_that_waits_and_sorts_a_list_builds() {
     if !has_node() {
         return;
     }
-    let sorts = "(d) => { log.push(d.page.url); return titles(d.collections.post.sort(rank)); }";
-    let (page, out) = laid_out(
-        &format!("{RANK} const log = [];"),
-        &[("sorts", sorts), ("log", "(d) => String(log.length)")],
-        &["sorts.tt", "sorts.tt", "log.tt"],
-    );
-    assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
-    assert_eq!(page("b").as_deref(), Some(SORTED), "{out}");
-    assert_eq!(page("c").as_deref(), Some("2"), "{out}");
+    let waits = "async (d) => { const l = d.collections.post, was = titles(l); await new Promise((r) => setTimeout(r, 5)); const same = was === titles(l); l.sort(rank); return titles(l) + same; }";
+    let (page, out) = laid_out(RANK, &[("sorts", waits)], &["sorts.tt"]);
+    assert_eq!(page("a").as_deref(), Some("two,one,threetrue"), "{out}");
 }
 
 /// 11ty gives the second layout the list as the first one left it.
