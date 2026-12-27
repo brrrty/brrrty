@@ -46,6 +46,8 @@ pub struct Watch {
     held: Hashes,
     kept: Option<Record>,
     holds: bool,
+    /// Nothing but content changed, but a build without the check failed where one with it passed.
+    needs_check: bool,
 }
 
 impl Watch {
@@ -64,6 +66,11 @@ impl Watch {
             }
             Some(r) => r.changed(&root, &before),
         };
+        let needs_check = kept.as_ref().is_some_and(|r| r.needs_check);
+        let needs_check = needs_check && changed.is_none();
+        let changed = changed.or_else(|| {
+            needs_check.then(|| "a build without it failed, and passed with it".to_string())
+        });
         if let Some(why) = &changed
             && std::env::var_os("BRRRTY_JS_TRACE").is_some()
         {
@@ -86,6 +93,7 @@ impl Watch {
             held,
             kept,
             holds,
+            needs_check,
         })
     }
 
@@ -207,6 +215,7 @@ impl Watch {
             node: name_of(&node),
             serial: brrrty_js::serial::requested(&self.root),
             unsettled,
+            needs_check: self.needs_check || order_check::failed_without(&self.root),
             rules,
             files,
             elsewhere,
@@ -587,6 +596,8 @@ struct Record {
     /// A file that changed while the build ran. The record is then only there for the next build to
     /// compare with.
     unsettled: Option<String>,
+    /// A build that skipped the check failed, and passed when it was made again with it.
+    needs_check: bool,
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
@@ -650,6 +661,7 @@ impl Record {
                 u if u.is_null() => None,
                 u => Some(u.as_str()?.to_string()),
             },
+            needs_check: v.get("needs_check")?.as_bool()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
             elsewhere: hashes("elsewhere")?,
@@ -677,6 +689,7 @@ impl Record {
             "node": self.node,
             "serial": self.serial,
             "unsettled": self.unsettled,
+            "needs_check": self.needs_check,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
             "elsewhere": hashes(&self.elsewhere)?,

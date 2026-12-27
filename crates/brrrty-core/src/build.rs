@@ -3854,14 +3854,15 @@ fn build_in_pool(
             }
         }
         if again.is_empty() {
-            // The pages were rendered one at a time because that was needed once. A build that
-            // finds out itself may render them side by side, where fewer are refused.
+            // With the check it may pass: a function may count on what a call in the check left, and
+            // pages that are rendered one at a time from the start may be refused where they
+            // aren't side by side.
             if report.has_errors()
                 && reruns < MAX_RERUNS
-                && files.0.as_deref().is_some_and(|root| {
-                    brrrty_js::order_check::skipped_serially(root)
-                        && brrrty_js::order_check::needed(root)
-                })
+                && files
+                    .0
+                    .as_deref()
+                    .is_some_and(brrrty_js::order_check::failed)
             {
                 let first = report
                     .problems

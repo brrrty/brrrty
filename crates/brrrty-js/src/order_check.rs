@@ -19,6 +19,8 @@ struct Build {
     serial: bool,
     /// What the check found decided what the build writes.
     decided: bool,
+    /// It failed without the check, and is made again with it.
+    failed: bool,
 }
 
 fn builds() -> MutexGuard<'static, HashMap<PathBuf, Build>> {
@@ -47,7 +49,7 @@ pub fn skip(root: &Path, serial: bool) {
     let build = Build {
         skips: true,
         serial,
-        decided: false,
+        ..Build::default()
     };
     builds().insert(key, build);
 }
@@ -55,11 +57,6 @@ pub fn skip(root: &Path, serial: bool) {
 /// Whether the build leaves the check out.
 pub fn skipped(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.skips)
-}
-
-/// Whether it does, and renders one page at a time only because an earlier build had to.
-pub fn skipped_serially(root: &Path) -> bool {
-    (builds().get(&key(root))).is_some_and(|b| b.skips && b.serial)
 }
 
 /// The build needs the check after all: it has to run again, as if nothing was known of the
@@ -78,6 +75,21 @@ pub fn needed(root: &Path) -> bool {
         crate::serial::clear(&key);
     }
     true
+}
+
+/// The build failed. [`needed`]: with the check it may not, as that calls functions more often and
+/// may render the pages in another way.
+pub fn failed(root: &Path) -> bool {
+    let again = needed(root);
+    if again {
+        builds().entry(key(root)).or_default().failed = true;
+    }
+    again
+}
+
+/// Whether the build failed without the check and was made again with it.
+pub fn failed_without(root: &Path) -> bool {
+    builds().get(&key(root)).is_some_and(|b| b.failed)
 }
 
 /// What the check found decided more than whether the build passes.
@@ -99,7 +111,7 @@ mod tests {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
         skip(root, true);
-        assert!(skipped(root) && skipped_serially(root));
+        assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
         assert!(!skipped(root) && !crate::serial::requested(root));
@@ -107,6 +119,10 @@ mod tests {
         decided(root);
         assert!(was_decided(root));
         begin(root);
-        assert!(!was_decided(root));
+        assert!(!was_decided(root) && !failed(root) && !failed_without(root));
+        skip(root, false);
+        assert!(failed(root) && !skipped(root) && failed_without(root));
+        begin(root);
+        assert!(!failed_without(root));
     }
 }
