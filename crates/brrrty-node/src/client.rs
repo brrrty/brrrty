@@ -3937,7 +3937,11 @@ fn own_copy(v: &Value) -> Option<Value> {
         | Value::Number(_)
         | Value::String(_)
         | Value::Date(_) => v.clone(),
-        _ => return None,
+        Value::Function(_)
+        | Value::Printable(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_) => return None,
     })
 }
 
