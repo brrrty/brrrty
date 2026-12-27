@@ -1954,6 +1954,8 @@ fn latest_tried(t: &tempfile::TempDir, want: &str) -> usize {
     assert!(o.status.success(), "{out}");
     assert_eq!(read(t.path(), "index.html"), want, "{out}");
     let note = "note: collection latest tried in ";
+    // Trying it must not look like the site changing a built-in, which builds everything again.
+    assert_eq!(out.matches(note).count(), 1, "{out}");
     let rest = out
         .lines()
         .find_map(|l| l.strip_prefix(note))

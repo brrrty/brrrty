@@ -1834,15 +1834,28 @@ function configRecorder() {
         order.forEach((was, now) => (place[was] = now));
         const moved = (list) => list.map((i) => place[i]);
         const at = (list) => order.map((i) => list[i]);
-        return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        if (sorts === null) return call();
+        const { result, settled } = watchSort(sorts, call);
+        if (!settled) sorts = null;
+        return result;
       };
+      // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if what
+      // it calls answers alike each time. Two opposite orders are tried still, to see that it does.
+      let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
-      for (const order of [...orders, usual]) {
-        result = await inOrder(order);
+      let tried = 1;
+      let left = [...(sorts ? orders.slice(0, 1) : orders), usual];
+      while (left.length > 0) {
+        const settled = sorts !== null;
+        result = await inOrder(left.shift());
+        tried++;
+        // Its sort left pages tied only this time: every order is tried after all.
+        if (settled && sorts === null) left = [...orders, usual];
         if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
@@ -1867,7 +1880,7 @@ function configRecorder() {
       }
       record(result);
       if (trace) {
-        process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
+        process.stderr.write(`note: collection ${name} tried in ${tried} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
       }
       return result;
     };
