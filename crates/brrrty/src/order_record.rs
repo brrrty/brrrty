@@ -42,6 +42,8 @@ pub struct Watch {
     started: SystemTime,
     /// The project's files when it started.
     before: BTreeSet<PathBuf>,
+    /// What those held that the build may write again (see [`may_be_made`]).
+    held: Hashes,
     kept: Option<Record>,
     holds: bool,
 }
@@ -68,12 +70,20 @@ impl Watch {
             crate::say_err!("note: the order check can't be skipped: {why}");
         }
         let holds = changed.is_none();
+        let held = if holds {
+            Hashes::new()
+        } else {
+            let output = flags.output.as_deref().unwrap_or(Path::new("_site"));
+            let made = before.iter().filter(|f| !f.starts_with(output));
+            hashes(&root, &made.filter(|f| may_be_made(f)).cloned().collect())
+        };
         Some(Watch {
             root,
             file,
             settings,
             started: started.checked_sub(TICK).unwrap_or(started),
             before,
+            held,
             kept,
             holds,
         })
@@ -178,20 +188,25 @@ impl Watch {
         let elsewhere = elsewhere.into_iter().collect();
         let files = hashes(&self.root, &code);
         let elsewhere = hashes(&self.root, &elsewhere);
-        // A file changed since the build began may have been read as it was before. One the build
-        // itself writes each time is as it was at the end of the last one.
-        let settled = files.iter().chain(&elsewhere).all(|(f, hash)| {
-            !changed_since(&self.root.join(f), self.started)
-                || hash.is_some()
-                    && self.kept.as_ref().is_some_and(|r| {
-                        r.files.get(f) == Some(hash) || r.elsewhere.get(f) == Some(hash)
-                    })
-        });
+        // A file changed since the build began may have been read as it was before. One the site's
+        // code writes in each build holds what it held at the start, or at the end of the last one.
+        let same = |f: &PathBuf, hash: &Option<u64>| {
+            let mut then = vec![&self.held];
+            if let Some(r) = &self.kept {
+                then.extend([&r.files, &r.elsewhere]);
+            }
+            hash.is_some() && then.iter().any(|t| t.get(f) == Some(hash))
+        };
+        let unsettled = files
+            .iter()
+            .chain(&elsewhere)
+            .find(|(f, hash)| changed_since(&self.root.join(f), self.started) && !same(f, hash));
+        let unsettled = unsettled.map(|(f, _)| f.display().to_string());
         Some(Record {
             settings: self.settings,
             node: name_of(&node),
             serial: brrrty_js::serial::requested(&self.root),
-            settled,
+            unsettled,
             rules,
             files,
             elsewhere,
@@ -314,6 +329,17 @@ fn left_out(name: &OsStr) -> bool {
         || brrrty_js::rerun::is_folder(OsStr::new(&*name))
         || name.ends_with('~')
         || name.starts_with('.') && [".swp", ".swo", ".swx"].iter().any(|e| name.ends_with(e))
+}
+
+/// Whether a build may write this file again as it was: not pages, and not images and the like,
+/// which take long to read and are made once.
+fn may_be_made(file: &Path) -> bool {
+    const NOT: &[&str] = &[
+        "md", "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "tif", "tiff", "psd", "mp4",
+        "webm", "mov", "mp3", "wav", "ogg", "pdf", "zip", "gz", "woff", "woff2", "ttf", "otf",
+    ];
+    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase());
+    !ext.is_some_and(|e| NOT.contains(&&*e))
 }
 
 /// Every file in the project, relative to it, links followed.
@@ -558,9 +584,9 @@ struct Record {
     node: String,
     /// The pages were rendered one at a time, for a function's results follow the order.
     serial: bool,
-    /// None of the files changed while the build ran. Otherwise the record is only there for the next
-    /// build to compare with.
-    settled: bool,
+    /// A file that changed while the build ran. The record is then only there for the next build to
+    /// compare with.
+    unsettled: Option<String>,
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
@@ -571,8 +597,8 @@ struct Record {
 impl Record {
     /// What changed besides content, in a few words. `files` are the project's.
     fn changed(&self, root: &Path, files: &BTreeSet<PathBuf>) -> Option<String> {
-        if !self.settled {
-            return Some("a file changed while the last check ran".to_string());
+        if let Some(f) = &self.unsettled {
+            return Some(format!("{f} changed while the last check ran"));
         }
         let code = self.rules.code(root, files);
         let other = code.iter().find(|f| !self.files.contains_key(*f));
@@ -620,7 +646,10 @@ impl Record {
             settings: v.get("settings")?.as_u64()?,
             node: v.get("node")?.as_str()?.to_string(),
             serial: v.get("serial")?.as_bool()?,
-            settled: v.get("settled")?.as_bool()?,
+            unsettled: match v.get("unsettled")? {
+                u if u.is_null() => None,
+                u => Some(u.as_str()?.to_string()),
+            },
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
             elsewhere: hashes("elsewhere")?,
@@ -647,7 +676,7 @@ impl Record {
             "settings": self.settings,
             "node": self.node,
             "serial": self.serial,
-            "settled": self.settled,
+            "unsettled": self.unsettled,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
             "elsewhere": hashes(&self.elsewhere)?,

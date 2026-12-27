@@ -560,6 +560,12 @@ fn files_the_build_writes_are_compared_with_the_last_ones() {
     assert!(!s.skips(&[]));
     settle();
     assert!(s.skips(&[]));
+    // One that was there when the build started, and is the same at its end, is known at once.
+    fs::remove_dir_all(s.dir.path().join("cache")).unwrap();
+    settle();
+    assert!(!s.skips(&[]));
+    settle();
+    assert!(s.skips(&[]));
     s.write("proj/eleventy.config.js", &config("String(Math.random())"));
     for _ in 0..3 {
         assert!(!s.skips(&[]));
