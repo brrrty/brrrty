@@ -750,6 +750,8 @@ struct Stats {
     received: u64,
     /// Replies of calls that touched no shared state (see [`Frame::state_free`]).
     state_free: u64,
+    /// How often a request named a value the worker no longer had, and went again.
+    lost: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
@@ -1540,6 +1542,7 @@ impl Worker {
                     // another page made changed one): it ran nothing of
                     // this request or the ones sent with it after it. They
                     // go again, the values with them.
+                    self.stats.lost += 1;
                     if results.iter().all(|r| matches!(r, JsResult::Ok(_))) {
                         self.table.forget();
                         self.sent_vars.sets.clear();
@@ -3557,6 +3560,10 @@ impl JsRuntime for Worker {
         });
         if trace() {
             self.trace("the pages' calls ended");
+            eprintln!(
+                "note: {} requests named a value the worker had lost, and went again",
+                self.stats.lost
+            );
             if self.stats.state_free > 0 {
                 eprintln!(
                     "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",

@@ -271,3 +271,41 @@ module.exports = { eleventyComputed: { noted: (data) => { state.add(data.title);
         "24"
     );
 }
+
+/// A large value that itself holds something like a page's data, with large values of its own.
+/// Reading it brings those into view after the values of every page: what a template then names
+/// in another page's value is still found.
+#[test]
+fn a_large_value_that_holds_page_data_is_read_as_11ty_has_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  c.addFilter("r", (all) => all.map((n) => n.data.list[2].big.o.n + n.data.list[1].big.t.slice(-1)).join());
+  c.addFilter("k", (o) => o.k);"#,
+        "{{ collections.note | r }}|{{ collections.note[0].data.after.o | k }}{{ collections.note[11].data.after.o | k }}{{ collections.note[23].data.after.o | k }}",
+    );
+    fs::write(
+        t.path().join("_data/eleventyComputed.js"),
+        r#"module.exports = {
+  list: () => [0, 1, 2].map((i) => ({ page: { inputPath: "x" + i }, pad: "p".repeat(2000), big: { t: "y".repeat(5000) + i, o: { n: i } } })),
+  after: (data) => ({ pad: "z".repeat(5000), o: { k: data.title } }),
+};
+"#,
+    )
+    .unwrap();
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    assert!(
+        log.contains("note: 0 requests named a value the worker had lost"),
+        "{log}"
+    );
+    let want = format!("{}|Note 0Note 11Note 23", vec!["21"; PAGES].join(","));
+    for i in 0..PAGES {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/n{i:02}/index.html"))).unwrap(),
+            want
+        );
+    }
+}
