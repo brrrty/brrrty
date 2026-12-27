@@ -512,6 +512,55 @@ fn layouts_that_sort_one_list_need_the_check() {
     comes_to_need_the_check(&s, "proj/page.md", laid_out, "page/index.html", "two,one");
 }
 
+/// A build that fails without the check is made again with it, whatever made it fail. Where that
+/// passes, the next builds check from the start rather than fail first.
+#[test]
+fn a_build_that_fails_without_the_check_is_made_again_with_it() {
+    if !has_node() {
+        return;
+    }
+    // Fails where `ready` isn't there yet, as code does that counts on a folder another page makes.
+    let config = "const { existsSync, writeFileSync } = require('fs');
+module.exports = (c) => {
+  c.addShortcode('album', () => {
+    if (existsSync(process.env.READY)) return 'album';
+    writeFileSync(process.env.READY, '');
+    throw new Error('not ready');
+  });
+};
+";
+    let s = Site::new(&[
+        ("proj/package.json", "{\"type\":\"commonjs\"}"),
+        (
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
+        ),
+        ("proj/eleventy.config.js", config),
+        ("proj/a.md", "{% album %}\n"),
+    ]);
+    let ready = tempfile::tempdir().unwrap();
+    let ready = ready.path().join("ready");
+    fs::write(&ready, "").unwrap();
+    let build = || {
+        let (ok, text) = s.run(s.command(&["build"]).env("READY", &ready));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    assert!(!build());
+    assert!(build());
+    fs::remove_file(&ready).unwrap();
+    s.write("proj/a.md", "{% album %} one\n");
+    assert!(!build());
+    s.write("proj/a.md", "{% album %} two\n");
+    assert!(!build(), "it would fail without the check again");
+    s.write("proj/a.md", "{% album %} three\n");
+    assert!(!build(), "that holds for more than one build");
+    // Other code may not need it.
+    s.write("proj/eleventy.config.js", &format!("{config}// changed\n"));
+    assert!(!build());
+    assert!(build());
+}
+
 /// A version manager's program is the same file whichever Node it runs.
 #[cfg(unix)]
 #[test]
