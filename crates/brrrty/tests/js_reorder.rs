@@ -1933,3 +1933,27 @@ fn a_new_list_beside_the_content_of_another_page_is_built() {
         assert_eq!(read(p), Some(format!("{BY_RANK},o")), "{out}");
     }
 }
+
+/// The same where the page after it sorts the kept list with a shortcode, and has no list itself:
+/// 11ty tries the first page again after that (corpus probe `1204r-content-zshort`).
+#[test]
+fn a_kept_result_beside_the_content_of_a_page_is_never_in_the_order_before_a_shortcode_sorts_it() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{}{BY_ARGUMENT}\n  c.addShortcode(\"sortsafe\", () => {{ if (memo.x) by(memo.x); return \"\"; }});",
+        with_sorts().replace("c.addFilter(\"sortMemo\"", "c.addFilter(\"sortMemo1\"")
+    );
+    let page =
+        "{{ collections.post | tagged(\"x\") | withText(collections.other[0].templateContent) }}";
+    let (read, out) = built(
+        &config,
+        &[
+            ("b.njk", page),
+            ("o.njk", "---\ntags: other\n---\no"),
+            ("z.njk", "{% sortsafe %}z"),
+        ],
+    );
+    expect(read("b"), &format!("{BY_RANK}/o"), &out);
+}
