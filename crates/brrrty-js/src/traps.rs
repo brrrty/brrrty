@@ -226,6 +226,7 @@ pub fn is_watched(o: &IndexMap<String, Value>) -> bool {
 /// every value in it.
 pub fn note_handed() {
     HANDED.with(|h| h.set(true));
+    note_unnamed();
 }
 
 /// A copy of `o` to change. Reads of the copy aren't seen, so making it counts as reading all of
@@ -392,6 +393,8 @@ pub struct Reorder {
     pub after: Arc<Vec<Value>>,
     /// What the function is called (`the filter \`by_date\``), when known.
     pub function: Option<String>,
+    /// A whole render did it, on lists of its own: what it read before and after is as in 11ty.
+    pub by_render: bool,
 }
 
 thread_local! {
@@ -407,6 +410,22 @@ pub fn swap_reorders(to: Option<Vec<Reorder>>) -> Option<Vec<Reorder>> {
 /// Whether a call made now may reorder a list (see [`swap_reorders`]).
 pub fn follows_reorders() -> bool {
     REORDERS.with(|r| r.borrow().is_some())
+}
+
+thread_local! {
+    static UNNAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Note that code in Node was handed all of `collections` and didn't say what it read of them
+/// (what it says is noted with [`note_reads`]).
+pub fn note_unnamed() {
+    UNNAMED.with(|r| r.set(true));
+}
+
+/// Whether [`note_unnamed`] was called on this thread since the flag was last set, and set it to
+/// `to`.
+pub fn swap_unnamed(to: bool) -> bool {
+    UNNAMED.with(|r| r.replace(to))
 }
 
 /// What a computed function may do with the data of the pages in its collections.
@@ -1070,10 +1089,46 @@ pub fn note_asked(noted: Option<Noted>) {
     });
 }
 
+type Drew = HashMap<(&'static str, u64, usize), Box<str>>;
+
+/// What the calls of a page's render read of the clock and of random numbers, for when Brrrty
+/// renders the page once more than 11ty does: it is to give the same but for what changed.
+#[derive(Default)]
+pub struct Draws(Drew);
+
+struct Drawing {
+    drew: Drew,
+    /// The calls are handed what is in `drew`.
+    again: bool,
+    calls: HashMap<(&'static str, u64), usize>,
+}
+
+thread_local! {
+    static DRAWING: RefCell<Option<Drawing>> = const { RefCell::new(None) };
+}
+
+/// Note what this thread's calls draw from now on, and with `Some` hand them what is in it.
+pub fn start_draws(before: Option<Draws>) {
+    let again = before.is_some();
+    let drew = before.unwrap_or_default().0;
+    DRAWING.with(|d| {
+        *d.borrow_mut() = Some(Drawing {
+            drew,
+            again,
+            calls: HashMap::new(),
+        });
+    });
+}
+
+/// What was drawn since [`start_draws`], which ends here.
+pub fn finish_draws() -> Draws {
+    DRAWING.with(|d| Draws(d.borrow_mut().take().map(|d| d.drew).unwrap_or_default()))
+}
+
 /// Which call of `f` of its kind the next one is among those of this render, when it is one of
 /// several, and what it is to be handed as its clock and random numbers.
 pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> {
-    TRY.with(|t| {
+    let tried = TRY.with(|t| {
         let mut t = t.borrow_mut();
         let t = t.as_mut()?;
         let count = t.calls.entry((op, f)).or_default();
@@ -1086,6 +1141,17 @@ pub fn next_call(op: &'static str, f: u64) -> Option<(usize, Option<Box<str>>)> 
             }
         };
         Some((nth, handed))
+    });
+    tried.or_else(|| {
+        DRAWING.with(|d| {
+            let mut d = d.borrow_mut();
+            let d = d.as_mut()?;
+            let count = d.calls.entry((op, f)).or_default();
+            let nth = *count;
+            *count += 1;
+            let handed = d.again.then(|| d.drew.get(&(op, f, nth)).cloned());
+            Some((nth, handed.flatten()))
+        })
     })
 }
 
@@ -1096,6 +1162,11 @@ pub fn note_drawn(op: &'static str, f: u64, nth: usize, drew: &str) {
             && matches!(t.how, Trying::First | Trying::Kept)
         {
             t.shared().draws.insert((op, f, nth), drew.into());
+        }
+    });
+    DRAWING.with(|d| {
+        if let Some(d) = &mut *d.borrow_mut() {
+            d.drew.insert((op, f, nth), drew.into());
         }
     });
 }
@@ -1194,6 +1265,25 @@ pub fn has_source() -> bool {
 /// read.
 pub fn peek_content(id: usize) -> Option<Content> {
     SOURCE.with(|s| s.borrow().as_ref().and_then(|src| src.content(id)))
+}
+
+static CONTENT_CHANGED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Note that the content the item at `id` ([`object_id`]) had is no longer its content: its page
+/// renders again, or did.
+pub fn note_content_changed(id: usize) {
+    if let Ok(mut v) = CONTENT_CHANGED.lock() {
+        v.push(id);
+    }
+}
+
+/// The items noted by [`note_content_changed`], from the `from`th on.
+pub fn content_changed_since(from: usize) -> Vec<usize> {
+    CONTENT_CHANGED
+        .lock()
+        .ok()
+        .and_then(|v| v.get(from..).map(<[usize]>::to_vec))
+        .unwrap_or_default()
 }
 
 /// The items whose content the installed source made ready, from the
