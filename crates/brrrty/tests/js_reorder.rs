@@ -579,26 +579,57 @@ fn a_filter_after_the_sort_of_a_kept_result_gets_that_order() {
     }
 }
 
-/// Reversing the kept list on each page: what a page shows follows the pages before it.
+/// Reversing the kept list on each page: what a page shows follows the pages before it. The order
+/// check sees it, so the pages are built one after another, as 11ty does (corpus probe
+/// `1204-flip`), and refused where 11ty's order isn't known: a page and its layout.
 #[test]
-fn a_chain_whose_result_follows_the_page_order_is_refused() {
+fn a_chain_whose_result_follows_the_page_order_is_built_in_that_order_or_refused() {
     if !has_node() {
         return;
     }
     let flip = "{{ collections.post | tagged(\"x\") | flip | titles }}";
-    let plain = "{{ collections.post | tagged(\"x\") | titles }}";
-    let rank = "{{ collections.post | tagged(\"x\") | byRank | titles }}";
-    let sites: [&[(&str, &str)]; 3] = [
-        &[("a.njk", flip), ("b.njk", flip)],
-        &[("a.njk", flip), ("b.njk", flip), ("c.njk", flip)],
-        &[("a.njk", plain), ("b.njk", rank)],
-    ];
-    for files in sites {
-        let (page, out) = built(MEMO, files);
-        assert_eq!(page("a"), None, "{out}");
-        assert_eq!(page("b"), None, "{out}");
-        assert!(out.contains("run in another order"), "{out}");
+    let (page, out) = built(MEMO, &[("a.njk", flip), ("b.njk", flip), ("c.njk", flip)]);
+    for (p, want) in [
+        ("a", "two,three,one"),
+        ("b", "one,three,two"),
+        ("c", "two,three,one"),
+    ] {
+        assert_eq!(page(p).as_deref(), Some(want), "{p}: {out}");
     }
+
+    let content = format!("---\nlayout: l.njk\n---\n{flip}");
+    let layout = format!("{flip};{{{{ content }}}}");
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("_includes/l.njk", &layout),
+            ("a.njk", &content),
+            ("b.njk", &content),
+        ],
+    );
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("b"), None, "{out}");
+    assert!(out.contains("js-data-impure"), "{out}");
+}
+
+/// One page shows the kept list as it is, a later one sorts it.
+#[test]
+fn a_kept_result_shown_before_another_page_sorts_it_is_never_in_the_new_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("a.njk", "{{ collections.post | tagged(\"x\") | titles }}"),
+            (
+                "b.njk",
+                "{{ collections.post | tagged(\"x\") | byRank | titles }}",
+            ),
+        ],
+    );
+    expect(page("a"), "one,three,two", &out);
+    expect(page("b"), BY_RANK, &out);
 }
 
 /// A variable that holds the kept list shows its new order in 11ty: never the old one here.
