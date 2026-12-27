@@ -121,3 +121,54 @@ fn nothing_is_kept_in_the_project() {
     assert!(looks_ahead(t.path(), &inside, &[]));
     assert!(!inside.exists());
 }
+
+/// A build that is sent back runs again walking whatever the cache folder holds: here an entry
+/// that says to look again, in a folder that can no longer be written.
+#[cfg(unix)]
+#[test]
+fn a_build_sent_back_walks_with_a_cache_folder_it_cant_write() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    // Looking ahead doesn't see this `node:vm`, so the build freezes and is sent back.
+    for (rel, body) in [
+        (
+            "helper.js",
+            "const made = {};\nmodule.exports = (s) => (made[s] ||= s.toUpperCase());\n",
+        ),
+        (
+            "eleventy.config.js",
+            "const shout = require('./helper.js');\n\
+             require(['node:vm'][0]).runInThisContext('1');\n\
+             module.exports = (c) => { c.addFilter('shout', shout); };\n",
+        ),
+    ] {
+        fs::write(t.path().join(rel), body).unwrap();
+    }
+    assert!(looks_ahead(t.path(), cache.path(), &[]));
+    let folder = cache.path().join("brrrty/walk-memo");
+    let kept = || {
+        let files: Vec<_> = fs::read_dir(&folder).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap()
+    };
+    let before = kept();
+    assert_eq!(before.lines().nth(1), Some("0"), "no walks left: {before}");
+    let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    // Root writes anyway, and then there is nothing to test.
+    let writable = tempfile::NamedTempFile::new_in(&folder).is_ok();
+    let built = std::panic::catch_unwind(|| {
+        // Each is sent back again, as nothing can be kept of the one before.
+        for _ in 0..2 {
+            assert!(looks_ahead(t.path(), cache.path(), &[]));
+        }
+    });
+    mode(0o755);
+    if let Err(e) = built {
+        std::panic::resume_unwind(e);
+    }
+    assert!(writable || kept() == before);
+}

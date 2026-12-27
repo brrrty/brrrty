@@ -315,4 +315,18 @@ mod tests {
             assert_eq!(m.starting(root, 2, folder), None);
         }
     }
+
+    /// The walk a build that was sent back runs again with is this process's own: another
+    /// build of the project, started in between, can't use it up.
+    #[test]
+    fn another_process_doesnt_take_the_reruns_walk() {
+        let root = Path::new("/site");
+        let kept = tempfile::tempdir().unwrap();
+        let folder = Some(kept.path());
+        let mut m = WalkMemo::default();
+        assert_eq!(m.starting(root, 1, folder), None);
+        m.walks(root, 1, folder, "why".to_string());
+        while WalkMemo::default().starting(root, 1, folder).is_some() {}
+        assert_eq!(m.starting(root, 1, folder).as_deref(), Some("why"));
+    }
 }
