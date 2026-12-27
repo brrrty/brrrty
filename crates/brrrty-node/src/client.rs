@@ -2543,21 +2543,20 @@ impl Worker {
         self.loaded = Some(loads);
     }
 
-    /// Check `calls` with new replays that leave no render out: one of the first found that a call
-    /// reads a global such a render sets. That says it can't be left out, not that anything
-    /// follows the order of the calls.
+    /// Check `calls` with new replays that leave no render out, as `why` says that one may not be.
+    /// That doesn't say that anything follows the order of the calls.
     fn replay_whole(
         &self,
         calls: &crate::replay::Calls,
-        read: String,
+        why: &str,
     ) -> Result<(), crate::replay::Failure> {
         let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
-            return Err(crate::replay::Failure::Read(read));
+            return Err(crate::replay::runtime(
+                "the order check can't run every call again",
+            ));
         };
         if trace() {
-            eprintln!(
-                "note: the order check runs every call again: one read `{read}`, a global that a render it left out sets"
-            );
+            eprintln!("note: the order check runs every call again: {why}");
         }
         let calls = Arc::new(crate::replay::Calls {
             missed: crate::replay::both_missed(&self.contents_missed, &calls.missed),
@@ -3509,7 +3508,11 @@ impl JsRuntime for Worker {
         use crate::replay::Failure;
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
-        let (images_held, added) = match self.request(
+        let Final {
+            images_held,
+            added,
+            dates_changed,
+        } = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
@@ -3607,7 +3610,13 @@ impl JsRuntime for Worker {
         let [a, b] = replays;
         // A serial build made the calls in 11ty's order: the replay in the
         // reverse of it would only find what 11ty's own order hides.
-        let mut found = if self.serial {
+        // A render that was left out may have read the date before it was changed.
+        let whole = !self.serial && dates_changed && calls.records.iter().any(|r| r.contained);
+        let mut found = if whole {
+            drop((a, b));
+            self.starters.clear();
+            self.replay_whole(&calls, "a date in the pages' data was changed")
+        } else if self.serial {
             drop(a);
             b.run(calls.clone());
             b.finish()
@@ -3620,7 +3629,8 @@ impl JsRuntime for Worker {
             crate::replay::finish([a, b].into_iter().chain(self.starters.drain(..)))
         };
         if let Err(Failure::Read(name)) = found {
-            found = self.replay_whole(&calls, name);
+            let why = format!("one read `{name}`, a global that a render it left out sets");
+            found = self.replay_whole(&calls, &why);
         }
         if trace() {
             eprintln!(
@@ -4069,11 +4079,24 @@ fn read_frames_to(
     }
 }
 
+/// What the worker says of the build once its calls have ended.
+struct Final {
+    /// See `imagesHeld` in the worker.
+    images_held: bool,
+    added: Vec<AddedMember>,
+    /// See `datesChanged` in the worker.
+    dates_changed: bool,
+}
+
 /// The worker's answer to `exportsFinal`: whether the images were held, and
 /// the members added to built-in prototypes.
-fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
+fn exports_final(value: &Value) -> Final {
     let Value::Object(o) = value else {
-        return (matches!(value, Value::Bool(true)), Vec::new());
+        return Final {
+            images_held: matches!(value, Value::Bool(true)),
+            added: Vec::new(),
+            dates_changed: false,
+        };
     };
     let mut added = Vec::new();
     if let Some(Value::Array(pairs)) = o.get("added") {
@@ -4088,7 +4111,12 @@ fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
             }
         }
     }
-    (matches!(o.get("images"), Some(Value::Bool(true))), added)
+    let said = |key| matches!(o.get(key), Some(Value::Bool(true)));
+    Final {
+        images_held: said("images"),
+        dates_changed: said("dates"),
+        added,
+    }
 }
 
 /// A list of strings, as `reads` and `varsUsed` reply.

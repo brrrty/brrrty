@@ -14,11 +14,15 @@
 //   with nothing added to a built-in prototype, both when the template was compiled and now
 //   (`asPublished`);
 // - its data holds none of the names it sets;
-// - no function, and no instance of a class of the site's, was ever part of the data.
+// - no function, no `Map` and no instance of a class of the site's was ever part of the data;
+// - no date in the data was changed (`datesChanged`).
 // These are looked at in each worker, right before the render, so a call that changes one of them
 // makes the renders after it run, in whichever order that is.
 //
-// A write to the data itself needs no proof: the build's worker sees it when it runs the render.
+// A write to a list or an object of the data needs no proof: the build's worker sees it when it runs
+// the render. Nothing sees one to a date, which may come after every render that reads it. So the
+// worker looks at the dates again once all calls have ended, and if one was changed, the check
+// leaves nothing out.
 
 const EJS_FILES = new Map([
   ["ejs/lib/ejs.js", new Set(["654f258d33a5885a5699215e36fce008f0e3aaa765676fe8fb232e33e8e99f80"])], // 3.1.10
@@ -131,21 +135,53 @@ function containedNames(fn, data) {
   const made = ejsCompiled.get(fn);
   if (made === undefined) return null;
   try {
-    if (functionsInData || made.proof === null || !asPublished(made.lib, made.uses) || process.env.TZ !== startTimeZone) return null;
+    if (unseenInData || datesUnknown || made.proof === null || !asPublished(made.lib, made.uses) || process.env.TZ !== startTimeZone) return null;
     const proof = proofOf(made);
     if (proof === null) return null;
     for (const name of proof.given) if (!(name in data)) return null;
     for (const name of [...proof.sets, ...proof.uses, ...EJS_NAMES]) if (name in data) return null;
     for (const name of proof.sets) if (!isPlainGlobal(name)) return null;
+    if (datesLookedAt + datesInData.size > MOST_DATE_LOOKS || datesChanged()) return null;
     return proof.sets;
   } catch {
     return null;
   }
 }
 
-// Whether a function, or an instance of a class of the site's, was part of a value Brrrty sent: it is
-// the site's code, however a template gets to it, and nothing sees a write to it (see `fromMarker`).
-let functionsInData = false;
+// Whether a function, a `Map` or an instance of a class of the site's was part of a value Brrrty
+// sent (see `fromMarker`): nothing sees a write to one, and a function is the site's code, however
+// a template gets to it.
+let unseenInData = false;
+
+// The dates that were part of a value Brrrty sent, or that a callback of the site's put in one.
+const datesInData = new Set();
+// One was changed: its time, a property of its own, or its prototype.
+let dateChanged = false;
+// The dates are looked at before each render that is proven, so what a call changed and another put
+// back is seen too. On a site with many of both, the renders after this many looks aren't left out.
+const MOST_DATE_LOOKS = 2_000_000;
+let datesLookedAt = 0;
+
+function dateInData(d) {
+  // Without ejs nothing is proven. The config loads the plugin, before Brrrty sends any data.
+  if (ejsUtils.size > 0) datesInData.add(d);
+  else datesUnknown = true;
+  return d;
+}
+// A date was sent before ejs was loaded, so it isn't among them.
+let datesUnknown = false;
+
+function lookAtDate(d) {
+  // Its time has setters, which say so themselves.
+  if (Reflect.ownKeys(d).length !== 0 || Object.getPrototypeOf(d) !== Date.prototype) dateChanged = true;
+}
+
+function datesChanged() {
+  if (dateChanged) return true;
+  datesLookedAt += datesInData.size;
+  for (const d of datesInData) lookAtDate(d);
+  return dateChanged;
+}
 
 // What ejs declares around the template.
 const EJS_NAMES = ["__append", "__line", "escapeFn", "__output", "include", "rethrow", "__lines", "__filename"];
@@ -289,7 +325,7 @@ class Unproven extends Error {}
 // by then and what each holds: "list" (one the render made), "own" (an object, map or date it made,
 // or such a list), "number", or "any". Whatever isn't listed here isn't proven.
 //
-// No value is ever a function: the data has none (`functionsInData`), and a template that may read
+// No value is ever a function: the data has none (`unseenInData`), and a template that may read
 // one of JavaScript's own (`"".split`, `list[key]`) isn't proven. So all a render can call is
 // written out in its text, and all it can write to is its own or the page's data.
 class Containment {

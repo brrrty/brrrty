@@ -2743,6 +2743,14 @@ function lateWrite() {
   };
 }
 
+// What the build's end tells Brrrty, when nothing is refused.
+function finalReply(added = []) {
+  const images = imagesHeld();
+  const dates = datesChanged();
+  if (added.length === 0 && !dates) return { ok: images };
+  return { okText: JSON.stringify(encodeValue({ images, added, dates }, register)) };
+}
+
 // After a call: whether it wrote to its data.
 function takeWrote() {
   // A request's own, and what an earlier request left running wrote since.
@@ -2750,6 +2758,7 @@ function takeWrote() {
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
       if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
+      lookAtDate(d);
     }
     st.touchedDates = new Map();
     out ||= st.wrote;
@@ -3558,6 +3567,7 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
   const original = Date.prototype[name];
   setFn(Date.prototype, name, function (...args) {
     if (plainReads && watchedObjects.has(this)) noteWrite();
+    if (datesInData.has(this)) dateChanged = true;
     if (exportsMode === "frozen" && watchedObjects.has(this)) {
       cantVouch(`the site's code changes a Date a data file gave (\`${name}\`)`);
     }
@@ -4701,19 +4711,20 @@ function fromMarker(w, tag, def) {
     case "$n":
       return Number(w.$n);
     case "$d":
-      return new Date(w.$d);
+      return dateInData(new Date(w.$d));
     case "$D":
-      return new Date(NaN);
+      return dateInData(new Date(NaN));
     case "$m": {
       // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
       // entry is read first: each takes its ids.
+      unseenInData = true;
       const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
       return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
     }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
-      functionsInData = true;
+      unseenInData = true;
       return handles[w.$f];
     case "$t":
       return new Trap(w.$t, w.u === undefined ? 0 : w.u);
@@ -4832,6 +4843,7 @@ function copies(v, own, pairs) {
   if (utilTypes.isProxy(v) || utilTypes.isProxy(own) || (idOf.has(own) && !sitesOwn.has(own))) return false;
   if (isDateValue(v) || isDateValue(own)) {
     const time = OriginalDate.prototype.getTime;
+    if (isDateValue(own)) dateInData(own);
     return isDateValue(v) && isDateValue(own) && Object.is(time.call(v), time.call(own));
   }
   if (Array.isArray(v) !== Array.isArray(own) || (!Array.isArray(v) && !(isPlainObject11ty(v) && isPlainObject11ty(own)))) return false;
@@ -7227,7 +7239,7 @@ async function handle(req) {
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
       if (exportChange !== null) return { refused: exportChange, impure: true };
-      if (quickRecords === null) return { ok: imagesHeld() };
+      if (quickRecords === null) return finalReply();
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
         if (!sameList(recheckRecord(v), loadRecords.get(v))) {
@@ -7240,7 +7252,7 @@ async function handle(req) {
       if (protosHarmed()) {
         return { refused: protosChanged(uncompared.calls.length ? whoChanged(uncompared, "a function the pages call") : "a function from the data"), impure: true };
       }
-      if (addedMembers.size === 0) return { ok: imagesHeld() };
+      if (addedMembers.size === 0) return finalReply();
       // Rust has the text of the templates it loaded and the files the site's code did; what else
       // ran is here.
       for (const [name, label] of addedMembers) {
@@ -7249,7 +7261,7 @@ async function handle(req) {
         const used = virtualTemplates.find((t) => usesName(t.content, name));
         if (used) return { refused: addedMemberUsed(label, `the virtual template ${used.inputPath}`, name), impure: true };
       }
-      return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
+      return finalReply([...addedMembers]);
     }
     case "isPure":
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };

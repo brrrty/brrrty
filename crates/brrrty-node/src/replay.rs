@@ -361,7 +361,7 @@ pub(crate) fn finish(replays: impl IntoIterator<Item = Handle>) -> Result<(), Fa
     found.min_by_key(rank).map_or(Ok(()), Err)
 }
 
-fn runtime(why: impl Into<String>) -> Failure {
+pub(crate) fn runtime(why: impl Into<String>) -> Failure {
     Failure::Runtime(RuntimeFailure {
         message: why.into(),
         stderr_tail: Vec::new(),
