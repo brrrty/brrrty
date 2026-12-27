@@ -585,8 +585,8 @@ function disguise(standIn, original) {
 // again, or `BRRRTY_JS_EXPORTS=walk`): nothing is frozen, and no file is
 // loaded as strict that wasn't written so.
 const walkOnly = process.env.BRRRTY_JS_EXPORTS === "walk";
-// Why, when Brrrty asked: this folder's last build was sent back.
-if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY ? `this folder's last build was sent back: ${process.env.BRRRTY_JS_WALK_WHY}` : "BRRRTY_JS_EXPORTS=walk");
+// Why, when Brrrty asked: what it found of an earlier build, or of the config's text.
+if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY || "BRRRTY_JS_EXPORTS=walk");
 delete process.env.BRRRTY_JS_EXPORTS;
 delete process.env.BRRRTY_JS_WALK_WHY;
 if (!loadHooks) cantVouch("this Node has no module load hooks (before 22.15), so the worker can't see every file that loads");
@@ -7240,7 +7240,8 @@ async function handleRequest(req, after) {
       return;
     }
     // While the watcher starts.
-    if (req.op === "configLoad") {
+    // A worker started walking has nothing to look for.
+    if (req.op === "configLoad" && !walkOnly) {
       const started = rawNow();
       lookAhead(req.path);
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
