@@ -174,3 +174,32 @@ fn a_call_that_throws_is_named_and_so_is_one_that_rejects() {
         assert!(all.contains("eleventy.config.js"), "{all}");
     }
 }
+
+#[test]
+fn a_filter_sees_the_templates_variables_as_they_are_at_each_call() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  c.addFilter("lookup", function (name) { return seen.has("never") ? "" : JSON.stringify(this.ctx[name]); });
+"#;
+    let body = "---\nmine: {n}\nlist: [1, 2]\n---\n{% for i in range(0, 5) %}{{ 'mine' | lookup | safe }}{% endfor %}{% set mine = 'set' %}{{ 'mine' | lookup | safe }}{{ 'list' | lookup | safe }}{{ '$vars' | lookup | safe }}";
+    let mut pages: Vec<(String, String)> = (0..100)
+        .map(|n| (format!("p{n}.njk"), body.replace("{n}", &n.to_string())))
+        .collect();
+    pages.push(("_data/$vars.json".into(), "{\"v\": 1}".into()));
+    let pages: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&config(more), &pages);
+    // With the order check, whose workers get the variables with each call.
+    let (o, all) = run(t.path(), &["build"]);
+    assert!(o.status.success(), "{all}");
+    for n in 0..100 {
+        assert_eq!(
+            page(t.path(), &format!("p{n}")),
+            format!("{}\"set\"[1,2]{{\"v\":1}}", n.to_string().repeat(5))
+        );
+    }
+}
