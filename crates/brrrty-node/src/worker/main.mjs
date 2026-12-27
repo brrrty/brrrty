@@ -3399,13 +3399,16 @@ let harmedMember = null;
 const IMPLICIT_NAMES = new Set(["toJSON", "then", "toString", "valueOf", "toLocaleString", "constructor"]);
 
 // Whether the built-in prototypes changed in a way a template could see
-// without naming what changed. A new member that nothing enumerates, under a
-// name nothing answered to before, isn't one: it is noted in `addedMembers`.
+// without naming what changed. A new member that nothing enumerates (or one of
+// `Function.prototype`, as dart2js assigns), under a name nothing answered to
+// before, isn't one: it is noted in `addedMembers`.
 function protosHarmed() {
   if (sameList(protosRecord(), startProtos)) return false;
   const added = [];
   const rest = protosRecord((n, p, k, d) => {
-    if (startKeys[n].has(k) || typeof k !== "string" || d.enumerable || IMPLICIT_NAMES.has(k)) return false;
+    if (startKeys[n].has(k) || typeof k !== "string" || IMPLICIT_NAMES.has(k)) return false;
+    // Only a `for...in` over a function lists what a function inherits.
+    if (d.enumerable && p !== Function.prototype) return false;
     const above = Object.getPrototypeOf(p);
     if (above !== null && k in above) return false;
     added.push([k, `${PROTO_NAMES[n]}.prototype.${k}`]);

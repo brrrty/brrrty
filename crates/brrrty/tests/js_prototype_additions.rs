@@ -72,8 +72,10 @@ fn text(o: &Output) -> String {
     )
 }
 
-/// What dart-sass does: a member nothing enumerates, set again later.
-const HIDDEN: &str = r#"Object.defineProperty(Object.prototype, "___dispatch_record", { value: 1, enumerable: false, writable: true, configurable: true });
+/// What dart-sass does: a member nothing enumerates, set again later, and
+/// (compiled by dart2js) a `Function.prototype.call$0` it assigns.
+const HIDDEN: &str = r#"Function.prototype.call$0 = function () { return this(); };
+          Object.defineProperty(Object.prototype, "___dispatch_record", { value: 1, enumerable: false, writable: true, configurable: true });
           Object.prototype.___dispatch_record = 2;
           Object.defineProperty(Array.prototype, "lastItem", { value: function () { return this[this.length - 1]; }, enumerable: false, writable: true, configurable: true });"#;
 
