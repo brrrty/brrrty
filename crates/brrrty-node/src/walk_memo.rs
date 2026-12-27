@@ -17,7 +17,7 @@ use serde_json::Value as Json;
 
 use crate::RunMode;
 
-/// The lockfiles of the package managers: what is installed follows them.
+/// The names of the package managers' lockfiles: what is installed follows them.
 pub const LOCKFILES: [&str; 6] = [
     "package-lock.json",
     "npm-shrinkwrap.json",
@@ -100,8 +100,8 @@ pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
 }
 
 /// Brrrty's folder `name` in the user's cache folder, or `None` where there is none or it is in
-/// the project (a build writes only its output there). The worker finds its compile cache's
-/// folder the same way.
+/// the project (a build writes only its output there). The worker finds the folder of its compile
+/// cache like this too.
 pub fn cache_folder(root: &Path, name: &str) -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v: &OsString| !v.is_empty());
     let cache = var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
