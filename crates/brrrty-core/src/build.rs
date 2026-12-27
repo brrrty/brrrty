@@ -6808,6 +6808,7 @@ fn build_once(
     // `afterBuild` and `eleventy.after`: once every page is written, with the pages (11ty's
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
+        crate::trace::phase("output in place");
         if !report.has_errors() {
             let results = event_results(&report, &out, &root);
             if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
