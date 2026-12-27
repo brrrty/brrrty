@@ -556,9 +556,9 @@ impl Calls {
         self.records[self.feeds[i]?].clock.as_deref()
     }
 
-    /// Whether no request or reply names a function a call made, and no
-    /// call changed a kept value: every request can be sent again as it
-    /// is, ahead of the replies.
+    /// Whether, of the calls still to replay, no request or reply names a
+    /// function a call made, and none changed a kept value: every request
+    /// can be sent again as it is, ahead of the replies.
     pub(crate) fn plain(&self) -> bool {
         !self.dropped
             && self.dynamic.is_empty()
@@ -677,7 +677,7 @@ fn call_key(r: &Record) -> (Option<u32>, String) {
 /// its arguments then remembers the same one whichever page calls it first.
 ///
 /// Matching calls means reading their arguments, which can be large: only a function that read
-/// the clock in some calls and not in others has any to match.
+/// the clock in some calls and not in others has any to match. An index into `records`.
 pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
     let handles = |read: bool| -> HashSet<Option<u32>> {
         records
