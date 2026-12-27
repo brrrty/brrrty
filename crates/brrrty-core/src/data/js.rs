@@ -816,6 +816,13 @@ impl JsCalls {
         }
     }
 
+    /// See [`JsRuntime::starts`].
+    pub fn starts(&self, orders: Vec<Vec<usize>>) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.starts(orders);
+        }
+    }
+
     /// Every file the data's code read so far.
     pub fn reads(&self, hooks: bool) -> Vec<PathBuf> {
         match lock(&self.runtime).as_mut() {

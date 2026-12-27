@@ -133,6 +133,17 @@ pub(crate) struct PageWrite {
     pub page: [Value; 3],
     pub key: String,
     pub value: Value,
+    /// Where the order of the calls isn't known, what this call added itself.
+    pub added: Option<Added>,
+}
+
+/// How one call added to a page's data (see [`FollowWrites::Add`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Added {
+    /// How many promise steps after it started. `None`: not known.
+    pub step: Option<u32>,
+    /// The value is what it put at the end of a list.
+    pub list: bool,
 }
 
 /// A function's result, without what was written onto pages, which goes to `writes`: `Some` when
@@ -148,12 +159,21 @@ fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
     let writes = writes.get_or_insert_default();
     for w in list.iter() {
         if let Value::Array(w) = w
-            && let [input, url, output, Value::String(key), value] = w.as_slice()
+            && let [input, url, output, Value::String(key), value, how @ ..] = w.as_slice()
         {
+            let added = if let [Value::Number(step), Value::Bool(list), _] = how {
+                Some(Added {
+                    step: (*step >= 0.0).then_some(*step as u32),
+                    list: *list,
+                })
+            } else {
+                None
+            };
             writes.push(PageWrite {
                 page: [input.clone(), url.clone(), output.clone()],
                 key: key.to_string(),
                 value: value.clone(),
+                added,
             });
         }
     }
