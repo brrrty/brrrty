@@ -159,6 +159,30 @@ fn a_render_that_sets_its_globals_first_is_not_run_again() {
     }
 }
 
+/// As above, with a config that is an ES module and loads a file strict mode would change: such a
+/// build isn't started again without the worker's own stack trace formatter.
+#[test]
+fn a_config_that_loads_sloppy_code_changes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "", &[("src/one.ejs", BUCKETS)]);
+    write(t.path(), "package.json", r#"{"type":"module"}"#);
+    write(
+        t.path(),
+        "eleventy.config.js",
+        "import ejs from \"@11ty/eleventy-plugin-ejs\";\nimport \"./sloppy.cjs\";\nexport default (c) => {\n  c.addPlugin(ejs);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    write(
+        t.path(),
+        "sloppy.cjs",
+        "module.exports = function (a) { arguments[0] = 1; return a; };\n",
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), COUNTED);
+}
+
 /// Another page reads the global: what it finds follows the order, as it did before.
 #[test]
 fn a_page_that_reads_a_global_a_render_left_is_found() {
