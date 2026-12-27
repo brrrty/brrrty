@@ -3011,6 +3011,9 @@ fn computed_plan(
 fn needs_check(root: &Path, rerun: &std::sync::atomic::AtomicBool) -> bool {
     let lacking = brrrty_js::order_check::needed(root);
     if lacking {
+        crate::trace::note(|| {
+            "the build is made again with the order check: what it finds decides a page".into()
+        });
         rerun.store(true, std::sync::atomic::Ordering::SeqCst);
     }
     brrrty_js::order_check::decided(root);
@@ -3860,6 +3863,14 @@ fn build_in_pool(
                         && brrrty_js::order_check::needed(root)
                 })
             {
+                let first = report
+                    .problems
+                    .iter()
+                    .find(|p| matches!(p.severity, Severity::Error));
+                crate::trace::note(|| {
+                    let why = first.map_or_else(String::new, ToString::to_string);
+                    format!("the build is made again with the order check: it failed: {why}")
+                });
                 reruns += 1;
                 begun = files.again(opts);
                 continue;
