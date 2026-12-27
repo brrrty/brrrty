@@ -126,7 +126,7 @@ fn logged(op: &str) -> bool {
 /// answered: less than any pipe holds.
 const PIPE_SAFE: usize = 4000;
 
-/// How long a wait for a reply looks for it before sleeping.
+/// How long a wait for a reply looks for it before sleeping, when no other request waits.
 const SPIN: Duration = Duration::from_micros(60);
 
 /// How often a wait for a reply checks that Node still runs.
@@ -317,13 +317,17 @@ impl Mux {
         deadline: Option<Duration>,
     ) -> Result<Frame, String> {
         // Most replies come within microseconds: look for one a few times
-        // before sleeping, which costs more than the wait.
+        // before sleeping, which costs more than the wait. Not behind other requests: Node
+        // answers those first, and looking takes the processor time it needs for that.
+        let alone = locked(&self.routes).len() <= 1;
         let spun = Instant::now();
         loop {
             match rx.try_recv() {
                 Ok(r) => return r,
                 Err(mpsc::TryRecvError::Disconnected) => break,
-                Err(mpsc::TryRecvError::Empty) if spun.elapsed() < SPIN => std::hint::spin_loop(),
+                Err(mpsc::TryRecvError::Empty) if alone && spun.elapsed() < SPIN => {
+                    std::hint::spin_loop()
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -1631,7 +1635,11 @@ impl Worker {
                     This::Guarded(..) => "text",
                     This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
-                let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                // Most calls are a Nunjucks template's: what is the same in all of them is left out,
+                // as reading a request is a good part of what a small call costs.
+                if safe_string != "keep" {
+                    let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                }
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -1662,24 +1670,21 @@ impl Worker {
                             &mut added,
                         )?;
                         guard = Some(n.guard);
-                        let _ = write!(
-                            text,
-                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
-                            n.filter,
-                            n.vars.is_none()
-                        );
-                        let withheld = n.vars.map_or(&[][..], |v| &v.withheld[..]);
-                        for (i, (k, why)) in withheld.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
+                        match n.vars {
+                            None => {
+                                let kind = if n.filter { "filter" } else { "shortcode" };
+                                let _ = write!(text, ",\"njk\":\"{kind}\"");
                             }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, why);
-                            text.push(']');
+                            Some(vars) => {
+                                let _ = write!(
+                                    text,
+                                    ",\"njk\":{{\"filter\":{},\"withheld\":",
+                                    n.filter
+                                );
+                                pairs(&mut text, &vars.withheld);
+                                text.push('}');
+                            }
                         }
-                        text.push_str("]}");
                     }
                     This::JavascriptFunctions => text.push_str(",\"javascriptFunctions\":true"),
                     This::Opaque(what) => {
@@ -1718,8 +1723,20 @@ impl Worker {
                     text.push(']');
                 }
                 // Whose template is calling: the worker finds that page's
-                // own data among the collections' items by it.
-                if let Some((page, number)) = brrrty_js::functions::own_page() {
+                // own data among the collections' items by it, where it is handed any.
+                let plain = |a: &Value| {
+                    matches!(
+                        a,
+                        Value::Undefined
+                            | Value::Null
+                            | Value::Bool(_)
+                            | Value::Number(_)
+                            | Value::String(_)
+                    )
+                };
+                if !args.iter().all(plain)
+                    && let Some((page, number)) = brrrty_js::functions::own_page()
+                {
                     text.push_str(",\"own\":");
                     self.table.argument(&page, false, &mut text, &mut added)?;
                     if let Some(n) = number {

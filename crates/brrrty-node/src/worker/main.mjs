@@ -173,20 +173,28 @@ const HOLDS = !(REPLAY_ROLE && process.env.BRRRTY_JS_TRACE);
 const realNow = Date.now.bind(Date);
 const realSetTimeout = setTimeout;
 const realClearTimeout = clearTimeout;
+const realNextTick = process.nextTick.bind(process);
+// A call that doesn't wait is running (`quickCall`): the next line starts right after it, or
+// arms the timer itself, so its reply needs none.
+let quick = false;
+
+// Sends what is held when nothing else has for a while.
+function armHeld() {
+  if (held.length === 0 || heldTimer !== null) return;
+  heldTimer = realSetTimeout(() => {
+    heldTimer = null;
+    if (held.length) out("");
+  }, 50);
+}
 
 function out(text, hold = false) {
   // Not for long: Brrrty takes a slow reply for a stuck worker. A timer
   // sends what is held when the request after it waits on something (a
   // fetch): the next reply may be a while.
   if (hold && (held.length === 0 || realNow() - heldSince < 50)) {
-    if (held.length === 0) {
-      heldSince = realNow();
-      heldTimer = realSetTimeout(() => {
-        heldTimer = null;
-        if (held.length) out("");
-      }, 50);
-    }
+    if (held.length === 0) heldSince = realNow();
     held.push(text);
+    if (!quick) armHeld();
     return;
   }
   if (heldTimer !== null) {
@@ -226,7 +234,7 @@ function frame(kind, id, obj, clock) {
   if (obj.okText !== undefined) {
     const { okText, ...rest } = obj;
     const head = JSON.stringify(rest);
-    json = `${head.slice(0, -1)}${head.length > 2 ? "," : ""}"ok":${okText}}`;
+    json = head === "{}" ? `{"ok":${okText}}` : `${head.slice(0, -1)},"ok":${okText}}`;
   } else {
     json = JSON.stringify(obj);
   }
@@ -3779,8 +3787,28 @@ const WALK_SHARE = 0.2;
 const UNWALKED_NAMED = 20;
 let walkMs = 0;
 let callsSince = 0;
-let unwalked = [];
-let unwalkedMore = false;
+// Comparing the built-in prototypes takes about as long as a small call: it has a limit of its
+// own, and what it misses is found the same way.
+const COMPARE_SHARE = 0.02;
+let compareMs = 0;
+// The calls since the last walk, and since the prototypes were last compared.
+let unwalked = { calls: [], more: false };
+let uncompared = { calls: [], more: false };
+
+function addUnchecked(list, labelOf) {
+  if (list.calls.length < UNWALKED_NAMED) list.calls.push(labelOf);
+  else list.more = true;
+}
+
+// Which of the calls in `list` made a change, for a message: the one, or `among` and their names.
+function whoChanged(list, among) {
+  const names = [...new Set(list.calls.map((f) => f()))];
+  return names.length === 1 && !list.more ? names[0] : `${among} (one of ${names.join(", ")}${list.more ? ", ..." : ""})`;
+}
+
+function protosChanged(who) {
+  return `${who} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
+}
 
 // Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
 // remembers of those functions isn't what they would give now.
@@ -3802,31 +3830,32 @@ function checkAfterCall(labelOf) {
     cantVouch("the site's code defines a property on a value a data file gave, or on a built-in prototype");
     return;
   }
-  comparedCount++;
-  if (complete ? !sameList(protosRecord(), startProtos) : !protosSame()) {
-    exportChange = `${labelOf()} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
-    return;
-  }
-  const now = performance.now();
+  const now = rawNow();
   if (callsSince === 0) callsSince = now;
-  if (unwalked.length < UNWALKED_NAMED) unwalked.push(labelOf);
-  else unwalkedMore = true;
+  addUnchecked(unwalked, labelOf);
+  addUnchecked(uncompared, labelOf);
+  if (complete || compareMs <= COMPARE_SHARE * (now - callsSince)) {
+    comparedCount++;
+    if (complete ? !sameList(protosRecord(), startProtos) : !protosSame()) {
+      exportChange = protosChanged(whoChanged(uncompared, "a function the pages call"));
+      return;
+    }
+    uncompared = { calls: [], more: false };
+    compareMs += rawNow() - now;
+  }
   if (!complete && walkMs > WALK_SHARE * (now - callsSince)) return;
+  const started = rawNow();
   walkedCount++;
-  const named = unwalked;
-  const more = unwalkedMore;
-  unwalked = [];
-  unwalkedMore = false;
+  const since = unwalked;
+  unwalked = { calls: [], more: false };
   for (const [v, rec] of quickRecords) {
     const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
-      const names = [...new Set(named.map((f) => f()))];
-      const label = names.length === 1 && !more ? names[0] : `a function from the data (one of ${names.join(", ")}${more ? ", ..." : ""})`;
-      exportChange = `${label} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
+      exportChange = `${whoChanged(since, "a function from the data")} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
       return;
     }
   }
-  walkMs += performance.now() - now;
+  walkMs += rawNow() - started;
 }
 
 // Mark a call that defines a property on a watched object.
@@ -5835,7 +5864,9 @@ function describeFn(fn) {
 
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly. With `stays`, plain text comes back as `value` alone, not encoded.
-async function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false, follows = false) {
+// A promise of that only where the call gives something to wait for: a site may make tens of
+// thousands of calls that don't, and each wait costs more than such a call.
+function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false, follows = false) {
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
@@ -5851,10 +5882,17 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
     navigationHits++;
     return { okText: made };
   }
-  let value;
   let moved = null;
   const before = S().liveRoot;
+  const threw = (e) => {
+    setLiveRoot(before);
+    S().liveOwn = null;
+    const failed = callRefusal(fn);
+    if (failed) return failed;
+    throw e;
+  };
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
+  let given;
   try {
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
@@ -5868,6 +5906,7 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       }
       S().liveOwn = own.args.size ? own : null;
     }
+    let value;
     // A list it reorders while it runs, and no later: other calls run while it waits.
     const reordered = follows ? (S().reordered = new Map()) : null;
     try {
@@ -5885,66 +5924,76 @@ async function runOnce(fn, thisArg, args, settle, page = null, own = null, link 
       }
     }
     if (settle === "await") {
-      value = await value;
+      if (isObject(value)) return waitFor(value);
     } else if (value && typeof value.then === "function" && typeof value.catch === "function") {
       // Not awaited, as Nunjucks doesn't: don't let a rejection end Node.
       value.catch(() => {});
     }
+    given = value;
   } catch (e) {
+    return threw(e);
+  }
+  return gave(given);
+
+  async function waitFor(value) {
+    try {
+      value = await value;
+    } catch (e) {
+      return threw(e);
+    }
+    return gave(value);
+  }
+
+  function gave(value) {
     setLiveRoot(before);
     S().liveOwn = null;
     const failed = callRefusal(fn);
     if (failed) return failed;
-    throw e;
+    // The list itself, in its new order: Brrrty makes it.
+    if (moved?.same) return { okText: "null", moved };
+    const result = unwrapProxy(value);
+    // Text that isn't well formed goes on to the encoder, which refuses it.
+    if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
+    // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
+    // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
+    // the reply's own encoding covers it.
+    const keepIt =
+      link !== null &&
+      link.keep !== null &&
+      result !== null &&
+      typeof result === "object" &&
+      (Array.isArray(result) || isPlainObject11ty(result)) &&
+      (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
+    let text;
+    try {
+      // `keep`: a Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
+      // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
+      // carry the safe marking, so it is refused like any other object.
+      const safe = safeString === "refuse" ? undefined : safeStringText(result);
+      // A `URL` a Nunjucks or Liquid filter returns crosses as its `href` in a `$url` form, which
+      // Brrrty prints as `String(url)` does and refuses any other use of: the object's other parts
+      // don't cross.
+      const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
+      const sent = safe === undefined ? undefined : encodeValue(safe, register);
+      text =
+        typeof sent === "string"
+          ? safeString === "keep"
+            ? JSON.stringify({ $s: sent })
+            : JSON.stringify(sent)
+          : href !== undefined
+            ? JSON.stringify({ $url: href })
+            : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
+    } catch (e) {
+      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
+      throw e;
+    }
+    if (keepIt) {
+      if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
+      keptResults.set(link.keep, result);
+    }
+    if (menu !== null) menu.replies.set(menu.key, text);
+    return { okText: text, value: result, moved };
   }
-  setLiveRoot(before);
-  S().liveOwn = null;
-  const failed = callRefusal(fn);
-  if (failed) return failed;
-  // The list itself, in its new order: Brrrty makes it.
-  if (moved?.same) return { okText: "null", moved };
-  const result = unwrapProxy(value);
-  // Text that isn't well formed goes on to the encoder, which refuses it.
-  if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
-  // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
-  // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
-  // the reply's own encoding covers it.
-  const keepIt =
-    link !== null &&
-    link.keep !== null &&
-    result !== null &&
-    typeof result === "object" &&
-    (Array.isArray(result) || isPlainObject11ty(result)) &&
-    (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
-  let text;
-  try {
-    // `keep`: a Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
-    // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
-    // carry the safe marking, so it is refused like any other object.
-    const safe = safeString === "refuse" ? undefined : safeStringText(result);
-    // A `URL` a Nunjucks or Liquid filter returns crosses as its `href` in a `$url` form, which
-    // Brrrty prints as `String(url)` does and refuses any other use of: the object's other parts
-    // don't cross.
-    const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
-    const sent = safe === undefined ? undefined : encodeValue(safe, register);
-    text =
-      typeof sent === "string"
-        ? safeString === "keep"
-          ? JSON.stringify({ $s: sent })
-          : JSON.stringify(sent)
-        : href !== undefined
-          ? JSON.stringify({ $url: href })
-          : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
-  } catch (e) {
-    if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
-    throw e;
-  }
-  if (keepIt) {
-    if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
-    keptResults.set(link.keep, result);
-  }
-  if (menu !== null) menu.replies.set(menu.key, text);
-  return { okText: text, value: result, moved };
 }
 
 // The `href` of a `URL` (the class itself, not a subclass), or undefined for any other value.
@@ -6253,6 +6302,73 @@ async function runFrontMatter(code, file, inputPath) {
   }
 }
 
+// `njk` of a request that sends none of the template's variables, by what is called.
+const NJK_WITHOUT_CTX = {
+  filter: { filter: true, lazy: true, withheld: [] },
+  shortcode: { filter: false, lazy: true, withheld: [] },
+};
+
+// One call of a function by its handle. A promise of the reply only where the function gives
+// something to wait for (see `runOnce`).
+function callFunction(req) {
+  const fn = getHandle(req.handle);
+  // It crossed before a page's own too large data marked it. The config's
+  // own functions aren't data.
+  if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
+  if (req.remembersDate === true) timeZoneCounts = true;
+  const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
+  // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
+  const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
+  if (njk !== undefined && njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
+  const thisArg =
+    req.javascriptFunctions !== undefined
+      ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
+      : req.opaque !== undefined
+      ? opaqueThis(req.opaque)
+      : njk !== undefined
+        ? nunjucksThis(fromWire(req.this), set, njk)
+        : req.guard !== undefined
+        ? guardedThis(fromWire(req.this), set)
+        : fromWire(req.this);
+  const args = (req.args || []).map((a) => fromWire(a));
+  if (Array.isArray(req.safe) && req.safe.length > 0) {
+    // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
+    // it with the site's own `nunjucks`, which 11ty depends on.
+    let SafeString;
+    try {
+      SafeString = requireHere("nunjucks").runtime.SafeString;
+    } catch {
+      // Not installed.
+    }
+    if (typeof SafeString !== "function") {
+      return {
+        refused:
+          "Brrrty can't give a SafeString (from `safe`, `escape` or a macro) to a JavaScript filter: it can't load the site's `nunjucks` to make one",
+      };
+    }
+    for (const i of req.safe) if (typeof args[i] === "string") args[i] = new SafeString(args[i]);
+  }
+  let own = null;
+  if (req.own !== undefined) {
+    const key = pageKeyOf(fromWire(req.own));
+    if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
+  }
+  const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+  // A link keeps the result for a later call, which a replay must find too.
+  S().stateFree = link === null && touchesNoState(fn, args);
+  const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
+  return utilTypes.isPromise(r) ? callReplyLater(r) : callReply(r);
+}
+
+async function callReplyLater(r) {
+  return callReply(await r);
+}
+
+function callReply(r) {
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
+  return r.moved ? { okText: r.okText, reordered: r.moved } : { okText: r.okText };
+}
+
 // --- The request loop. ---
 
 async function handle(req) {
@@ -6462,55 +6578,8 @@ async function handle(req) {
       }
       return { okText };
     }
-    case "call": {
-      const fn = getHandle(req.handle);
-      // It crossed before a page's own too large data marked it. The config's
-      // own functions aren't data.
-      if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
-      if (req.remembersDate === true) timeZoneCounts = true;
-      const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
-      // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
-      if (req.njk !== undefined && req.njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
-      const thisArg =
-        req.javascriptFunctions !== undefined
-          ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
-          : req.opaque !== undefined
-          ? opaqueThis(req.opaque)
-          : req.njk !== undefined
-            ? nunjucksThis(fromWire(req.this), set, req.njk)
-            : req.guard !== undefined
-            ? guardedThis(fromWire(req.this), set)
-            : fromWire(req.this);
-      const args = (req.args || []).map((a) => fromWire(a));
-      if (Array.isArray(req.safe) && req.safe.length > 0) {
-        // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
-        // it with the site's own `nunjucks`, which 11ty depends on.
-        let SafeString;
-        try {
-          SafeString = requireHere("nunjucks").runtime.SafeString;
-        } catch {
-          // Not installed.
-        }
-        if (typeof SafeString !== "function") {
-          return {
-            refused:
-              "Brrrty can't give a SafeString (from `safe`, `escape` or a macro) to a JavaScript filter: it can't load the site's `nunjucks` to make one",
-          };
-        }
-        for (const i of req.safe) if (typeof args[i] === "string") args[i] = new SafeString(args[i]);
-      }
-      let own = null;
-      if (req.own !== undefined) {
-        const key = pageKeyOf(fromWire(req.own));
-        if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
-      }
-      const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
-      // A link keeps the result for a later call, which a replay must find too.
-      S().stateFree = link === null && touchesNoState(fn, args);
-      const r = await runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString, false, req.follows === true);
-      if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-      return r.moved ? { okText: r.okText, reordered: r.moved } : { okText: r.okText };
-    }
+    case "call":
+      return callFunction(req);
     case "chain": {
       // A page's transforms one after another, as 11ty's `TransformsUtil.runAll` awaits them:
       // each is a call of its own (its `this`, its checks), and only the page's text between
@@ -6669,7 +6738,7 @@ async function handle(req) {
         }
       }
       if (!sameList(protosRecord(), startProtos)) {
-        return { refused: "a function from the data changes one of JavaScript's built-in prototypes (`Array.prototype` and the like), which 11ty's templates use and Brrrty's don't", impure: true };
+        return { refused: protosChanged(uncompared.calls.length ? whoChanged(uncompared, "a function the pages call") : "a function from the data"), impure: true };
       }
       return { ok: imagesHeld() };
     }
@@ -6894,9 +6963,12 @@ async function handle(req) {
   }
 }
 
-let queue = Promise.resolve();
-// How many requests have been read and not yet run.
+// The lines read and not yet run, from `nextLine` on, and how many they are.
+let lines = [];
+let nextLine = 0;
 let queued = 0;
+// Whether a line is running, or the next one's turn is set.
+let running = false;
 
 //
 // Requests start in the order they came. A page's step in the calls phase (a function of the
@@ -6928,40 +7000,122 @@ function flush() {
 
 function handleLine(line) {
   queued += 1;
-  queue = queue.then(async () => {
-    queued -= 1;
-    let req;
-    try {
-      req = JSON.parse(line);
-    } catch {
-      // Left undefined: handleRequest says so.
-    }
-    const op = req !== null && typeof req === "object" ? req.op : undefined;
-    if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
-      // The requests Brrrty sent together (one ticket) run one after another, as a later one
-      // may read what an earlier one set; so do the ones that name no ticket.
-      // A page's steps do too, whichever ticket they came in.
-      const keys = [req.t ?? null, req.page === undefined ? undefined : `page ${req.page}`].filter((k) => k !== undefined);
-      const after = Promise.all(keys.map((k) => tickets.get(k)));
-      const p = handleRequest(req, after)
-        .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
-        .finally(() => {
-          flying.delete(p);
-          for (const k of keys) if (tickets.get(k) === p) tickets.delete(k);
-          flush();
-        });
-      for (const k of keys) tickets.set(k, p);
-      flying.add(p);
+  lines.push(line);
+  if (running) return;
+  running = true;
+  realNextTick(runNext);
+}
+
+// Runs the next line. Each has a turn of its own, after everything the one before it left ready
+// to run has run: a request that runs beside others has then started.
+function runNext() {
+  if (nextLine === lines.length) {
+    lines = [];
+    nextLine = 0;
+    running = false;
+    return;
+  }
+  const line = lines[nextLine];
+  lines[nextLine++] = undefined;
+  queued -= 1;
+  let req;
+  try {
+    req = JSON.parse(line);
+  } catch {
+    // Left undefined: handleRequest says so.
+  }
+  if (isQuick(req)) {
+    quickCall(req);
+    realNextTick(runNext);
+    return;
+  }
+  // It may wait on something, and what is held with it.
+  armHeld();
+  runLine(req).then(() => realNextTick(runNext));
+}
+
+// The requests Brrrty sent together (one ticket) run one after another, as a later one
+// may read what an earlier one set; so do the ones that name no ticket.
+// A page's steps do too, whichever ticket they came in.
+function orderKeys(req) {
+  return req.page === undefined ? [req.t ?? null] : [req.t ?? null, `page ${req.page}`];
+}
+
+// Lets `p`, a request that waits, run beside the ones after it.
+function fly(keys, p) {
+  const flight = p
+    .catch((e) => process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`))
+    .finally(() => {
+      flying.delete(flight);
+      for (const k of keys) if (tickets.get(k) === flight) tickets.delete(k);
       flush();
+    });
+  for (const k of keys) tickets.set(k, flight);
+  flying.add(flight);
+}
+
+async function runLine(req) {
+  const op = req !== null && typeof req === "object" ? req.op : undefined;
+  if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
+    const keys = orderKeys(req);
+    fly(keys, handleRequest(req, Promise.all(keys.map((k) => tickets.get(k)))));
+    flush();
+    return;
+  }
+  try {
+    if (!LIGHT.has(op)) await Promise.all([...flying]);
+    await handleRequest(req);
+  } finally {
+    flush();
+  }
+}
+
+// A page's call of a filter or shortcode, with nothing of its ticket before it to wait for.
+function isQuick(req) {
+  return (
+    !SERIAL && clockPhase === "calls" && again === null && ownTimers !== Infinity && defProblem === null &&
+    req !== null && typeof req === "object" && req.op === "call" && req.page === undefined && !tickets.has(req.t ?? null)
+  );
+}
+
+// `handleRequest` for such a call, without a wait where the function gives nothing to wait for:
+// most calls take less time than the promises around them did.
+function quickCall(req) {
+  quick = true;
+  try {
+    if (req.t !== undefined && req.t === staleTicket) {
+      frame("r", req.id, { stale: true }, null);
       return;
     }
+    const run = beginRequest(req, true);
+    let reply;
     try {
-      if (!LIGHT.has(op)) await Promise.all([...flying]);
-      await handleRequest(req);
-    } finally {
-      flush();
+      reply = requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => callFunction(req));
+    } catch (e) {
+      reply = threwReply(req, e);
     }
-  });
+    if (utilTypes.isPromise(reply)) {
+      quick = false;
+      armHeld();
+      fly(orderKeys(req), endLater(req, run, reply));
+    } else {
+      endRequest(req, run, reply);
+    }
+  } catch (e) {
+    process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`);
+  } finally {
+    quick = false;
+    flush();
+  }
+}
+
+async function endLater(req, run, reply) {
+  try {
+    reply = await untilSentBack(() => reply);
+  } catch (e) {
+    reply = threwReply(req, e);
+  }
+  endRequest(req, run, reply);
 }
 
 // 11ty's process lives until what a plugin started (an image written after the transform
@@ -7046,93 +7200,111 @@ async function handleRequest(req, after) {
     // coming.
     if (req.op === "load" || req.op === "configLoad" || req.op === "templateLoad" || req.op === "preload") await watching;
     let reply;
-    // A call's clock and random reads, recorded, or handed back on a replay.
-    const calling = clockPhase === "calls";
-    const s = overlapped ? freshState() : baseState;
-    if (calling) {
-      s.callClock = [];
-      s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
-      s.stoppedNow = typeof req.now === "number" ? req.now : null;
-      s.stoppedReads = 0;
-    }
-    // A load's own reads, recorded with its reply, and handed back to it
-    // alone when the replay check sends them.
-    const loadStart = clockRecord.length;
-    const savedFeed = s.clockFeed;
-    if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
-    s.mentionedMade = false;
-    s.stateFree = false;
-    s.imagePass = false;
-    s.imageOnly = false;
-    activeIds.add(req.id);
+    const run = beginRequest(req, overlapped);
     try {
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await untilSentBack(() => requestContext.run({ id: req.id, op: req.op, template: req.template, s }, () => handle(req)));
+        reply = await untilSentBack(() => requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => handle(req)));
       }
     } catch (e) {
-      if (e instanceof Stale && req.t !== undefined) staleTicket = req.t;
-      reply = e instanceof Stale ? { stale: true } : failedReply(e);
+      reply = threwReply(req, e);
     }
-    if (watcher !== null) checkWatcher();
-    checkStackHook();
-    if (again !== null) reply = { again };
-    if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
-      brokenTicket = req.t;
-    }
-    let clock = null;
-    if (calling) {
-      s.clockFeed = null;
-      s.stoppedNow = null;
-      clock = s.callClock;
-      s.callClock = [];
-    } else {
-      if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
-      if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
-    }
-    activeIds.delete(req.id);
-    if (s.itemReadIds.size || s.itemTrapIds.size) {
-      if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
-      if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
-      s.itemReadIds.clear();
-      s.itemTrapIds.clear();
-    }
-    if (s.itemKeys.size) {
-      reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
-      s.itemKeys.clear();
-    }
-    if (newlyHeld.length) {
-      if (!REPLAY_ROLE) reply.held = newlyHeld;
-      newlyHeld = [];
-    }
-    // Only a plain result: what the proof says is about the function's own text, not a throw, a
-    // refusal, or a clock, random value or item the call turned out to read.
-    const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
-    // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
-    // follows the time.
-    const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
-    frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
-    if (calling) checkImageOptions();
-    // What the call changed, checked once its reply is on its way.
-    if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
-      checkAfterCall(() =>
-        typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
-      );
-    }
-    if (calling && req.op === "chain") checkAfterCall(() => describeFn(handles[req.handles[reply.at ?? 0]]));
-    if (calling && req.op === "renderString") {
-      checkAfterCall(() => "a custom extension's compile");
-    }
-    if (calling && req.op === "render") {
-      checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
-    }
-    // What the request left running writes to the base state from here on.
-    if (overlapped) {
-      s.closed = true;
-      if (s.wrote) baseState.wrote = true;
-      for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
-    }
+    endRequest(req, run, reply);
+  }
+}
+
+// The reply of a request that threw `e`, wherever it did.
+function threwReply(req, e) {
+  if (!(e instanceof Stale)) return failedReply(e);
+  if (req.t !== undefined) staleTicket = req.t;
+  return { stale: true };
+}
+
+// The state a request runs with, set up for it; `endRequest` ends it.
+function beginRequest(req, overlapped) {
+  // A call's clock and random reads, recorded, or handed back on a replay.
+  const calling = clockPhase === "calls";
+  const s = overlapped ? freshState() : baseState;
+  if (calling) {
+    s.callClock = [];
+    s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+    s.stoppedNow = typeof req.now === "number" ? req.now : null;
+    s.stoppedReads = 0;
+  }
+  // A load's own reads, recorded with its reply, and handed back to it
+  // alone when the replay check sends them.
+  const loadStart = clockRecord.length;
+  const savedFeed = s.clockFeed;
+  if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
+  s.mentionedMade = false;
+  s.stateFree = false;
+  s.imagePass = false;
+  s.imageOnly = false;
+  activeIds.add(req.id);
+  return { s, calling, overlapped, loadStart, savedFeed };
+}
+
+// Sends the reply of a request and looks at what it left.
+function endRequest(req, run, reply) {
+  const { s, calling, overlapped, loadStart, savedFeed } = run;
+  if (watcher !== null) checkWatcher();
+  checkStackHook();
+  if (again !== null) reply = { again };
+  if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
+    brokenTicket = req.t;
+  }
+  let clock = null;
+  if (calling) {
+    s.clockFeed = null;
+    s.stoppedNow = null;
+    clock = s.callClock;
+    s.callClock = [];
+  } else {
+    if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
+    if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
+  }
+  activeIds.delete(req.id);
+  if (s.itemReadIds.size || s.itemTrapIds.size) {
+    if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
+    if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
+    s.itemReadIds.clear();
+    s.itemTrapIds.clear();
+  }
+  if (s.itemKeys.size) {
+    reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
+    s.itemKeys.clear();
+  }
+  if (newlyHeld.length) {
+    if (!REPLAY_ROLE) reply.held = newlyHeld;
+    newlyHeld = [];
+  }
+  // Only a plain result: what the proof says is about the function's own text, not a throw, a
+  // refusal, or a clock, random value or item the call turned out to read.
+  const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
+  // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
+  // follows the time.
+  const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
+  frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
+  if (calling) checkImageOptions();
+  // What the call changed, checked once its reply is on its way.
+  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+    checkAfterCall(() =>
+      typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
+    );
+  }
+  if (calling && req.op === "chain") checkAfterCall(() => describeFn(handles[req.handles[reply.at ?? 0]]));
+  if (calling && req.op === "renderString") {
+    checkAfterCall(() => "a custom extension's compile");
+  }
+  if (calling && req.op === "render") {
+    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
+  }
+  // What the request left running writes to the base state from here on.
+  if (overlapped) {
+    s.closed = true;
+    if (s.wrote) baseState.wrote = true;
+    for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
 }
 
