@@ -3393,6 +3393,14 @@ let startKeys = BUILTIN_PROTOS.map((p) => new Set(Reflect.ownKeys(p)));
 // (dart-sass adds one on its first compile): name -> `Array.prototype.name`.
 // The build is refused if a template uses one of the names.
 const addedMembers = new Map();
+// The code and template strings Rust sent to run, which are in no file the site's code read.
+const ranTexts = [];
+const ranSeen = new Set();
+function noteRan(text, where) {
+  if (typeof text !== "string" || ranSeen.has(text)) return;
+  ranSeen.add(text);
+  ranTexts.push({ text, where });
+}
 // What the last `protosHarmed` found, for the message.
 let harmedMember = null;
 // Names that code calls or reads without naming them.
@@ -3897,7 +3905,7 @@ function usesName(text, name) {
 }
 
 function addedMemberUsed(label, where, name) {
-  return `a function the pages call adds \`${label}\` while pages render, and ${where} uses the name \`${name}\`: what 11ty's template sees there depends on whether the function has run yet. Add it at the top of the config instead`;
+  return `a function the pages call adds \`${label}\` while pages render, and ${where} uses the name \`${name}\`: what it sees there in 11ty depends on whether the function has run yet. Add it at the top of the config instead`;
 }
 
 // Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
@@ -6557,6 +6565,7 @@ async function handle(req) {
       // is an object literal; any other is a script whose top-level
       // declarations (var, let, const, function, class) become the data.
       cantVouch("front matter ran as JavaScript");
+      noteRan(String(req.code), `the front matter of ${String(req.inputPath)}`);
       const value = await runFrontMatter(String(req.code), req.path, String(req.inputPath));
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -6579,6 +6588,7 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
       const key = String(req.key);
       const code = String(req.code);
+      noteRan(code, `the \`webc:setup\` script of ${req.file}`);
       const earlier = setupRuns.get(key);
       if (earlier !== undefined && earlier.code === code) {
         // A later page: 11ty gives it the first page's setup, whatever its own data says.
@@ -6632,6 +6642,7 @@ async function handle(req) {
       // (sloppy mode, for `with`). A throw refuses, naming the expression.
       cantVouch("an expression ran as JavaScript");
       const code = String(req.code);
+      noteRan(code, `the expression \`${code}\``);
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
@@ -6884,8 +6895,11 @@ async function handle(req) {
         return { refused: protosChanged(uncompared.calls.length ? whoChanged(uncompared, "a function the pages call") : "a function from the data"), impure: true };
       }
       if (addedMembers.size === 0) return { ok: imagesHeld() };
-      // The templates on disk are searched in Rust; the virtual ones are here.
+      // Rust has the text of the templates it loaded and the files the site's code did; what else
+      // ran is here.
       for (const [name, label] of addedMembers) {
+        const ran = ranTexts.find((t) => usesName(t.text, name));
+        if (ran) return { refused: addedMemberUsed(label, ran.where, name), impure: true };
         const used = virtualTemplates.find((t) => usesName(t.content, name));
         if (used) return { refused: addedMemberUsed(label, `the virtual template ${used.inputPath}`, name), impure: true };
       }
@@ -7086,6 +7100,7 @@ async function handle(req) {
       const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
+        noteRan(req.content, `a string of ${relFile(req.path)}`);
         const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content);
         t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);

@@ -4211,13 +4211,16 @@ fn build_once(
     let includes_rel = opts.config.includes_dir();
     let includes = input.join(includes_rel);
     let includes = includes.canonicalize().unwrap_or(includes);
+    let texts: crate::texts::Texts = matches!(opts.js.node, Some(Ok(_))).then(Default::default);
     let loader = FsLoader::new(
         includes.clone(),
         input_rel.join(includes_rel),
         input.clone(),
         input_rel.clone(),
-    );
-    let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone());
+    )
+    .noting(texts.clone());
+    let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone())
+        .noting(texts.clone());
     let mut webc_components = brrrty_webc::Components::new();
     if let Some(dir) = opts.config.webc_components_dir(&root)
         && dir.is_dir()
@@ -4249,6 +4252,7 @@ fn build_once(
         crate::templates::LiquidInNode::new(js, host)
     });
     let langs = Langs {
+        texts: texts.clone(),
         js_liquid,
         webc_runtime_help,
         bundles: bundles.as_deref(),
@@ -6371,7 +6375,7 @@ fn build_once(
     // A function whose results depended on the order of calls makes any
     // page's result from it differ from 11ty's: write nothing.
     if let Some(c) = &js_calls {
-        c.verify();
+        c.verify(texts.as_deref(), js_hooks);
     }
     let stop = js_stop(js_calls.as_ref());
     if !stop.is_empty() {

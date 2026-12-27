@@ -59,6 +59,8 @@ pub(crate) struct Langs<'a> {
     pub webc_runtime_help: String,
     /// The bundles the config added: a WebC page's `<style>` and `<script>` go into them.
     pub bundles: Option<&'a crate::plugins::bundle::Bundles>,
+    /// Where each text it compiles is noted.
+    pub texts: crate::texts::Texts,
 }
 
 /// What renders the Liquid templates that use a custom tag.
@@ -311,6 +313,9 @@ impl Langs<'_> {
         path: Option<&Path>,
         source: &str,
     ) -> Result<Compiled, TplError> {
+        if let Some(texts) = &self.texts {
+            texts.note(name, source);
+        }
         match lang {
             Lang::Liquid if self.liquid_in_node(source) => {
                 Ok(Compiled::JsLiquid(Arc::new(WebcSource {

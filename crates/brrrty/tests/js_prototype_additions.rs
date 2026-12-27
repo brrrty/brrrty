@@ -225,14 +225,28 @@ fn an_addition_a_computed_string_of_a_data_file_names_is_refused() {
         return;
     }
     refused_for(
-        "src.11tydata.js",
+        "index",
         &[
             ("src/index.njk", "---\n---\n{{ word.a | up }}{{ n }}"),
             (
-                "src/src.11tydata.js",
+                "src/index.11tydata.js",
                 "module.exports = { eleventyComputed: { n: \"{{ 1 if [].lastItem else 0 }}\" } };\n",
             ),
         ],
+    );
+}
+
+#[test]
+fn an_addition_javascript_front_matter_names_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_for(
+        "the front matter of",
+        &[(
+            "src/index.njk",
+            "---js\n{ n: [].lastItem ? 1 : 0 }\n---\n{{ word.a | up }}{{ n }}",
+        )],
     );
 }
 

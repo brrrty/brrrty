@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
-    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
+    AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
+    JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
     RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use brrrty_js::traps::FollowWrites;
@@ -3425,14 +3425,14 @@ impl JsRuntime for Worker {
         }
     }
 
-    fn verify(&mut self) -> JsResult<()> {
+    fn verify_with(&mut self, names: &brrrty_js::runtime::WhoNames<'_>) -> JsResult<()> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
         let (images_held, added) = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
-            JsResult::Ok(d) => crate::added::reply(&d.value),
+            JsResult::Ok(d) => exports_final(&d.value),
             other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
@@ -3442,8 +3442,16 @@ impl JsRuntime for Worker {
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
-        if let Some(why) = crate::added::used_by_a_template(&self.root, &added) {
-            return JsResult::Refused(Refusal { why, impure: true });
+        if !added.is_empty() {
+            let reads = match self.reads() {
+                JsResult::Ok(r) => r,
+                JsResult::Thrown(e) => return JsResult::Thrown(e),
+                JsResult::Refused(r) => return JsResult::Refused(r),
+                JsResult::Failed(f) => return JsResult::Failed(f),
+            };
+            if let Some(why) = names(&added, &reads) {
+                return JsResult::Refused(Refusal { why, impure: true });
+            }
         }
         if trace() && self.stats.vars.1 > 0 {
             let (written, calls) = self.stats.vars;
@@ -3964,6 +3972,28 @@ fn read_frames_to(
             return;
         }
     }
+}
+
+/// The worker's answer to `exportsFinal`: whether the images were held, and
+/// the members added to built-in prototypes.
+fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
+    let Value::Object(o) = value else {
+        return (matches!(value, Value::Bool(true)), Vec::new());
+    };
+    let mut added = Vec::new();
+    if let Some(Value::Array(pairs)) = o.get("added") {
+        for pair in pairs.iter() {
+            if let Value::Array(p) = pair
+                && let [Value::String(name), Value::String(label)] = p.as_slice()
+            {
+                added.push(AddedMember {
+                    name: name.to_string(),
+                    label: label.to_string(),
+                });
+            }
+        }
+    }
+    (matches!(o.get("images"), Some(Value::Bool(true))), added)
 }
 
 /// A list of strings, as `reads` and `varsUsed` reply.
