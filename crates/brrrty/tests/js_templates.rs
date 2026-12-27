@@ -2015,6 +2015,65 @@ fn a_callback_whose_sort_does_not_settle_the_order_is_tried_in_every_order() {
     assert!(latest_tried(&same, "") > 3);
 }
 
+/// The proof takes the site's own functions to answer alike for the same page, and the second order
+/// checks that. This one answers by the page it saw before, and the first of the other orders the
+/// data files allow is the usual one again here: only the pages the other way round tell.
+#[test]
+fn a_callback_that_sorts_what_a_function_with_a_memory_picks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let last;
+const afterA = (p) => { const r = last === "a" && p.data.kind === "b"; last = p.data.kind || "none"; return r; };
+module.exports = function (c) {
+  c.addCollection("latest", (api) => api.getAll().filter((p) => afterA(p)).sort((a, b) => b.date - a.date));
+};
+"#;
+    let mut files = vec![
+        (
+            "brrrty.config.rhai".to_string(),
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n".to_string(),
+        ),
+        ("eleventy.config.js".to_string(), config.to_string()),
+        (
+            "src/a/a.11tydata.js".to_string(),
+            "module.exports = { kind: \"a\" };\n".to_string(),
+        ),
+        (
+            "src/b/b.11tydata.js".to_string(),
+            "module.exports = { kind: \"b\" };\n".to_string(),
+        ),
+        (
+            "src/b/x/x.11tydata.js".to_string(),
+            "module.exports = { more: 1 };\n".to_string(),
+        ),
+        (
+            "src/index.njk".to_string(),
+            "---\ndate: 2023-01-01\n---\n{% for p in collections.latest %}{{ p.fileSlug }} {% endfor %}"
+                .to_string(),
+        ),
+    ];
+    for i in 1..=6 {
+        let dir = if i <= 3 { "a" } else { "b/x" };
+        files.push((
+            format!("src/{dir}/p{i}.md"),
+            format!("---\ndate: 2024-01-0{i}\n---\np{i}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(f, b)| (f.as_str(), b.as_str()))
+        .collect();
+    let t = site(&files);
+    assert_order_refused(&t);
+    let out = text(&build(t.path(), &["--no-order-check"]));
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
