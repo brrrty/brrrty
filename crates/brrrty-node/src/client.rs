@@ -261,6 +261,8 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
+    /// See [`Frame::contained`].
+    pub contained: bool,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -694,6 +696,11 @@ pub struct Worker {
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// What they were started and loaded with, for two more (see [`Worker::replay_whole`]).
+    replay_boot: Option<crate::replay::Boot>,
+    replay_loads: Option<Arc<crate::replay::Loads>>,
+    /// The files the contents' calls missed, which the replays were told of then.
+    contents_missed: Json,
     /// The replays have been sent how this worker loaded the data.
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
@@ -1047,18 +1054,13 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         // The replay check's Node starts now, while this one loads.
-        let replays = (replay.is_none() && order_check).then(|| {
-            let boot = || crate::replay::Boot {
-                node: node.to_path_buf(),
-                root: root.to_path_buf(),
-                run_mode,
-                walk: walk.clone(),
-            };
-            [
-                crate::replay::Handle::start(boot(), true),
-                crate::replay::Handle::start(boot(), false),
-            ]
+        let replay_boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+            node: node.to_path_buf(),
+            root: root.to_path_buf(),
+            run_mode,
+            walk: walk.clone(),
         });
+        let replays = replay_boot.as_ref().map(crate::replay::Handle::both);
         Ok(Worker {
             _source: source,
             mux,
@@ -1093,6 +1095,9 @@ impl Worker {
             load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
+            replay_boot,
+            replay_loads: None,
+            contents_missed: Json::Null,
             replays_started: false,
             order_check,
             serial: replay.is_none() && brrrty_js::serial::requested(root),
@@ -1551,15 +1556,6 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
-                let mut text = req.text;
-                // One page after another, the replay may only find what 11ty's own order hides:
-                // there each render runs again, as a refusal rests on what it gives.
-                if !self.serial
-                    && frame.as_ref().is_some_and(|f| f.contained)
-                    && let Some(rest) = text.strip_prefix('{')
-                {
-                    text = format!("{{\"contained\":true,{rest}");
-                }
                 self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
@@ -1568,7 +1564,7 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: text.into_boxed_str(),
+                    text: req.text.into_boxed_str(),
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
@@ -1584,6 +1580,7 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    contained: frame.as_ref().is_some_and(|f| f.contained),
                 }));
                 unchecked |= dropped;
             }
@@ -2424,6 +2421,7 @@ impl Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            whole: false,
         };
         if !self.table.dynamic.is_empty() || !calls.plain() {
             return Err("one made a function or changed a value it was given");
@@ -2438,6 +2436,7 @@ impl Worker {
             return Err("one wrote a file or ran a program");
         }
         calls.missed = frame.head["missed"].take();
+        self.contents_missed = calls.missed.clone();
         calls.feeds = crate::replay::feeds(&calls.records);
         self.replayed = calls.records.len();
         self.lines_sent = calls.lines.len();
@@ -2475,15 +2474,51 @@ impl Worker {
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
         for r in replays {
-            r.loads(loads.clone());
+            r.begin(loads.clone(), &self.table.lines);
         }
-        for line in &self.table.lines {
-            if line.goes_ahead() {
-                for r in replays {
-                    r.line(line.text.clone());
-                }
-            }
+        self.replay_loads = Some(loads);
+    }
+
+    /// Check `calls` with two more replays that leave no render out: one of the first two found
+    /// that a call reads a global such a render sets. That says it can't be left out, not that
+    /// anything follows the order of the calls.
+    fn replay_whole(
+        &self,
+        calls: &crate::replay::Calls,
+        read: String,
+    ) -> Result<(), crate::replay::Failure> {
+        let (Some(boot), Some(loads)) = (&self.replay_boot, &self.replay_loads) else {
+            return Err(crate::replay::Failure::Read(read));
+        };
+        if trace() {
+            eprintln!(
+                "note: the order check runs every call again: one read `{read}`, a global that a render it left out sets"
+            );
         }
+        let calls = Arc::new(crate::replay::Calls {
+            missed: crate::replay::both_missed(&self.contents_missed, &calls.missed),
+            // These replays start from nothing.
+            replayed: 0,
+            lines_sent: 0,
+            more: false,
+            contents_end: calls.contents_end,
+            feeds: calls.feeds.clone(),
+            records: calls.records.clone(),
+            load_handles: calls.load_handles,
+            slowest: calls.slowest,
+            dynamic: calls.dynamic.clone(),
+            lines: calls.lines.clone(),
+            dropped: calls.dropped,
+            serial: calls.serial,
+            whole: true,
+        });
+        let replays = crate::replay::Handle::both(boot);
+        for r in &replays {
+            r.begin(loads.clone(), &calls.lines);
+            r.run(calls.clone());
+        }
+        let [a, b] = replays;
+        a.finish().and(b.finish())
     }
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
@@ -3393,6 +3428,7 @@ impl JsRuntime for Worker {
     }
 
     fn verify(&mut self) -> JsResult<()> {
+        use crate::replay::Failure;
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
         let images_held = match self.request(
@@ -3467,6 +3503,7 @@ impl JsRuntime for Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            whole: false,
         });
         if trace() {
             self.trace("the pages' calls ended");
@@ -3484,12 +3521,20 @@ impl JsRuntime for Worker {
         // reverse of it would only find what 11ty's own order hides.
         let (a, b) = if self.serial {
             drop(a);
-            b.run(calls);
+            b.run(calls.clone());
             (Ok(()), b.finish())
         } else {
             a.run(calls.clone());
-            b.run(calls);
+            b.run(calls.clone());
             (a.finish(), b.finish())
+        };
+        let found = match (a, b) {
+            // It follows the order whatever was left out.
+            (Err(f @ Failure::Differs(..)), _) | (_, Err(f @ Failure::Differs(..))) => Err(f),
+            (Err(Failure::Read(name)), _) | (_, Err(Failure::Read(name))) => {
+                self.replay_whole(&calls, name)
+            }
+            (a, b) => a.and(b),
         };
         if trace() {
             eprintln!(
@@ -3497,9 +3542,13 @@ impl JsRuntime for Worker {
                 checking.elapsed().as_secs_f64()
             );
         }
-        match a.and(b) {
+        match found {
             Ok(()) => JsResult::Ok(()),
-            Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
+            // Replays that leave nothing out have none to find.
+            Err(Failure::Read(name)) => JsResult::Failed(
+                self.fail(&format!("the replay check stopped at a read of `{name}`")),
+            ),
+            Err(Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
                 }
@@ -3509,7 +3558,7 @@ impl JsRuntime for Worker {
                     ),
                 )
             }
-            Err(crate::replay::Failure::Differs(why, handle)) => {
+            Err(Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries
                 // the parallel one again.
                 brrrty_js::serial::clear(&self.root);
@@ -3530,8 +3579,8 @@ impl JsRuntime for Worker {
                     impure: true,
                 })
             }
-            Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
-            Err(crate::replay::Failure::Again(why)) => {
+            Err(Failure::Runtime(f)) => JsResult::Failed(f),
+            Err(Failure::Again(why)) => {
                 walk_roots().sent_back(&self.root, &why);
                 let mut f = self.fail(&format!(
                     "the JavaScript worker has to check the data files' values after every call ({why})"

@@ -254,6 +254,7 @@ fn only_a_render_that_is_proven_is_left_out() {
         "<%= page.url.toUpperCase() %>",
         "<% s = collections.post.map((p) => p.url).join(); %><%= s ? s : 'none' %>",
         "<% t = 1; page.nope?.includes(u = 1); %><%= t %><%= page.url?.toUpperCase() %>",
+        "<% e = new Map(); e.set('a', 1); for (f of e.keys()) { g = f; } %><%= e.size %>",
     ];
     let not = [
         // Set only on one way through.
@@ -287,6 +288,12 @@ fn only_a_render_that_is_proven_is_left_out() {
         "<% page.url.includes('a', page.nope?.at(m24 = 1)); %><%= typeof m24 %>",
         // A function the page's data has of Brrrty's own.
         "<% l25 = [collections.post[0].template.read]; l25[0].count = 1; %>1",
+        // One of JavaScript's own, as a value.
+        "<% x26 = page.url.split; %>1",
+        "<% x27 = { at: [].push }; %>1",
+        "<% x28 = page[page.fileSlug]; %>1",
+        // A callback that runs when what it is given to is walked, or never.
+        "<% x29 = new Map(); x30 = x29.keys().map(() => 1); %>1",
     ];
     let mut files: Vec<(String, &str)> = Vec::new();
     for (i, body) in proven.iter().enumerate() {
@@ -629,6 +636,25 @@ fn a_read_of_a_global_a_render_left_that_changes_nothing_builds() {
     assert!(!out.contains(AGAIN), "{out}");
     assert_eq!(read(t.path(), "one/index.html"), "x1");
     assert_eq!(read(t.path(), "z/index.html"), "z1");
+
+    // The replays of the contents, which ran while the layouts rendered, are run again too.
+    let t = site(
+        "",
+        "",
+        &[
+            ("src/one.ejs", BUCKETS),
+            (
+                "src/z.11ty.js",
+                "module.exports = (data) => { const seen = typeof bucket; return seen && `${data.collections.post.length}`; };\n",
+            ),
+        ],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+    assert!(out.contains(WHOLE), "{out}");
+    assert!(!out.contains(AGAIN), "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), COUNTED);
+    assert_eq!(read(t.path(), "z/index.html"), "2");
 }
 
 /// A look at how such a global is defined reads it too.
@@ -643,11 +669,8 @@ fn a_look_at_how_a_global_a_render_left_is_defined_is_found() {
         "(globalThis.__lookupGetter__('q') ? 'a getter' : globalThis.q)",
         "(Object.defineProperty(globalThis, 'q', { enumerable: true }), globalThis.q)",
     ];
-    // In a build with such a handler the worker's own reflection functions aren't in place.
-    for (inside, left) in [
-        ("", &["one.ejs", "two.ejs"][..]),
-        ("c.on(\"eleventy.before\", () => {});", &[][..]),
-    ] {
+    // A build with such a handler starts without the worker's stand-ins for these functions.
+    for inside in ["", "c.on(\"eleventy.before\", () => {});"] {
         for look in looks {
             let reader = format!("module.exports = () => String({look});\n");
             let page = "<% q = page.url; %>x";
@@ -661,7 +684,7 @@ fn a_look_at_how_a_global_a_render_left_is_defined_is_found() {
                 ],
             );
             let out = traced(t.path());
-            assert_eq!(left_out(&out), left, "{look}: {out}");
+            assert_eq!(left_out(&out), ["one.ejs", "two.ejs"], "{look}: {out}");
             assert!(out.contains(AGAIN), "{look}: {out}");
             assert_eq!(read(t.path(), "z/index.html"), "/two/", "{look}: {out}");
         }

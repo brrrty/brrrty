@@ -37,6 +37,7 @@
 //! collections, the computed data, the renders), so the calls made before it
 //! are replayed before it, in the replay's order, then those made after it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,7 @@ use crate::wire::{DynamicDef, Line};
 
 /// What a replay's worker needs to start Node, known before the first run
 /// has loaded anything: its Node starts then, while the first run loads.
+#[derive(Clone)]
 pub(crate) struct Boot {
     pub node: PathBuf,
     pub root: PathBuf,
@@ -105,12 +107,18 @@ pub(crate) struct Calls {
     /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
     /// content and layouts together.
     pub serial: bool,
+    /// Run the renders too that a replay may leave out ([`Record::contained`]).
+    pub whole: bool,
 }
 
 pub(crate) enum Failure {
     /// A reply differed: why, for the build's problem, and the first run's
     /// handle of the function called, when it was a call, to name it.
     Differs(String, Option<u64>),
+    /// A call read this global, which a render that was left out sets
+    /// ([`Record::contained`]): only replays of every call can tell whether
+    /// anything follows the order.
+    Read(String),
     /// A replay's Node couldn't run.
     Runtime(RuntimeFailure),
     /// A replay's worker asks for the build to be run again, walking (see
@@ -125,12 +133,30 @@ fn hide(w: &mut Worker, missed: &Json) -> Result<(), Failure> {
     send(w, &text, None).map(|_| ())
 }
 
-/// The reply, unless the worker asks for the build again.
+/// The reply, unless the worker asks for the build again, or for replays that leave nothing out.
 fn heard(frame: Frame) -> Result<Frame, Failure> {
-    match frame.head.get("again") {
-        Some(why) => Err(Failure::Again(why.as_str().unwrap_or("").to_string())),
-        None => Ok(frame),
+    let said = |key: &str| {
+        let why = frame.head.get(key)?;
+        Some(why.as_str().unwrap_or("").to_string())
+    };
+    if let Some(why) = said("again") {
+        return Err(Failure::Again(why));
     }
+    if let Some(name) = said("readLeft") {
+        return Err(Failure::Read(name));
+    }
+    Ok(frame)
+}
+
+/// The files of both, as [`hide`] takes them: `[path, how often]`.
+pub(crate) fn both_missed(a: &Json, b: &Json) -> Json {
+    let mut counts: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    for entry in [a, b].into_iter().filter_map(Json::as_array).flatten() {
+        if let (Some(path), Some(n)) = (entry[0].as_str(), entry[1].as_u64()) {
+            *counts.entry(path).or_default() += n;
+        }
+    }
+    json!(counts.into_iter().collect::<Vec<_>>())
 }
 
 enum Msg {
@@ -196,8 +222,17 @@ impl Handle {
         }
     }
 
-    pub fn loads(&self, loads: Arc<Loads>) {
+    /// The replay check's two workers.
+    pub fn both(boot: &Boot) -> [Handle; 2] {
+        [true, false].map(|reverse| Handle::start(boot.clone(), reverse))
+    }
+
+    /// Have it load the data, and define the values of `lines` that wait for no moment.
+    pub fn begin(&self, loads: Arc<Loads>, lines: &[Line]) {
         let _ = self.tx.send(Msg::Loads(loads));
+        for line in lines.iter().filter(|l| l.goes_ahead()) {
+            self.line(line.text.clone());
+        }
     }
 
     pub fn line(&self, line: Arc<str>) {
@@ -551,6 +586,20 @@ fn parse(text: &str) -> Json {
 }
 
 impl Calls {
+    /// The request of record `i` as a replay sends it: it says when the
+    /// worker may leave the render out.
+    fn text(&self, i: usize) -> Cow<'_, str> {
+        let r = &self.records[i];
+        match r.text.strip_prefix('{') {
+            // One page after another, the replay may only find what 11ty's own order hides: there
+            // each render runs again, as a refusal rests on what it gives.
+            Some(rest) if r.contained && !self.whole && !self.serial => {
+                format!("{{\"contained\":true,{rest}").into()
+            }
+            _ => Cow::Borrowed(&r.text),
+        }
+    }
+
     /// The clock and random values to hand record `i`'s replay.
     fn feed(&self, i: usize) -> Option<&str> {
         self.records[self.feeds[i]?].clock.as_deref()
@@ -842,7 +891,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                         Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::Call(i) => {
                             let r = &calls.records[i];
-                            let (id, line) = w.line_for(&r.text, calls.feed(i));
+                            let (id, line) = w.line_for(&calls.text(i), calls.feed(i));
                             if !r.one_way {
                                 ids.push_back(id);
                             }
@@ -1044,13 +1093,11 @@ impl State<'_> {
                 self.defined.insert(*root);
             }
         }
-        let rewritten;
-        let text: &str = if r.names_made {
-            rewritten = self.rewrite(&parse(&r.text), true).to_string();
-            &rewritten
-        } else {
-            &r.text
-        };
+        let mut text = self.calls.text(i);
+        if r.names_made {
+            text = self.rewrite(&parse(&text), true).to_string().into();
+        }
+        let text: &str = &text;
         if r.one_way {
             let (_, line) = w.line_for(text, None);
             return w.write_line(&line).map_err(Failure::Runtime);
@@ -1272,6 +1319,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
+            contained: false,
             at: 0,
             stood: 0,
         }

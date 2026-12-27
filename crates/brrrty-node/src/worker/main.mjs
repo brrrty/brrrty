@@ -3049,6 +3049,7 @@ if (!walkOnly) {
     });
   }
 }
+if (REPLAY_ROLE) watchLeftBehind();
 // What a function can learn of the function that called it. A function in
 // a file loaded as strict that wasn't written so (see `asStrict`) shows
 // here as no caller at all.
@@ -7367,7 +7368,7 @@ function endRequest(req, run, reply) {
   // left running: its value follows the order of the calls.
   const read = s.readLeft ?? baseState.readLeft;
   s.readLeft = baseState.readLeft = null;
-  if (read !== null) reply = { refused: `reads \`${read}\`, a global another template sets`, impure: true };
+  if (read !== null && again === null) reply = { readLeft: read };
   const isContained = req.op === "render" && s.contained && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
   if (isContained && process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the replays may leave out the render of ${eleventyInputPath(templates[req.template].file)}\n`);
   frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : isContained ? "e" : s.left && read === null ? "l" : "r", req.id, reply, clock);

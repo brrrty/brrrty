@@ -4,13 +4,15 @@
 // template can read. When its text shows that it sets every global before it reads it, and that it
 // calls nothing but JavaScript's own functions, what it gives follows from the page's data alone,
 // in any order of the calls. All it can do to another call is leave those globals behind. So a
-// replay doesn't run it: it puts a trap in each of them (`leaveBehind`), and a call that reads one
-// before setting it follows the order of the calls (or may do), as if its reply had differed.
+// replay doesn't run it: it puts a trap in each of them (`leaveBehind`). A call that reads one
+// before setting it may follow the order of the calls, so the check then starts over and leaves
+// nothing out (see `Failure::Read` in replay.rs).
 //
 // The text says what runs only where:
 // - the published plugin compiled it, straight with the published ejs and no option but its own;
 // - ejs's two files and JavaScript's own functions are what they were before the site's code ran,
-//   both when the template was compiled and now (`asPublished`);
+//   with nothing added to a built-in prototype, both when the template was compiled and now
+//   (`asPublished`);
 // - its data holds none of the names it sets;
 // - no function, and no instance of a class of the site's, was ever part of the data.
 // These are looked at in each worker, right before the render, so a call that changes one of them
@@ -91,7 +93,7 @@ function ejsLoaded(m, file) {
 // `<%= %>`), so this looks at all there are, not at those of one template.
 function asPublished(lib, uses) {
   // ejs reads these of itself, when a site sets them.
-  return EJS_SETTINGS.every((k) => lib[k] === undefined) && sameShape(uses) && sameShape(ejsBuiltIns) && ejsKeys.every(([proto, n]) => Reflect.ownKeys(proto).length === n) && ejsSymbols.every(([proto, n]) => Object.getOwnPropertySymbols(proto).length === n);
+  return EJS_SETTINGS.every((k) => lib[k] === undefined) && sameShape(uses) && sameShape(ejsBuiltIns) && ejsKeys.every(([proto, n]) => Reflect.ownKeys(proto).length === n);
 }
 const EJS_SETTINGS = ["delimiter", "openDelimiter", "closeDelimiter"];
 
@@ -134,7 +136,6 @@ function containedNames(fn, data) {
     if (proof === null) return null;
     for (const name of proof.given) if (!(name in data)) return null;
     for (const name of [...proof.sets, ...proof.uses, ...EJS_NAMES]) if (name in data) return null;
-    for (const name of [...proof.methods, ...IMPLICIT]) if (isAdded(name)) return null;
     for (const name of proof.sets) if (!isPlainGlobal(name)) return null;
     return proof.sets;
   } catch {
@@ -146,8 +147,6 @@ function containedNames(fn, data) {
 // the site's code, however a template gets to it, and nothing sees a write to it (see `fromMarker`).
 let functionsInData = false;
 
-// Members JavaScript calls by itself: `String(list)` calls `join`, `new Map(list)` calls `set`.
-const IMPLICIT = ["toString", "valueOf", "toJSON", "toISOString", "join", "set", "add"];
 // What ejs declares around the template.
 const EJS_NAMES = ["__append", "__line", "escapeFn", "__output", "include", "rethrow", "__lines", "__filename"];
 
@@ -155,12 +154,9 @@ const COLLECTION_PROTOTYPES = [Map.prototype, Set.prototype];
 
 // JavaScript's own functions, as the site's code finds them: `[object, key, value or getter, setter]`.
 const ejsBuiltIns = [];
-// The prototypes no key may be added to: a write to an object passes them.
+// How many keys each built-in prototype has. None may be added: any read, write or call of a
+// built-in may pass it, so it could run the site's code where the template's text shows none.
 const ejsKeys = [];
-// Those no symbol may be added to: a built-in looks there for how to do its work.
-const ejsSymbols = [];
-// The names each prototype has.
-const ejsNames = new Map();
 
 // After the worker's own stand-ins are in place, and before any of the site's code runs.
 function recordEjsBuiltIns() {
@@ -180,16 +176,8 @@ function recordEjsBuiltIns() {
   const seen = new Set();
   for (const proto of new Set([...BUILTIN_PROTOS, ...BUILT_IN_PROTOTYPES, ...DATE_PROTOTYPES, ...COLLECTION_PROTOTYPES, ...steps, Object.getPrototypeOf(steps[0])])) {
     recordPrototype(proto, ejsBuiltIns, seen);
-    ejsNames.set(proto, new Set(Object.getOwnPropertyNames(proto)));
-    ejsSymbols.push([proto, Object.getOwnPropertySymbols(proto).length]);
+    ejsKeys.push([proto, Reflect.ownKeys(proto).length]);
   }
-  for (const proto of [Object, Array, Date, Map, Set].map((c) => c.prototype)) ejsKeys.push([proto, Reflect.ownKeys(proto).length]);
-}
-
-// Whether the site gave a built-in prototype a member called `name` that it doesn't have.
-function isAdded(name) {
-  for (const [proto, names] of ejsNames) if (hasOwn.call(proto, name) && !names.has(name)) return true;
-  return false;
 }
 
 // The globals there were before the site's code ran.
@@ -203,17 +191,54 @@ function isPlainGlobal(name) {
   return leftBehind.has(d.get) || (d.writable === true && d.configurable === true && d.enumerable === true);
 }
 
-// The traps' getters.
-const leftBehind = new WeakSet();
+// The traps' getters, each with the global it is in.
+const leftBehind = new WeakMap();
+
+// The running call read the global `name`, or looked at how it is defined.
+function readLeftBehind(name) {
+  W().readLeft = name;
+}
+
+// In a replay, before the site's code runs: how a trap is defined shows that it is one, so a look
+// at that is a read too, and so is defining it anew, which keeps what the site's code leaves out.
+function watchLeftBehind() {
+  const saw = (get) => {
+    if (leftBehind.has(get)) readLeftBehind(leftBehind.get(get));
+  };
+  const sawIn = (d) => isObject(d) && saw(ownDescriptor(d, "get")?.value);
+  const nothing = () => {};
+  wrapFirst(Object, "getOwnPropertyDescriptor", nothing, (_target, _rest, d) => sawIn(d));
+  wrapFirst(Reflect, "getOwnPropertyDescriptor", nothing, (_target, _rest, d) => sawIn(d));
+  wrapFirst(Object, "getOwnPropertyDescriptors", nothing, (target, _rest, all) => {
+    if (target === globalThis) for (const k of Reflect.ownKeys(all)) sawIn(all[k]);
+  });
+  const defines = (target, names) => {
+    if (target !== globalThis) return;
+    for (const name of names) if (typeof name === "string") saw(reflectOwnDescriptor(globalThis, name)?.get);
+  };
+  wrapFirst(Object, "defineProperty", (target, [name]) => defines(target, [name]));
+  wrapFirst(Reflect, "defineProperty", (target, [name]) => defines(target, [name]));
+  wrapFirst(Object, "defineProperties", (target, [all]) => defines(target, isObject(all) ? Reflect.ownKeys(all) : []));
+  for (const name of ["__lookupGetter__", "__lookupSetter__"]) {
+    const original = Object.prototype[name];
+    const standIn = {
+      [name](key) {
+        const f = original.call(this, key);
+        // Of either: the trap has both.
+        if (typeof f === "function" && typeof key === "string") saw(reflectOwnDescriptor(globalThis, key)?.get);
+        return f;
+      },
+    }[name];
+    setFn(Object.prototype, name, disguise(standIn, original));
+  }
+}
 
 // In a replay, instead of the render that sets `names`.
 function leaveBehind(names) {
   for (const name of names) {
     const set = (value) => defineProperty(globalThis, name, { value, writable: true, enumerable: true, configurable: true });
-    const get = () => {
-      S().readLeft = name;
-    };
-    leftBehind.add(get);
+    const get = () => readLeftBehind(name);
+    leftBehind.set(get, name);
     defineProperty(globalThis, name, { get, set, enumerable: true, configurable: true });
   }
 }
@@ -239,6 +264,8 @@ const READ_METHODS = new Set(["split", "slice", "substring", "substr", "trim", "
 const CALLING_METHODS = new Set(["map", "filter", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "flatMap", "forEach", "reduce"]);
 const GIVES_AN_INDEX = new Set(["indexOf", "lastIndexOf", "findIndex", "findLastIndex", "push", "unshift", "charCodeAt"]);
 const GIVES_A_LIST = new Set(["split", "map", "filter", "flatMap", "sort", "reverse"]);
+// What they give runs a callback only as it is walked (`list.keys().map(f)`), which may be later.
+const GIVES_AN_ITERATOR = new Set(["keys", "values", "entries"]);
 
 // Whether some value has a function or an object of JavaScript's own under this name.
 function isBuiltInMember(name) {
@@ -259,15 +286,18 @@ function isBuiltInMember(name) {
 class Unproven extends Error {}
 
 // The proof: a walk of the syntax tree that follows, on every way through it, which names are set
-// by then and what each holds: "own" (a list, object, map or date the render made), "number", or
-// "any". Whatever isn't listed here isn't proven.
+// by then and what each holds: "list" (one the render made), "own" (an object, map or date it made,
+// or such a list), "number", or "any". Whatever isn't listed here isn't proven.
+//
+// No value is ever a function: the data has none (`functionsInData`), and a template that may read
+// one of JavaScript's own (`"".split`, `list[key]`) isn't proven. So all a render can call is
+// written out in its text, and all it can write to is its own or the page's data.
 class Containment {
   constructor() {
     // Undeclared names: set by the template, taken from the page's data, and JavaScript's own.
     this.sets = new Set();
     this.given = new Set();
     this.uses = new Set();
-    this.methods = new Set();
     // The names declared around the place the walk is at, innermost last, each with an object that
     // stands for it in `state`.
     this.scopes = [];
@@ -275,12 +305,10 @@ class Containment {
     // Where a `break`, `continue` or `return` leaves for: the states it left in.
     this.loop = null;
     this.body = null;
-    // It may have read a function of JavaScript's own (`"".split`, `list[key]`) as a value, and it
-    // writes to elements of a list, which could then be one.
-    this.readsBuiltIns = false;
+    // The call whose iterator a `for` walks there and then.
+    this.walked = null;
     // In an optional chain: what holds at each `?.` that may end it.
     this.chain = null;
-    this.writesElements = false;
   }
 
   prove(tree) {
@@ -290,10 +318,10 @@ class Containment {
       if (e instanceof Unproven || e instanceof RangeError) return null;
       throw e;
     }
-    if (tree.body.length !== 1 || (this.readsBuiltIns && this.writesElements)) return null;
+    if (tree.body.length !== 1) return null;
     // A name read where it isn't set yet is the page's own data, or not proven.
     if ([...this.sets].some((n) => this.given.has(n) || this.uses.has(n) || EJS_NAMES.includes(n))) return null;
-    return { sets: [...this.sets], given: [...this.given], uses: [...this.uses], methods: [...this.methods] };
+    return { sets: [...this.sets], given: [...this.given], uses: [...this.uses] };
   }
 
   no() {
@@ -319,12 +347,18 @@ class Containment {
     this.state.set(key, kind);
   }
 
+  // What a value is that is one of `kinds`.
+  either(kinds) {
+    if (kinds.every((k) => k === kinds[0])) return kinds[0];
+    return kinds.every(isOwn) ? "own" : "any";
+  }
+
   // What holds on each of several ways to one place.
   join(states) {
     const [first, ...rest] = states;
     const out = new Map();
     for (const [key, kind] of first) {
-      if (rest.every((s) => s.has(key))) out.set(key, rest.every((s) => s.get(key) === kind) ? kind : "any");
+      if (rest.every((s) => s.has(key))) out.set(key, this.either([kind, ...rest.map((s) => s.get(key))]));
     }
     return out;
   }
@@ -353,7 +387,7 @@ class Containment {
       return [this.state, kind];
     });
     this.state = this.join(after.map(([s]) => s));
-    return after.every(([, kind]) => kind === after[0][1]) ? after[0][1] : "any";
+    return this.either(after.map(([, kind]) => kind));
   }
 
   block(nodes) {
@@ -419,6 +453,7 @@ class Containment {
       case "ForOfStatement":
       case "ForInStatement": {
         if (node.await) this.no();
+        if (node.type === "ForOfStatement") this.walked = node.right;
         this.value(node.right);
         const scope = new Map();
         const declares = node.left.type === "VariableDeclaration";
@@ -484,9 +519,8 @@ class Containment {
     if (this.member(node) === null && this.value(node.property) !== "number") this.no();
     const on = node.object;
     // An element of the render's own list: its own too, or the page's data, which is watched.
-    const element = on.type === "MemberExpression" && on.computed && !on.optional && this.value(on.object) === "own" && this.value(on.property) === "number";
-    if (element) this.writesElements = true;
-    else if (this.value(on) !== "own") this.no();
+    const element = on.type === "MemberExpression" && on.computed && !on.optional && isOwn(this.value(on.object)) && this.value(on.property) === "number";
+    if (!element && !isOwn(this.value(on))) this.no();
   }
 
   values(nodes) {
@@ -511,7 +545,7 @@ class Containment {
       }
       case "ArrayExpression":
         for (const n of node.elements) if (n !== null) this.value(n);
-        return "own";
+        return "list";
       case "ObjectExpression":
         for (const p of node.properties) {
           if (p.type !== "Property" || p.kind !== "init" || p.method || p.computed) this.no();
@@ -526,8 +560,9 @@ class Containment {
         const on = this.value(node.object);
         if (node.optional) this.mayEnd();
         const name = this.member(node);
-        if (name === null ? this.value(node.property) !== "number" : isBuiltInMember(name)) this.readsBuiltIns = true;
-        return name === "length" && on === "own" ? "number" : "any";
+        if (name === null ? this.value(node.property) !== "number" : isBuiltInMember(name)) this.no();
+        // Of another object it is whatever the template put there.
+        return name === "length" && on === "list" ? "number" : "any";
       }
       case "UnaryExpression":
         if (node.operator === "delete") this.no();
@@ -579,7 +614,7 @@ class Containment {
         if (node.callee.name === "Date" && node.arguments.length === 0) this.no();
         this.uses.add(node.callee.name);
         this.values(node.arguments);
-        return "own";
+        return node.callee.name === "Array" ? "list" : "own";
       case "CallExpression":
         return this.call(node);
       default:
@@ -620,14 +655,13 @@ class Containment {
       if (callee.optional || node.optional) this.mayEnd();
       this.uses.add(on.name);
       this.values(node.arguments);
-      return on.name === "Object" ? "own" : on.name === "Math" ? "number" : "any";
+      return on.name === "Object" ? "list" : on.name === "Math" ? "number" : "any";
     }
     const kind = this.value(on);
     if (callee.optional || node.optional) this.mayEnd();
-    this.methods.add(name);
     let args = node.arguments;
     if (OWN_METHODS.has(name)) {
-      if (kind !== "own") this.no();
+      if (!isOwn(kind)) this.no();
       if (name === "sort" && args.length > 0) {
         this.callback(args[0]);
         args = [];
@@ -638,8 +672,13 @@ class Containment {
       this.values(args.slice(1));
       this.callback(args[0]);
       args = [];
-    } else if (!READ_METHODS.has(name)) this.no();
+    } else if (!READ_METHODS.has(name) || (GIVES_AN_ITERATOR.has(name) && this.walked !== node)) this.no();
     this.values(args);
-    return GIVES_AN_INDEX.has(name) ? "number" : GIVES_A_LIST.has(name) ? "own" : "any";
+    return GIVES_AN_INDEX.has(name) ? "number" : GIVES_A_LIST.has(name) ? "list" : "any";
   }
+}
+
+// Whether a value of this kind is one the render made.
+function isOwn(kind) {
+  return kind === "own" || kind === "list";
 }
