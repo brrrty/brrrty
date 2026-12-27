@@ -4190,7 +4190,7 @@ fn read_frames(
     refs: Refs,
     mux: &Mux,
 ) {
-    read_frames_to(stdout, &tx, decoding, &refs, mux);
+    read_frames_to(stdout, &tx, decoding, &refs, &mux.routes);
     // No more frames: whoever waits for one learns so.
     locked(&mux.routes).clear();
 }
@@ -4200,7 +4200,7 @@ fn read_frames_to(
     tx: &mpsc::Sender<Reply>,
     decoding: Arc<AtomicBool>,
     refs: &Refs,
-    mux: &Mux,
+    routes: &Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
 ) {
     let mut r = BufReader::with_capacity(1 << 16, stdout);
     // The large replies that may come again, by the slot the worker named (see its `frame`).
@@ -4326,14 +4326,14 @@ fn read_frames_to(
         });
         // A frame a ticket waits for goes to it; any other to the worker.
         let route = match &parsed {
-            Ok(f) => locked(&mux.routes).get(&f.id).cloned(),
+            Ok(f) => locked(routes).get(&f.id).cloned(),
             Err(_) => None,
         };
         let sent = match route {
             Some(to) => to.send(parsed).is_ok(),
             None => tx.send(parsed).is_ok(),
         };
-        if !sent && locked(&mux.routes).is_empty() {
+        if !sent && locked(routes).is_empty() {
             return;
         }
     }
@@ -4375,8 +4375,16 @@ fn strings(v: &Value) -> Option<Vec<String>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`parse_reply`] read a whole body.
+    static READ_WHOLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One reply body, without serde's nesting limit (see [`REPLY_STACK`]).
 pub(crate) fn parse_reply(body: &[u8]) -> Result<Json, String> {
+    #[cfg(test)]
+    READ_WHOLE.with(|n| n.set(n.get() + 1));
     let mut de = serde_json::Deserializer::from_slice(body);
     de.disable_recursion_limit();
     let v = serde::Deserialize::deserialize(&mut de)
@@ -4495,6 +4503,83 @@ mod source {
         // Line numbers are the file's.
         assert_eq!(source.lines().count(), super::WORKER_SOURCE.lines().count());
         assert!(!source.lines().any(|l| l.trim_start().starts_with("//")));
+    }
+}
+
+#[cfg(test)]
+mod replies {
+    use super::*;
+
+    /// The frames in `text`, read by a worker whose values are decoded or not, and how many bodies
+    /// were read whole.
+    fn frames(text: &str, decode: bool) -> (Vec<Frame>, usize) {
+        let read = || {
+            let (tx, rx) = mpsc::channel();
+            read_frames_to(
+                text.as_bytes(),
+                &tx,
+                Arc::new(AtomicBool::new(decode)),
+                &Refs::default(),
+                &Mutex::default(),
+            );
+            drop(tx);
+            let frames = rx.iter().map(Result::unwrap).collect();
+            (frames, READ_WHOLE.with(|n| n.get()))
+        };
+        // With the stack of the thread that reads them in a build.
+        std::thread::scope(|s| {
+            let reader = std::thread::Builder::new().stack_size(REPLY_STACK);
+            reader.spawn_scoped(s, read).unwrap().join().unwrap()
+        })
+    }
+
+    fn frame(kind: &str, id: u64, slot: &str, body: &str) -> String {
+        format!("\x1eBRRRTY {kind} {id} 0 {}{slot}\n{body}", body.len())
+    }
+
+    #[test]
+    fn a_replay_does_not_read_the_values_of_its_replies() {
+        // Deeper than serde reads by itself.
+        let deep = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+        let text = [
+            frame(
+                "r",
+                1,
+                "",
+                r#"{"held":[4],"ok":{"$o":[["ok",[1,2]]]},"itemKeys":["k"]}"#,
+            ),
+            frame("r", 2, "+7", &format!("{{\"ok\":{deep}}}")),
+            "\x1eBRRRTY r 3 0 =7\n".to_string(),
+            frame("r", 4, "", r#"{"refused":"why"}"#),
+            frame("q", 5, "", r#"{"ok":["shout","x"]}"#),
+        ]
+        .concat();
+        let heads =
+            |frames: &[Frame]| -> Vec<Json> { frames.iter().map(|f| f.head.clone()).collect() };
+        let (build, _) = frames(&text, true);
+        assert!(build[..3].iter().all(|f| f.value().is_some()));
+        let (replay, whole) = frames(&text, false);
+        // What is compared is the text, and what is read besides it is the same.
+        assert_eq!(heads(&replay), heads(&build));
+        assert_eq!(replay[0].head, json!({"held": [4], "itemKeys": ["k"]}));
+        for (a, b) in replay.iter().zip(&build) {
+            assert_eq!(a.body, b.body);
+        }
+        assert!(replay[..4].iter().all(|f| f.ok.is_none()));
+        // A question is answered in a replay too.
+        assert!(replay[4].question && replay[4].value().is_some());
+        assert_eq!(whole, 1, "only the question's value is needed");
+        // One cut short is still an error.
+        let cut = frame("r", 1, "", r#"{"ok":[1,2"#);
+        let (tx, rx) = mpsc::channel();
+        read_frames_to(
+            cut.as_bytes(),
+            &tx,
+            Arc::new(AtomicBool::new(false)),
+            &Refs::default(),
+            &Mutex::default(),
+        );
+        assert!(matches!(rx.try_recv(), Ok(Err(e)) if e.contains("isn't JSON")));
     }
 }
 
