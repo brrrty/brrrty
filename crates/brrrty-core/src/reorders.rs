@@ -467,7 +467,7 @@ pub(crate) struct LayoutMove {
 /// The one render of a page's layouts, which is the one 11ty makes. The page is not rendered again to
 /// see whether it gives the same from the order it left: that would run the site's code once more
 /// than 11ty does. The replay check finds out, in a Node of its own
-/// ([`brrrty_js::runtime::JsRuntime::verify_from`]).
+/// ([`brrrty_js::runtime::JsRuntime::verify_with`]).
 pub(crate) struct Rendered {
     /// [`brrrty_js::functions::Unit::id`].
     pub unit: u64,
@@ -546,7 +546,7 @@ impl LayoutMove {
 
 /// Settles which of `moves` give the same from the order they leave, where that matters. `view` is
 /// what a page's layouts read, and `verify` runs the replay check, as
-/// [`brrrty_js::runtime::JsRuntime::verify_from`] does. Gives the pages whose own outer layouts may
+/// [`brrrty_js::runtime::JsRuntime::verify_with`] does. Gives the pages whose own outer layouts may
 /// show a list as it was before their inner ones reordered it.
 pub(crate) fn prove<'v>(
     moves: &mut [LayoutMove],

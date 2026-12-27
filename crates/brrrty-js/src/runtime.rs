@@ -145,6 +145,19 @@ pub struct Refusal {
     pub impure: bool,
 }
 
+/// A member the calls added to a built-in prototype, which only code that
+/// names it can see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedMember {
+    pub name: String,
+    /// As messages show it: `Array.prototype.last`.
+    pub label: String,
+}
+
+/// Why the build is refused for members the calls added, if a template or the
+/// site's own code names one; the paths are every file the runtime read.
+pub type WhoNames<'a> = dyn Fn(&[AddedMember], &[PathBuf]) -> Option<String> + 'a;
+
 impl Refusal {
     pub fn new(why: impl Into<String>) -> Refusal {
         Refusal {
@@ -747,14 +760,24 @@ pub trait JsRuntime: Send {
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
     /// difference.
+    ///
+    /// `names` is asked first when the calls added members to the built-in
+    /// prototypes that only code naming them can see.
+    ///
     /// Each render of `left` ([`crate::functions::Unit::id`]) is given the lists in the order it left
-    /// them. Gives those that then showed something else, or reordered a list again, or that weren't
-    /// checked: where 11ty rendered another page before them that left the lists so, they may not be as
-    /// in 11ty.
-    fn verify_from(&mut self, left: &[u64]) -> JsResult<Vec<u64>>;
-    /// [`JsRuntime::verify_from`] with no such render.
+    /// them, but for the first to reorder a list. Gives those that then showed something else, or
+    /// reordered a list again, or that weren't checked: where 11ty rendered another page before them
+    /// that left the lists so, they may not be as in 11ty.
+    fn verify_with(&mut self, left: &[u64], names: &WhoNames<'_>) -> JsResult<Vec<u64>>;
+    /// [`Self::verify_with`] with no such render, for a caller that can't say
+    /// what names an added member: any is refused.
     fn verify(&mut self) -> JsResult<()> {
-        match self.verify_from(&[]) {
+        let names: &WhoNames<'_> = &|added, _| {
+            added
+                .first()
+                .map(|m| format!("a function the pages call adds `{}`", m.label))
+        };
+        match self.verify_with(&[], names) {
             JsResult::Ok(_) => JsResult::Ok(()),
             JsResult::Thrown(e) => JsResult::Thrown(e),
             JsResult::Refused(r) => JsResult::Refused(r),

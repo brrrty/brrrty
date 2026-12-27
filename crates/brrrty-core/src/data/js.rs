@@ -18,6 +18,7 @@ use brrrty_js::{FnHandle, Value, traps};
 
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
+use crate::texts::TemplateTexts;
 
 /// What happened to one JavaScript data file in a build, for doctor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -785,9 +786,25 @@ impl JsCalls {
 
     /// Run the replay check (see [`JsRuntime::verify`]): when a call's
     /// result depended on the calls before it, the build stops.
-    /// `left` and the result are as in [`JsRuntime::verify_from`].
-    pub fn verify(&self, left: &[u64]) -> Vec<u64> {
-        match self.with(|rt| rt.verify_from(left)) {
+    ///
+    /// `texts` are the templates the build loaded, which may name what a call
+    /// added to a built-in prototype; `hooks` is [`Self::reads`]'s.
+    /// `left` and the result are as in [`JsRuntime::verify_with`].
+    pub fn verify(&self, left: &[u64], texts: Option<&TemplateTexts>, hooks: bool) -> Vec<u64> {
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        let r = self.with(|rt| {
+            rt.verify_with(left, &|added, reads| {
+                let mut reads = reads.to_vec();
+                if !hooks {
+                    reads.extend(coarse_reads(&root));
+                }
+                crate::texts::who_names(texts, &root, added, &reads)
+            })
+        });
+        match r {
             JsResult::Ok(other) => return other,
             JsResult::Refused(r) => {
                 self.note_refusal(&Refusal { impure: true, ..r });
@@ -2403,7 +2420,11 @@ mod tests {
         ) -> JsResult<Decoded> {
             unreachable!()
         }
-        fn verify_from(&mut self, _left: &[u64]) -> JsResult<Vec<u64>> {
+        fn verify_with(
+            &mut self,
+            _left: &[u64],
+            _: &brrrty_js::runtime::WhoNames<'_>,
+        ) -> JsResult<Vec<u64>> {
             unreachable!()
         }
     }
