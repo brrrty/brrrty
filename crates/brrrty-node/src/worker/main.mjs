@@ -1676,6 +1676,7 @@ function listReorder(native, t, r, see) {
     const { reordered } = S();
     const own = ownLists.get(t);
     if (own !== undefined) {
+      firstReorder ??= scopesEnded;
       // Too late to tell of it.
       if (own.scope.over) keepsList(own.of);
     } else if (reordered === null) noteWrite();
@@ -1821,6 +1822,8 @@ let overScopes = [];
 // How many renders ended, and how many of them when the garbage collector last ran for them.
 let scopesEnded = 0;
 let scopesLooked = 0;
+// How many had when a render first reordered a list.
+let firstReorder = null;
 let looks = 0;
 
 function keepsList(of) {
@@ -2051,13 +2054,15 @@ let finding = null;
 const realSetImmediate = setImmediate;
 
 // Whether to look for what the renders so far left. Each look costs a whole garbage collection, so
-// there is one after each of the first renders, and then only as the renders grow by an eighth.
-// What is kept to the end is found by the last look, before the replay check. What is kept for less is
-// found by the look it is there for, or when it is read (`late`).
+// there are none while no render reorders a list, then one after each of the next renders, and then
+// only as the renders grow by an eighth. What is kept to the end is found by the last look, before the
+// replay check. What is kept for less is found by the look it is there for, or when it is read (`late`).
 const EVERY_RENDER = 16;
 function lookIsDue() {
+  if (firstReorder === null) return false;
+  const renders = scopesEnded - firstReorder;
   const since = scopesEnded - scopesLooked;
-  return since > 0 && (scopesEnded <= EVERY_RENDER || since * 8 >= scopesEnded);
+  return since > 0 && (renders <= EVERY_RENDER || since * 8 >= renders);
 }
 
 // Look for wrappers of the renders that are over which the site's code still has. Requests that ask
