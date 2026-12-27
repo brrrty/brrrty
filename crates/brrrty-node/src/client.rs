@@ -4153,6 +4153,7 @@ mod skipped_definition {
 #[cfg(test)]
 mod guard_once {
     use super::*;
+    use brrrty_js::TemplateVars;
     use brrrty_js::functions::NunjucksThis;
 
     const GUARD: &[(&str, &str)] = &[
@@ -4211,6 +4212,79 @@ mod guard_once {
             "{} vs {old_guarded}: {later}",
             later.len()
         );
+    }
+
+    /// The variables of a template are most of a request that has them, and the same in each call
+    /// a page makes: they go to Node once.
+    #[test]
+    fn a_templates_variables_are_sent_once_while_they_stay_the_same() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k]; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let Value::Function(get) = d.value.get("get") else {
+            panic!("a function")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut call = |vars: &TemplateVars, key: &str| {
+            let before = w.stats.sent;
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(vars),
+                filter: true,
+            };
+            let JsResult::Ok(d) = w.call(
+                get,
+                This::Nunjucks(&this),
+                &[Value::String(key.into())],
+                Settle::AsIs,
+            ) else {
+                panic!("the call works")
+            };
+            (d.value, w.stats.sent - before)
+        };
+        let mut vars = TemplateVars::default();
+        for i in 0..100 {
+            vars.values
+                .insert(format!("name{i}"), Value::Number(f64::from(i)));
+        }
+        let (value, first) = call(&vars, "name7");
+        assert_eq!(value, Value::Number(7.0));
+        let (value, second) = call(&vars, "name8");
+        assert_eq!(value, Value::Number(8.0));
+        assert!(second * 4 < first, "{second} bytes, after {first}");
+        // Set again by the template: the function sees what they are now, and then before.
+        let old = vars.clone();
+        vars.values
+            .insert("name8".to_string(), Value::String("new".into()));
+        assert_eq!(call(&vars, "name8").0, Value::String("new".into()));
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        // More sets of them than either side keeps.
+        for i in 0..100 {
+            vars.values
+                .insert("name8".to_string(), Value::Number(f64::from(1000 + i)));
+            assert_eq!(call(&vars, "name8").0, Value::Number(f64::from(1000 + i)));
+        }
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        assert_eq!(call(&vars, "name8").0, Value::Number(1099.0));
+        assert_eq!(w.verify(), JsResult::Ok(()));
     }
 }
 
