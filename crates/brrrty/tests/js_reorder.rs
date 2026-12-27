@@ -754,3 +754,106 @@ fn a_kept_result_sorted_by_an_expression_in_the_next_filters_arguments_is_in_tha
         assert_eq!(page(p), Some(format!("{want}/{want}")), "{p}: {out}");
     }
 }
+
+/// Twelve pages: `page` in turn with `others`, which sort the same kept list another way, so that
+/// in any build some of those run between two calls of a page.
+fn among(config: &str, page: &str, others: &str) -> (Vec<Option<String>>, String) {
+    let paths: Vec<String> = (0..12).map(|i| format!("q{i:02}.njk")).collect();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), if i % 2 == 0 { page } else { others }))
+        .collect();
+    let (read, out) = built(config, &files);
+    let pages = (0..12)
+        .step_by(2)
+        .map(|i| read(&format!("q{i:02}")))
+        .collect();
+    (pages, out)
+}
+
+const TITLE_CHAIN: &str = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+
+/// What a page has of the kept list is in the order the page leaves it in, or the page is refused,
+/// whatever other pages do in between. Real 11ty 3.1.8: corpus probes `1204zz-var-many`,
+/// `1204zz-var-many2`, `1204zz-var-loop`, `1204zz-var-arg` and `1204zz-arg-loop`.
+#[test]
+fn a_pages_copy_of_a_kept_result_is_never_in_the_old_order_among_pages_that_sort_it() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let set = "{% set x = collections.post | tagged(\"x\") | byRank %}";
+    let show = format!("{set}{TITLE_CHAIN};{{{{ x | titles }}}}");
+    let in_loop =
+        format!("{set}{TITLE_CHAIN};{{% for p in x %}}{{{{ p.data.title }}}},{{% endfor %}}");
+    let by_argument = format!(
+        "{set}{{{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"title\")) }}}};{{{{ x | titles }}}}"
+    );
+    let inside = format!(
+        "{{% for p in collections.post | tagged(\"x\") | byRank %}}{{{{ p.data.title }}}}:{TITLE_CHAIN},{{% endfor %}}"
+    );
+    let twice = format!("{BY_TITLE};{BY_TITLE}");
+    for (page, others, want) in [
+        (&show, TITLE_CHAIN, twice.clone()),
+        (&show, show.as_str(), twice.clone()),
+        (&in_loop, TITLE_CHAIN, format!("{twice},")),
+        (
+            &by_argument,
+            TITLE_CHAIN,
+            format!("{BY_TITLE}/title;{BY_TITLE}"),
+        ),
+        (
+            &inside,
+            TITLE_CHAIN,
+            format!("two:{BY_TITLE},three:{BY_TITLE},two:{BY_TITLE},"),
+        ),
+    ] {
+        let (pages, out) = among(&config, page, others);
+        for got in pages {
+            expect(got, &want, &out);
+        }
+    }
+}
+
+/// A filter given the kept list twice sorts the one and shows the other: the same list in 11ty
+/// (corpus probe `1204z-arglist-sort`).
+#[test]
+fn a_kept_result_given_twice_to_one_filter_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{MEMO}
+  c.addFilter(\"sortBoth\", (l, m) => {{
+    l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return m.map((p) => p.data.title).join();
+  }});"
+    );
+    let page = "{{ collections.post | tagged(\"x\") | sortBoth(collections.post | tagged(\"x\") | byRank) }}";
+    let (pages, out) = among(&config, page, &TITLE_CHAIN.repeat(4));
+    for got in pages {
+        expect(got, BY_TITLE, &out);
+    }
+}
+
+/// A page that reads the content of one that sorts the list renders after it in 11ty, and finds
+/// that order (corpus probe `1204z-content2`). The calls of `idle` give the other page the time to
+/// render while this one has the list.
+#[test]
+fn a_kept_result_beside_the_content_of_a_page_that_sorts_it_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let idle = "(\"\" | idle) ~ ".repeat(40);
+    let page = format!(
+        "{{{{ collections.post | tagged(\"x\") | withText({idle}collections.other[0].templateContent) }}}}"
+    );
+    let other = "---\ntags: other\n---\n{{ collections.post | tagged(\"x\") | byRank | titles }}";
+    let (read, out) = built(
+        &format!("{MEMO}{BY_ARGUMENT}\n  c.addFilter(\"idle\", (s) => s);"),
+        &[("b.njk", &page), ("o.njk", other)],
+    );
+    expect(read("b"), &format!("{BY_RANK}/{BY_RANK}"), &out);
+    expect(read("o"), BY_RANK, &out);
+}
