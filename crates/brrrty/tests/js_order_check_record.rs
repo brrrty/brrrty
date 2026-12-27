@@ -599,6 +599,8 @@ fn builds_at_once_leave_a_whole_record() {
         assert!(c.wait().unwrap().success());
     }
     assert_eq!(s.records().len(), 1, "no part of one is left");
+    // The folders they wrote are the project's files to the next one.
+    settle();
     s.skips(&["--order-check"]);
     assert!(s.skips(&[]));
 }
