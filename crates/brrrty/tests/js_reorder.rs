@@ -674,3 +674,83 @@ fn a_kept_result_another_filter_saved_is_never_in_the_old_order() {
         expect(page("c"), BY_TITLE, &out);
     }
 }
+
+/// [`MEMO`], and filters for the arguments of a filter that is given the kept list.
+const BY_ARGUMENT: &str = "
+  c.addFilter(\"withText\", (l, s) => l.map((p) => p.data.title).join() + \"/\" + s);
+  c.addFilter(\"sortMemo\", (s, how) => {
+    if (how === \"rank\") by(memo.x); else memo.x.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return how;
+  });";
+
+/// The next filter's own arguments run between the two, in 11ty too: what they do to the kept list
+/// is what the filter gets. Real 11ty 3.1.8: corpus probes `1204x-argside` and `1204x-argside2`.
+#[test]
+fn a_kept_result_the_next_filters_arguments_sort_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let by = |how: &str| {
+        format!("{{{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"{how}\")) }}}}")
+    };
+    let (rank, title) = (by("rank"), by("title"));
+    let (page, out) = built(&config, &[("a.njk", &rank)]);
+    let by_rank = format!("{BY_RANK}/rank");
+    assert_eq!(page("a").as_ref(), Some(&by_rank), "{out}");
+
+    let (page, out) = built(
+        &config,
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    assert_eq!(page("a").as_ref(), Some(&by_rank), "{out}");
+    assert_eq!(page("b"), Some(format!("{BY_TITLE}/title")), "{out}");
+    assert_eq!(page("c").as_ref(), Some(&by_rank), "{out}");
+}
+
+/// The same where other pages sort the list as the next filter does, which may run in between.
+#[test]
+fn a_kept_result_sorted_by_arguments_and_by_other_pages_is_in_its_own_pages_order() {
+    if !has_node() {
+        return;
+    }
+    let rank = "{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"rank\")) }}";
+    let title = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+    let names: Vec<String> = (0..12).map(|i| format!("q{i:02}")).collect();
+    let paths: Vec<String> = names.iter().map(|n| format!("{n}.njk")).collect();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), if i % 2 == 0 { rank } else { title }))
+        .collect();
+    let (page, out) = built(&format!("{MEMO}{BY_ARGUMENT}"), &files);
+    for (i, n) in names.iter().enumerate() {
+        let want = if i % 2 == 0 {
+            format!("{BY_RANK}/rank")
+        } else {
+            BY_TITLE.to_string()
+        };
+        assert_eq!(page(n), Some(want), "{n}: {out}");
+    }
+}
+
+/// The argument is itself an expression that sorts the same kept list.
+#[test]
+fn a_kept_result_sorted_by_an_expression_in_the_next_filters_arguments_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let nested = |sort: &str| {
+        format!(
+            "{{{{ collections.post | tagged(\"x\") | withText(collections.post | tagged(\"x\") | {sort} | titles) }}}}"
+        )
+    };
+    let (rank, title) = (nested("byRank"), nested("byTitle"));
+    let (page, out) = built(
+        &format!("{MEMO}{BY_ARGUMENT}"),
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    for (p, want) in [("a", BY_RANK), ("b", BY_TITLE), ("c", BY_RANK)] {
+        assert_eq!(page(p), Some(format!("{want}/{want}")), "{p}: {out}");
+    }
+}
