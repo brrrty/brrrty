@@ -309,3 +309,89 @@ fn a_large_value_that_holds_page_data_is_read_as_11ty_has_it() {
         );
     }
 }
+
+/// A list of the notes with their data holds, for the page it is made on, that page's own large
+/// values: they have crossed already.
+#[test]
+fn a_list_that_holds_the_pages_own_large_values_does_not_send_them_back() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with(
+        r#"  c.addFilter("own", (list, i) => { const g = list[i].meta.graph; return g.nodes["/n03/"].title + (g === list[(i + 1) % 24].meta.graph); });"#,
+        "{{ list | own(title | replace('Note ', '') | int) }}/{{ list[3].meta.graph.nodes['/n05/'].title }}",
+        r#"module.exports = { eleventyComputed: {
+  list: (data) => data.graph && (data.collections.note || []).map((n) => ({ url: n.url, meta: n.data })),
+} };
+"#,
+    );
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    for i in 0..PAGES {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/n{i:02}/index.html"))).unwrap(),
+            "Note 3false/Note 5"
+        );
+    }
+    let replies = megabytes(&log, " MB of replies");
+    assert!(replies < 0.5, "{replies} MB of replies\n{log}");
+}
+
+/// Large values that are the last page's but for one small thing are each page's own.
+#[test]
+fn a_large_value_that_is_almost_the_last_pages_is_not_taken_for_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "{{ almost.v | dump | safe }}|{{ almost.keys }}|{{ almost.list.length }}|{{ kept.n }}|{{ kept.deep.n }}|{{ twin.a === twin.b }}|{{ holds.kept.n }}",
+    );
+    fs::write(
+        t.path().join("_data/eleventyComputed.js"),
+        r#"const pad = "word ".repeat(2000);
+const kept = { pad, n: -1, deep: { n: -1 } };
+const at = (data) => Number(data.title.slice(5));
+const VALUES = [0, -0, "0", null, undefined, false, "", [], {}, [0], [undefined], new Date(0), new Date(1), NaN, { a: 1, b: 2 }, { b: 2, a: 1 }, { a: 1 }, [[]], [{}], 0, 0, { c: undefined }, {}, 1];
+module.exports = {
+  almost: (data) => {
+    const v = VALUES[at(data)];
+    const o = { pad, v, list: at(data) % 2 ? [1, 2] : [1, 2, 3] };
+    if (at(data) % 3 === 0) o.more = undefined;
+    o.keys = (Object.is(v, -0) ? "-0 " : "") + Object.keys(o).join(" ");
+    return o;
+  },
+  // One object, changed on every page: what it gave before is not what it gives now.
+  kept: (data) => { const o = at(data) % 2 ? kept : structuredClone(kept); o.n = o.deep.n = at(data); return o; },
+  twin: (data) => { const a = [1, 2]; return { pad, a, b: at(data) % 2 ? a : [1, 2] }; },
+  holds: (data) => ({ kept: data.kept }),
+};
+"#,
+    )
+    .unwrap();
+    // What the site gives where no value is large enough to be told apart from the last.
+    let small = site(
+        "",
+        &fs::read_to_string(t.path().join("_includes/note.njk")).unwrap(),
+    );
+    let js = fs::read_to_string(t.path().join("_data/eleventyComputed.js")).unwrap();
+    fs::write(
+        small.path().join("_data/eleventyComputed.js"),
+        js.replace("repeat(2000)", "repeat(2)"),
+    )
+    .unwrap();
+    for s in [&t, &small] {
+        let o = build(s, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let mut pages = std::collections::BTreeSet::new();
+    for i in 0..PAGES {
+        let page = |s: &tempfile::TempDir| {
+            fs::read_to_string(s.path().join(format!("_site/n{i:02}/index.html"))).unwrap()
+        };
+        assert_eq!(page(&t), page(&small), "page {i}");
+        pages.insert(page(&t));
+    }
+    assert_eq!(pages.len(), PAGES, "{pages:?}");
+}
