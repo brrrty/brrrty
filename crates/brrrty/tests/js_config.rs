@@ -5455,6 +5455,14 @@ fn custom_markdown_engine_runs_a_md_permalink_with_syntax_through_compile() {
     );
 }
 
+/// Whether `dir` holds an entry spelled exactly `name`: `exists` also says yes to another case
+/// of it where the filesystem ignores case, as macOS's does.
+fn has_entry(dir: &Path, name: &str) -> bool {
+    fs::read_dir(dir)
+        .expect("read_dir")
+        .any(|e| e.expect("entry").file_name() == name)
+}
+
 /// 11ty runs the engine's `compile` on every `.md` permalink, plain or not (`/abc/` is
 /// `/ABC/` here): Brrrty runs it through the extension too.
 #[test]
@@ -5466,7 +5474,7 @@ fn custom_markdown_engine_runs_a_plain_md_permalink_through_compile() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert!(t.path().join("_site/ABC/index.html").exists(), "{out}");
-    assert!(!t.path().join("_site/abc/index.html").exists(), "{out}");
+    assert!(!has_entry(&t.path().join("_site"), "abc"), "{out}");
 }
 
 /// An engine that returns its text as it is leaves a plain permalink alone, and a
@@ -10599,7 +10607,7 @@ fn a_string_from_an_extension_permalink_function_is_not_compiled() {
         fs::read_to_string(t.path().join("_site/from-hook/x.css2.css")).unwrap(),
         "F{F:F}"
     );
-    assert!(!t.path().join("_site/FROM-HOOK").exists());
+    assert!(!has_entry(&t.path().join("_site"), "FROM-HOOK"));
 }
 
 #[test]
