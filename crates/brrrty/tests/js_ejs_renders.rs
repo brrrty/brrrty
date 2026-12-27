@@ -1,0 +1,314 @@
+//! An `.ejs` template often sets variables it never declares, which are globals every other
+//! template can read. The order check runs such a render again, and on a site of 6,800 posts two
+//! of them took most of its time (#1175). One that sets each global before it reads it gives the
+//! same page in any order: only what it leaves behind matters, and the check watches for a read
+//! of that instead.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+fn write(root: &Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+/// A site with the published ejs and its plugin, two tagged posts and `files`. `before` runs
+/// before the config function, `inside` in it.
+fn site(before: &str, inside: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    for (package, from, names) in [
+        ("ejs", "ejs-3.1.10", &["lib/ejs.js", "lib/utils.js"][..]),
+        (
+            "@11ty/eleventy-plugin-ejs",
+            "eleventy-plugin-ejs-1.0.0",
+            &["ejsConfig.js"][..],
+        ),
+    ] {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(from);
+        for name in names {
+            let text = fs::read_to_string(data.join(name)).unwrap();
+            write(root, &format!("node_modules/{package}/{name}"), &text);
+        }
+        let json = format!(
+            r#"{{"name":"{package}","version":"1.0.0","main":"{}"}}"#,
+            names[0]
+        );
+        write(root, &format!("node_modules/{package}/package.json"), &json);
+    }
+    write(root, "package.json", r#"{"type":"commonjs"}"#);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        &format!(
+            "const ejs = require(\"@11ty/eleventy-plugin-ejs\");\n{before}\nmodule.exports = (c) => {{\n  c.addPlugin(ejs);\n  {inside}\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        ),
+    );
+    for (name, date, cats) in [("a", "2024-01-05", "x, y"), ("b", "2024-02-07", "y")] {
+        write(
+            root,
+            &format!("src/{name}.md"),
+            &format!("---\ntags: post\ndate: {date}\ncats: [{cats}]\n---\n{name}\n"),
+        );
+    }
+    for (name, body) in files {
+        write(root, name, body);
+    }
+    t
+}
+
+/// What `BRRRTY_JS_TRACE` says of a build that must work.
+fn traced(dir: &Path) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{out}");
+    out
+}
+
+fn read(dir: &Path, rel: &str) -> String {
+    fs::read_to_string(dir.join("_site").join(rel)).unwrap()
+}
+
+/// The templates whose renders the replays left out, sorted.
+fn left_out(out: &str) -> Vec<&str> {
+    let mut names: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("note: the replays may leave out the render of ./src/"))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+const AGAIN: &str = "the build is made again";
+
+/// Counts posts by month and category, in globals.
+const BUCKETS: &str = "<%
+/* a comment */
+cats = new Map();
+for(post of collections.post) {
+	for(cat of post.data.cats) cats.set(cat,0);
+}
+bucket = [];
+for(post of collections.post) {
+	date = post.date.toISOString().split('T')[0];
+	date = new Date(date);
+	date.setDate(1);
+	year = date.getFullYear();
+	month = date.getMonth();
+	existing = bucket.findIndex(b => {
+		return b.year === year && b.month === month;
+	});
+	if(existing === -1) {
+		cats.forEach((v,c) => {
+			bucket.push({ year, month, name:c, value:0 });
+		});
+	}
+	for(let cat of post.data.cats) {
+		existing = bucket.findIndex(b => b.year === year && b.month === month && b.name === cat);
+		bucket[existing].value++;
+	}
+}
+%><%- JSON.stringify(bucket) %>";
+
+const COUNTED: &str = r#"[{"year":2024,"month":0,"name":"x","value":1},{"year":2024,"month":0,"name":"y","value":1},{"year":2024,"month":1,"name":"x","value":0},{"year":2024,"month":1,"name":"y","value":1}]"#;
+
+#[test]
+fn a_render_that_sets_its_globals_first_is_not_run_again() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "",
+        &[("src/one.ejs", BUCKETS), ("src/two.ejs", BUCKETS)],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs", "two.ejs"], "{out}");
+    assert!(!out.contains(AGAIN), "{out}");
+    for page in ["one", "two"] {
+        assert_eq!(read(t.path(), &format!("{page}/index.html")), COUNTED);
+    }
+}
+
+/// Another page reads the global: what it finds follows the order, as it did before.
+#[test]
+fn a_page_that_reads_a_global_a_render_left_is_found() {
+    if !has_node() {
+        return;
+    }
+    for reader in [
+        ("src/z.ejs", "<%= typeof bucket %>"),
+        (
+            "src/z.11ty.js",
+            "module.exports = () => String(typeof bucket);\n",
+        ),
+        (
+            "src/z.11ty.js",
+            "module.exports = () => { let n; try { n = bucket.length; } catch { n = 'none'; } return `${n}`; };\n",
+        ),
+    ] {
+        let t = site("", "", &[("src/one.ejs", BUCKETS), reader]);
+        let out = traced_any(t.path());
+        assert!(out.contains(AGAIN), "{reader:?}: {out}");
+    }
+}
+
+/// As [`traced`], of a build that may be refused.
+fn traced_any(dir: &Path) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// A global that a page sets itself before it reads it is its own, whoever set it before.
+#[test]
+fn a_page_may_set_a_global_a_render_left() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "",
+        &[
+            ("src/one.ejs", BUCKETS),
+            (
+                "src/z.ejs",
+                "<% bucket = { n: 1 }; key = 'k'; bucket[key] = 2; %><%- JSON.stringify(bucket) %>",
+            ),
+        ],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+    assert!(!out.contains(AGAIN), "{out}");
+    assert_eq!(read(t.path(), "z/index.html"), r#"{"n":1,"k":2}"#);
+}
+
+/// Which templates are proven, by their text.
+#[test]
+fn only_a_render_that_is_proven_is_left_out() {
+    if !has_node() {
+        return;
+    }
+    let proven = [
+        "<% n = 1; if (n > 0) { m = 2; } else { m = 3; } %><%= m %>",
+        "<% let n = 1; for (let i = 0; i < 3; i++) { n += i; } %><%= n %>",
+        "<% list = []; for (const p of collections.post) { list.push(p.url); } %><%= list.join() %>",
+        "<%= page.url.toUpperCase() %>",
+        "<% s = collections.post.map((p) => p.url).join(); %><%= s ? s : 'none' %>",
+    ];
+    let not = [
+        // Set only on one way through.
+        "<% if (page.url) { m0 = 1; } %><%= m0 %>",
+        "<% for (q1 of collections.post) { m1 = 1; } %><%= m1 %>",
+        "<% for (;;) { if (page.url) break; m2 = 1; } m3 = 1; %><%= typeof m2 %>",
+        "<% collections.post.forEach(() => { m4 = 1; }); %><%= m4 %>",
+        // Read before it is set.
+        "<% x5 = typeof m5; m5 = 1; %><%= x5 && 1 %>",
+        "<% globalThis.m6 = 1; %>1",
+        // What it changes may be a built-in's, or shared.
+        "<% o7 = {}; k7 = page.fileSlug; o7[k7] = 1; %>1",
+        "<% Math.m10 = 1; %>1",
+        "<% x11 = []; for (const p of [1, 2]) { x11.push(p); x11 = JSON; } %>1",
+        // The clock, random numbers, and other code.
+        "<%= new Date() ? 1 : 2 %>",
+        "<%= Math.random() ? 1 : 2 %>",
+        "<%= new Function('return 1')() %>",
+        "<%- include('part') %>",
+        "<% x15 = /1/.test('1'); %><%= x15 %>",
+        "<% try { m16 = 1; } catch { } %>1",
+        "<% var m17 = 1; %><%= m17 %>",
+        "<% x18 = this; %>1",
+        "<%= [1, 2].map(String).join() %>",
+    ];
+    let mut files: Vec<(String, &str)> = Vec::new();
+    for (i, body) in proven.iter().enumerate() {
+        files.push((format!("src/yes{i}.ejs"), body));
+    }
+    for (i, body) in not.iter().enumerate() {
+        files.push((format!("src/no{i:02}.ejs"), body));
+    }
+    files.push(("src/_includes/part.ejs".into(), "1"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    let t = site("", "", &files);
+    let out = traced(t.path());
+    let want: Vec<String> = (0..proven.len()).map(|i| format!("yes{i}.ejs")).collect();
+    assert_eq!(left_out(&out), want, "{out}");
+}
+
+/// The proof is of a template's text: something else that changes what the text does rules it out.
+#[test]
+fn a_render_is_run_again_where_its_text_does_not_say_what_it_does() {
+    if !has_node() {
+        return;
+    }
+    let page = "<% n = [3]; %><%= n.join() %>|<%= page.url.trim() %>";
+    let data = "---\nn: 1\n---\n<% n = [3]; %><%= typeof n %>";
+    let cases = [
+        // The site's own version of a method it calls.
+        (
+            "const join = Array.prototype.join; Array.prototype.join = function (...a) { return join.apply(this, a); };",
+            "",
+            page,
+        ),
+        // Another library, or one that was changed.
+        (
+            "const lib = require(\"ejs\"); const own = lib.compile; lib.compile = (...a) => own(...a);",
+            "",
+            page,
+        ),
+        (
+            "",
+            "c.addPlugin(ejs, { eleventyLibraryOverride: { compile: (...a) => require(\"ejs\").compile(...a) } });",
+            page,
+        ),
+        // Options that give the page's text to the site's code.
+        ("", "c.addPlugin(ejs, { escape: (s) => String(s) });", page),
+        // The name is the page's data, not a global.
+        ("", "", data),
+        // The data holds a function of that name.
+        ("", "c.addGlobalData(\"o\", { trim: () => 1 });", page),
+    ];
+    for (before, inside, body) in cases {
+        let t = site(before, inside, &[("src/one.ejs", body)]);
+        let out = traced_any(t.path());
+        assert!(left_out(&out).is_empty(), "{before} {inside} {body}: {out}");
+    }
+    // Only those: the page alone is proven.
+    let t = site("", "", &[("src/one.ejs", page)]);
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+}

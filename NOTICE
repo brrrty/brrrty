@@ -45,6 +45,10 @@ These projects are released under the MIT License. Their notices:
   test data in crates/brrrty/tests/data
   Copyright 2017 Andrey Sitnik <andrey@sitnik.ru>
 
+- @11ty/eleventy-plugin-ejs 1.0.0: `ejsConfig.js`, as test data in
+  crates/brrrty/tests/data
+  Copyright (c) Zach Leatherman @zachleat
+
 - @11ty/eleventy-img 6.0.4: `img.js` and `src/`, as test data in
   crates/brrrty/tests/data
   Copyright (c) 2020 Zach Leatherman @zachleat
@@ -250,6 +254,14 @@ BSD 3-Clause License (V8)
   THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
   (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
   OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+======================================================================
+Apache License, Version 2.0
+======================================================================
+
+- ejs 3.1.10, https://ejs.co/: `lib/ejs.js` and `lib/utils.js`, unchanged, as
+  test data in crates/brrrty/tests/data/ejs-3.1.10, with the license's text
+  Copyright 2112 Matthew Eernisse (mde@fleegix.org)
 
 ======================================================================
 Python Software Foundation License Version 2
