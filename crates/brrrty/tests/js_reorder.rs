@@ -17,6 +17,15 @@ fn built(
     config: &str,
     files: &[(&str, &str)],
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    built_with(config, files, &[])
+}
+
+/// [`built`] with more in the environment.
+fn built_with(
+    config: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -49,6 +58,7 @@ fn built(
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
         .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .envs(env.iter().copied())
         .current_dir(t.path())
         .output()
         .unwrap();
@@ -950,4 +960,127 @@ fn a_function_a_filter_made_from_a_reordered_list_is_never_the_old_one() {
         ],
     );
     expect(page("b"), SORTED, &out);
+}
+
+/// Pages that remember their url by the list, by `collections`, or by the last list seen: 11ty gives
+/// every render the same ones, so each page gives the url of the first.
+const REMEMBER: [(&str, &str); 5] = [
+    (
+        "a weak map",
+        "(d) => { const l = d.collections.post; if (!weak.has(l)) weak.set(l, d.page.url); return weak.get(l); }",
+    ),
+    (
+        "a weak map by collections",
+        "(d) => { const l = d.collections; if (!weak.has(l)) weak.set(l, d.page.url); return weak.get(l); }",
+    ),
+    (
+        "a weak set",
+        "(d) => { const l = d.collections.post; if (!seen.has(l)) { seen.add(l); text = d.page.url; } return text; }",
+    ),
+    (
+        "a weak reference",
+        "(d) => { const l = d.collections.post; if (kept?.deref() !== l) { kept = new WeakRef(l); text = d.page.url; } return text; }",
+    ),
+    (
+        "the last list",
+        "(d) => { const l = d.collections.post; if (kept !== l) { kept = l; text = d.page.url; } return text; }",
+    ),
+];
+const REMEMBERS: &str = "let kept, text; const weak = new WeakMap(), seen = new WeakSet();";
+
+/// Where no page reorders a list, a list is one object for every render, also where the data can't be
+/// frozen (a config that names an event before the build).
+#[test]
+fn a_custom_engine_that_remembers_by_a_list_builds_where_nothing_is_reordered() {
+    if !has_node() {
+        return;
+    }
+    for (what, memo) in REMEMBER {
+        for before in ["", "c.on(\"eleventy.before\", () => {});"] {
+            let config = engine(&format!("{REMEMBERS} {before}"), &[("memo", memo)]);
+            let (page, out) = built(&config, &[("a.tt", "memo"), ("b.tt", "memo")]);
+            for p in ["a", "b"] {
+                assert_eq!(page(p).as_deref(), Some("/a/"), "{what}, {p}: {out}");
+            }
+        }
+    }
+}
+
+/// The same where a page does reorder one: that page is refused, so the build fails.
+#[test]
+fn a_custom_engine_that_remembers_by_a_list_is_refused_where_one_is_reordered() {
+    if !has_node() {
+        return;
+    }
+    for (what, memo) in REMEMBER {
+        let config = engine(REMEMBERS, &[REVERSES, ("memo", memo)]);
+        let (page, out) = built(
+            &config,
+            &[("a.tt", "memo"), ("b.tt", "rev"), ("c.tt", "memo")],
+        );
+        assert_eq!(page("b"), None, "{what}: {out}");
+        assert!(
+            out.contains("changes the data it is given"),
+            "{what}: {out}"
+        );
+    }
+}
+
+/// `n` pages that read a list after one that reverses it, all in one site.
+fn many(n: usize, reads: &str, state: &str) -> (Option<String>, String) {
+    let config = engine(state, &[REVERSES, ("reads", reads)]);
+    let names: Vec<String> = (0..n).map(|i| format!("n{i:03}.tt")).collect();
+    let mut files = vec![("a.tt", "rev")];
+    files.extend(names.iter().map(|f| (f.as_str(), "reads")));
+    let (page, out) = built_with(&config, &files, &[("BRRRTY_JS_TRACE", "1")]);
+    (page("a"), out)
+}
+
+/// A list that a few renders keep and then let go of, and only compare, is found.
+#[test]
+fn a_list_a_custom_engine_keeps_for_a_few_renders_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let reads = "(d) => {
+      const l = d.collections.post;
+      n++;
+      if (n % 12 === 2) { kept = l; text = titles(l); }
+      const out = kept === l ? text : titles(l);
+      if (n % 12 === 6) kept = null;
+      return out;
+    }";
+    let (a, out) = many(60, reads, "let kept, text, n = 0;");
+    assert_eq!(a, None, "{out}");
+}
+
+/// Each look for kept lists is a whole garbage collection: there must not be one for every render.
+#[test]
+fn garbage_collections_do_not_grow_with_every_render() {
+    if !has_node() {
+        return;
+    }
+    let looks = |n: usize| -> (usize, usize) {
+        let (a, out) = many(n, "(d) => String(d.collections.post.length)", "");
+        assert_eq!(a.as_deref(), Some("two,three,one"), "{out}");
+        // One line for each run of the build that has them.
+        out.lines()
+            .filter_map(|l| {
+                let (looks, rest) = l
+                    .strip_prefix("note: ")?
+                    .split_once(" garbage collections to look for lists that ")?;
+                let renders = rest.strip_suffix(" renders left")?;
+                Some((looks.parse().ok()?, renders.parse().ok()?))
+            })
+            .next_back()
+            .unwrap_or_else(|| panic!("no count: {out}"))
+    };
+    let (few, renders) = looks(40);
+    assert!(few > 0 && renders > 40, "{few} for {renders}");
+    let (many, renders) = looks(400);
+    assert!(renders > 400, "{renders}");
+    assert!(
+        many < 60,
+        "{many} garbage collections for {renders} renders"
+    );
 }
