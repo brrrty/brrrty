@@ -739,6 +739,10 @@ pub trait JsRuntime: Send {
         permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
+    /// The content of every page has rendered, and no layout has: what comes after is never
+    /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
+    /// can begin.
+    fn contents_done(&mut self) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first

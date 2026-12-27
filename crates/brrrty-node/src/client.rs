@@ -223,6 +223,7 @@ pub(crate) enum LoadKind {
 
 /// One request made after the data files loaded, with its reply, for the
 /// replay check.
+#[derive(Clone)]
 pub(crate) struct Record {
     /// The render that made it ([`brrrty_js::functions::unit`]); a request
     /// made outside one is a unit of its own.
@@ -663,7 +664,13 @@ pub struct Worker {
     /// files finish loading).
     global_end: usize,
     /// The requests made since, with their replies.
-    call_log: Vec<Record>,
+    call_log: Vec<Arc<Record>>,
+    /// How many of them, and of the table's lines, the replays were sent when the contents had
+    /// rendered (see [`JsRuntime::contents_done`]).
+    replayed: usize,
+    lines_sent: usize,
+    /// The last request sent by then.
+    contents_end: Option<u64>,
     /// A call changed a value the worker kept.
     dropped: bool,
     /// Set once the data files loaded: see [`JsRuntime::begin_calls`].
@@ -760,9 +767,16 @@ fn reordered(
     Some((list, after))
 }
 
+/// Nothing of a render whose page was rendered again is in the site. Replayed, it would fill what the
+/// site's code remembers just as it did here, and hide that the render which counts got something
+/// 11ty, which renders the page once, never made.
+fn drop_superseded(records: &mut Vec<Arc<Record>>) {
+    records.retain(|r| !brrrty_js::functions::is_superseded(r.unit));
+}
+
 /// Has the replay give the renders of each unit in `units` the lists in the order the unit left them.
 /// Gives the units it can't: what they left isn't one order.
-fn left_lists(records: &mut [Record], units: &[u64]) -> Vec<u64> {
+fn left_lists(records: &mut [Arc<Record>], units: &[u64]) -> Vec<u64> {
     let mut cant = Vec::new();
     for &unit in units {
         // By list.
@@ -791,6 +805,7 @@ fn left_lists(records: &mut [Record], units: &[u64]) -> Vec<u64> {
             .iter_mut()
             .filter(|r| r.unit == unit && r.op == "render")
         {
+            let r = Arc::make_mut(r);
             if let Some(rest) = r.text.strip_prefix('{') {
                 r.text = format!("{{\"left\":{left},{rest}").into();
                 r.from_left = true;
@@ -1021,6 +1036,9 @@ impl Worker {
             load_log: Vec::new(),
             global_end: 0,
             call_log: Vec::new(),
+            replayed: 0,
+            lines_sent: 0,
+            contents_end: None,
             dropped: false,
             calls_begun: false,
             load_handles: 0,
@@ -1475,7 +1493,7 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
-                self.call_log.push(Record {
+                self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
                     unit,
@@ -1500,7 +1518,7 @@ impl Worker {
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
                     from_left: false,
-                });
+                }));
                 unchecked |= dropped;
             }
             let Some(frame) = frame else {
@@ -2081,6 +2099,11 @@ impl Worker {
         locked(&self.mux.stdin).take()
     }
 
+    /// Give back what [`Worker::take_stdin`] took.
+    pub(crate) fn put_stdin(&mut self, stdin: ChildStdin) {
+        *locked(&self.mux.stdin) = Some(stdin);
+    }
+
     /// Where an answer that goes on stdin is sent while the caller holds it
     /// ([`Worker::take_stdin`]); `None` when it no longer does.
     pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
@@ -2337,6 +2360,64 @@ impl Worker {
         }
         let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
         Ok(frame.head["missed"].take())
+    }
+
+    /// Have the replays run the calls made so far while the layouts render. `Err` is why they
+    /// run them with the others, at the end.
+    fn replay_contents(&mut self) -> Result<usize, &'static str> {
+        if self.failed.is_some() || !self.replays_started || self.call_log.is_empty() {
+            return Err("there are none");
+        }
+        if self.call_log.iter().any(|r| r.images) {
+            // Only the end of the build tells whether these are checked.
+            return Err("one made images");
+        }
+        if std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
+            && self.call_log.iter().any(|r| r.drew_random())
+        {
+            return Err("one drew a seeded random number");
+        }
+        let mut records = self.call_log.clone();
+        records.sort_by_key(|r| r.at);
+        // No content renders again after this.
+        drop_superseded(&mut records);
+        let mut calls = crate::replay::Calls {
+            missed: Json::Null,
+            feeds: Vec::new(),
+            replayed: 0,
+            lines_sent: 0,
+            more: true,
+            contents_end: self.contents_end,
+            records,
+            load_handles: self.load_handles,
+            slowest: self.slowest,
+            dynamic: HashMap::new(),
+            lines: self.table.lines.clone(),
+            dropped: self.dropped,
+            serial: self.serial,
+        };
+        if !self.table.dynamic.is_empty() || !calls.plain() {
+            return Err("one made a function or changed a value it was given");
+        }
+        let text = op_text("missedFiles", |t| t.push_str(",\"contents\":true"));
+        let mut frame = self
+            .exchange(&text, None, "the files")
+            .map_err(|_| "the worker stopped")?;
+        if frame.head.get("wrote").and_then(Json::as_bool) != Some(false) {
+            // The replays would write it again while the layouts may read it. (The worker still
+            // has the misses, for the end.)
+            return Err("one wrote a file or ran a program");
+        }
+        calls.missed = frame.head["missed"].take();
+        calls.feeds = crate::replay::feeds(&calls.records);
+        self.replayed = calls.records.len();
+        self.lines_sent = calls.lines.len();
+        self.call_log.clone_from(&calls.records);
+        let calls = Arc::new(calls);
+        for r in self.replays.iter().flatten() {
+            r.run(calls.clone());
+        }
+        Ok(self.replayed)
     }
 
     /// Start the replay check's two workers: they load the data again, in
@@ -3262,6 +3343,26 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
+    fn contents_done(&mut self) {
+        // Rendered one page after another, the replay takes a page's content and layouts
+        // together.
+        if self.serial || !self.order_check {
+            return;
+        }
+        self.contents_end = Some(self.next_id);
+        let early = self.replay_contents();
+        if trace() {
+            match early {
+                Ok(n) => {
+                    eprintln!("note: the order check runs {n} calls while the layouts render")
+                }
+                Err(why) => {
+                    eprintln!("note: the order check runs no calls while the layouts render: {why}")
+                }
+            }
+        }
+    }
+
     fn verify_from(&mut self, left: &[u64]) -> JsResult<Vec<u64>> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
@@ -3294,7 +3395,7 @@ impl JsRuntime for Worker {
         // each call the numbers it drew the first time.
         if !self.serial
             && std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
-            && self.call_log.iter().any(Record::drew_random)
+            && self.call_log.iter().any(|r| r.drew_random())
         {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
         }
@@ -3315,14 +3416,18 @@ impl JsRuntime for Worker {
         // took their replies: the replay check's orders are made from this
         // one, and must differ from it.
         let mut records = std::mem::take(&mut self.call_log);
-        records.sort_by_key(|r| r.at);
-        // Nothing of a render whose page was rendered again is in the site. Replayed, it would fill
-        // what the site's code remembers just as it did here, and hide that the render which counts
-        // got something 11ty, which renders the page once, never made.
-        records.retain(|r| !brrrty_js::functions::is_superseded(r.unit));
-        let mut other = left_lists(&mut records, left);
+        // Those the replays have come first already.
+        let mut rest = records.split_off(self.replayed);
+        rest.sort_by_key(|r| r.at);
+        drop_superseded(&mut rest);
+        let mut other = left_lists(&mut rest, left);
+        records.append(&mut rest);
         let calls = Arc::new(crate::replay::Calls {
             missed,
+            replayed: self.replayed,
+            lines_sent: self.lines_sent,
+            more: false,
+            contents_end: self.contents_end,
             feeds: crate::replay::feeds(&records),
             records,
             load_handles: self.load_handles,

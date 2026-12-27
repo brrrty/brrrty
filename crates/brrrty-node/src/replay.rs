@@ -27,6 +27,11 @@
 //! Requests go ahead of their replies, so a replay takes the time the
 //! site's own code takes, not a round trip per call.
 //!
+//! 11ty renders every page's content before the first layout, and so does the
+//! build (see [`brrrty_js::runtime::JsRuntime::contents_done`]): no order puts a
+//! layout's call before a content's, and neither do the replays. So the calls
+//! made up to there can be replayed while the build renders the layouts.
+//!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
 //! collections, the computed data, the renders), so the calls made before it
@@ -74,7 +79,15 @@ pub(crate) struct Loads {
 
 /// The requests the first run made once the data had loaded.
 pub(crate) struct Calls {
-    pub records: Vec<Record>,
+    /// All of them so far, the ones an earlier message had replayed among them.
+    pub records: Vec<Arc<Record>>,
+    /// How many of `records`, and of `lines`, an earlier message brought.
+    pub replayed: usize,
+    pub lines_sent: usize,
+    /// More calls follow, in another message.
+    pub more: bool,
+    /// The last request sent before the layouts ([`Record::at`]), when it is known.
+    pub contents_end: Option<u64>,
     /// See [`feeds`]: made once, for both replays.
     pub feeds: Vec<Option<usize>>,
     pub load_handles: u64,
@@ -125,7 +138,7 @@ enum Msg {
     Loads(Arc<Loads>),
     /// A value the first run defined.
     Line(Arc<str>),
-    /// The first run is over: replay its calls.
+    /// Replay the first run's calls: all of them, or those of the contents and then the rest.
     Run(Arc<Calls>),
 }
 
@@ -346,9 +359,14 @@ fn work_with(
             }
             Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
-                early?;
-                hide(w, &calls.missed)?;
-                return replay(w, &calls, reverse);
+                let done = early
+                    .and_then(|()| hide(w, &calls.missed))
+                    .and_then(|()| replay(w, &calls, reverse));
+                if !calls.more {
+                    return done;
+                }
+                // The renders to compare from the order they left are the layouts': none so far.
+                early = done.map(|_| ());
             }
             // The build ended without the check.
             Err(_) => return Ok(Vec::new()),
@@ -540,14 +558,13 @@ impl Calls {
         self.records[self.feeds[i]?].clock.as_deref()
     }
 
-    /// Whether no request or reply names a function a call made, and no
-    /// call changed a kept value: every request can be sent again as it
-    /// is, ahead of the replies.
-    fn plain(&self) -> bool {
+    /// Whether, of the calls still to replay, no request or reply names a
+    /// function a call made, and none changed a kept value: every request
+    /// can be sent again as it is, ahead of the replies.
+    pub(crate) fn plain(&self) -> bool {
         !self.dropped
             && self.dynamic.is_empty()
-            && self
-                .records
+            && self.records[self.replayed..]
                 .iter()
                 .all(|r| !r.made && !r.names_made && r.dynamic.is_empty())
     }
@@ -570,11 +587,11 @@ impl Calls {
     }
 
     /// The calls between two changes of the collection items, in order: each with the lines
-    /// that make the change before them.
+    /// that make the change before them. The layouts' calls are apart from the contents'.
     fn phases(&self) -> Vec<Phase> {
         let mut phases = vec![Phase::default()];
         let mut starts = vec![0];
-        for (i, line) in self.lines.iter().enumerate() {
+        for (i, line) in self.lines.iter().enumerate().skip(self.lines_sent) {
             let Some(at) = line.changes.filter(|_| !line.dynamic) else {
                 continue;
             };
@@ -587,11 +604,28 @@ impl Calls {
                 phase.lines.push(i);
             }
         }
-        for (i, r) in self.records.iter().enumerate() {
+        for (i, r) in self.records.iter().enumerate().skip(self.replayed) {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
-        phases
+        let Some(end) = self.contents_end else {
+            return phases;
+        };
+        let mut split = Vec::with_capacity(phases.len() + 1);
+        for mut phase in phases {
+            let layouts: Vec<usize> = phase
+                .records
+                .extract_if(.., |i| self.records[*i].at > end)
+                .collect();
+            split.push(phase);
+            if !layouts.is_empty() {
+                split.push(Phase {
+                    lines: Vec::new(),
+                    records: layouts,
+                });
+            }
+        }
+        split
     }
 
     fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
@@ -645,8 +679,8 @@ fn call_key(r: &Record) -> (Option<u32>, String) {
 /// its arguments then remembers the same one whichever page calls it first.
 ///
 /// Matching calls means reading their arguments, which can be large: only a function that read
-/// the clock in some calls and not in others has any to match.
-pub(crate) fn feeds(records: &[Record]) -> Vec<Option<usize>> {
+/// the clock in some calls and not in others has any to match. An index into `records`.
+pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
     let handles = |read: bool| -> HashSet<Option<u32>> {
         records
             .iter()
@@ -717,7 +751,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<Vec<u64>, F
         calls,
         functions: HashMap::new(),
         defined: HashSet::new(),
-        changed: 0,
+        changed: calls.lines_sent,
         other: Vec::new(),
     };
     for phase in &phases {
@@ -782,11 +816,11 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
     let (tx, rx) = mpsc::channel::<String>();
-    std::thread::scope(|s| {
+    let (out, stdin) = std::thread::scope(|s| {
         // The requests go from a thread of their own: Node may stop
         // reading them while it waits for an answer to a question of its
         // own, and this thread must be free to answer.
-        s.spawn(move || {
+        let writer = s.spawn(move || {
             for line in rx {
                 if stdin
                     .write_all(line.as_bytes())
@@ -796,7 +830,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
                     break;
                 }
             }
-            // Dropping stdin here tells Node it is done.
+            stdin
         });
         w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
@@ -895,8 +929,13 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
             // The writer may be blocked on a Node that no longer reads.
             w.stop();
         }
-        out
-    })
+        (out, writer.join().ok())
+    });
+    // For the calls still to come, if any.
+    if let Some(stdin) = stdin {
+        w.put_stdin(stdin);
+    }
+    out
 }
 
 /// The first run's handles of functions calls made, to the replay's, and

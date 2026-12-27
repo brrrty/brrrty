@@ -797,6 +797,13 @@ impl JsCalls {
         left.to_vec()
     }
 
+    /// See [`JsRuntime::contents_done`].
+    pub fn contents_done(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.contents_done();
+        }
+    }
+
     /// Every file the data's code read so far.
     pub fn reads(&self, hooks: bool) -> Vec<PathBuf> {
         match lock(&self.runtime).as_mut() {
