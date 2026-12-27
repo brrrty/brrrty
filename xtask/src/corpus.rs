@@ -2523,7 +2523,9 @@ esac
             let p = page_to_edit(dir.path())?;
             Some(p.strip_prefix(dir.path()).unwrap().display().to_string())
         };
+        // More of them than any folder of pages has.
         write("README.md", "read me\n");
+        write("LICENSE.md", "a license\n");
         write("node_modules/a/b.md", "---\n---\n");
         write("_includes/b.md", "---\n---\n");
         assert_eq!(page(), None);
