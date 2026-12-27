@@ -4083,13 +4083,13 @@ fn read_frames_to(
 struct Final {
     /// See `imagesHeld` in the worker.
     images_held: bool,
+    /// The members added to built-in prototypes.
     added: Vec<AddedMember>,
     /// See `datesChanged` in the worker.
     dates_changed: bool,
 }
 
-/// The worker's answer to `exportsFinal`: whether the images were held, and
-/// the members added to built-in prototypes.
+/// Reads the worker's answer to `exportsFinal`.
 fn exports_final(value: &Value) -> Final {
     let Value::Object(o) = value else {
         return Final {
