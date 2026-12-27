@@ -174,6 +174,26 @@ pub fn node_options(root: &Path) -> String {
     format!("--require \"{}\"", shim_path(root).display())
 }
 
+/// What `script` prints under the seed preload, run from `dir`.
+#[cfg(test)]
+pub fn seeded_node(dir: &Path, script: &str) -> String {
+    let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
+    let out = std::process::Command::new("node")
+        .arg("--require")
+        .arg(&shim)
+        .args(["-e", script])
+        .current_dir(dir)
+        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,25 +263,6 @@ mod tests {
             draw("require('./site.js')()"),
             draw("require('./dep.js'); require('./site.js')()")
         );
-    }
-
-    /// What `script` prints under the seed preload, run from `dir`.
-    fn seeded_node(dir: &Path, script: &str) -> String {
-        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
-        let out = std::process::Command::new("node")
-            .arg("--require")
-            .arg(&shim)
-            .args(["-e", script])
-            .current_dir(dir)
-            .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
     }
 
     #[test]
@@ -342,46 +343,6 @@ mod tests {
         for shim in [SHIM, SEED_SHIM] {
             assert!(!shim.contains("registerHooks"));
         }
-    }
-
-    /// nanoid fills a pool for 128 ids and cuts each one from it. Brrrty's
-    /// worker draws every id's bytes by itself (so ids don't follow the order
-    /// of the calls), and 11ty's build must do the same to draw the same ones.
-    #[test]
-    fn nanoid_ids_follow_the_place_that_asks_for_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let nanoid = dir.path().join("node_modules/nanoid");
-        std::fs::create_dir_all(&nanoid).unwrap();
-        std::fs::write(
-            nanoid.join("index.js"),
-            "const crypto = require('crypto');\n\
-             const POOL_SIZE_MULTIPLIER = 128\n\
-             let pool, poolOffset;\n\
-             module.exports = (bytes = 8) => {\n\
-               if (!pool || pool.length < bytes) {\n\
-                 pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n\
-                 crypto.randomFillSync(pool); poolOffset = 0;\n\
-               } else if (poolOffset + bytes > pool.length) {\n\
-                 crypto.randomFillSync(pool); poolOffset = 0;\n\
-               }\n\
-               poolOffset += bytes;\n\
-               return pool.subarray(poolOffset - bytes, poolOffset).toString('hex');\n\
-             };\n",
-        )
-        .unwrap();
-        for (file, name) in [("a.js", "a"), ("b.js", "b")] {
-            std::fs::write(
-                dir.path().join(file),
-                format!("exports.{name} = () => require('nanoid')();\n"),
-            )
-            .unwrap();
-        }
-        let a_alone = seeded_node(dir.path(), "console.log(require('./a.js').a())");
-        let a_second = seeded_node(
-            dir.path(),
-            "require('./b.js').b(); console.log(require('./a.js').a())",
-        );
-        assert_eq!(a_alone, a_second);
     }
 
     #[test]

@@ -129,30 +129,10 @@ function seedCrypto(crypto, stream) {
 
 const raw = process.env.BRRRTY_JS_RANDOM_SEED;
 if (raw !== undefined) {
-  const nodeModule = require("node:module");
-  const { readFileSync } = require("node:fs");
-  const { fileURLToPath } = require("node:url");
   const stream = seededStreams(raw);
   Math.random = function random() {
     return stream(random)();
   };
   seedCrypto(require("node:crypto"), stream);
-  nodeModule.syncBuiltinESMExports();
-
-  // Brrrty's worker makes nanoid draw each id's bytes by itself, not from a
-  // pool of 128 ids' (see `withoutPool` there), so 11ty's build must too.
-  const NANOID_FILE = /[\\/]node_modules[\\/]nanoid[\\/]index\.c?js$/;
-  nodeModule.registerHooks?.({
-    load(url, context, nextLoad) {
-      const loaded = nextLoad(url, context);
-      if (!url.startsWith("file:") || !NANOID_FILE.test(url)) return loaded;
-      const source = String(loaded.source ?? readFileSync(fileURLToPath(url)));
-      return {
-        ...loaded,
-        source: source
-          .replace("POOL_SIZE_MULTIPLIER = 128\n", "POOL_SIZE_MULTIPLIER = 1  \n")
-          .replace("if (!pool || pool.length < bytes) {", "if (true  || pool.length < bytes) {"),
-      };
-    },
-  });
+  require("node:module").syncBuiltinESMExports();
 }

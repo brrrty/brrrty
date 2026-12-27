@@ -45,6 +45,7 @@ use crate::clock::{
     Build, COMPAT_EPOCH, COMPAT_LOCALE, COMPAT_TZ, bare_env, brrrty_build_in, brrrty_doctor_in,
     shims_dir,
 };
+use crate::nanoid;
 
 /// Label on every container and volume the harness makes, for cleanup.
 const LABEL: &str = "brrrty-corpus=1";
@@ -343,12 +344,8 @@ fn run(cmd: &mut Command, limit: Duration, container: Option<&str>, log: &Path) 
     run_to(cmd, limit, container, log, None)
 }
 
-/// Like `run`, but stderr goes to its own file, so stdout stays parseable
-/// (doctor prints a status line on stderr before its JSON).
-fn run_split(cmd: &mut Command, limit: Duration, out: &Path, err: &Path) -> Step {
-    run_to(cmd, limit, None, out, Some(err))
-}
-
+/// Like `run`, and with `err_log` stderr goes to its own file, so stdout stays
+/// parseable (doctor prints a status line on stderr before its JSON).
 fn run_to(
     cmd: &mut Command,
     limit: Duration,
@@ -924,6 +921,9 @@ struct Dirs {
     vol: String,
     /// The site's folder inside the clone (empty when it is the root).
     sub: PathBuf,
+    /// Holds the builds' temporary folder. Its path is short: a socket's,
+    /// which programs make there, can't be longer than about 100 bytes.
+    tmp: tempfile::TempDir,
 }
 
 impl Dirs {
@@ -945,7 +945,15 @@ fn run_site(ctx: &mut Ctx, entry: &SiteEntry) -> SiteResult {
         ..SiteResult::default()
     };
     let work = ctx.opts.work_dir.join(&slug);
+    let tmp = match tempfile::tempdir() {
+        Ok(t) => t,
+        Err(e) => {
+            r.clone = Some(failed(format!("cannot make a temporary folder: {e}")));
+            return r;
+        }
+    };
     let d = Dirs {
+        tmp,
         clone: ctx.opts.sites_dir.join(&slug),
         logs: work.join("logs"),
         work,
@@ -1250,12 +1258,16 @@ fn native_reference(
         return None;
     }
     let log = d.logs.join("install.log");
-    let step = step_as_project(&build, |build| {
-        let mut c = ctx.native(&install_script(installer), build, false);
-        run(&mut c, left(deadline), None, &log)
+    let step = step_as_project(d, &build, |p| {
+        let mut c = ctx.native(&install_script(installer), p.root, false);
+        p.run(&mut c, left(deadline), &log, None)
     });
     if !record_install(r, installer, &log, step) {
         return None;
+    }
+    // Before Brrrty's tree gets a copy of the installed files.
+    if let Err(e) = nanoid::remove_pools(&build) {
+        println!("  warning: cannot take out nanoid's pool: {e}");
     }
 
     // The git state the site's code sees, which Brrrty's tree gets too. This
@@ -1282,8 +1294,8 @@ fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instan
          timed {node} --require \"$ORDER_SHIM\" \"$B\" --quiet{flags} --output=\"$REF_OUT\""
     );
     let mut step = build_into(&d.outs, name, |out| {
-        step_as_project(&d.build(), |build| {
-            let mut c = ctx.native(&script, &build.join(&d.sub), true);
+        step_as_project(d, &d.build(), |p| {
+            let mut c = ctx.native(&script, &p.root.join(&d.sub), true);
             c.env("VERSION_OUT", d.work.join("eleventy-version.txt"))
                 .env("ORDER_SHIM", shims_dir(ctx.root).join("dump-order.cjs"))
                 .env("REF_OUT", out);
@@ -1292,7 +1304,7 @@ fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instan
             if name == "_ref" && std::env::var_os("BRRRTY_JS_TRACE").is_some() {
                 c.env("ORDER_OUT", d.logs.join("order-11ty.txt"));
             }
-            run(&mut c, left(deadline), None, log)
+            p.run(&mut c, left(deadline), log, None)
         })
     });
     if let Some(ms) = build_ms(log).first() {
@@ -1306,21 +1318,45 @@ fn native_eleventy(ctx: &Ctx, d: &Dirs, name: &str, log: &Path, deadline: Instan
 /// map's paths) is the same in both.
 const PROJECT: &str = "project";
 
-/// Runs `f` with `tree` moved to `PROJECT`, the folder it is given, and moves
-/// the tree back.
-fn as_project<T>(tree: &Path, f: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
-    let project = tree.with_file_name(PROJECT);
-    let _ = fs::remove_dir_all(&project);
-    fs::rename(tree, &project)?;
-    let out = f(&project);
-    fs::rename(&project, tree)?;
+/// A tree moved to `PROJECT`. Commands on it go through `run`, which gives
+/// them its temporary folder.
+struct Project<'a> {
+    root: &'a Path,
+    tmp: &'a Path,
+}
+
+impl Project<'_> {
+    /// Runs `c` with its output in `log`, or its stderr in `err` when that is given.
+    fn run(&self, c: &mut Command, limit: Duration, log: &Path, err: Option<&Path>) -> Step {
+        c.env("TMPDIR", self.tmp);
+        run_to(c, limit, None, log, err)
+    }
+}
+
+/// Runs `f` with `tree` moved to `PROJECT`, and moves the tree back. The
+/// temporary folder is empty at the start, at one path for all of a site's
+/// builds: with seeded `crypto` each build makes up the same names there, and
+/// must not find what another one left.
+fn as_project<T>(d: &Dirs, tree: &Path, f: impl FnOnce(&Project) -> T) -> std::io::Result<T> {
+    let (root, tmp) = (tree.with_file_name(PROJECT), d.tmp.path().join("t"));
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp)?;
+    }
+    fs::create_dir(&tmp)?;
+    let _ = fs::remove_dir_all(&root);
+    fs::rename(tree, &root)?;
+    let out = f(&Project {
+        root: &root,
+        tmp: &tmp,
+    });
+    fs::rename(&root, tree)?;
     Ok(out)
 }
 
 /// `as_project` for a build step: a tree that can't be moved fails the step.
-fn step_as_project(tree: &Path, step: impl FnOnce(&Path) -> Step) -> Step {
-    as_project(tree, step)
-        .unwrap_or_else(|e| failed(format!("cannot move {}: {e}", tree.display())))
+fn step_as_project(d: &Dirs, tree: &Path, step: impl FnOnce(&Project) -> Step) -> Step {
+    as_project(d, tree, step)
+        .unwrap_or_else(|e| failed(format!("cannot build in {}: {e}", tree.display())))
 }
 
 /// The folder, under a site's outputs, that each build writes to in turn.
@@ -1643,10 +1679,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
-    let step = step_as_project(&host_root, |root| {
+    let step = step_as_project(d, &host_root, |p| {
         let mut c = Command::new(&ctx.brrrty);
-        c.args(["init", "--yes", "--dir"]).arg(root.join(&d.sub));
-        run(&mut c, left(deadline), None, &d.logs.join("init.log"))
+        c.args(["init", "--yes", "--dir"]).arg(p.root.join(&d.sub));
+        p.run(&mut c, left(deadline), &d.logs.join("init.log"), None)
     });
     keep_going(r, "init", &step);
     r.init = Some(step);
@@ -1655,10 +1691,12 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     }
 
     let log = d.logs.join("doctor.json");
-    let step = step_as_project(&host_root, |root| {
+    let step = step_as_project(d, &host_root, |p| {
         let mut c = brrrty_doctor_in(&ctx.brrrty, ctx.brrrty_offline);
-        c.args(["doctor", "--json"]).current_dir(root.join(&d.sub));
-        run_split(&mut c, left(deadline), &log, &d.logs.join("doctor.err"))
+        c.args(["doctor", "--json"])
+            .current_dir(p.root.join(&d.sub));
+        let err = d.logs.join("doctor.err");
+        p.run(&mut c, left(deadline), &log, Some(&err))
     });
     match parse_doctor(&fs::read_to_string(&log).unwrap_or_default()) {
         Ok(doc) => r.doctor = Some(doc),
@@ -1681,12 +1719,12 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let step = build_into(&d.outs, "_brrrty", |out| {
         // A build that writes nothing still leaves a folder to compare.
         let _ = fs::create_dir_all(out);
-        step_as_project(&host_root, |root| {
+        step_as_project(d, &host_root, |p| {
             let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
             c.args(["build", "--quiet", "--output"])
                 .arg(out)
-                .current_dir(root.join(&d.sub));
-            run(&mut c, left(deadline), None, &d.logs.join("build.log"))
+                .current_dir(p.root.join(&d.sub));
+            p.run(&mut c, left(deadline), &d.logs.join("build.log"), None)
         })
     });
     let built = step.ok;
@@ -1712,10 +1750,10 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         let shims = shims_dir(ctx.root);
         let script = timed_eleventy(runs, &flags, &shims);
         let log = d.logs.join("time-eleventy.log");
-        let step = step_as_project(&d.build(), |build| {
-            let mut c = ctx.native(&script, &build.join(&d.sub), true);
+        let step = step_as_project(d, &d.build(), |p| {
+            let mut c = ctx.native(&script, &p.root.join(&d.sub), true);
             c.env("T", d.outs.join("_time11ty"));
-            run(&mut c, left(deadline), None, &log)
+            p.run(&mut c, left(deadline), &log, None)
         });
         t.eleventy_native_ms = build_ms(&log);
         if step.timed_out {
@@ -1766,16 +1804,16 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         }
     }
     let tmp = d.outs.join("_time");
-    let timed = as_project(&host_root, |root| {
-        let host = root.join(&d.sub);
+    let timed = as_project(d, &host_root, |p| {
+        let host = p.root.join(&d.sub);
         for _ in 0..runs {
             let _ = fs::remove_dir_all(&tmp);
             let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
-            let step = run(
+            let step = p.run(
                 &mut c,
                 left(deadline),
-                None,
                 &d.logs.join("time-brrrty-host.log"),
+                None,
             );
             if !step.ok {
                 if step.timed_out {
@@ -1790,11 +1828,11 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             let _ = fs::remove_dir_all(&tmp);
             let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
             c.env("BRRRTY_JS_TRACE", "1");
-            run(
+            p.run(
                 &mut c,
                 left(deadline),
-                None,
                 &d.logs.join("time-brrrty-trace.log"),
+                None,
             );
         }
     });
@@ -2318,8 +2356,6 @@ mod tests {
              {eleventy}\n"
         );
         let own = [
-            // Copies a `file:` package into `node_modules`, not a link to it.
-            (".npmrc", "install-links=true\n"),
             (
                 "package.json",
                 r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in"}}"#,
@@ -2440,21 +2476,32 @@ esac
         let nanoid = "const POOL_SIZE_MULTIPLIER = 128\n\
              if (!pool || pool.length < bytes) {\n\
              pool = Buffer.allocUnsafe(bytes * POOL_SIZE_MULTIPLIER)\n}\n";
+        // Packed, since npm only links to a folder and never copies it.
+        let (repo, package) = (dir.path().join("repo"), dir.path().join("package"));
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"name":"nanoid","version":"5.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(package.join("index.js"), nanoid).unwrap();
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(repo.join("nanoid.tgz"))
+            .arg("-C")
+            .arg(dir.path())
+            .arg("package")
+            .status();
+        assert!(packed.unwrap().success());
         let out = stand_in_run(
             dir.path(),
             "fs.copyFileSync('node_modules/nanoid/index.js', `${out}/nanoid.txt`);",
             r#"cp node_modules/nanoid/index.js "$2/nanoid.txt""#,
-            &[
-                (
-                    "package.json",
-                    r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in","nanoid":"file:./nanoid"}}"#,
-                ),
-                (
-                    "nanoid/package.json",
-                    r#"{"name":"nanoid","version":"5.0.0"}"#,
-                ),
-                ("nanoid/index.js", nanoid),
-            ],
+            &[(
+                "package.json",
+                r#"{"devDependencies":{"@11ty/eleventy":"file:./stand-in","nanoid":"file:./nanoid.tgz"}}"#,
+            )],
         );
         let ran = |name: &str| fs::read_to_string(out.join(name).join("nanoid.txt")).unwrap();
         assert!(!ran("_ref").contains("= 128"), "{}", ran("_ref"));
@@ -2833,7 +2880,7 @@ esac
         let mut c = Command::new("sh");
         c.args(["-c", "echo note >&2; echo '{}'"]);
         let (out, err) = (d.join("out"), d.join("err"));
-        let s = run_split(&mut c, Duration::from_secs(5), &out, &err);
+        let s = run_to(&mut c, Duration::from_secs(5), None, &out, Some(&err));
         assert!(s.ok);
         assert_eq!(fs::read_to_string(&out).unwrap(), "{}\n");
         assert_eq!(fs::read_to_string(&err).unwrap(), "note\n");
