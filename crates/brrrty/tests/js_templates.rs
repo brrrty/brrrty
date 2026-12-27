@@ -2282,3 +2282,61 @@ fn contents_that_write_files_are_not_run_again_while_the_layouts_render() {
     );
     assert_eq!(read(t.path(), "b/index.html"), "b|b");
 }
+
+/// Node gives `exec` and `execFile` promisified forms of their own, which resolve with `stdout`
+/// and `stderr`. The worker wraps both functions, to notice programs that may write files.
+#[cfg(unix)]
+#[test]
+fn promisified_programs_give_what_node_gives() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { exec, execFile } = require("child_process");
+const { promisify } = require("util");
+const path = require("path");
+const inContent = async (n) => {
+  const ran = await promisify(exec)("pwd", { cwd: "src" });
+  const file = await promisify(execFile)("echo", ["hi-" + n]);
+  return `${path.basename(ran.stdout.trim())},${ran.stderr.length},${file.stdout.trim()}`;
+};
+const inLayout = async () => {
+  const failed = (e) => `failed ${e.code}`;
+  const ran = await promisify(exec)("exit 3").then(() => "worked", failed);
+  const file = await promisify(execFile)("sh", ["-c", "exit 4"], { timeout: 20000 }).then(() => "worked", failed);
+  return `${ran},${file}`;
+};"#,
+    );
+    traced(t.path());
+    for page in ["a", "b", "c"] {
+        assert_eq!(
+            read(t.path(), &format!("{page}/index.html")),
+            format!("failed 3,failed 4|src,0,hi-{page}")
+        );
+    }
+}
+
+/// A promisified program counts as one that may have written a file, and
+/// `util.promisify(fs.exists)` resolves with the answer.
+#[cfg(unix)]
+#[test]
+fn promisified_functions_are_noticed_like_the_others() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { execFile } = require("child_process");
+const { promisify } = require("util");
+const inContent = async (n) => {
+  const { stdout } = await promisify(execFile)("echo", [n]);
+  return `${stdout.trim()},${await promisify(fs.exists)("src/a.njk")},${await promisify(fs.exists)("nope")}`;
+};
+const inLayout = (u) => u;"#,
+    );
+    let out = traced(t.path());
+    assert!(
+        out.contains("runs no calls while the layouts render: one wrote a file"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "b/index.html"), "/b/|b,true,false");
+}
