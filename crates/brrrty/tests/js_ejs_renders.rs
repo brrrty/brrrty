@@ -690,3 +690,164 @@ fn a_look_at_how_a_global_a_render_left_is_defined_is_found() {
         }
     }
 }
+
+/// The pages that aren't what they are in 11ty's order.
+fn wrong_pages(what: &str, files: &[(&str, &str)], want: &[(&str, &str)]) -> Vec<String> {
+    let t = site("", "", files);
+    let out = traced(t.path());
+    let pages = want.iter().map(|(page, text)| {
+        let got = read(t.path(), &format!("{page}/index.html"));
+        (got != *text).then(|| format!("{what}: {page} is {got}, not {text}; {:?}", left_out(&out)))
+    });
+    pages.flatten().collect()
+}
+
+/// Nothing sees a change of a `Map` in the page's data.
+#[test]
+fn a_render_whose_data_holds_a_map_is_run_again() {
+    if !has_node() {
+        return;
+    }
+    let writes = |code: &str| format!("module.exports = (data) => {{ {code}; return 'x'; }};\n");
+    let set = writes("data.o.m.set('a', data.page.url)");
+    let count = writes("data.o.m.set('a', data.o.m.get('a') + 1)");
+    let own = writes("data.o.m.foo = data.page.url");
+    let inside = writes("data.o.m.get('in').foo = data.page.url");
+    let mut wrong = Vec::new();
+    for (what, write, body) in [
+        ("an entry", &set, "<%= o.m.get('a') %>"),
+        ("a counter", &count, "<%= o.m.get('a') %>"),
+        ("a property", &own, "<%= o.m.foo %>"),
+        ("an object in it", &inside, "<%= o.m.get('in').foo %>"),
+    ] {
+        let files = [
+            (
+                "src/_data/o.js",
+                "module.exports = { m: new Map([[\"a\", 0], [\"in\", {}]]) };\n",
+            ),
+            ("src/one.11ty.js", write.as_str()),
+            ("src/two.11ty.js", write.as_str()),
+            ("src/a0.ejs", body),
+            ("src/z.ejs", body),
+        ];
+        let t = site("", "", &files);
+        let out = traced_any(t.path());
+        if !left_out(&out).is_empty() {
+            wrong.push(format!("{what}: left out {:?}", left_out(&out)));
+        }
+    }
+    // As 11ty 3.1.8 gives them.
+    wrong.extend(wrong_pages(
+        "an entry",
+        &[
+            (
+                "src/_data/o.js",
+                "module.exports = { m: new Map([[\"a\", 0]]) };\n",
+            ),
+            ("src/one.11ty.js", &set),
+            ("src/two.11ty.js", &set),
+            ("src/a0.ejs", "<%= o.m.get('a') %>"),
+            ("src/z.ejs", "<%= o.m.get('a') %>"),
+        ],
+        &[("a0", "0"), ("z", "0")],
+    ));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Nor of a date, beyond its time: the check looks at the dates once all calls have ended.
+#[test]
+fn a_change_of_a_date_in_the_data_is_found() {
+    if !has_node() {
+        return;
+    }
+    let data = ("src/_data/o.js", "module.exports = { d: new Date(0) };\n");
+    let mut wrong = Vec::new();
+    let body = "<% l = [o.d]; l[0].foo = page.url; %>x";
+    wrong.extend(wrong_pages(
+        "a property",
+        &[
+            data,
+            ("src/one.ejs", body),
+            ("src/two.ejs", body),
+            ("src/z.ejs", "<%= o.d.foo %>"),
+        ],
+        &[("z", "/two/")],
+    ));
+    for (what, writer) in [
+        (
+            "an item's date",
+            "data.collections.post[0].date.foo = data.page.url",
+        ),
+        (
+            "a hidden property",
+            "Object.defineProperty(data.collections.post[0].date, 'foo', { value: data.page.url, configurable: true })",
+        ),
+        (
+            "a prototype",
+            "Object.setPrototypeOf(data.collections.post[0].date, Object.create(Date.prototype, { foo: { value: data.page.url } }))",
+        ),
+    ] {
+        let writer = format!("module.exports = (data) => {{ {writer}; return 'x'; }};\n");
+        let files = [
+            ("src/one.11ty.js", writer.as_str()),
+            ("src/two.11ty.js", writer.as_str()),
+            ("src/z.ejs", "<%= collections.post[0].date.foo %>"),
+        ];
+        wrong.extend(wrong_pages(what, &files, &[("z", "")]));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // Dates that nothing changes leave the proof as it is.
+    let t = site(
+        "",
+        "",
+        &[
+            data,
+            ("src/one.ejs", "<%= o.d.getTime() %>|<%= page.date.foo %>"),
+        ],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+    assert!(!out.contains(WHOLE), "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), "0|");
+}
+
+/// A date that a page keeps and another changes, and one that is put back as it was.
+#[test]
+fn a_change_of_a_date_that_does_not_last_is_found() {
+    if !has_node() {
+        return;
+    }
+    let data = ("src/_data/o.js", "module.exports = { d: new Date(0) };\n");
+    for (what, one, two, body) in [
+        (
+            "a property",
+            "data.o.d.foo = 1",
+            "delete data.o.d.foo",
+            "<%= o.d.foo %>",
+        ),
+        (
+            "a kept date's time",
+            "globalThis.kept = data.o.d",
+            "globalThis.kept?.setTime(5)",
+            "<%= o.d.getTime() %>",
+        ),
+    ] {
+        let page = |code| format!("module.exports = (data) => {{ {code}; return 'x'; }};\n");
+        let t = site(
+            "",
+            "",
+            &[
+                data,
+                ("src/one.11ty.js", &page(one)),
+                ("src/two.11ty.js", &page(two)),
+                ("src/z.ejs", body),
+            ],
+        );
+        let out = traced_any(t.path());
+        assert!(
+            left_out(&out).is_empty() || out.contains(WHOLE) || out.contains(AGAIN),
+            "{what}: {out}"
+        );
+    }
+}
