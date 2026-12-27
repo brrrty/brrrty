@@ -2897,11 +2897,14 @@ function seededStreams(seed) {
   };
   // This file, whose own frames are never the calling place.
   const own = /(?:at |\()([^()]+):\d+:\d+\)?$/.exec(stackBelow()[0])[1];
+  // The line of a function made from text names first where it was made: in the worker, this file.
+  const placeOf = (line) => (line.includes("(eval at ") ? line.slice(line.lastIndexOf(", ")) : line);
   // Nor are Node's, or nanoid's: a place that asks for an id is the one that draws it.
   const passed = (line) => line.includes(own) || /[( ]node:|[\\/]node_modules[\\/]nanoid[\\/]/.test(line);
   return function stream(below) {
     // The caller's file name, line and column: the two builds' folders differ.
     const frame = stackBelow(below)
+      .map(placeOf)
       .filter((line) => !passed(line))
       .map((line) => /([^\/\\( ]+):(\d+:\d+)\)?$/.exec(line.replace(/\?[^:)]*/, "")))
       .find(Boolean);
