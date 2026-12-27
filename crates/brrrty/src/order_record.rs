@@ -610,9 +610,9 @@ impl Record {
         let v: Value = serde_json::from_str(body).ok()?;
         let hashes = |k: &str| -> Option<Hashes> {
             (v.get(k)?.as_object()?.iter())
-                .map(|(f, h)| match h {
-                    Value::Null => Some((PathBuf::from(f), None)),
-                    h => Some((PathBuf::from(f), Some(h.as_u64()?))),
+                .map(|(f, h)| {
+                    let hash = if h.is_null() { None } else { Some(h.as_u64()?) };
+                    Some((PathBuf::from(f), hash))
                 })
                 .collect()
         };
