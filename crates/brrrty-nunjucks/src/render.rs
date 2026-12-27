@@ -152,7 +152,7 @@ impl Gc {
         for e in self.envs.iter().filter_map(Weak::upgrade) {
             e.set_frame(Frame::new());
             *e.parent_template.borrow_mut() = None;
-            e.context.vars.borrow_mut().own.clear();
+            e.context.vars.borrow_mut().clear();
             e.context.blocks.borrow_mut().clear();
         }
         for s in self.scopes.iter().filter_map(Weak::upgrade) {

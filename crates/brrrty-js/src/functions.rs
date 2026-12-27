@@ -61,7 +61,7 @@ pub struct NunjucksThis<'a> {
     /// The template's variables, as `this.ctx`.
     /// `None` when the function hasn't been seen to read `this.ctx`: nothing is sent, and a
     /// read answers [`NEEDS_CTX`] so the caller can retry with them.
-    pub vars: Option<&'a crate::eleventy::TemplateVars>,
+    pub vars: Option<&'a std::sync::Arc<crate::eleventy::TemplateVars>>,
     /// A filter's `this` is a `Context`, which has `getVariables()`.
     pub filter: bool,
 }

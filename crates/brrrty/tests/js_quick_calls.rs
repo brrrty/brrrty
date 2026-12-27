@@ -238,7 +238,11 @@ fn a_templates_variables_are_written_once_while_they_stay_the_same() {
     let (written, calls) = counts(&all, "templates' variables were written");
     assert!(calls >= 1000, "{all}");
     // Each page has two sets of them.
-    assert!(written <= 20, "written {written} times for {calls} calls");
+    assert!(
+        written <= 20,
+        "written {written} times for {calls} calls
+{all}"
+    );
 }
 
 /// The variables are kept in Node by what they hold, so two pages may have the same ones: a date

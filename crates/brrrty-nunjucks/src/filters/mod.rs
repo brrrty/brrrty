@@ -216,7 +216,8 @@ fn run_user(
     {
         let (scope, name) = (scope.clone(), name.to_string());
         env.vars = Some(brrrty_js::VarsSource::new(move || {
-            template_vars(&scope, &name)
+            let vars = scope.tpl.context.vars.borrow();
+            vars.handed(|vars| template_vars(vars, &name))
         }));
     }
     let input = values.first().cloned().unwrap_or(Value::Undefined);
@@ -288,17 +289,16 @@ fn page(scope: &Rc<Scope>) -> Option<Value> {
 
 /// The template's variables as `this.ctx`: the data and what the template set at its top level.
 /// One that can't be a plain [`Value`] is withheld, so that reading it refuses.
-fn template_vars(scope: &Rc<Scope>, filter: &str) -> brrrty_js::TemplateVars {
-    let vars = scope.tpl.context.vars.borrow();
+fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::TemplateVars {
     let mut out = brrrty_js::TemplateVars::default();
-    if let Value::Object(base) = &vars.base {
+    if let Value::Object(base) = vars.base() {
         for (k, v) in base.iter() {
-            if !vars.own.contains_key(k) {
+            if !vars.own().contains_key(k) {
                 out.values.insert(k.clone(), v.clone());
             }
         }
     }
-    let mut own: Vec<_> = vars.own.iter().collect();
+    let mut own: Vec<_> = vars.own().iter().collect();
     own.sort_by(|a, b| a.0.cmp(b.0));
     for (k, v) in own {
         match crate::render::grow(|| to_value(v, filter, "`this.ctx`", 0, false)) {
