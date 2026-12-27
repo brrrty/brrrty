@@ -5548,15 +5548,15 @@ fn build_once(
         // A function failed after writes: what the later ones would see isn't known.
         let mut lost = false;
         // Where writes can't be followed they aren't at all: each function that writes is refused.
-        // Where the order isn't known, that needs the replay check, and a function it found to keep
-        // state isn't followed.
+        // Where the order isn't known, that needs the replay check, which makes the calls all at
+        // once as 11ty does: a build it found a difference in is made again without following.
         let mut follow = writes_followable(&prepared)
             && (order_unknown.is_none()
                 || add_orders.is_some() && tries_orders && opts.js.order_check);
         // What each page's function added to other pages' data, in that case.
         let mut added: Vec<AddedBy> = Vec::new();
-        // Where the order is known, these calls are in 11ty's order, so what one leaves for the next is what
-        // it is there: they stay in that order in the replay check.
+        // Where the order is known, these calls are in 11ty's order, so what one leaves for the
+        // next is what it is there: they stay in that order in the replay check.
         let calls = (follow && order_unknown.is_none())
             .then(|| brrrty_js::functions::Unit::new("4 computed"));
         // What they all wrote comes back with the last call, for Brrrty needs it only then.
@@ -5590,7 +5590,6 @@ fn build_once(
                     &p.source.shown,
                     match follow {
                         false => FollowWrites::No,
-                        true if order_unknown.is_some() && last == Some(i) => FollowWrites::AddLast,
                         true if order_unknown.is_some() => FollowWrites::Add,
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,

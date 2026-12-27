@@ -2475,7 +2475,6 @@ fn call_request(
             FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
             FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
             FollowWrites::Add => t.push_str(",\"writes\":\"add\""),
-            FollowWrites::AddLast => t.push_str(",\"writes\":\"addLast\""),
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");

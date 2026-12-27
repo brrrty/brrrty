@@ -1846,32 +1846,24 @@ function promiseSteps(ended) {
 // that data, each key to its slot, and each list in one to the same slot.
 const addedSlots = new WeakMap();
 const slotOfList = new WeakMap();
-// The keys functions wrote, and those one call read at several steps, by `collections` (see
-// `collectionPages`).
-const addedKeys = new WeakMap();
-// How many calls are running whose reads count (see `pageAdds`).
-let readsCounted = 0;
 
 // `pageWrites` where the order 11ty runs the pages in isn't known, or not fully.
 //
 // 11ty starts every page's function at once, in the order of the pages, and each goes on a promise
 // step at a time. So what two pages add to one list comes in the order of the steps they add it at,
 // and, at the same step, in the order of the pages. Each call here says what it added itself, and
-// at which step; Brrrty puts the lists together, and knows which orders there are. That a call adds
-// or returns something else when others ran before it is found by the replay check, which runs these
-// calls in two other orders. What it can't find is a call that others come in the middle of: one
-// that uses a value at several steps, which is refused when another one writes it between them.
+// at which step; Brrrty puts the lists together, and knows which orders there are.
+//
+// That holds only for calls that take nothing from one another, which nothing here can tell: the
+// replay check starts them all at once, as 11ty does (see `together`), and compares.
 function pageAdds(own, by) {
-  const pages = collectionPages(own);
-  const { items, byPage } = pages;
+  const { items, byPage } = collectionPages(own);
   const me = dataKeyOf(own);
   const self = me === null ? undefined : byPage.get(me);
-  let keys = addedKeys.get(pages);
-  if (keys === undefined) addedKeys.set(pages, (keys = { written: new Set(), severalSteps: new Set(), slots: new Set() }));
-  for (const [key, slot] of addedSlots.get(self) ?? []) if (slot.by !== null) own[key] = self[key];
+  for (const key of addedSlots.get(self)?.keys() ?? []) own[key] = self[key];
   const { followable, noteOwn } = writtenValues(items, by);
-  // What this call did with each slot.
-  const used = new Map();
+  // What this call did with each slot it wrote.
+  const wrote = new Map();
   // Those it put a list in: it made that one, and can add to it with no write seen. What is new
   // there at the end of a step was added in it.
   const made = new Map();
@@ -1880,71 +1872,30 @@ function pageAdds(own, by) {
       const { length } = unwrapProxy(slot.data[slot.key]);
       if (length === u.seen) continue;
       u.seen = length;
-      u.to = u.wrote.to = steps.now ?? Infinity;
+      u.to = steps.now ?? Infinity;
     }
   };
   const steps = promiseSteps(lookAtMade);
-  // The step it first read each key at, of those no function has written so far.
-  const readAt = new Map();
   let open = true;
 
-  const slotFor = (data, key) => {
-    let slots = addedSlots.get(data);
-    if (slots === undefined) addedSlots.set(data, (slots = new Map()));
-    let slot = slots.get(key);
-    if (slot === undefined) {
-      // `parts`: the text of what each call added, as it left it; null until one has.
-      slots.set(key, (slot = { data, key, by: null, uses: [], parts: null, list: false }));
-      keys.slots.add(slot);
-    }
-    return slot;
-  };
-  const use = (slot) => {
-    let u = used.get(slot);
+  const writes = (slot) => {
     const now = steps.now ?? Infinity;
+    let u = wrote.get(slot);
     if (u === undefined) {
       const value = slot.data[slot.key];
-      // `from` and `to`: the steps it was first and last used at; `wrote`: the same of the writes.
-      u = { from: now, to: now, wrote: null, before: Array.isArray(value) ? value.slice() : value, seen: 0 };
-      used.set(slot, u);
+      // `from` and `to`: the steps it first and last wrote at.
+      u = { from: now, to: now, before: Array.isArray(value) ? value.slice() : value, replaces: false, seen: 0 };
+      wrote.set(slot, u);
     }
     u.to = now;
     return u;
   };
-  const writes = (slot) => {
-    const u = use(slot);
-    u.wrote ??= { from: u.to, to: u.to };
-    u.wrote.to = u.to;
-    return u;
-  };
-  const dataOf = (target) => {
-    const data = target === own ? self : target;
-    return data !== undefined && items.has(data) ? data : undefined;
-  };
 
   return {
     get wrote() {
-      for (const u of used.values()) if (u.wrote !== null) return true;
-      return false;
+      return wrote.size > 0;
     },
     outOfOrder: false,
-    reads(target, key) {
-      if (!open || typeof key !== "string") return;
-      const listed = slotOfList.get(target);
-      if (listed !== undefined) {
-        use(listed);
-        return;
-      }
-      const data = dataOf(target);
-      if (data === undefined) return;
-      if (keys.written.has(key)) {
-        use(slotFor(data, key));
-      } else if (!readAt.has(key)) {
-        readAt.set(key, steps.now);
-      } else if (steps.now === null || readAt.get(key) !== steps.now) {
-        keys.severalSteps.add(key);
-      }
-    },
     follows(target, key, value) {
       if (!open || typeof key !== "string" || !followable(value)) return false;
       const listed = slotOfList.get(target);
@@ -1954,23 +1905,26 @@ function pageAdds(own, by) {
         u.seen = key === "length" ? value : Math.max(u.seen, Number(key) + 1);
         return true;
       }
-      const data = dataOf(target);
-      if (data === undefined || REREAD.has(key)) return false;
-      if (!keys.written.has(key)) {
-        // Reads of it so far weren't counted for a page.
-        if (keys.severalSteps.has(key) || (readAt.has(key) && readAt.get(key) !== steps.now)) return false;
-        keys.written.add(key);
-      }
-      const slot = slotFor(data, key);
-      if (slot.by !== null && slot.by !== by) return false;
+      const data = target === own ? self : target;
+      if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+      let slots = addedSlots.get(data);
+      if (slots === undefined) addedSlots.set(data, (slots = new Map()));
+      let slot = slots.get(key);
+      const first = slot === undefined;
+      // `list`: whether what it holds was all added to the end of a list; null until a call has
+      // ended that wrote it.
+      if (first) slot = { data, key, by, list: null };
+      else if (slot.by !== by) return false;
       if (Array.isArray(value)) {
         // One list on two pages.
         if ((slotOfList.get(value) ?? slot) !== slot) return false;
         slotOfList.set(value, slot);
       }
       const u = writes(slot);
-      if (slot.by === null && Object.hasOwn(data, key)) u.replaces = true;
-      slot.by = by;
+      if (first) {
+        slots.set(key, slot);
+        u.replaces = Object.hasOwn(data, key);
+      }
       if (Array.isArray(value)) {
         u.seen = value.length;
         made.set(slot, u);
@@ -1987,51 +1941,114 @@ function pageAdds(own, by) {
       lookAtMade();
     },
     settle: () => true,
-    // What the call added, as `[inputPath, url, outputPath, key, value, step, list]`: the step is -1
-    // when it isn't known, and `list` says the value is what it added to the end of a list. Null
-    // when it can't be followed. `last`: it is the last call, so nothing may have changed what the
-    // others left, which a function that kept a list can do with no write seen here.
-    all(last) {
+    // What the call added, as `[inputPath, url, outputPath, key, value, step, list, texts]`: the
+    // step is -1 when it isn't known, `list` says the value is what it added to the end of a list,
+    // and `texts` is for the replay check (see `textsOf`). Null when it can't be followed.
+    all() {
       const out = [];
-      for (const [slot, u] of used) {
-        slot.uses.push(u);
-        if (u.wrote === null) continue;
+      for (const [slot, u] of wrote) {
         const value = unwrapProxy(slot.data[slot.key]);
         if (!followable(value)) return null;
         noteOwn(value);
         const list = Array.isArray(value) && !u.replaces;
-        let from = 0;
-        if (slot.parts === null) {
-          slot.parts = [];
+        let added = value;
+        if (slot.list === null) {
           slot.list = list;
         } else {
           // A later one can only add to the end of a list.
           if (!list || !slot.list || !u.before.every((x, i) => i < value.length && x === value[i])) return null;
-          from = u.before.length;
+          added = value.slice(u.before.length);
         }
-        const added = list ? value.slice(from) : value;
-        for (const x of list ? added : [added]) slot.parts.push(textOf(x));
-        const { from: step, to } = u.wrote;
-        const item = items.get(slot.data);
-        out.push([item.inputPath, item.url, item.page?.outputPath ?? item.outputPath, slot.key, added, step === to && step !== Infinity ? step : -1, list]);
-      }
-      if (last) {
-        for (const slot of keys.slots) {
-          if (slot.parts === null) continue;
-          // Whether another call wrote it while one was at it.
-          const inside = (u, w) => u !== w && w.wrote !== null && w.wrote.from <= u.to && w.wrote.to >= u.from;
-          if (slot.uses.some((u) => (u.from !== u.to || u.to === Infinity) && slot.uses.some((w) => inside(u, w)))) return null;
-          const value = unwrapProxy(slot.data[slot.key]);
-          const parts = slot.list && Array.isArray(value) ? value : [value];
-          if (parts.length !== slot.parts.length || !parts.every((x, i) => textOf(x) === slot.parts[i])) return null;
-        }
+        const step = u.from === u.to && u.to !== Infinity ? u.to : -1;
+        out.push([...pageNames(items.get(slot.data)), slot.key, added, step, list, textsOf(added)]);
       }
       return out;
     },
   };
 }
 
-const textOf = (value) => JSON.stringify(encodeValue(unwrapProxy(value), register));
+const pageNames = (item) => [item.inputPath, item.url, item.page?.outputPath ?? item.outputPath];
+
+// The text of a value, or of each element of a list, each by itself: the same whatever else is in
+// the list.
+function textsOf(value) {
+  const text = (v) => JSON.stringify(encodeValue(unwrapProxy(v), register));
+  return Array.isArray(value) ? value.map(text) : [text(value)];
+}
+
+// The replay check of the calls `pageAdds` follows: starts them all at once, in the order given, on
+// data none of them has changed, as 11ty's `resolveRemainingComputedData` does. So each finds what
+// the others have done by then, in the data, in a variable of its own or anywhere else. Gives each
+// call's reply, and what they left on the pages, for Brrrty to compare with what it put together
+// from calls made one after another.
+async function together(req) {
+  // Each page's data as its own function has it, by its item's: one object in 11ty.
+  const ownOf = new Map();
+  // The keys written, by item's data, with the item.
+  const written = new Map();
+  const calls = req.calls.map((call) => {
+    const own = getPage(call.page).data;
+    const { items, byPage } = collectionPages(own);
+    const me = dataKeyOf(own);
+    const self = me === null ? undefined : byPage.get(me);
+    if (self !== undefined) ownOf.set(self, own);
+    return { call, own, self, items };
+  });
+  const run = async ({ call, own, self, items }) => {
+    const { followable } = writtenValues(items, call.set);
+    const follower = {
+      wrote: false,
+      outOfOrder: false,
+      follows(target, key, value) {
+        if (typeof key !== "string" || !followable(value)) return false;
+        if (slotOfList.has(target)) return true;
+        const data = target === own ? self : target;
+        if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+        this.wrote = true;
+        const keys = written.get(data) ?? { item: items.get(data), names: new Set() };
+        written.set(data, keys);
+        keys.names.add(key);
+        if (Array.isArray(value)) slotOfList.set(value, keys);
+        if (data !== target) data[key] = value;
+        const theirs = ownOf.get(data);
+        if (theirs !== undefined && theirs !== target) theirs[key] = value;
+        return true;
+      },
+      returns() {},
+      close() {},
+      settle: () => true,
+      all: () => [],
+    };
+    try {
+      return await pageCall(call, follower);
+    } catch (e) {
+      if (e instanceof Stale) throw e;
+      return failedReply(e);
+    }
+  };
+  const states = [];
+  const replies = await Promise.all(
+    calls.map((c) => {
+      const s = freshState();
+      s.clockFeed = Array.isArray(c.call.feed) ? c.call.feed.slice() : null;
+      states.push(s);
+      return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+    }),
+  );
+  // What they left running writes to the base state from here on (see `handleRequest`).
+  for (const s of states) {
+    s.closed = true;
+    if (s.wrote) baseState.wrote = true;
+    for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
+  }
+  const left = [];
+  for (const [data, { item, names }] of written) {
+    for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
+  }
+  // A call that failed after it wrote made the worker forget the values it was sent.
+  const dropShared = replies.some((r) => r.dropShared) || undefined;
+  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))}}` };
+}
 
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
@@ -2158,7 +2175,6 @@ function listWalk(name, native, t, r) {
 const membrane = {
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
-    if (readsCounted !== 0) S().follower?.reads?.(t, k);
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") {
       return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
@@ -2544,7 +2560,6 @@ const ownHandler = {
   __proto__: null,
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
-    if (readsCounted !== 0) S().follower?.reads?.(t, k);
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
     const d = reflectOwnDescriptor(t, k);
@@ -6379,6 +6394,64 @@ async function runFrontMatter(code, file, inputPath) {
 
 // --- The request loop. ---
 
+// One call of a page's function. `follower`: what follows its writes, when that isn't for the request
+// to say (see `together`).
+async function pageCall(req, follower = null) {
+  const p = getPage(req.page);
+  const handle = getHandle(req.handle);
+  // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+  const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
+  // A computed value is set where it goes; a plain permalink isn't.
+  const adds = req.writes === "add";
+  follower ??= req.writes === undefined ? null : adds ? pageAdds(p.data, req.set) : pageWrites(p.data, req.set);
+  // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
+  const without = (reply) => {
+    if (follower === null || !follower.wrote) return reply;
+    dropPersistent();
+    return { ...reply, dropShared: true };
+  };
+  S().follower = follower;
+  let r;
+  try {
+    r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+  } catch (e) {
+    if (e instanceof Stale) throw e;
+    return without(failedReply(e));
+  } finally {
+    S().follower = null;
+    if (adds) follower.close();
+  }
+  if (follower?.outOfOrder) {
+    return without({
+      refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
+      dropShared: r.dropShared,
+    });
+  }
+  if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
+  let writes = null;
+  if (follower !== null) {
+    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
+    if (!follower.settle()) return without(cant);
+    if (returnsWritten(r.value)) {
+      return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
+    }
+    if (adds || req.writes === "all") {
+      writes = follower.all();
+      if (writes === null) return without(cant);
+      if (writes.length === 0) writes = null;
+    } else if (follower.wrote) {
+      writes = [];
+    }
+  }
+  if (typeof req.set === "string") {
+    if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
+    ownPath(p.data, req.set);
+    lodashSet(p.data, req.set, r.value);
+  }
+  if (writes === null) return { okText: r.okText };
+  return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
+}
+
 async function handle(req) {
   switch (req.op) {
     case "setArg": {
@@ -6855,65 +6928,10 @@ async function handle(req) {
       if (failed) return failed;
       return { ok: vars.map((v) => toWellFormed(String(v))) };
     }
-    case "pageCall": {
-      const p = getPage(req.page);
-      const handle = getHandle(req.handle);
-      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
-      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
-      // A computed value is set where it goes; a plain permalink isn't.
-      const adds = req.writes === "add" || req.writes === "addLast";
-      const follower = req.writes === undefined ? null : adds ? pageAdds(p.data, req.set) : pageWrites(p.data, req.set);
-      // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
-      const without = (reply) => {
-        if (follower === null || !follower.wrote) return reply;
-        dropPersistent();
-        return { ...reply, dropShared: true };
-      };
-      S().follower = follower;
-      if (adds) readsCounted++;
-      let r;
-      try {
-        r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
-      } catch (e) {
-        if (e instanceof Stale) throw e;
-        return without(failedReply(e));
-      } finally {
-        S().follower = null;
-        if (adds) {
-          readsCounted--;
-          follower.close();
-        }
-      }
-      if (follower?.outOfOrder) {
-        return without({
-          refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
-          dropShared: r.dropShared,
-        });
-      }
-      if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
-      let writes = null;
-      if (follower !== null) {
-        const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-        if (!follower.settle()) return without(cant);
-        if (returnsWritten(r.value)) {
-          return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
-        }
-        if (adds || req.writes === "all") {
-          writes = follower.all(req.writes === "addLast");
-          if (writes === null) return without(cant);
-          if (writes.length === 0) writes = null;
-        } else if (follower.wrote) {
-          writes = [];
-        }
-      }
-      if (typeof req.set === "string") {
-        if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
-        ownPath(p.data, req.set);
-        lodashSet(p.data, req.set, r.value);
-      }
-      if (writes === null) return { okText: r.okText };
-      return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
-    }
+    case "pageCall":
+      return pageCall(req);
+    case "together":
+      return together(req);
     case "pageSet": {
       const p = getPage(req.page);
       if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
@@ -7244,7 +7262,7 @@ async function handleRequest(req, after) {
     frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
     if (calling) checkImageOptions();
     // What the call changed, checked once its reply is on its way.
-    if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+    if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
       checkAfterCall(() =>
         typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
       );

@@ -32,6 +32,13 @@
 //! layout's call before a content's, and neither do the replays. So the calls
 //! made up to there can be replayed while the build renders the layouts.
 //!
+//! Where computed functions may write onto other pages' data and the order of
+//! the pages isn't known, 11ty's way of calling them matters too: it starts
+//! every page's at once, and each goes on while the others wait. The build
+//! calls them one after another, so the replays start them all at once
+//! ([`Together`]), one in the build's order and one in the reverse. What a
+//! function takes from another page's call, by whatever way, differs in one.
+//!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
 //! collections, the computed data, the renders), so the calls made before it
@@ -494,12 +501,185 @@ struct Phase {
 }
 
 /// What `ahead` sends.
-#[derive(Clone, Copy)]
 enum Step {
     /// By index into [`Calls::lines`].
     Line(usize),
     /// By index into [`Calls::records`].
     Call(usize),
+    /// [`Together::calls`].
+    Together(Vec<usize>),
+}
+
+/// The calls of computed functions that 11ty starts all at once (see the worker's `together`), by
+/// index into [`Calls::records`].
+struct Together {
+    /// What comes before them in their pages' units: it opens the pages.
+    before: Vec<usize>,
+    /// In the order they start in.
+    calls: Vec<usize>,
+}
+
+impl Together {
+    /// Those of `units`, which run in `order`: started in the build's order, or in the reverse.
+    fn of(calls: &Calls, units: &[Unit], order: &[usize], reverse: bool) -> Together {
+        let mut out = Together {
+            before: Vec::new(),
+            calls: Vec::new(),
+        };
+        for &u in order {
+            let records = &units[u].records;
+            let Some(last) = records.iter().rposition(|&i| calls.adds(i)) else {
+                continue;
+            };
+            let (adds, before): (Vec<usize>, _) =
+                records[..=last].iter().partition(|&&i| calls.adds(i));
+            out.before.extend(before);
+            out.calls.extend(adds);
+        }
+        // The records are in the order the build made the calls in.
+        out.calls.sort_unstable();
+        if reverse {
+            out.calls.reverse();
+        }
+        out
+    }
+
+    /// `sequence` with these calls in one step, where the first of them or of what comes before
+    /// them was.
+    fn steps(self, sequence: Vec<usize>) -> Vec<Step> {
+        let mine: HashSet<usize> = self.before.iter().chain(&self.calls).copied().collect();
+        let mut group = Some(self);
+        let mut steps = Vec::with_capacity(sequence.len());
+        for i in sequence {
+            if !mine.contains(&i) {
+                steps.push(Step::Call(i));
+            } else if let Some(group) = group.take() {
+                steps.extend(group.before.into_iter().map(Step::Call));
+                steps.push(Step::Together(group.calls));
+            }
+        }
+        steps
+    }
+}
+
+/// The request that makes `calls` at once, from the text of each and its clock's values.
+fn together_text<'a>(calls: impl Iterator<Item = (String, Option<&'a str>)>) -> String {
+    let mut text = String::from(r#"{"op":"together","calls":["#);
+    for (n, (call, feed)) in calls.enumerate() {
+        if n > 0 {
+            text.push(',');
+        }
+        text.push_str("{\"feed\":");
+        text.push_str(feed.unwrap_or("null"));
+        text.push(',');
+        text.push_str(call.strip_prefix('{').unwrap_or(&call));
+    }
+    text.push_str("]}");
+    text
+}
+
+/// A reply's `ok` and what the call added to pages (see the worker's `pageAdds`), apart.
+fn apart(mut reply: Json) -> (Json, Vec<Json>) {
+    let mut added = Vec::new();
+    let inner = reply.pointer_mut("/ok/$o").and_then(Json::as_array_mut);
+    if let Some([value, writes]) = inner.map(Vec::as_mut_slice)
+        && value[0] == "brrrty:result"
+        && writes[0] == "brrrty:writes"
+    {
+        if let Json::Array(list) = writes[1].take() {
+            added = list;
+        }
+        let value = value[1].take();
+        reply["ok"] = value;
+    }
+    (reply, added)
+}
+
+/// What the calls left on the pages, by page and key: the texts of a value, or of a list's elements.
+type Left = HashMap<String, Vec<String>>;
+
+fn texts(list: &Json) -> Vec<String> {
+    let text = |t: &Json| t.as_str().unwrap_or_default().to_string();
+    list.as_array().into_iter().flatten().map(text).collect()
+}
+
+/// What `added`, by each call in the order they start in, leaves when no call takes anything from
+/// another: each list in the order of the steps, then of the calls. The build puts its lists
+/// together the same way (`put_together`). With the keys whose order can't be told, as a step isn't
+/// known.
+fn left_by(added: Vec<Vec<Json>>) -> (Left, HashSet<String>) {
+    let mut parts: HashMap<String, Vec<(i64, Vec<String>)>> = HashMap::new();
+    for w in added.into_iter().flatten() {
+        let step = w[5].as_f64().unwrap_or(-1.0) as i64;
+        let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
+        parts.entry(on).or_default().push((step, texts(&w[7])));
+    }
+    let mut unordered = HashSet::new();
+    let left = parts.into_iter().map(|(on, mut parts)| {
+        parts.sort_by_key(|(step, _)| *step);
+        let adds = parts.iter().filter(|(_, t)| !t.is_empty()).count();
+        if adds > 1 && parts.iter().any(|(step, _)| *step < 0) {
+            unordered.insert(on.clone());
+        }
+        (on, parts.into_iter().flat_map(|(_, t)| t).collect())
+    });
+    (left.collect(), unordered)
+}
+
+/// Compares the reply to `order`, calls made at once, with the first run's, made one after another.
+/// `same` compares two replies to one call.
+fn compare_together(
+    calls: &Calls,
+    order: &[usize],
+    got: &str,
+    mut same: impl FnMut(&Json, &Json) -> bool,
+) -> Result<(), Failure> {
+    let mut got = parse(got);
+    let replies = got["ok"]["calls"].take();
+    let replies = replies.as_array().map_or(&[][..], Vec::as_slice);
+    if replies.len() != order.len() {
+        return Err(runtime("the replay check got a reply it can't read"));
+    }
+    let mut added = Vec::with_capacity(order.len());
+    for (&i, reply) in order.iter().zip(replies) {
+        let r = &calls.records[i];
+        let (first, adds) = apart(result(&r.body));
+        added.push(adds);
+        if !r.unchecked && !same(&first, reply) {
+            return Err(Failure::Differs(
+                difference(r, &reply.to_string()),
+                r.handle.map(u64::from),
+            ));
+        }
+    }
+    let (mut left, unordered) = left_by(added);
+    let mut now = Left::new();
+    for w in got["ok"]["written"].as_array().into_iter().flatten() {
+        let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
+        now.insert(on, texts(&w[4]));
+    }
+    for on in &unordered {
+        for all in [&mut left, &mut now] {
+            if let Some(t) = all.get_mut(on) {
+                t.sort_unstable();
+            }
+        }
+    }
+    if left != now {
+        let on = left
+            .iter()
+            .find(|(on, t)| now.get(*on) != Some(t))
+            .map(|(on, _)| on)
+            .or_else(|| now.keys().find(|on| !left.contains_key(*on)));
+        return Err(Failure::Differs(
+            format!(
+                "what computed functions add to other pages' data ({}) is different when the pages' functions run at the same time, as 11ty runs them",
+                on.map_or("", String::as_str)
+            ),
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// One render's requests, in order.
@@ -565,6 +745,13 @@ impl Calls {
             && self.records[self.replayed..]
                 .iter()
                 .all(|r| !r.made && !r.names_made && r.dynamic.is_empty())
+    }
+
+    /// Whether record `i` is one of the calls 11ty starts at once ([`Together`]).
+    fn adds(&self, i: usize) -> bool {
+        let r = &self.records[i];
+        // In a string, the quotes would be escaped.
+        r.op == "pageCall" && r.text.contains(r#","writes":"add""#)
     }
 
     /// The functions calls made that request `i` names: in itself, and in
@@ -737,11 +924,8 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
             steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
             let units = calls.units(&phase.records, false);
             let order = order_of(calls, &units, interleave);
-            steps.extend(
-                sequence(&units, &order, interleave)
-                    .into_iter()
-                    .map(Step::Call),
-            );
+            let together = Together::of(calls, &units, &order, interleave);
+            steps.extend(together.steps(sequence(&units, &order, interleave)));
         }
         return ahead(w, calls, &steps);
     }
@@ -836,11 +1020,19 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
         let out = 'all: {
-            for (done, &step) in steps.iter().enumerate() {
+            for (done, step) in steps.iter().enumerate() {
                 while sent < steps.len() && sent - done < AHEAD {
-                    let line = match steps[sent] {
-                        Step::Line(i) => calls.lines[i].text.to_string(),
-                        Step::Call(i) => {
+                    let line = match &steps[sent] {
+                        &Step::Line(i) => calls.lines[i].text.to_string(),
+                        Step::Together(order) => {
+                            let texts = order
+                                .iter()
+                                .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
+                            let (id, line) = w.line_for(&together_text(texts), None);
+                            ids.push_back(id);
+                            line
+                        }
+                        &Step::Call(i) => {
                             let r = &calls.records[i];
                             let (id, line) = w.line_for(&r.text, calls.feed(i));
                             if !r.one_way {
@@ -856,8 +1048,12 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     }
                     sent += 1;
                 }
-                let Step::Call(i) = step else { continue };
-                let r = &calls.records[i];
+                let r = match step {
+                    Step::Line(_) => continue,
+                    // Named by the first of them; a computed function asks nothing.
+                    Step::Together(order) => &calls.records[order[0]],
+                    &Step::Call(i) => &calls.records[i],
+                };
                 if r.one_way {
                     continue;
                 }
@@ -894,6 +1090,12 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
+                if let Step::Together(order) = step {
+                    match compare_together(calls, order, &got.body, same_result) {
+                        Ok(()) => continue,
+                        Err(e) => break 'all Err(e),
+                    }
+                }
                 if !r.unchecked && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
@@ -958,6 +1160,28 @@ fn stepped(
             None,
         )
     };
+    let Together {
+        before,
+        calls: at_once,
+    } = Together::of(calls, units, order, interleave);
+    let mine: HashSet<usize> = before.iter().chain(&at_once).copied().collect();
+    let mut started = false;
+    let mut step = |st: &mut State, w: &mut Worker, i: usize| {
+        if !mine.contains(&i) {
+            return st.step(w, i);
+        }
+        if std::mem::replace(&mut started, true) {
+            return Ok(());
+        }
+        let known = |i: &usize| calls.uses(*i).iter().all(|h| st.functions.contains_key(h));
+        if !mine.iter().all(known) {
+            return Err(unready());
+        }
+        for &i in &before {
+            st.step(w, i)?;
+        }
+        st.together(w, &at_once)
+    };
     if interleave {
         let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
         while !active.is_empty() {
@@ -968,7 +1192,7 @@ fn stepped(
                 if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
                     continue;
                 }
-                st.step(w, i)?;
+                step(st, w, i)?;
                 slot.1 += 1;
                 progressed = true;
             }
@@ -988,7 +1212,7 @@ fn stepped(
             };
             let u = pending.remove(pos);
             for &i in &units[u].records {
-                st.step(w, i)?;
+                step(st, w, i)?;
             }
         }
     }
@@ -1028,8 +1252,8 @@ impl State<'_> {
         }
     }
 
-    /// Send the first run's request `i` again, and compare the reply.
-    fn step(&mut self, w: &mut Worker, i: usize) -> Result<(), Failure> {
+    /// Request `i` in this worker's terms, once the worker has the dynamic definitions it needs.
+    fn request(&mut self, w: &mut Worker, i: usize) -> Result<String, Failure> {
         let r = &self.calls.records[i];
         for root in &r.dynamic {
             if self.defined.contains(root) {
@@ -1044,13 +1268,31 @@ impl State<'_> {
                 self.defined.insert(*root);
             }
         }
-        let rewritten;
-        let text: &str = if r.names_made {
-            rewritten = self.rewrite(&parse(&r.text), true).to_string();
-            &rewritten
+        Ok(if r.names_made {
+            self.rewrite(&parse(&r.text), true).to_string()
         } else {
-            &r.text
-        };
+            r.text.to_string()
+        })
+    }
+
+    /// Make `order`, calls 11ty starts at once, and compare what they give.
+    fn together(&mut self, w: &mut Worker, order: &[usize]) -> Result<(), Failure> {
+        let mut texts = Vec::with_capacity(order.len());
+        for &i in order {
+            texts.push((self.request(w, i)?, self.calls.feed(i)));
+        }
+        let got = send(w, &together_text(texts.into_iter()), None)?;
+        let calls = self.calls;
+        compare_together(calls, order, &got.body, |a, b| {
+            self.same(a, b) || same_result(a, b)
+        })?;
+        self.forgotten(w, &got)
+    }
+
+    /// Send the first run's request `i` again, and compare the reply.
+    fn step(&mut self, w: &mut Worker, i: usize) -> Result<(), Failure> {
+        let r = &self.calls.records[i];
+        let text = &self.request(w, i)?;
         if r.one_way {
             let (_, line) = w.line_for(text, None);
             return w.write_line(&line).map_err(Failure::Runtime);
@@ -1076,6 +1318,11 @@ impl State<'_> {
                 r.handle.map(u64::from),
             ));
         }
+        self.forgotten(w, &got)
+    }
+
+    /// Sends the worker every value again when `got` says it forgot them.
+    fn forgotten(&mut self, w: &mut Worker, got: &Frame) -> Result<(), Failure> {
         if got.head.get("dropShared").is_some() {
             // The worker forgot its values: every one again, made afresh.
             send(w, r#"{"op":"resetDefs"}"#, None)?;
@@ -1135,7 +1382,11 @@ fn same_body(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let (x, y) = (result(a), result(b));
+    same_result(&result(a), &result(b))
+}
+
+/// [`same_body`] of two replies as [`result`] gives them.
+fn same_result(x: &Json, y: &Json) -> bool {
     if x == y {
         return true;
     }
@@ -1143,7 +1394,7 @@ fn same_body(a: &str, b: &str) -> bool {
         let t = j.get("thrown")?;
         Some((t.get("name").cloned(), t.get("message").cloned()))
     };
-    match (key(&x), key(&y)) {
+    match (key(x), key(y)) {
         (Some(p), Some(q)) => p == q,
         // A refusal is not order-dependent state: both runs refused, and the text names the
         // function by the file each worker loaded it from, which differs per worker.

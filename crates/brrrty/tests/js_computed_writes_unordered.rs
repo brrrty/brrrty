@@ -152,7 +152,7 @@ fn a_page_that_adds_to_its_own_list_after_a_wait_is_refused() {
     refused(
         "",
         "if (slug === 'b1') { const l = on('a1').seen = []; await null; await null; l.push(slug); } if (slug === 'b2') { await null; (on('a1').seen ??= []).push(slug); }",
-        CHANGES,
+        "computed functions add to this page's `seen` from",
     );
 }
 
@@ -263,6 +263,22 @@ fn a_page_that_returns_what_others_add_later_is_refused() {
 fn a_variable_other_pages_change_during_a_wait_is_refused() {
     refused_in_the_middle(
         "let last;",
+        "if (slug[0] === 'b') { last = slug; await null; (on('a1').seen ??= []).push(last); }",
+    );
+}
+
+/// A function that a call returns has the replay check go one request at a time.
+#[test]
+fn it_is_checked_too_where_a_call_makes_a_function() {
+    if !has_node() {
+        return;
+    }
+    let made =
+        "let last; c.addGlobalData(\"eleventyComputed.f\", () => (data) => () => data.page.url);";
+    let adds = format!("if (slug[0] === 'b') {{ await null; {ADD} }}");
+    assert_eq!(build_with(made, &adds, &[]).as_deref(), Ok("b1 b2;;;;"));
+    refused_in_the_middle(
+        made,
         "if (slug[0] === 'b') { last = slug; await null; (on('a1').seen ??= []).push(last); }",
     );
 }

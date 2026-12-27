@@ -161,7 +161,7 @@ fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
         if let Value::Array(w) = w
             && let [input, url, output, Value::String(key), value, how @ ..] = w.as_slice()
         {
-            let added = if let [Value::Number(step), Value::Bool(list)] = how {
+            let added = if let [Value::Number(step), Value::Bool(list), _] = how {
                 Some(Added {
                     step: (*step >= 0.0).then_some(*step as u32),
                     list: *list,
