@@ -2149,3 +2149,194 @@ fn pages_that_wait_for_every_post_can_be_read_by_others() {
     assert_eq!(read(t.path(), "c/index.html"), format!("{all}|{all}!"));
     assert!(renders <= 7, "{renders} renders of two templates");
 }
+
+/// What `BRRRTY_JS_TRACE` says of a build that must work.
+fn traced(dir: &Path) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    out
+}
+
+/// A site whose pages call `inContent`, and their layout `inLayout`.
+fn two_phase_site(functions: &str) -> tempfile::TempDir {
+    let config = format!(
+        "const fs = require(\"fs\");\n{functions}\nmodule.exports = (c) => {{ c.addFilter(\"inContent\", inContent); c.addFilter(\"inLayout\", inLayout); }};\n"
+    );
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", &config),
+        (
+            "src/_includes/l.njk",
+            "{{ page.url | inLayout }}|{{ content | safe }}",
+        ),
+        (
+            "src/a.njk",
+            "---\nlayout: l.njk\n---\n{{ \"a\" | inContent }}",
+        ),
+        (
+            "src/b.njk",
+            "---\nlayout: l.njk\n---\n{{ \"b\" | inContent }}",
+        ),
+        (
+            "src/c.njk",
+            "---\nlayout: l.njk\n---\n{{ \"c\" | inContent }}",
+        ),
+    ])
+}
+
+const EARLY: &str = "calls while the layouts render";
+
+/// 11ty renders every page's content before the first layout, so the order check need not wait
+/// for the layouts to run the contents' calls again: on a site of 6,800 posts, whose `.ejs`
+/// pages take seconds, that wait was a third of the build.
+#[test]
+fn the_order_check_runs_the_contents_calls_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const seen = new Map();\nconst inContent = (n) => { seen.set(n, 1); return `[${n}]`; };\nconst memo = {};\nconst inLayout = (u) => (memo[u] ??= u + \"!\");",
+    );
+    let out = traced(t.path());
+    let early = out.lines().find(|l| l.ends_with(EARLY));
+    assert_eq!(
+        early,
+        Some("note: the order check runs 3 calls while the layouts render"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "a/index.html"), "/a/!|[a]");
+}
+
+/// What a layout reads of what the contents' calls left is the same in every order 11ty can take.
+#[test]
+fn a_layout_may_read_what_every_content_left() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const seen = new Set();\nconst inContent = (n) => { seen.add(n); return n; };\nconst inLayout = () => [...seen].sort().join(\"\");",
+    );
+    let out = traced(t.path());
+    assert!(!out.contains("the build is made again"), "{out}");
+    for page in ["a", "b", "c"] {
+        assert_eq!(
+            read(t.path(), &format!("{page}/index.html")),
+            format!("abc|{page}")
+        );
+    }
+}
+
+/// Two contents' calls that depend on each other are still found, though their replay ran early.
+#[test]
+fn contents_that_depend_on_each_other_are_found_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "let first;\nconst inContent = (n) => (first ??= n);\nconst inLayout = (u) => u;",
+    );
+    let out = traced(t.path());
+    assert!(out.contains("the build is made again"), "{out}");
+    assert_eq!(read(t.path(), "c/index.html"), "/c/|a");
+}
+
+/// A file the layouts make wasn't there for the contents, and isn't for their replay, which may
+/// run after it was made.
+#[test]
+fn a_file_the_layouts_make_is_not_there_for_the_contents_replay() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const log = [];\nconst inContent = (n) => { log.push(n); const t = Date.now(); while (Date.now() < t + 100); return String(fs.existsSync(\"made.txt\")); };\nconst inLayout = (u) => { log.push(u); fs.writeFileSync(\"made.txt\", \"x\"); return u; };",
+    );
+    let out = traced(t.path());
+    assert!(out.contains(EARLY), "{out}");
+    assert!(!out.contains("the build is made again"), "{out}");
+    assert_eq!(read(t.path(), "a/index.html"), "/a/|false");
+}
+
+/// A replay would write the contents' files again while the layouts read them: it waits.
+#[test]
+fn contents_that_write_files_are_not_run_again_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const log = [];\nconst inContent = (n) => { log.push(n); fs.writeFileSync(`${n}.txt`, n); return n; };\nconst inLayout = (u) => { log.push(u); return fs.readFileSync(`${u.slice(1, -1)}.txt`, \"utf8\"); };",
+    );
+    let out = traced(t.path());
+    assert!(
+        out.contains("runs no calls while the layouts render: one wrote a file"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "b/index.html"), "b|b");
+}
+
+/// Node gives `exec` and `execFile` promisified forms of their own, which resolve with `stdout`
+/// and `stderr`. The worker wraps both functions, to notice programs that may write files.
+#[cfg(unix)]
+#[test]
+fn promisified_programs_give_what_node_gives() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { exec, execFile } = require("child_process");
+const { promisify } = require("util");
+const path = require("path");
+const inContent = async (n) => {
+  const ran = await promisify(exec)("pwd", { cwd: "src" });
+  const file = await promisify(execFile)("echo", ["hi-" + n]);
+  return `${path.basename(ran.stdout.trim())},${ran.stderr.length},${file.stdout.trim()}`;
+};
+const inLayout = async () => {
+  const failed = (e) => `failed ${e.code}`;
+  const ran = await promisify(exec)("exit 3").then(() => "worked", failed);
+  const file = await promisify(execFile)("sh", ["-c", "exit 4"], { timeout: 20000 }).then(() => "worked", failed);
+  return `${ran},${file}`;
+};"#,
+    );
+    traced(t.path());
+    for page in ["a", "b", "c"] {
+        assert_eq!(
+            read(t.path(), &format!("{page}/index.html")),
+            format!("failed 3,failed 4|src,0,hi-{page}")
+        );
+    }
+}
+
+/// A promisified program counts as one that may have written a file, and
+/// `util.promisify(fs.exists)` resolves with the answer.
+#[cfg(unix)]
+#[test]
+fn promisified_functions_are_noticed_like_the_others() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { execFile } = require("child_process");
+const { promisify } = require("util");
+const inContent = async (n) => {
+  const { stdout } = await promisify(execFile)("echo", [n]);
+  return `${stdout.trim()},${await promisify(fs.exists)("src/a.njk")},${await promisify(fs.exists)("nope")}`;
+};
+const inLayout = (u) => u;"#,
+    );
+    let out = traced(t.path());
+    assert!(
+        out.contains("runs no calls while the layouts render: one wrote a file"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "b/index.html"), "/b/|b,true,false");
+}
