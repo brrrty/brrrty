@@ -571,8 +571,13 @@ function sawBuiltin(id) {
 // it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
 // nothing will be frozen; where a file already ran as strict, the config loads again in a worker
 // that walks.
+//
+// A handler added once the pages' calls have begun (`@11ty/eleventy-img` 6 adds one from its first
+// image) never runs in this build, as in 11ty, which has emitted the event by then: it has no work
+// to protect.
 let beforeWork = false;
 function hasBeforeWork(what) {
+  if (clockPhase === "calls") return;
   beforeWork = true;
   sawStrict(`${what} must run once, so nothing it does may send the build back`);
 }
