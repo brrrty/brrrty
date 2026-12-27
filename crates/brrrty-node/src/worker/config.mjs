@@ -2396,6 +2396,9 @@ function configRecorder() {
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
     const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
+    // The build's own work ends sooner than 11ty's, and what a handler or a page's call started to
+    // write goes on only between calls: the last handlers must not read a file half written.
+    if (names.includes("eleventy.after")) await filesWritten();
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
       try {
