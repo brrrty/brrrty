@@ -97,6 +97,29 @@ fn transforms_are_checked_while_the_builds_own_run() {
     assert!(!all.contains(AFRESH), "{all}");
 }
 
+/// A template that gives `undefined` writes no page, and has no transforms to run.
+#[test]
+fn a_page_that_writes_nothing_does_not_hold_the_transforms_back() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  eleventyConfig.addShortcode("mark", () => "");
+  eleventyConfig.addTransform("keep", (content) => {
+    kept.set(content, true);
+    return content + "!";
+  });"#,
+    );
+    fs::write(
+        t.path().join("src/zz.11ty.js"),
+        "export function render() {}\n",
+    )
+    .unwrap();
+    let all = check(&t, |n| format!("<p>{n}</p>x!"));
+    assert!(!t.path().join("_site/zz/index.html").exists(), "{all}");
+    assert!(all.contains(AHEAD), "{all}");
+}
+
 /// A shortcode of the layout that writes files, as one that makes icons does, holds nothing back:
 /// written again they'd be the same.
 #[test]
