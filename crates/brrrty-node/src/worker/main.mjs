@@ -5019,6 +5019,7 @@ function eleventyInputPath(file) {
 }
 
 function customInstance(ext, inputPath, content, layout = false) {
+  noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
   let inner;
@@ -5146,6 +5147,7 @@ function templateInputContent(entry, inputPath, error) {
 let lastCustomRender = null;
 
 function customPermalinkInstance(ext, file, permalink) {
+  noteRan(permalink, relFile(file));
   return {
     get describedRender() {
       return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
@@ -7100,7 +7102,6 @@ async function handle(req) {
       const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true]);
       let t = customStrings.get(key);
       if (!t) {
-        noteRan(req.content, `a string of ${relFile(req.path)}`);
         const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content);
         t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
