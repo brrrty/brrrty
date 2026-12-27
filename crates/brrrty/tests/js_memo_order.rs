@@ -314,10 +314,7 @@ export default function (eleventyConfig) {
         ],
     );
     assert_eq!(note, None, "{all}");
-    assert!(
-        all.contains("rendered one at a time in 11ty's order") || all.contains("js-data-impure"),
-        "{all}"
-    );
+    assert!(all.contains("the replay check found"), "{all}");
 }
 
 /// A transform after one that returned a Buffer takes that Buffer from the worker, which is
