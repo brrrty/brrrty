@@ -1,0 +1,194 @@
+//! Computed data that is large and the same on every page (a graph of the site, a file tree): it
+//! crosses to Node and back once, not once per page, and a function that reads it on another
+//! page's data finds there what 11ty has.
+
+use std::fs;
+use std::process::{Command, Output};
+
+const PAGES: usize = 24;
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+/// Notes whose computed `graph` lists every note, with `config`'s filters and `layout` around them.
+fn site(filters: &str, layout: &str) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+    write(
+        "brrrty.config.rhai",
+        "config.set_js_data(\"node\");\nconfig.set_js_config(\"node\");\n",
+    );
+    write(
+        "eleventy.config.js",
+        &format!(
+            "const util = require(\"node:util\");\nmodule.exports = function (c) {{\n{filters}\n}};\n"
+        ),
+    );
+    write(
+        "_data/eleventyComputed.js",
+        r#"module.exports = {
+  graph: async (data) => {
+    const nodes = {};
+    for (const n of data.collections.note || []) {
+      nodes[n.url] = { title: n.data.title, url: n.url, links: ["/a/", "/b/"], text: "word ".repeat(400), at: new Date(0), none: undefined };
+    }
+    return { home: "/", nodes, links: [{ a: 1 }] };
+  },
+};
+"#,
+    );
+    write("_includes/note.njk", layout);
+    write(
+        "notes/notes.json",
+        r#"{"tags": "note", "layout": "note.njk"}"#,
+    );
+    for i in 0..PAGES {
+        write(
+            &format!("notes/n{i:02}.md"),
+            &format!("---\ntitle: Note {i}\npermalink: /n{i:02}/\n---\nText {i}\n"),
+        );
+    }
+    t
+}
+
+fn build(t: &tempfile::TempDir, env: &[(&str, &str)]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env_remove("BRRRTY_JS_EXPORTS")
+        .envs(env.iter().copied())
+        .output()
+        .expect("run brrrty")
+}
+
+fn text(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// The number before `unit` in the trace's last line about the build's own calls.
+fn megabytes(log: &str, before: &str) -> f64 {
+    let line = log
+        .lines()
+        .find(|l| l.contains("the pages' calls ended"))
+        .unwrap_or_else(|| panic!("no line about the calls: {log}"));
+    let end = line.find(before).unwrap_or_else(|| panic!("{line}"));
+    let start = line[..end].rfind(['(', ' ']).unwrap() + 1;
+    line[start..end].parse().unwrap()
+}
+
+#[test]
+fn large_computed_data_crosses_once_not_once_per_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  c.addFilter("shout", (s) => s.toUpperCase() + globalThis.String(c.missing ?? ""));"#,
+        "{{ content | shout | safe }}",
+    );
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    // One graph is about 50 KB: a page's own is 1.2 MB for them all.
+    let sent = megabytes(&log, " MB) sent,");
+    let replies = megabytes(&log, " MB of replies");
+    assert!(sent < 0.4, "{sent} MB of definitions\n{log}");
+    assert!(replies < 0.4, "{replies} MB of replies\n{log}");
+}
+
+/// Every way a function may look at another page's large value.
+const LOOKS: &str = r#"  c.addFilter("looks", function (all) {
+    const [a, b] = all;
+    const g = a.data.graph;
+    const out = {
+      keys: Object.keys(a.data).includes("graph"),
+      has: "graph" in a.data && Object.hasOwn(a.data, "graph"),
+      nodes: Object.keys(g.nodes).length,
+      title: g.nodes["/n03/"].title,
+      date: g.nodes["/n03/"].at.getTime(),
+      none: "none" in g.nodes["/n03/"] && g.nodes["/n03/"].none === undefined,
+      same: a.data.graph === g && a.data.graph.nodes === g.nodes,
+      other: a.data.graph === b.data.graph || g.links === b.data.graph.links || g.links[0] === b.data.graph.links[0],
+      equal: JSON.stringify(g) === JSON.stringify(b.data.graph),
+      spread: { ...b.data }.graph === b.data.graph,
+      entries: Object.entries(b.data).find(([k]) => k === "graph")[1] === b.data.graph,
+      described: Object.getOwnPropertyDescriptor(all[2].data, "graph").value?.home,
+      set: new Set(all.map((n) => n.data.graph)).size,
+      shown: util.inspect(all[4].data, { depth: 0 }).match(/graph: .*/)[0],
+      formatted: util.format("%O", all[5].data).includes("Getter"),
+    };
+    return JSON.stringify(out);
+  });"#;
+
+#[test]
+fn a_function_finds_another_pages_large_value_as_11ty_has_it() {
+    if !has_node() {
+        return;
+    }
+    for env in [&[][..], &[("BRRRTY_JS_EXPORTS", "walk")][..]] {
+        let t = site(
+            LOOKS,
+            "{% if page.url == '/n07/' %}{{ collections.note | looks | safe }}{% endif %}",
+        );
+        let o = build(&t, env);
+        assert!(o.status.success(), "{env:?}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap(),
+            concat!(
+                r#"{"keys":true,"has":true,"nodes":24,"title":"Note 3","date":0,"none":true,"same":true,"#,
+                r#""other":false,"equal":true,"spread":true,"entries":true,"described":"/","set":24,"#,
+                r#""shown":"graph: [Object]","formatted":false}"#
+            ),
+            "{env:?}"
+        );
+    }
+}
+
+#[test]
+fn a_function_that_returns_another_pages_large_value_gives_it_to_the_template() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  c.addFilter("graphOf", (all, i) => all[i].data.graph);
+  c.addFilter("nodeOf", (all, i) => all[i].data.graph.nodes["/n05/"]);"#,
+        "{% set g = collections.note | graphOf(2) %}{{ g.nodes['/n04/'].title }}|{{ (collections.note | nodeOf(1)).title }}|{{ graph.nodes['/n06/'].title }}",
+    );
+    let o = build(&t, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..PAGES {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/n{i:02}/index.html"))).unwrap(),
+            "Note 4|Note 5|Note 6"
+        );
+    }
+}
+
+#[test]
+fn a_function_that_changes_another_pages_large_value_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  c.addFilter("spoil", (all) => { all[3].data.graph.nodes["/n01/"].title = "x"; return "done"; });"#,
+        "{{ collections.note | spoil }}",
+    );
+    let o = build(&t, &[]);
+    let log = text(&o);
+    assert!(!o.status.success(), "{log}");
+    assert!(log.contains("changes the data it is given"), "{log}");
+}
