@@ -18,6 +18,7 @@ use brrrty_js::{FnHandle, Value, traps};
 
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
+use crate::texts::TemplateTexts;
 
 /// What happened to one JavaScript data file in a build, for doctor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -785,8 +786,23 @@ impl JsCalls {
 
     /// Run the replay check (see [`JsRuntime::verify`]): when a call's
     /// result depended on the calls before it, the build stops.
-    pub fn verify(&self) {
-        let r = self.with(|rt| rt.verify());
+    ///
+    /// `texts` are the templates the build loaded, which may name what a call
+    /// added to a built-in prototype; `hooks` is [`Self::reads`]'s.
+    pub fn verify(&self, texts: Option<&TemplateTexts>, hooks: bool) {
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        let r = self.with(|rt| {
+            rt.verify_with(&|added, reads| {
+                let mut reads = reads.to_vec();
+                if !hooks {
+                    reads.extend(coarse_reads(&root));
+                }
+                crate::texts::who_names(texts, &root, added, &reads)
+            })
+        });
         if let JsResult::Refused(r) = r {
             let r = Refusal { impure: true, ..r };
             self.note_refusal(&r);
@@ -797,6 +813,13 @@ impl JsCalls {
     pub fn contents_done(&self) {
         if let Some(rt) = lock(&self.runtime).as_mut() {
             rt.contents_done();
+        }
+    }
+
+    /// See [`JsRuntime::starts`].
+    pub fn starts(&self, orders: Vec<Vec<usize>>) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.starts(orders);
         }
     }
 
@@ -2399,7 +2422,7 @@ mod tests {
         ) -> JsResult<Decoded> {
             unreachable!()
         }
-        fn verify(&mut self) -> JsResult<()> {
+        fn verify_with(&mut self, _: &brrrty_js::runtime::WhoNames<'_>) -> JsResult<()> {
             unreachable!()
         }
     }

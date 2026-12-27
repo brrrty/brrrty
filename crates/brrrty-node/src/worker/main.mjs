@@ -593,8 +593,8 @@ function disguise(standIn, original) {
 // again, or `BRRRTY_JS_EXPORTS=walk`): nothing is frozen, and no file is
 // loaded as strict that wasn't written so.
 const walkOnly = process.env.BRRRTY_JS_EXPORTS === "walk";
-// Why, when Brrrty asked: this folder's last build was sent back.
-if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY ? `this folder's last build was sent back: ${process.env.BRRRTY_JS_WALK_WHY}` : "BRRRTY_JS_EXPORTS=walk");
+// Why, when Brrrty asked: what it found of an earlier build, or of the config's text.
+if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY || "BRRRTY_JS_EXPORTS=walk");
 delete process.env.BRRRTY_JS_EXPORTS;
 delete process.env.BRRRTY_JS_WALK_WHY;
 if (!loadHooks) cantVouch("this Node has no module load hooks (before 22.15), so the worker can't see every file that loads");
@@ -1729,18 +1729,9 @@ function collectionPages(data) {
   return pages;
 }
 
-// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
-// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
-// the worker's copy of the item, which later calls are given too, and is sent back with the last
-// call's value (see `all`).
-function pageWrites(own, by) {
-  const pages = collectionPages(own);
-  const { items, byPage, written } = pages;
-  // The page's own item: in 11ty its data is the very object the function is given.
-  const me = dataKeyOf(own);
-  const self = me === null ? undefined : byPage.get(me);
-  for (const key of pageSlots.get(self)?.keys() ?? []) own[key] = self[key];
-
+// For the computed key `by`: whether a value written onto the data of a page can be followed, and
+// noting its lists and objects as written. `items`: see `collectionPages`.
+function writtenValues(items, by) {
   const followable = (v, inside = new Set()) => {
     if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
     v = unwrapProxy(v);
@@ -1766,6 +1757,22 @@ function pageWrites(own, by) {
     writtenBy.set(v, by);
     for (const x of Object.values(v)) noteOwn(x, met);
   };
+  return { followable, noteOwn };
+}
+
+// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
+// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
+// the worker's copy of the item, which later calls are given too, and is sent back with the last
+// call's value (see `all`).
+function pageWrites(own, by) {
+  const pages = collectionPages(own);
+  const { items, byPage, written } = pages;
+  // The page's own item: in 11ty its data is the very object the function is given.
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  for (const key of pageSlots.get(self)?.keys() ?? []) own[key] = self[key];
+
+  const { followable, noteOwn } = writtenValues(items, by);
   // What this call set. The function may still change it, which nothing sees: it made it.
   const set = [];
   let open = true;
@@ -1835,6 +1842,256 @@ function pageWrites(own, by) {
       return out;
     },
   };
+}
+
+// A promise that is always waiting is stopped being counted after this many steps: nothing else
+// (a timer, a file) goes on until the count ends.
+const MOST_STEPS = 2000;
+
+// Counts the steps of the promises from now: how many times all that could go on has. `now` is null
+// once it isn't known, as after a wait for something else than a promise. `ended` runs at the end of
+// each step, when nothing else of the next one has.
+function promiseSteps(ended) {
+  const steps = { now: 0, done: false };
+  (async () => {
+    while (!steps.done && steps.now !== null) {
+      await null;
+      ended();
+      steps.now = steps.now < MOST_STEPS ? steps.now + 1 : null;
+    }
+  })();
+  return steps;
+}
+
+// The values computed functions put on pages' data where the order of the pages isn't known: by
+// that data, each key to its slot, and each list in one to the same slot.
+const addedSlots = new WeakMap();
+const slotOfList = new WeakMap();
+
+// `pageWrites` where the order 11ty runs the pages in isn't known, or not fully.
+//
+// 11ty starts every page's function at once, in the order of the pages, and each goes on a promise
+// step at a time. So what two pages add to one list comes in the order of the steps they add it at,
+// and, at the same step, in the order of the pages. Each call here says what it added itself, and
+// at which step; Brrrty puts the lists together, and knows which orders there are.
+//
+// That holds only for calls that take nothing from one another, which nothing here can tell: the
+// replay check starts them all at once, as 11ty does (see `together`), and compares.
+function pageAdds(own, by) {
+  const { items, byPage } = collectionPages(own);
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  for (const key of addedSlots.get(self)?.keys() ?? []) own[key] = self[key];
+  const { followable, noteOwn } = writtenValues(items, by);
+  // What this call did with each slot it wrote.
+  const wrote = new Map();
+  // Those it put a list in: it made that one, and can add to it with no write seen. What is new
+  // there at the end of a step was added in it.
+  const made = new Map();
+  const lookAtMade = () => {
+    for (const [slot, u] of made) {
+      const { length } = unwrapProxy(slot.data[slot.key]);
+      if (length === u.seen) continue;
+      u.seen = length;
+      u.to = steps.now ?? Infinity;
+    }
+  };
+  const steps = promiseSteps(lookAtMade);
+  let open = true;
+
+  const writes = (slot) => {
+    const now = steps.now ?? Infinity;
+    let u = wrote.get(slot);
+    if (u === undefined) {
+      const value = slot.data[slot.key];
+      // `from` and `to`: the steps it first and last wrote at.
+      u = { from: now, to: now, before: Array.isArray(value) ? value.slice() : value, replaces: false, seen: 0 };
+      wrote.set(slot, u);
+    }
+    u.to = now;
+    return u;
+  };
+
+  return {
+    get wrote() {
+      return wrote.size > 0;
+    },
+    outOfOrder: false,
+    follows(target, key, value) {
+      if (!open || typeof key !== "string" || !followable(value)) return false;
+      const listed = slotOfList.get(target);
+      if (listed !== undefined) {
+        if (listed.by !== by) return false;
+        const u = writes(listed);
+        u.seen = key === "length" ? value : Math.max(u.seen, Number(key) + 1);
+        return true;
+      }
+      const data = target === own ? self : target;
+      if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+      let slots = addedSlots.get(data);
+      if (slots === undefined) addedSlots.set(data, (slots = new Map()));
+      let slot = slots.get(key);
+      const first = slot === undefined;
+      // `list`: whether what it holds was all added to the end of a list; null until a call has
+      // ended that wrote it.
+      if (first) slot = { data, key, by, list: null };
+      else if (slot.by !== by) return false;
+      if (Array.isArray(value)) {
+        // One list on two pages.
+        if ((slotOfList.get(value) ?? slot) !== slot) return false;
+        slotOfList.set(value, slot);
+      }
+      const u = writes(slot);
+      if (first) {
+        slots.set(key, slot);
+        u.replaces = Object.hasOwn(data, key);
+      }
+      if (Array.isArray(value)) {
+        u.seen = value.length;
+        made.set(slot, u);
+      } else {
+        made.delete(slot);
+      }
+      if (data !== target) data[key] = value;
+      return true;
+    },
+    returns() {},
+    close() {
+      open = false;
+      steps.done = true;
+      lookAtMade();
+    },
+    settle: () => true,
+    // What the call added, as `[inputPath, url, outputPath, key, value, step, list, texts]`: the
+    // step is -1 when it isn't known, `list` says the value is what it added to the end of a list,
+    // and `texts` is for the replay check (see `textsOf`). Null when it can't be followed.
+    all() {
+      const out = [];
+      for (const [slot, u] of wrote) {
+        const value = unwrapProxy(slot.data[slot.key]);
+        if (!followable(value)) return null;
+        noteOwn(value);
+        const list = Array.isArray(value) && !u.replaces;
+        let added = value;
+        if (slot.list === null) {
+          slot.list = list;
+        } else {
+          // A later one can only add to the end of a list.
+          if (!list || !slot.list || !u.before.every((x, i) => i < value.length && x === value[i])) return null;
+          added = value.slice(u.before.length);
+        }
+        const step = u.from === u.to && u.to !== Infinity ? u.to : -1;
+        out.push([...pageNames(items.get(slot.data)), slot.key, added, step, list, textsOf(added)]);
+      }
+      return out;
+    },
+  };
+}
+
+const pageNames = (item) => [item.inputPath, item.url, item.page?.outputPath ?? item.outputPath];
+
+// The text of a value, or of each element of a list, each by itself: the same whatever else is in
+// the list.
+function textsOf(value) {
+  const text = (v) => JSON.stringify(encodeValue(unwrapProxy(v), register));
+  return Array.isArray(value) ? value.map(text) : [text(value)];
+}
+
+// The replay check of the calls `pageAdds` follows: starts them all at once, in the order given, on
+// data none of them has changed, as 11ty's `resolveRemainingComputedData` does. So each finds what
+// the others have done by then, in the data, in a variable of its own or anywhere else. Gives each
+// call's reply, and what they left on the pages, for Brrrty to compare with what it put together
+// from calls made one after another.
+async function together(req) {
+  // Each page's data as its own function has it, by its item's: one object in 11ty.
+  const ownOf = new Map();
+  // The keys written, by item's data, with the item.
+  const written = new Map();
+  const calls = req.calls.map((call) => {
+    const own = getPage(call.page).data;
+    const { items, byPage } = collectionPages(own);
+    const me = dataKeyOf(own);
+    const self = me === null ? undefined : byPage.get(me);
+    if (self !== undefined) ownOf.set(self, own);
+    return { call, own, self, items };
+  });
+  const run = async ({ call, own, self, items }) => {
+    const { followable } = writtenValues(items, call.set);
+    const follower = {
+      wrote: false,
+      outOfOrder: false,
+      follows(target, key, value) {
+        if (typeof key !== "string" || !followable(value)) return false;
+        if (slotOfList.has(target)) return true;
+        const data = target === own ? self : target;
+        if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+        this.wrote = true;
+        const keys = written.get(data) ?? { item: items.get(data), names: new Set() };
+        written.set(data, keys);
+        keys.names.add(key);
+        if (Array.isArray(value)) slotOfList.set(value, keys);
+        if (data !== target) data[key] = value;
+        const theirs = ownOf.get(data);
+        if (theirs !== undefined && theirs !== target) theirs[key] = value;
+        return true;
+      },
+      returns() {},
+      close() {},
+      settle: () => true,
+      all: () => [],
+    };
+    try {
+      return await pageCall(call, follower);
+    } catch (e) {
+      if (e instanceof Stale) throw e;
+      return failedReply(e);
+    }
+  };
+  const states = [];
+  const before = activeKinds();
+  const replies = await Promise.all(
+    calls.map((c) => {
+      const s = freshState();
+      s.clockFeed = Array.isArray(c.call.feed) ? c.call.feed.slice() : null;
+      states.push(s);
+      return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+    }),
+  );
+  // What they left running writes to the base state from here on (see `handleRequest`).
+  for (const s of states) {
+    s.closed = true;
+    if (s.wrote) baseState.wrote = true;
+    for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
+  }
+  // One may still add to a list it made, which 11ty shows: the pages render later.
+  const running = !(await settledSince(before));
+  const left = [];
+  for (const [data, { item, names }] of written) {
+    for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
+  }
+  // A call that failed after it wrote made the worker forget the values it was sent.
+  const dropShared = replies.some((r) => r.dropShared) || undefined;
+  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+}
+
+// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+function activeKinds() {
+  const kinds = new Map();
+  for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  return kinds;
+}
+
+// Waits until nothing runs that wasn't there `before`. False when that takes too long.
+async function settledSince(before) {
+  const until = rawNow() + 5000;
+  await new Promise((r) => setImmediate(r));
+  // The wait's own timer is still listed while its callback runs.
+  for (let own = 0; ; own = 1) {
+    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+    if (!more) return true;
+    if (rawNow() > until) return false;
+    await new Promise((r) => realSetTimeout(r, 10));
+  }
 }
 
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
@@ -2947,6 +3204,14 @@ let exportChange = null;
 let watchedObjects = new WeakSet();
 let definedOnWatched = false;
 
+function markDefinedOn(target) {
+  if (!isObject(target)) return;
+  // The prototypes are compared in full either way, so one of them doesn't
+  // call for the walk of the data.
+  if (PROTO_SET.has(target)) definedOnProto = true;
+  else if (watchedObjects.has(target)) definedOnWatched = true;
+}
+
 // Wrap a function of the reflection API: `before` sees its first argument.
 function wrapFirst(obj, name, before, after) {
   const original = obj[name];
@@ -3283,7 +3548,7 @@ for (const name of ["__defineGetter__", "__defineSetter__"]) {
   const original = Object.prototype[name];
   if (typeof original !== "function") continue;
   setFn(Object.prototype, name, function (...args) {
-    if (isObject(this) && watchedObjects.has(this)) definedOnWatched = true;
+    markDefinedOn(this);
     return original.apply(this, args);
   });
 }
@@ -3375,20 +3640,96 @@ const BUILTIN_PROTOS = [
   Function.prototype, OriginalDate.prototype, RegExp.prototype, Map.prototype, Set.prototype,
   Promise.prototype, Symbol.prototype, Error.prototype, Intl.DateTimeFormat.prototype,
 ];
-for (const p of BUILTIN_PROTOS) watchedObjects.add(p);
+const PROTO_SET = new Set(BUILTIN_PROTOS);
+// In the order of `BUILTIN_PROTOS`.
+const PROTO_NAMES = [
+  "Object", "Array", "String", "Number", "Boolean", "Function", "Date", "RegExp", "Map", "Set",
+  "Promise", "Symbol", "Error", "Intl.DateTimeFormat",
+];
+// Set by a call that defined a property on a built-in prototype: compare them all.
+let definedOnProto = false;
 
-function protosRecord() {
+function protosRecord(skip) {
   const out = [];
-  for (const p of BUILTIN_PROTOS) {
+  BUILTIN_PROTOS.forEach((p, n) => {
     for (const k of Reflect.ownKeys(p)) {
       const d = reflectOwnDescriptor(p, k);
+      if (skip && skip(n, p, k, d)) continue;
       out.push(k, d.value, d.get, d.set, d.enumerable, d.writable);
     }
     out.push(Object.getPrototypeOf(p));
-  }
+  });
   return out;
 }
 let startProtos = protosRecord();
+let startKeys = BUILTIN_PROTOS.map((p) => new Set(Reflect.ownKeys(p)));
+// The members added since the baseline that only code naming them can see
+// (dart-sass adds one on its first compile): name -> `Array.prototype.name`.
+// The build is refused if a template uses one of the names.
+const addedMembers = new Map();
+// The code and template strings Rust sent to run, which are in no file the site's code read.
+const ranTexts = [];
+const ranSeen = new Set();
+function noteRan(text, where) {
+  if (typeof text !== "string" || ranSeen.has(text)) return;
+  ranSeen.add(text);
+  ranTexts.push({ text, where });
+}
+// What the last `protosHarmed` found, for the message.
+let harmedMember = null;
+// Names that code calls or reads without naming them.
+const IMPLICIT_NAMES = new Set(["toJSON", "then", "toString", "valueOf", "toLocaleString", "constructor"]);
+
+// Whether the built-in prototypes changed in a way a template could see
+// without naming what changed. A new member that nothing enumerates (or one of
+// `Function.prototype`, as dart2js assigns), under a name nothing answered to
+// before, isn't one: it is noted in `addedMembers`.
+function protosHarmed() {
+  if (sameList(protosRecord(), startProtos)) return false;
+  const added = [];
+  const rest = protosRecord((n, p, k, d) => {
+    if (startKeys[n].has(k) || typeof k !== "string" || IMPLICIT_NAMES.has(k)) return false;
+    // Only a `for...in` over a function lists what a function inherits.
+    if (d.enumerable && p !== Function.prototype) return false;
+    const above = Object.getPrototypeOf(p);
+    if (above !== null && k in above) return false;
+    added.push([k, `${PROTO_NAMES[n]}.prototype.${k}`]);
+    return true;
+  });
+  if (!sameList(rest, startProtos)) {
+    harmedMember = changedMember(new Set(added.map(([, label]) => label)));
+    return true;
+  }
+  for (const [k, label] of added) addedMembers.set(k, label);
+  protoQuick = protoQuickRecord();
+  return false;
+}
+
+// The first member that was added, replaced or removed, for the message.
+function changedMember(unseen) {
+  for (let n = 0; n < BUILTIN_PROTOS.length; n++) {
+    const p = BUILTIN_PROTOS[n];
+    const now = new Set(Reflect.ownKeys(p));
+    for (const k of new Set([...startKeys[n], ...now])) {
+      if (startKeys[n].has(k) && now.has(k)) {
+        const at = startIndex(n, k);
+        const d = reflectOwnDescriptor(p, k);
+        if (sameList([d.value, d.get, d.set, d.enumerable, d.writable], startProtos.slice(at + 1, at + 6))) continue;
+      }
+      const label = `${PROTO_NAMES[n]}.prototype.${String(k)}`;
+      if (!startKeys[n].has(k) && (unseen.has(label) || addedMembers.has(k))) continue;
+      return label;
+    }
+  }
+  return null;
+}
+
+// Where the record of prototype `n`'s member `key` starts in `startProtos`.
+function startIndex(n, key) {
+  let at = 0;
+  for (let i = 0; i < n; i++) at += startKeys[i].size * 6 + 1;
+  return at + [...startKeys[n]].indexOf(key) * 6;
+}
 
 // The same check, quickly, for a call that defined no property through
 // `Object.defineProperty` and its kin (those are wrapped, and send the
@@ -3426,6 +3767,9 @@ let protoFile = null;
 // left set it would send a frozen build back on the first page call.
 function rebaselineProtos() {
   startProtos = protosRecord();
+  startKeys = BUILTIN_PROTOS.map((p) => new Set(Reflect.ownKeys(p)));
+  addedMembers.clear();
+  definedOnProto = false;
   protoQuick = protoQuickRecord();
   protoFile = null;
   definedOnWatched = false;
@@ -3825,7 +4169,17 @@ function whoChanged(list, among) {
 }
 
 function protosChanged(who) {
-  return `${who} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
+  const what = harmedMember === null ? "`Array.prototype` and the like" : `\`${harmedMember}\``;
+  return `${who} changes one of JavaScript's built-in prototypes (${what}), which 11ty's templates use and Brrrty's don't`;
+}
+
+function usesName(text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_$])${escaped}(?![A-Za-z0-9_$])`).test(text);
+}
+
+function addedMemberUsed(label, where, name) {
+  return `a function the pages call adds \`${label}\` while pages render, and ${where} uses the name \`${name}\`: what it sees there in 11ty depends on whether the function has run yet. Add it at the top of the config instead`;
 }
 
 // Whether the time zone is no longer the one the proofs about dates were made in: what Brrrty
@@ -3843,18 +4197,20 @@ function checkAfterCall(labelOf) {
   calledCount++;
   const complete = definedOnWatched;
   definedOnWatched = false;
+  const onProto = definedOnProto;
+  definedOnProto = false;
   if (complete && exportsMode === "frozen") {
     // Whether it changed anything, the walk says.
-    cantVouch("the site's code defines a property on a value a data file gave, or on a built-in prototype");
+    cantVouch("the site's code defines a property on a value a data file gave");
     return;
   }
   const now = rawNow();
   if (callsSince === 0) callsSince = now;
   addUnchecked(unwalked, labelOf);
   addUnchecked(uncompared, labelOf);
-  if (complete || compareMs <= COMPARE_SHARE * (now - callsSince)) {
+  if (onProto || complete || compareMs <= COMPARE_SHARE * (now - callsSince)) {
     comparedCount++;
-    if (complete ? !sameList(protosRecord(), startProtos) : !protosSame()) {
+    if ((onProto || complete || !protosSame()) && protosHarmed()) {
       exportChange = protosChanged(whoChanged(uncompared, "a function the pages call"));
       return;
     }
@@ -3888,7 +4244,7 @@ for (const [obj, name] of [
   [Object, "seal"],
 ]) {
   wrapFirst(obj, name, (target) => {
-    if (isObject(target) && watchedObjects.has(target)) definedOnWatched = true;
+    markDefinedOn(target);
     if (plainStandIn(target)) noteWrite();
   });
 }
@@ -4378,7 +4734,9 @@ function fromMarker(w, tag, def) {
       // an own, hidden property so that awaiting the result doesn't count as reading a member.
       Object.defineProperty(result, "then", { value: undefined, enumerable: false });
       const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
-      const template = { read: async () => read };
+      // As many promise steps as 11ty's, which returns a promise it keeps (see `pageAdds`).
+      const kept = Promise.resolve(read);
+      const template = { read: async () => kept };
       if (front !== undefined) template.frontMatter = front;
       return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
@@ -4938,6 +5296,7 @@ function eleventyInputPath(file) {
 }
 
 function customInstance(ext, inputPath, content, layout = false) {
+  noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
   let inner;
@@ -5074,6 +5433,7 @@ function templateInputContent(entry, inputPath, error) {
 let lastCustomRender = null;
 
 function customPermalinkInstance(ext, file, permalink) {
+  noteRan(permalink, relFile(file));
   return {
     get describedRender() {
       return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
@@ -5712,8 +6072,12 @@ function guardedThis(target, set) {
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
 const NEEDS_CTX = "\u0001needs-ctx";
-// Whether a function's source mentions `ctx` or `getVariables`: the only functions Brrrty sends
-// a Nunjucks template's variables to. Decided before the call, so a call never runs twice.
+// Whether a function may read a Nunjucks template's variables, by its source: the only functions
+// Brrrty sends them to. It mentions `ctx` or `getVariables`, or uses `this` other than as
+// `this.name`, so something else gets hold of it (`helper(this)`, `this["c" + "tx"]`). A `this` in
+// a string or a comment counts too: that only sends variables nobody reads. Decided before the
+// call, so a call never runs twice.
+const MAY_READ_CTX = /\b(ctx|getVariables)\b|\bthis\b(?!\s*\??\.\s*[\p{ID_Start}_$#\\])/u;
 const readsCtxCache = new WeakMap();
 function readsCtx(fn) {
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
@@ -5723,7 +6087,7 @@ function readsCtx(fn) {
     try {
       src = Function.prototype.toString.call(fn);
     } catch {}
-    r = /\b(ctx|getVariables)\b/.test(src);
+    r = MAY_READ_CTX.test(src);
     readsCtxCache.set(fn, r);
   }
   return r;
@@ -5792,9 +6156,8 @@ function nunjucksThis(target, sent, set, njk) {
     throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
   if (njk.lazy) {
-    // Nothing was sent, and the function's source didn't mention `ctx` or `getVariables` (see
-    // `readsCtx`), so a read here is through something Brrrty can't see ahead of the call (a
-    // helper, `this["c"+"tx"]`). The call is never repeated: refuse.
+    // Nothing was sent, as nothing in the function's source says it could get here (see
+    // `readsCtx`; `eval` can). The call is never repeated: refuse.
     const need = () => {
       throw refuse(
         "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
@@ -6447,6 +6810,64 @@ function callReply(r) {
 
 // --- The request loop. ---
 
+// One call of a page's function. `follower`: what follows its writes, when that isn't for the request
+// to say (see `together`).
+async function pageCall(req, follower = null) {
+  const p = getPage(req.page);
+  const handle = getHandle(req.handle);
+  // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+  const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
+  // A computed value is set where it goes; a plain permalink isn't.
+  const adds = req.writes === "add";
+  follower ??= req.writes === undefined ? null : adds ? pageAdds(p.data, req.set) : pageWrites(p.data, req.set);
+  // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
+  const without = (reply) => {
+    if (follower === null || !follower.wrote) return reply;
+    dropPersistent();
+    return { ...reply, dropShared: true };
+  };
+  S().follower = follower;
+  let r;
+  try {
+    r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+  } catch (e) {
+    if (e instanceof Stale) throw e;
+    return without(failedReply(e));
+  } finally {
+    S().follower = null;
+    if (adds) follower.close();
+  }
+  if (follower?.outOfOrder) {
+    return without({
+      refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
+      dropShared: r.dropShared,
+    });
+  }
+  if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
+  let writes = null;
+  if (follower !== null) {
+    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
+    if (!follower.settle()) return without(cant);
+    if (returnsWritten(r.value)) {
+      return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
+    }
+    if (adds || req.writes === "all") {
+      writes = follower.all();
+      if (writes === null) return without(cant);
+      if (writes.length === 0) writes = null;
+    } else if (follower.wrote) {
+      writes = [];
+    }
+  }
+  if (typeof req.set === "string") {
+    if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
+    ownPath(p.data, req.set);
+    lodashSet(p.data, req.set, r.value);
+  }
+  if (writes === null) return { okText: r.okText };
+  return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
+}
+
 async function handle(req) {
   switch (req.op) {
     case "setArg": {
@@ -6467,7 +6888,7 @@ async function handle(req) {
       if (state.changed) {
         return { changedArgument: true };
       }
-      if (protoFile === null && (definedOnWatched ? !sameList(protosRecord(), startProtos) : !protosSame())) {
+      if (protoFile === null && (definedOnProto || !protosSame()) && protosHarmed()) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
@@ -6490,6 +6911,7 @@ async function handle(req) {
       // is an object literal; any other is a script whose top-level
       // declarations (var, let, const, function, class) become the data.
       cantVouch("front matter ran as JavaScript");
+      noteRan(String(req.code), `the front matter of ${String(req.inputPath)}`);
       const value = await runFrontMatter(String(req.code), req.path, String(req.inputPath));
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
@@ -6512,6 +6934,7 @@ async function handle(req) {
       if (!scopeData.has(req.sid)) throw new Error("a setup script for a page that isn't open");
       const key = String(req.key);
       const code = String(req.code);
+      noteRan(code, `the \`webc:setup\` script of ${req.file}`);
       const earlier = setupRuns.get(key);
       if (earlier !== undefined && earlier.code === code) {
         // A later page: 11ty gives it the first page's setup, whatever its own data says.
@@ -6565,6 +6988,7 @@ async function handle(req) {
       // (sloppy mode, for `with`). A throw refuses, naming the expression.
       cantVouch("an expression ran as JavaScript");
       const code = String(req.code);
+      noteRan(code, `the expression \`${code}\``);
       if (!scopeData.has(req.sid)) throw new Error("an expression for a page that isn't open");
       const page = scopeData.get(req.sid);
       const local = fromWire(req.scope);
@@ -6717,7 +7141,7 @@ async function handle(req) {
         for (const [v, file] of loadedRoots) {
           if (!sameList(recheckRecord(v), loadRecords.get(v))) changed.push(relFile(file));
         }
-        protos = !sameList(protosRecord(), startProtos);
+        protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
         // failed write will be seen; walk otherwise.
         const freezing = changed.length === 0 && !protos && unprovable === null && (await watching);
@@ -6813,10 +7237,19 @@ async function handle(req) {
           };
         }
       }
-      if (!sameList(protosRecord(), startProtos)) {
+      if (protosHarmed()) {
         return { refused: protosChanged(uncompared.calls.length ? whoChanged(uncompared, "a function the pages call") : "a function from the data"), impure: true };
       }
-      return { ok: imagesHeld() };
+      if (addedMembers.size === 0) return { ok: imagesHeld() };
+      // Rust has the text of the templates it loaded and the files the site's code did; what else
+      // ran is here.
+      for (const [name, label] of addedMembers) {
+        const ran = ranTexts.find((t) => usesName(t.text, name));
+        if (ran) return { refused: addedMemberUsed(label, ran.where, name), impure: true };
+        const used = virtualTemplates.find((t) => usesName(t.content, name));
+        if (used) return { refused: addedMemberUsed(label, `the virtual template ${used.inputPath}`, name), impure: true };
+      }
+      return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
     }
     case "isPure":
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
@@ -6877,59 +7310,10 @@ async function handle(req) {
       if (failed) return failed;
       return { ok: vars.map((v) => toWellFormed(String(v))) };
     }
-    case "pageCall": {
-      const p = getPage(req.page);
-      const handle = getHandle(req.handle);
-      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
-      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
-      // A computed value is set where it goes; a plain permalink isn't.
-      const follower = req.writes === undefined ? null : pageWrites(p.data, req.set);
-      // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
-      const without = (reply) => {
-        if (follower === null || !follower.wrote) return reply;
-        dropPersistent();
-        return { ...reply, dropShared: true };
-      };
-      S().follower = follower;
-      let r;
-      try {
-        r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
-      } catch (e) {
-        if (e instanceof Stale) throw e;
-        return without(failedReply(e));
-      } finally {
-        S().follower = null;
-      }
-      if (follower?.outOfOrder) {
-        return without({
-          refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
-          dropShared: r.dropShared,
-        });
-      }
-      if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
-      let writes = null;
-      if (follower !== null) {
-        const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-        if (!follower.settle()) return without(cant);
-        if (returnsWritten(r.value)) {
-          return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
-        }
-        if (req.writes === "all") {
-          writes = follower.all();
-          if (writes === null) return without(cant);
-          if (writes.length === 0) writes = null;
-        } else if (follower.wrote) {
-          writes = [];
-        }
-      }
-      if (typeof req.set === "string") {
-        if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
-        ownPath(p.data, req.set);
-        lodashSet(p.data, req.set, r.value);
-      }
-      if (writes === null) return { okText: r.okText };
-      return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
-    }
+    case "pageCall":
+      return pageCall(req);
+    case "together":
+      return together(req);
     case "pageSet": {
       const p = getPage(req.page);
       if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
@@ -7267,7 +7651,8 @@ async function handleRequest(req, after) {
       return;
     }
     // While the watcher starts.
-    if (req.op === "configLoad") {
+    // A worker started walking has nothing to look for.
+    if (req.op === "configLoad" && !walkOnly) {
       const started = rawNow();
       lookAhead(req.path);
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
@@ -7374,7 +7759,7 @@ function endRequest(req, run, reply) {
   frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : isContained ? "e" : s.left && read === null ? "l" : "r", req.id, reply, clock);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
-  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
     checkAfterCall(() =>
       typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
     );

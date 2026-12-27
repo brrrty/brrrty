@@ -32,6 +32,16 @@
 //! layout's call before a content's, and neither do the replays. So the calls
 //! made up to there can be replayed while the build renders the layouts.
 //!
+//! Where computed functions may write onto other pages' data and the order of
+//! the pages isn't known, 11ty's way of calling them matters too: it starts
+//! every page's at once, and each goes on while the others wait. The build
+//! calls them one after another, so the replays start them all at once
+//! ([`Together`]) in each of the orders 11ty may add the pages in, one order
+//! to a worker: a worker that has made the calls keeps what they left. With
+//! more than two orders, others make only these calls ([`Orders::only_start`]).
+//! What a function takes from another page's call, by whatever way, differs in
+//! one of them.
+//!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
 //! collections, the computed data, the renders), so the calls made before it
@@ -41,7 +51,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,6 +61,28 @@ use serde_json::{Value as Json, json};
 
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
 use crate::wire::{DynamicDef, Line};
+
+/// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
+/// In a string, the quotes would be escaped.
+pub(crate) const ADDS: &str = r#","writes":"add","at":"#;
+
+/// With more orders than this to start them in, they aren't checked, and the check fails.
+const MOST_STARTS: usize = 32;
+
+/// How many of them are tried at the same time, beside the two replays.
+const STARTERS: usize = 3;
+
+/// The orders one replay takes.
+#[derive(Clone, Copy)]
+pub(crate) struct Orders {
+    /// The data files and the calls in the reverse of the build's order; otherwise the files rotated
+    /// by one, and the calls by name.
+    pub reverse: bool,
+    /// Which of [`Calls::starts`], or the first when there is no such.
+    pub start: usize,
+    /// It is done once it has started those calls, with all that comes before them.
+    pub only_start: bool,
+}
 
 /// What a replay's worker needs to start Node, known before the first run
 /// has loaded anything: its Node starts then, while the first run loads.
@@ -107,6 +139,9 @@ pub(crate) struct Calls {
     /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
     /// content and layouts together.
     pub serial: bool,
+    /// The orders 11ty may start the calls of [`Together`] in, by the numbers of their pages, when
+    /// one of them wrote (see [`brrrty_js::runtime::JsRuntime::starts`]).
+    pub starts: Option<Arc<Vec<Vec<usize>>>>,
     /// Run the renders too that a replay may leave out ([`Record::contained`]).
     pub whole: bool,
 }
@@ -191,9 +226,63 @@ impl Drop for Handle {
 impl Handle {
     /// Start a worker that loads the data again with the template and
     /// directory data modules in the reverse of the build's order
-    /// (`reverse`) or rotated by one, then waits for the calls.
-    pub fn start(boot: Boot, reverse: bool) -> Handle {
+    /// ([`Orders::reverse`]) or rotated by one, then waits for the calls.
+    pub fn start(boot: Boot, orders: Orders) -> Handle {
         let (tx, rx) = mpsc::channel();
+        Handle::spawn(tx, move |live, cancelled| {
+            work(&boot, orders, rx, live, cancelled)
+        })
+    }
+
+    /// Start the replays for the orders in [`Calls::starts`] that the two of the whole build don't
+    /// take, a few at a time. Each has a Node of its own: what a function keeps from one order would
+    /// hide what it does in the next.
+    pub fn start_others(boot: &Boot, loads: &Arc<Loads>, calls: &Arc<Calls>) -> Vec<Handle> {
+        let many = calls.starts.as_ref().map_or(0, |s| s.len());
+        if many > MOST_STARTS {
+            return Vec::new();
+        }
+        let next = Arc::new(AtomicUsize::new(2));
+        let starter = |_| {
+            let (boot, loads, calls) = (boot.clone(), loads.clone(), calls.clone());
+            let next = next.clone();
+            Handle::spawn(mpsc::channel().0, move |live, cancelled| {
+                loop {
+                    let start = next.fetch_add(1, Ordering::SeqCst);
+                    if start >= many {
+                        return Ok(());
+                    }
+                    // All it is sent is known already.
+                    let (tx, rx) = mpsc::channel();
+                    let ahead = calls.lines.iter().filter(|l| l.goes_ahead());
+                    let _ = tx.send(Msg::Loads(loads.clone()));
+                    for line in ahead {
+                        let _ = tx.send(Msg::Line(line.text.clone()));
+                    }
+                    let _ = tx.send(Msg::Run(calls.clone()));
+                    let orders = Orders {
+                        reverse: true,
+                        start,
+                        only_start: true,
+                    };
+                    let done = work(&boot, orders, rx, live, cancelled);
+                    if done.is_err() {
+                        // One is enough.
+                        next.store(many, Ordering::SeqCst);
+                        return done;
+                    }
+                }
+            })
+        };
+        (0..many.saturating_sub(2).min(STARTERS))
+            .map(starter)
+            .collect()
+    }
+
+    fn spawn(
+        tx: Sender<Msg>,
+        work: impl FnOnce(&Mutex<Option<u32>>, &AtomicBool) -> Result<(), Failure> + Send + 'static,
+    ) -> Handle {
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -206,7 +295,7 @@ impl Handle {
                 let done = done.clone();
                 let (live, cancelled) = (live.clone(), cancelled.clone());
                 move || {
-                    let _ = done.send(work(&boot, reverse, rx, &live, &cancelled));
+                    let _ = done.send(work(&live, &cancelled));
                 }
             });
         if let Err(e) = spawned {
@@ -224,7 +313,12 @@ impl Handle {
 
     /// The replay check's two workers.
     pub fn both(boot: &Boot) -> [Handle; 2] {
-        [true, false].map(|reverse| Handle::start(boot.clone(), reverse))
+        let whole = |reverse, start| Orders {
+            reverse,
+            start,
+            only_start: false,
+        };
+        [whole(true, 1), whole(false, 0)].map(|orders| Handle::start(boot.clone(), orders))
     }
 
     /// Have it load the data, and define the values of `lines` that wait for no moment.
@@ -253,6 +347,18 @@ impl Handle {
             }))
         })
     }
+}
+
+/// What all of `replays` found: one that follows the order does whatever was left out, and else a
+/// read of what was left out says that they can't tell.
+pub(crate) fn finish(replays: impl IntoIterator<Item = Handle>) -> Result<(), Failure> {
+    let rank = |f: &Failure| match f {
+        Failure::Differs(..) => 0,
+        Failure::Read(_) => 1,
+        Failure::Runtime(_) | Failure::Again(_) => 2,
+    };
+    let found = replays.into_iter().filter_map(|r| r.finish().err());
+    found.min_by_key(rank).map_or(Ok(()), Err)
 }
 
 fn runtime(why: impl Into<String>) -> Failure {
@@ -315,7 +421,7 @@ fn floor() -> Duration {
 
 fn work(
     boot: &Boot,
-    reverse: bool,
+    orders: Orders,
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
     cancelled: &AtomicBool,
@@ -328,7 +434,7 @@ fn work(
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
-        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
+        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, orders, rx, cancelled),
         // The build ended without the check.
         _ => Ok(()),
     };
@@ -342,7 +448,7 @@ fn work(
 fn work_with(
     w: &mut Worker,
     loads: &Loads,
-    reverse: bool,
+    orders: Orders,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
@@ -364,7 +470,7 @@ fn work_with(
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
     hide(w, &loads.missed)?;
-    let mut early = loads_reordered(w, loads, reverse, cancelled).and_then(|()| {
+    let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
             if loads.plain {
@@ -395,8 +501,8 @@ fn work_with(
             Ok(Msg::Run(calls)) => {
                 let done = early
                     .and_then(|()| hide(w, &calls.missed))
-                    .and_then(|()| replay(w, &calls, reverse));
-                if !calls.more {
+                    .and_then(|()| replay(w, &calls, orders));
+                if !calls.more || orders.only_start {
                     return done;
                 }
                 early = done;
@@ -529,12 +635,197 @@ struct Phase {
 }
 
 /// What `ahead` sends.
-#[derive(Clone, Copy)]
 enum Step {
     /// By index into [`Calls::lines`].
     Line(usize),
     /// By index into [`Calls::records`].
     Call(usize),
+    /// [`Together::calls`].
+    Together(Vec<usize>),
+}
+
+/// The calls of computed functions that 11ty starts all at once (see the worker's `together`), by
+/// index into [`Calls::records`].
+struct Together {
+    /// What comes before them in their pages' units: it opens the pages.
+    before: Vec<usize>,
+    /// In the order they start in.
+    calls: Vec<usize>,
+}
+
+impl Together {
+    /// Those of `units`, which run in `order`, when one of them wrote.
+    fn of(calls: &Calls, units: &[Unit], order: &[usize], start: usize) -> Together {
+        let mut out = Together {
+            before: Vec::new(),
+            calls: Vec::new(),
+        };
+        let Some(pages) = calls.starts.as_deref() else {
+            return out;
+        };
+        let Some(pages) = pages.get(start).or(pages.first()) else {
+            return out;
+        };
+        let place: HashMap<usize, usize> = pages.iter().enumerate().map(|(n, &p)| (p, n)).collect();
+        for &u in order {
+            let records = &units[u].records;
+            let Some(last) = records.iter().rposition(|&i| calls.adds(i).is_some()) else {
+                continue;
+            };
+            let (adds, before): (Vec<usize>, _) = records[..=last]
+                .iter()
+                .partition(|&&i| calls.adds(i).is_some());
+            out.before.extend(before);
+            out.calls.extend(adds);
+        }
+        let place = |&i: &usize| calls.adds(i).and_then(|page| place.get(&page));
+        out.calls.sort_by_key(|i| (place(i), *i));
+        out
+    }
+
+    /// `sequence` with these calls in one step, where the first of them or of what comes before
+    /// them was.
+    fn steps(self, sequence: Vec<usize>) -> Vec<Step> {
+        let mine: HashSet<usize> = self.before.iter().chain(&self.calls).copied().collect();
+        let mut group = Some(self);
+        let mut steps = Vec::with_capacity(sequence.len());
+        for i in sequence {
+            if !mine.contains(&i) {
+                steps.push(Step::Call(i));
+            } else if let Some(group) = group.take() {
+                steps.extend(group.before.into_iter().map(Step::Call));
+                steps.push(Step::Together(group.calls));
+            }
+        }
+        steps
+    }
+}
+
+/// The request that makes `calls` at once, from the text of each and its clock's values.
+fn together_text<'a>(calls: impl Iterator<Item = (String, Option<&'a str>)>) -> String {
+    let mut text = String::from(r#"{"op":"together","calls":["#);
+    for (n, (call, feed)) in calls.enumerate() {
+        if n > 0 {
+            text.push(',');
+        }
+        text.push_str("{\"feed\":");
+        text.push_str(feed.unwrap_or("null"));
+        text.push(',');
+        text.push_str(call.strip_prefix('{').unwrap_or(&call));
+    }
+    text.push_str("]}");
+    text
+}
+
+/// A reply's `ok` and what the call added to pages (see the worker's `pageAdds`), apart.
+fn apart(mut reply: Json) -> (Json, Vec<Json>) {
+    let mut added = Vec::new();
+    let inner = reply.pointer_mut("/ok/$o").and_then(Json::as_array_mut);
+    if let Some([value, writes]) = inner.map(Vec::as_mut_slice)
+        && value[0] == "brrrty:result"
+        && writes[0] == "brrrty:writes"
+    {
+        if let Json::Array(list) = writes[1].take() {
+            added = list;
+        }
+        let value = value[1].take();
+        reply["ok"] = value;
+    }
+    (reply, added)
+}
+
+/// What the calls left on the pages, by page and key: the texts of a value, or of a list's elements.
+type Left = HashMap<String, Vec<String>>;
+
+fn texts(list: &Json) -> Vec<String> {
+    let text = |t: &Json| t.as_str().unwrap_or_default().to_string();
+    list.as_array().into_iter().flatten().map(text).collect()
+}
+
+/// What `added`, by each call in the order they start in, leaves when no call takes anything from
+/// another: each list in the order of the steps, then of the calls. The build puts its lists
+/// together the same way (`put_together`). With the keys whose order can't be told, as a step isn't
+/// known.
+fn left_by(added: Vec<Vec<Json>>) -> (Left, HashSet<String>) {
+    let mut parts: HashMap<String, Vec<(i64, Vec<String>)>> = HashMap::new();
+    for w in added.into_iter().flatten() {
+        let step = w[5].as_f64().unwrap_or(-1.0) as i64;
+        let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
+        parts.entry(on).or_default().push((step, texts(&w[7])));
+    }
+    let mut unordered = HashSet::new();
+    let left = parts.into_iter().map(|(on, mut parts)| {
+        parts.sort_by_key(|(step, _)| *step);
+        let adds = parts.iter().filter(|(_, t)| !t.is_empty()).count();
+        if adds > 1 && parts.iter().any(|(step, _)| *step < 0) {
+            unordered.insert(on.clone());
+        }
+        (on, parts.into_iter().flat_map(|(_, t)| t).collect())
+    });
+    (left.collect(), unordered)
+}
+
+/// Compares the reply to `order`, calls made at once, with the first run's, made one after another.
+/// `same` compares two replies to one call.
+fn compare_together(
+    calls: &Calls,
+    order: &[usize],
+    got: &str,
+    mut same: impl FnMut(&Json, &Json) -> bool,
+) -> Result<(), Failure> {
+    let mut got = parse(got);
+    if got["ok"]["running"] == true {
+        return Err(Failure::Differs(
+            "a computed function leaves something running that may still add to other pages' data"
+                .into(),
+            None,
+        ));
+    }
+    let replies = got["ok"]["calls"].take();
+    let replies = replies.as_array().map_or(&[][..], Vec::as_slice);
+    if replies.len() != order.len() {
+        return Err(runtime("the replay check got a reply it can't read"));
+    }
+    let mut added = Vec::with_capacity(order.len());
+    for (&i, reply) in order.iter().zip(replies) {
+        let r = &calls.records[i];
+        let (first, adds) = apart(result(&r.body));
+        added.push(adds);
+        if !r.unchecked && !same(&first, reply) {
+            return Err(Failure::Differs(
+                difference(r, &reply.to_string()),
+                r.handle.map(u64::from),
+            ));
+        }
+    }
+    let (mut left, unordered) = left_by(added);
+    let mut now = Left::new();
+    for w in got["ok"]["written"].as_array().into_iter().flatten() {
+        let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
+        now.insert(on, texts(&w[4]));
+    }
+    for on in &unordered {
+        for all in [&mut left, &mut now] {
+            if let Some(t) = all.get_mut(on) {
+                t.sort_unstable();
+            }
+        }
+    }
+    if left != now {
+        let on = left
+            .iter()
+            .find(|(on, t)| now.get(*on) != Some(t))
+            .map(|(on, _)| on)
+            .or_else(|| now.keys().find(|on| !left.contains_key(*on)));
+        return Err(Failure::Differs(
+            format!(
+                "what computed functions add to other pages' data ({}) is different when the pages' functions run at the same time, as 11ty runs them",
+                on.map_or("", String::as_str)
+            ),
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// One render's requests, in order.
@@ -614,6 +905,15 @@ impl Calls {
             && self.records[self.replayed..]
                 .iter()
                 .all(|r| !r.made && !r.names_made && r.dynamic.is_empty())
+    }
+
+    /// The number of the page of record `i`, when it is one of the calls 11ty starts at once
+    /// ([`Together`]).
+    fn adds(&self, i: usize) -> Option<usize> {
+        let r = &self.records[i];
+        let (_, page) = r.text.split_once(ADDS).filter(|_| r.op == "pageCall")?;
+        let end = page.find(|c: char| !c.is_ascii_digit());
+        page[..end.unwrap_or(page.len())].parse().ok()
     }
 
     /// The functions calls made that request `i` names: in itself, and in
@@ -755,7 +1055,16 @@ pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
+fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<(), Failure> {
+    let interleave = orders.reverse;
+    if let Some(starts) = &calls.starts
+        && (starts.is_empty() || starts.len() > MOST_STARTS)
+    {
+        return Err(Failure::Differs(
+            "computed functions write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
+            None,
+        ));
+    }
     w.deadline = Some(deadline(calls.slowest));
     // The clock and random values the first run's calls read, by kind,
     // in the order it read them.
@@ -786,11 +1095,12 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
             steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
             let units = calls.units(&phase.records, false);
             let order = order_of(calls, &units, interleave);
-            steps.extend(
-                sequence(&units, &order, interleave)
-                    .into_iter()
-                    .map(Step::Call),
-            );
+            let together = Together::of(calls, &units, &order, orders.start);
+            steps.extend(together.steps(sequence(&units, &order, interleave)));
+        }
+        if orders.only_start {
+            let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
+            steps.truncate(end.map_or(0, |end| end + 1));
         }
         return ahead(w, calls, &steps);
     }
@@ -808,7 +1118,9 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         }
         let units = calls.units(&phase.records, true);
         let order = order_of(calls, &units, interleave);
-        stepped(w, &mut st, &units, &order, interleave)?;
+        if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
+            break;
+        }
     }
     Ok(())
 }
@@ -885,11 +1197,19 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
         let out = 'all: {
-            for (done, &step) in steps.iter().enumerate() {
+            for (done, step) in steps.iter().enumerate() {
                 while sent < steps.len() && sent - done < AHEAD {
-                    let line = match steps[sent] {
-                        Step::Line(i) => calls.lines[i].text.to_string(),
-                        Step::Call(i) => {
+                    let line = match &steps[sent] {
+                        &Step::Line(i) => calls.lines[i].text.to_string(),
+                        Step::Together(order) => {
+                            let texts = order
+                                .iter()
+                                .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
+                            let (id, line) = w.line_for(&together_text(texts), None);
+                            ids.push_back(id);
+                            line
+                        }
+                        &Step::Call(i) => {
                             let r = &calls.records[i];
                             let (id, line) = w.line_for(&calls.text(i), calls.feed(i));
                             if !r.one_way {
@@ -905,8 +1225,12 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     }
                     sent += 1;
                 }
-                let Step::Call(i) = step else { continue };
-                let r = &calls.records[i];
+                let r = match step {
+                    Step::Line(_) => continue,
+                    // Named by the first of them; a computed function asks nothing.
+                    Step::Together(order) => &calls.records[order[0]],
+                    &Step::Call(i) => &calls.records[i],
+                };
                 if r.one_way {
                     continue;
                 }
@@ -943,6 +1267,12 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
+                if let Step::Together(order) = step {
+                    match compare_together(calls, order, &got.body, same_result) {
+                        Ok(()) => continue,
+                        Err(e) => break 'all Err(e),
+                    }
+                }
                 if !r.unchecked && !got.left && !same_body(&got.body, &r.body) {
                     break 'all Err(Failure::Differs(
                         difference(r, &got.body),
@@ -991,14 +1321,15 @@ struct State<'c> {
 
 /// Replay one request at a time: for a build where requests name functions
 /// that calls made (each worker numbers them as it makes them), or where a
-/// call changed a kept value (the worker is then sent every value again).
+/// call changed a kept value (the worker is then sent every value again). Gives whether it made the
+/// calls of [`Together`], after which it stops when they are all that is asked for.
 fn stepped(
     w: &mut Worker,
     st: &mut State,
     units: &[Unit],
     order: &[usize],
-    interleave: bool,
-) -> Result<(), Failure> {
+    orders: Orders,
+) -> Result<bool, Failure> {
     let calls = st.calls;
     let unready = || {
         Failure::Differs(
@@ -1007,7 +1338,30 @@ fn stepped(
             None,
         )
     };
-    if interleave {
+    let Together {
+        before,
+        calls: at_once,
+    } = Together::of(calls, units, order, orders.start);
+    let mine: HashSet<usize> = before.iter().chain(&at_once).copied().collect();
+    let mut started = false;
+    // Gives whether that was all.
+    let mut step = |st: &mut State, w: &mut Worker, i: usize| {
+        if !mine.contains(&i) {
+            return st.step(w, i).map(|()| false);
+        }
+        if std::mem::replace(&mut started, true) {
+            return Ok(false);
+        }
+        let known = |i: &usize| calls.uses(*i).iter().all(|h| st.functions.contains_key(h));
+        if !mine.iter().all(known) {
+            return Err(unready());
+        }
+        for &i in &before {
+            st.step(w, i)?;
+        }
+        st.together(w, &at_once).map(|()| orders.only_start)
+    };
+    if orders.reverse {
         let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
         while !active.is_empty() {
             let mut progressed = false;
@@ -1017,7 +1371,9 @@ fn stepped(
                 if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
                     continue;
                 }
-                st.step(w, i)?;
+                if step(st, w, i)? {
+                    return Ok(true);
+                }
                 slot.1 += 1;
                 progressed = true;
             }
@@ -1037,11 +1393,13 @@ fn stepped(
             };
             let u = pending.remove(pos);
             for &i in &units[u].records {
-                st.step(w, i)?;
+                if step(st, w, i)? {
+                    return Ok(true);
+                }
             }
         }
     }
-    Ok(())
+    Ok(started)
 }
 
 impl State<'_> {
@@ -1077,8 +1435,8 @@ impl State<'_> {
         }
     }
 
-    /// Send the first run's request `i` again, and compare the reply.
-    fn step(&mut self, w: &mut Worker, i: usize) -> Result<(), Failure> {
+    /// Request `i` in this worker's terms, once the worker has the dynamic definitions it needs.
+    fn request(&mut self, w: &mut Worker, i: usize) -> Result<String, Failure> {
         let r = &self.calls.records[i];
         for root in &r.dynamic {
             if self.defined.contains(root) {
@@ -1093,11 +1451,32 @@ impl State<'_> {
                 self.defined.insert(*root);
             }
         }
-        let mut text = self.calls.text(i);
-        if r.names_made {
-            text = self.rewrite(&parse(&text), true).to_string().into();
+        let text = self.calls.text(i);
+        Ok(if r.names_made {
+            self.rewrite(&parse(&text), true).to_string()
+        } else {
+            text.into_owned()
+        })
+    }
+
+    /// Make `order`, calls 11ty starts at once, and compare what they give.
+    fn together(&mut self, w: &mut Worker, order: &[usize]) -> Result<(), Failure> {
+        let mut texts = Vec::with_capacity(order.len());
+        for &i in order {
+            texts.push((self.request(w, i)?, self.calls.feed(i)));
         }
-        let text: &str = &text;
+        let got = send(w, &together_text(texts.into_iter()), None)?;
+        let calls = self.calls;
+        compare_together(calls, order, &got.body, |a, b| {
+            self.same(a, b) || same_result(a, b)
+        })?;
+        self.forgotten(w, &got)
+    }
+
+    /// Send the first run's request `i` again, and compare the reply.
+    fn step(&mut self, w: &mut Worker, i: usize) -> Result<(), Failure> {
+        let r = &self.calls.records[i];
+        let text = &self.request(w, i)?;
         if r.one_way {
             let (_, line) = w.line_for(text, None);
             return w.write_line(&line).map_err(Failure::Runtime);
@@ -1123,6 +1502,11 @@ impl State<'_> {
                 r.handle.map(u64::from),
             ));
         }
+        self.forgotten(w, &got)
+    }
+
+    /// Sends the worker every value again when `got` says it forgot them.
+    fn forgotten(&mut self, w: &mut Worker, got: &Frame) -> Result<(), Failure> {
         if got.head.get("dropShared").is_some() {
             // The worker forgot its values: every one again, made afresh.
             send(w, r#"{"op":"resetDefs"}"#, None)?;
@@ -1182,7 +1566,11 @@ fn same_body(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let (x, y) = (result(a), result(b));
+    same_result(&result(a), &result(b))
+}
+
+/// [`same_body`] of two replies as [`result`] gives them.
+fn same_result(x: &Json, y: &Json) -> bool {
     if x == y {
         return true;
     }
@@ -1190,7 +1578,7 @@ fn same_body(a: &str, b: &str) -> bool {
         let t = j.get("thrown")?;
         Some((t.get("name").cloned(), t.get("message").cloned()))
     };
-    match (key(&x), key(&y)) {
+    match (key(x), key(y)) {
         (Some(p), Some(q)) => p == q,
         // A refusal is not order-dependent state: both runs refused, and the text names the
         // function by the file each worker loaded it from, which differs per worker.

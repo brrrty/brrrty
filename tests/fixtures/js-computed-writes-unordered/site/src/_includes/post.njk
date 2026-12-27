@@ -1,0 +1,4 @@
+<h1>{{ title }}</h1>
+{{ content | safe }}
+<ul>{% for b in backlinks %}<li><a href="{{ b.url }}">{{ b.title }}</a></li>{% endfor %}</ul>
+<p>{% for o in outbound %}{{ o.slug }}={{ o.page.url }} {% endfor %}</p>

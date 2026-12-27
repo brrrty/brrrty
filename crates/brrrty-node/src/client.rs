@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::runtime::{
-    Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
-    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
+    AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
+    JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
     RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use brrrty_js::traps::FollowWrites;
@@ -23,6 +23,7 @@ use serde_json::{Value as Json, json};
 use crate::decode::decode_with;
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
+use crate::walk_memo::{self, WalkMemo};
 use crate::wire::{Added, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
@@ -696,9 +697,13 @@ pub struct Worker {
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
-    /// What they were started and loaded with, for two more (see [`Worker::replay_whole`]).
-    replay_boot: Option<crate::replay::Boot>,
-    replay_loads: Option<Arc<crate::replay::Loads>>,
+    /// Those that only start the calls of [`JsRuntime::starts`] in the orders the two don't.
+    starters: Vec<crate::replay::Handle>,
+    /// See [`JsRuntime::starts`].
+    starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// How to start more replays, and what they are told of the loads.
+    boot: Option<crate::replay::Boot>,
+    loaded: Option<Arc<crate::replay::Loads>>,
     /// The files the contents' calls missed, which the replays were told of then.
     contents_missed: Json,
     /// The replays have been sent how this worker loaded the data.
@@ -726,6 +731,17 @@ pub struct Worker {
     frozen: bool,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
+    /// Whether it was started walking.
+    started_walking: bool,
+    /// Where the build's own worker notes that this folder's builds walk; `None` for the
+    /// replay check's.
+    memo: Option<Memo>,
+}
+
+/// A folder's entry in the [`WalkMemo`]: what it holds for, and where it is kept.
+struct Memo {
+    key: u64,
+    folder: Option<PathBuf>,
 }
 
 /// What a worker's requests cost so far.
@@ -922,7 +938,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true, None)
+        Worker::start_checked(node, root, run_mode, replay, true, None, None)
     }
 
     /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
@@ -952,7 +968,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(&node.path, root, run_mode, None, order_check, None)
+        Worker::start_checked(&node.path, root, run_mode, None, order_check, None, None)
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -974,7 +990,7 @@ impl Worker {
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
             .then(|| "the config names an event that runs before the build".to_string());
-        Worker::start_checked(node, root, run_mode, None, order_check, walk)
+        Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
 
     fn start_checked(
@@ -984,13 +1000,22 @@ impl Worker {
         replay: Option<&crate::replay::Boot>,
         order_check: bool,
         walk: Option<String>,
+        config: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
-        let walk = match replay {
-            Some(boot) => boot.walk.clone(),
-            None => walk_roots().starting(root).or(walk),
+        let memo = replay.is_none().then(|| Memo {
+            key: walk_roots().key(node, root, run_mode, config),
+            folder: walk_memo::folder(root),
+        });
+        let walk = match (replay, &memo) {
+            (Some(boot), _) => boot.walk.clone(),
+            (None, Some(m)) => walk_roots()
+                .starting(root, m.key, m.folder.as_deref())
+                .or(walk),
+            (None, None) => walk,
         };
+        let started_walking = walk.is_some();
         let cannot =
             |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.display()));
         let source =
@@ -1054,13 +1079,13 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         // The replay check's Node starts now, while this one loads.
-        let replay_boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+        let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
             node: node.to_path_buf(),
             root: root.to_path_buf(),
             run_mode,
             walk: walk.clone(),
         });
-        let replays = replay_boot.as_ref().map(crate::replay::Handle::both);
+        let replays = boot.as_ref().map(crate::replay::Handle::both);
         Ok(Worker {
             _source: source,
             mux,
@@ -1095,8 +1120,10 @@ impl Worker {
             load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
-            replay_boot,
-            replay_loads: None,
+            starters: Vec::new(),
+            starts: None,
+            boot,
+            loaded: None,
             contents_missed: Json::Null,
             replays_started: false,
             order_check,
@@ -1113,7 +1140,35 @@ impl Worker {
             },
             frozen: false,
             walks: None,
+            started_walking,
+            memo,
         })
+    }
+
+    /// This build was sent back: this folder's next ones walk.
+    fn sent_back(&self, why: &str) {
+        if let Some(m) = &self.memo {
+            let why = format!("this folder's last build was sent back: {why}");
+            walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), why);
+        }
+    }
+
+    /// Note whether this build froze the data files' values or had to walk them, for the
+    /// next one. Not where it was started walking: it didn't find out.
+    fn note_walk(&self) {
+        let Some(m) = &self.memo else {
+            return;
+        };
+        if self.frozen {
+            walk_roots().froze(&self.root, m.folder.as_deref());
+        } else if let Some(why) = &self.walks
+            && !self.started_walking
+            // The user's asking says nothing about the site.
+            && std::env::var_os("BRRRTY_JS_EXPORTS").is_none_or(|v| v != "walk")
+        {
+            let why = format!("an earlier build of this folder walked: {why}");
+            walk_roots().walked(&self.root, m.key, m.folder.as_deref(), why);
+        }
     }
 
     /// The request that opens a page with `data`, and the page's number.
@@ -2335,7 +2390,7 @@ impl Worker {
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
-            walk_roots().sent_back(&self.root, why.as_str().unwrap_or(""));
+            self.sent_back(why.as_str().unwrap_or(""));
             let mut f = self.fail(&format!(
                 "the JavaScript worker has to check the data files' values after every call ({})",
                 why.as_str().unwrap_or("")
@@ -2421,6 +2476,7 @@ impl Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            starts: self.starts.clone(),
             whole: false,
         };
         if !self.table.dynamic.is_empty() || !calls.plain() {
@@ -2445,7 +2501,15 @@ impl Worker {
         for r in self.replays.iter().flatten() {
             r.run(calls.clone());
         }
+        self.start_others(&calls);
         Ok(self.replayed)
+    }
+
+    /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take.
+    fn start_others(&mut self, calls: &Arc<crate::replay::Calls>) {
+        if let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) {
+            self.starters = crate::replay::Handle::start_others(boot, loads, calls);
+        }
     }
 
     /// Start the replay check's two workers: they load the data again, in
@@ -2476,18 +2540,18 @@ impl Worker {
         for r in replays {
             r.begin(loads.clone(), &self.table.lines);
         }
-        self.replay_loads = Some(loads);
+        self.loaded = Some(loads);
     }
 
-    /// Check `calls` with two more replays that leave no render out: one of the first two found
-    /// that a call reads a global such a render sets. That says it can't be left out, not that
-    /// anything follows the order of the calls.
+    /// Check `calls` with new replays that leave no render out: one of the first found that a call
+    /// reads a global such a render sets. That says it can't be left out, not that anything
+    /// follows the order of the calls.
     fn replay_whole(
         &self,
         calls: &crate::replay::Calls,
         read: String,
     ) -> Result<(), crate::replay::Failure> {
-        let (Some(boot), Some(loads)) = (&self.replay_boot, &self.replay_loads) else {
+        let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
             return Err(crate::replay::Failure::Read(read));
         };
         if trace() {
@@ -2510,15 +2574,16 @@ impl Worker {
             lines: calls.lines.clone(),
             dropped: calls.dropped,
             serial: calls.serial,
+            starts: calls.starts.clone(),
             whole: true,
         });
-        let replays = crate::replay::Handle::both(boot);
+        let mut replays = Vec::from(crate::replay::Handle::both(boot));
         for r in &replays {
             r.begin(loads.clone(), &calls.lines);
             r.run(calls.clone());
         }
-        let [a, b] = replays;
-        a.finish().and(b.finish())
+        replays.extend(crate::replay::Handle::start_others(boot, loads, &calls));
+        crate::replay::finish(replays)
     }
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
@@ -2670,6 +2735,9 @@ fn call_request(
             FollowWrites::No => {}
             FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
             FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
+            FollowWrites::Add(page) => {
+                let _ = write!(t, "{}{page}", crate::replay::ADDS);
+            }
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -3407,6 +3475,16 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
+    fn starts(&mut self, orders: Vec<Vec<usize>>) {
+        if trace() {
+            eprintln!(
+                "note: the order check starts the computed functions in {} orders",
+                orders.len()
+            );
+        }
+        self.starts = Some(Arc::new(orders));
+    }
+
     fn contents_done(&mut self) {
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.
@@ -3427,15 +3505,15 @@ impl JsRuntime for Worker {
         }
     }
 
-    fn verify(&mut self) -> JsResult<()> {
+    fn verify_with(&mut self, names: &brrrty_js::runtime::WhoNames<'_>) -> JsResult<()> {
         use crate::replay::Failure;
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
-        let images_held = match self.request(
+        let (images_held, added) = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
-            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            JsResult::Ok(d) => exports_final(&d.value),
             other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
@@ -3445,6 +3523,17 @@ impl JsRuntime for Worker {
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
+        if !added.is_empty() {
+            let reads = match self.reads() {
+                JsResult::Ok(r) => r,
+                JsResult::Thrown(e) => return JsResult::Thrown(e),
+                JsResult::Refused(r) => return JsResult::Refused(r),
+                JsResult::Failed(f) => return JsResult::Failed(f),
+            };
+            if let Some(why) = names(&added, &reads) {
+                return JsResult::Refused(Refusal { why, impure: true });
+            }
+        }
         if trace() && self.stats.vars.1 > 0 {
             let (written, calls) = self.stats.vars;
             eprintln!(
@@ -3453,9 +3542,7 @@ impl JsRuntime for Worker {
         }
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
-        if self.frozen {
-            walk_roots().froze(&self.root);
-        }
+        self.note_walk();
         let missed = match self.missed_files() {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
@@ -3503,6 +3590,7 @@ impl JsRuntime for Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            starts: self.starts.clone(),
             whole: false,
         });
         if trace() {
@@ -3519,23 +3607,21 @@ impl JsRuntime for Worker {
         let [a, b] = replays;
         // A serial build made the calls in 11ty's order: the replay in the
         // reverse of it would only find what 11ty's own order hides.
-        let (a, b) = if self.serial {
+        let mut found = if self.serial {
             drop(a);
             b.run(calls.clone());
-            (Ok(()), b.finish())
+            b.finish()
         } else {
             a.run(calls.clone());
             b.run(calls.clone());
-            (a.finish(), b.finish())
-        };
-        let found = match (a, b) {
-            // It follows the order whatever was left out.
-            (Err(f @ Failure::Differs(..)), _) | (_, Err(f @ Failure::Differs(..))) => Err(f),
-            (Err(Failure::Read(name)), _) | (_, Err(Failure::Read(name))) => {
-                self.replay_whole(&calls, name)
+            if self.replayed == 0 {
+                self.start_others(&calls);
             }
-            (a, b) => a.and(b),
+            crate::replay::finish([a, b].into_iter().chain(self.starters.drain(..)))
         };
+        if let Err(Failure::Read(name)) = found {
+            found = self.replay_whole(&calls, name);
+        }
         if trace() {
             eprintln!(
                 "note: the replay check took {:.3} s after the build's own calls",
@@ -3581,7 +3667,7 @@ impl JsRuntime for Worker {
             }
             Err(Failure::Runtime(f)) => JsResult::Failed(f),
             Err(Failure::Again(why)) => {
-                walk_roots().sent_back(&self.root, &why);
+                self.sent_back(&why);
                 let mut f = self.fail(&format!(
                     "the JavaScript worker has to check the data files' values after every call ({why})"
                 ));
@@ -3707,66 +3793,11 @@ fn script_at(path: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The project folders whose builds found they must walk the data files'
-/// values after each call rather than freeze them (see the worker's
-/// "Freezing"): a build there starts that way.
+/// The builds that walk (see [`WalkMemo`]), as this process has them.
 fn walk_roots() -> MutexGuard<'static, WalkMemo> {
     static ROOTS: std::sync::LazyLock<Mutex<WalkMemo>> =
         std::sync::LazyLock::new(|| Mutex::new(WalkMemo::default()));
     ROOTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Which folders' builds walk, and for how long. A build that was sent
-/// back runs again walking; the build after that tries the freeze again
-/// (under `brrrty serve` the code may have been fixed). A folder sent
-/// back again and again walks for twice as many builds each time, up to
-/// 64, so a site that can't be frozen stops paying for the try.
-#[derive(Default)]
-pub(crate) struct WalkMemo {
-    roots: HashMap<PathBuf, Walks>,
-}
-
-struct Walks {
-    why: String,
-    /// How many builds still start walking.
-    left: u32,
-    /// How many it was the last time the folder was sent back.
-    last: u32,
-}
-
-impl WalkMemo {
-    const MOST: u32 = 64;
-
-    /// A build of `root` was sent back.
-    pub(crate) fn sent_back(&mut self, root: &Path, why: &str) {
-        let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
-            why: String::new(),
-            left: 0,
-            last: 0,
-        });
-        // Several of one build's requests may say so.
-        if w.left > 0 {
-            return;
-        }
-        w.why = why.to_string();
-        w.last = (w.last * 2).clamp(1, Self::MOST);
-        w.left = w.last;
-    }
-
-    /// A build of `root` starts: why it walks, if it does.
-    pub(crate) fn starting(&mut self, root: &Path) -> Option<String> {
-        let w = self.roots.get_mut(root)?;
-        if w.left == 0 {
-            return None;
-        }
-        w.left -= 1;
-        Some(w.why.clone())
-    }
-
-    /// A build of `root` froze and passed.
-    pub(crate) fn froze(&mut self, root: &Path) {
-        self.roots.remove(root);
-    }
 }
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
@@ -4038,6 +4069,28 @@ fn read_frames_to(
     }
 }
 
+/// The worker's answer to `exportsFinal`: whether the images were held, and
+/// the members added to built-in prototypes.
+fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
+    let Value::Object(o) = value else {
+        return (matches!(value, Value::Bool(true)), Vec::new());
+    };
+    let mut added = Vec::new();
+    if let Some(Value::Array(pairs)) = o.get("added") {
+        for pair in pairs.iter() {
+            if let Value::Array(p) = pair
+                && let [Value::String(name), Value::String(label)] = p.as_slice()
+            {
+                added.push(AddedMember {
+                    name: name.to_string(),
+                    label: label.to_string(),
+                });
+            }
+        }
+    }
+    (matches!(o.get("images"), Some(Value::Bool(true))), added)
+}
+
 /// A list of strings, as `reads` and `varsUsed` reply.
 fn strings(v: &Value) -> Option<Vec<String>> {
     match v {
@@ -4236,45 +4289,6 @@ mod before_event {
         assert!(names_before_event("eleventy.beforeWatch eleventy.before"));
         assert!(!names_before_event("c.on('eleventy.beforeWatch', f)"));
         assert!(!names_before_event("c.on('eleventy.after', f)"));
-    }
-}
-
-#[cfg(test)]
-mod walk_memo {
-    use super::WalkMemo;
-    use std::path::Path;
-
-    /// A build sent back runs again walking, and the one after tries the
-    /// freeze again; a folder sent back every time walks for longer and
-    /// longer, and one that freezes is forgotten.
-    #[test]
-    fn a_folder_sent_back_walks_for_a_while_not_for_good() {
-        let root = Path::new("/site");
-        let mut m = WalkMemo::default();
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "why");
-        // Several requests of the one build may say so.
-        m.sent_back(root, "another request");
-        assert_eq!(m.starting(root).as_deref(), Some("why"));
-        // The build after the rerun tries again.
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "again");
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "third");
-        let walked = std::iter::from_fn(|| m.starting(root)).count();
-        assert_eq!(walked, 4);
-        for _ in 0..10 {
-            m.sent_back(root, "more");
-            while m.starting(root).is_some() {}
-        }
-        m.sent_back(root, "most");
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 64);
-        // A build that froze and passed starts over.
-        m.froze(root);
-        m.sent_back(root, "new");
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 1);
     }
 }
 
