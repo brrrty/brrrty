@@ -137,6 +137,8 @@ pub(crate) struct DynamicDef {
 thread_local! {
     /// How many content checks [`Table::send_content`] made.
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times [`Writer::held`] wrote the text of a large value.
+    static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A line sent before the requests that need it.
@@ -694,6 +696,10 @@ impl Writer<'_> {
         );
         let mut text = String::new();
         let flags = self.value(x, Place::Definition, &mut text)?;
+        #[cfg(test)]
+        if text.len() >= HELD_MIN {
+            WRITTEN.with(|w| w.set(w.get() + 1));
+        }
         // Only what stands for itself: no item in it, nothing defined elsewhere, nothing that
         // changes or is told apart later.
         if text.len() < HELD_MIN
@@ -1234,6 +1240,121 @@ mod tests {
         assert_eq!(out, r#"{"$R":1}"#);
         assert_eq!(added.lines.len(), 1);
         drop(keep);
+    }
+
+    /// The `data` of page `n`, with `graph` in it.
+    fn page_with(n: usize, graph: Value) -> Value {
+        let page = value(json!({ "inputPath": format!("./n{n}.md") }));
+        let entries = [("page".to_string(), page), ("graph".to_string(), graph)];
+        Value::Object(Arc::new(entries.into_iter().collect()))
+    }
+
+    /// A value large enough to be held as text, with 42 lists and objects in it.
+    fn graph() -> serde_json::Value {
+        let nodes: Vec<_> = (0..40)
+            .map(|i| json!({"id": i, "text": "word ".repeat(40), "none": null}))
+            .collect();
+        json!({ "nodes": nodes, "home": "/" })
+    }
+
+    /// What a request that hands `v` to a call sends before it.
+    fn sent(t: &mut Table, v: &Value) -> Vec<String> {
+        let _held = v.clone();
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(v, false, &mut out, &mut added).unwrap();
+        added.lines.iter().map(|l| l.text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_large_value_that_is_the_same_on_every_page_is_written_once() {
+        const PAGES: usize = 20;
+        let mut t = Table::default();
+        WRITTEN.with(|w| w.set(0));
+        // Each page has a value of its own, as in 11ty.
+        let pages: Vec<Value> = (0..PAGES).map(|n| page_with(n, value(graph()))).collect();
+        let lines = sent(&mut t, &Value::Array(Arc::new(pages.clone())));
+        assert_eq!(lines.len(), 2, "its text, then the list");
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), PAGES);
+        assert_eq!(WRITTEN.with(|w| w.get()), 1);
+        // The ids are those the worker gives them when it reads the text: the list, then 44 for
+        // each page (its data, its `page`, the value and what is in that).
+        for (n, page) in pages.iter().enumerate() {
+            let Value::Object(data) = page else { panic!() };
+            let nodes = data["graph"].get("nodes");
+            let Value::Array(list) = &nodes else { panic!() };
+            for (v, at) in [(&data["graph"], 0), (&nodes, 1), (&list[39], 41)] {
+                let (mut out, mut added) = (String::new(), Added::default());
+                t.argument(v, false, &mut out, &mut added).unwrap();
+                assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_value_that_is_almost_the_last_pages_is_written_as_itself() {
+        let first = page_with(0, value(graph()));
+        // The text of the second page's value, after the first page's.
+        let after = |second: Value| {
+            let mut t = Table::default();
+            sent(&mut t, &first);
+            sent(&mut t, &page_with(1, second))
+        };
+        let changed = |change: &dyn Fn(&mut indexmap::IndexMap<String, Value>)| {
+            let Value::Object(mut o) = value(graph()) else {
+                panic!()
+            };
+            change(Arc::make_mut(&mut o));
+            Value::Object(o)
+        };
+        let number = |n: f64| {
+            changed(&|o| {
+                o.insert("home".into(), Value::Number(n));
+            })
+        };
+        assert!(after(value(graph()))[0].contains("{\"$h\":[42,0]}"));
+        let lines = after(changed(&|o| {
+            o.insert("home".into(), Value::Undefined);
+        }));
+        assert!(lines[0].contains("\"home\":{\"$u\":1}"), "{}", lines[0]);
+        // The same keys in another order.
+        let lines = after(changed(&|o| o.reverse()));
+        assert!(
+            lines[0].contains("\"v\":{\"home\":\"/\",\"nodes\":"),
+            "{}",
+            lines[0]
+        );
+        // `0 === -0`, and a function can tell them apart.
+        let mut t = Table::default();
+        sent(&mut t, &page_with(0, number(0.0)));
+        let lines = sent(&mut t, &page_with(1, number(-0.0)));
+        assert!(lines[0].contains("{\"$n\":\"-0\"}"), "{}", lines[0]);
+        // One object in two places stays one object.
+        let node = value(json!({"id": 0, "text": "word ".repeat(40), "none": null}));
+        let lines = after(changed(&|o| {
+            let Some(Value::Array(nodes)) = o.get_mut("nodes") else {
+                panic!()
+            };
+            let nodes = Arc::make_mut(nodes);
+            nodes[0] = node.clone();
+            nodes[1] = node.clone();
+        }));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("{\"$R\":48},"), "{}", lines[0]);
+        // One the worker has already is that one.
+        let mut t = Table::default();
+        let known = value(graph());
+        sent(&mut t, &page_with(0, value(graph())));
+        sent(&mut t, &known);
+        let lines = sent(&mut t, &page_with(1, known.clone()));
+        assert!(lines[0].contains("\"graph\":{\"$R\":44}"), "{}", lines[0]);
+        // Brrrty is to know when a function is handed a watched object.
+        let watched = value(graph());
+        let Value::Object(o) = &watched else { panic!() };
+        let id = brrrty_js::traps::object_id(o);
+        brrrty_js::traps::watch(id);
+        let lines = after(watched.clone());
+        brrrty_js::traps::unwatch(id);
+        assert!(!lines[0].contains("$h"), "{}", lines[0]);
     }
 
     /// A source whose items become ready one by one.
