@@ -161,8 +161,10 @@ fn cannot_set(on: &Val, prop: &str) -> RenderErr {
 /// A context's variables: the data, and what the template set on top.
 #[derive(Clone)]
 pub(crate) struct CtxVars {
-    pub base: Value,
-    pub own: HashMap<String, Val>,
+    base: Value,
+    own: HashMap<String, Val>,
+    /// What [`CtxVars::handed`] made of them, until one is set.
+    handed: RefCell<Option<Arc<brrrty_js::TemplateVars>>>,
 }
 
 impl CtxVars {
@@ -170,7 +172,46 @@ impl CtxVars {
         CtxVars {
             base,
             own: HashMap::new(),
+            handed: RefCell::new(None),
         }
+    }
+
+    pub fn base(&self) -> &Value {
+        &self.base
+    }
+
+    /// What the template set.
+    pub fn own(&self) -> &HashMap<String, Val> {
+        &self.own
+    }
+
+    pub fn set(&mut self, name: &str, v: Val) {
+        self.handed.take();
+        self.own.insert(name.to_string(), v);
+    }
+
+    /// Forget what the template set.
+    pub fn clear(&mut self) {
+        self.handed.take();
+        self.own.clear();
+    }
+
+    /// The variables as a function is handed them: what `make` gives, kept while none changes. A
+    /// list or object the template made can change without being set again, so with one of those
+    /// they are made each time.
+    pub fn handed(
+        &self,
+        make: impl FnOnce(&CtxVars) -> brrrty_js::TemplateVars,
+    ) -> Arc<brrrty_js::TemplateVars> {
+        if let Some(made) = &*self.handed.borrow() {
+            return made.clone();
+        }
+        let made = Arc::new(make(self));
+        let fixed = |v: &Val| !matches!(v, Val::Arr(_) | Val::Obj(_));
+        if self.own.values().all(fixed) {
+            *self.handed.borrow_mut() = Some(made.clone());
+        }
+        made
     }
 
     pub fn empty() -> CtxVars {
@@ -238,7 +279,7 @@ impl Context {
     }
 
     pub fn set_variable(&self, name: &str, v: Val) {
-        self.vars.borrow_mut().own.insert(name.to_string(), v);
+        self.vars.borrow_mut().set(name, v);
     }
 
     pub fn add_export(&self, name: &str) {

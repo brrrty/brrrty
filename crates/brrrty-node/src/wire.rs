@@ -164,6 +164,19 @@ impl Line {
     }
 }
 
+/// A text of [`Table::own_object`] that another request may have too.
+#[derive(Clone, Copy)]
+pub(crate) struct Again {
+    watched: u8,
+}
+
+impl Again {
+    /// Say of the request being made what writing the text would have.
+    pub fn used(self) {
+        note_watched(self.watched);
+    }
+}
+
 /// What writing one request added.
 #[derive(Default)]
 pub(crate) struct Added {
@@ -187,6 +200,7 @@ pub(crate) struct Table {
     /// `{"$R": id}` stands for. Shared with the thread reading replies.
     pub refs: Refs,
     ids: PtrMap<u32>,
+    forgotten: u64,
     /// The root of each definition, held.
     holds: Vec<Value>,
     /// Per id: [`GUARDED`], [`DYNAMIC`], [`CHANGES`] and [`WATCHED`], of the value and what is in it.
@@ -250,6 +264,7 @@ impl Table {
     /// rising, so none is reused.
     pub fn forget(&mut self) {
         self.ids.clear();
+        self.forgotten += 1;
     }
 
     /// How many ids there are.
@@ -305,6 +320,42 @@ impl Table {
         self.send_links(r.is_ok(), added);
         self.send_content(added);
         r
+    }
+
+    /// An object made for a call, written in place: what it holds is as in [`Table::argument`].
+    /// `Some` when it is written the same way each time, until the table forgets
+    /// ([`Table::forgotten`]) or an item changes ([`brrrty_js::traps::stood`]).
+    pub fn own_object(
+        &mut self,
+        o: &indexmap::IndexMap<String, Value>,
+        out: &mut String,
+        added: &mut Added,
+    ) -> Result<Option<Again>, String> {
+        let mut w = Writer {
+            table: self,
+            added,
+            guard: true,
+            root: None,
+            needs: Vec::new(),
+            numbered: Vec::new(),
+        };
+        let r = w.object(o, Place::Request, out, false);
+        if let Ok(flags) = r {
+            note_watched(flags);
+        }
+        self.send_links(r.is_ok(), added);
+        self.send_content(added);
+        // The other flags each say something of the request that has the text.
+        r.map(|flags| {
+            (flags & (DYNAMIC | CHANGES) == 0).then_some(Again {
+                watched: flags & WATCHED,
+            })
+        })
+    }
+
+    /// How often the values were forgotten.
+    pub fn forgotten(&self) -> u64 {
+        self.forgotten
     }
 
     /// Tell the worker what the objects it has are now, if some changed since the last request:

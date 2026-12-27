@@ -203,3 +203,98 @@ fn a_filter_sees_the_templates_variables_as_they_are_at_each_call() {
         );
     }
 }
+
+/// A dated page's variables, which most of its calls find as the one before left them.
+const DATED: &str = "---\ntitle: T{n}\ndate: 2024-01-02\n---\n";
+
+#[test]
+fn a_templates_variables_are_written_once_while_they_stay_the_same() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  c.addFilter("v", function (name) { return this.getVariables()[name]; });
+"#;
+    let body = "{% for i in range(0, 100) %}{{ 'title' | v }}{% endfor %}{% set title = 'set' %}{% for i in range(0, 100) %}{{ 'title' | v }}{% endfor %}";
+    let pages: Vec<(String, String)> = (0..5)
+        .map(|n| {
+            let front = DATED.replace("{n}", &n.to_string());
+            (format!("p{n}.njk"), format!("{front}{body}"))
+        })
+        .collect();
+    let pages: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&config(more), &pages);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    for n in 0..5 {
+        assert_eq!(
+            page(t.path(), &format!("p{n}")),
+            format!("{}{}", format!("T{n}").repeat(100), "set".repeat(100))
+        );
+    }
+    let (written, calls) = counts(&all, "templates' variables were written");
+    assert!(calls >= 1000, "{all}");
+    // Each page has two sets of them.
+    assert!(
+        written <= 20,
+        "written {written} times for {calls} calls
+{all}"
+    );
+}
+
+/// The variables are kept in Node by what they hold, so two pages may have the same ones: a date
+/// is never the same object in two calls, as one a function changes late would show in the other.
+#[test]
+fn a_date_among_the_variables_is_each_calls_own() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  const had = new Set();
+  c.addFilter("again", function (name) { const d = this.ctx[name]; const again = had.has(d); had.add(d); return again + "" + (d === this.ctx[name]) + (d === Object.getOwnPropertyDescriptor(this.ctx, name).value) + d.getUTCFullYear(); });
+  c.addFilter("raw", function (name) { calls++; const d = Object.getOwnPropertyDescriptor(this, "ctx").value[name]; const again = had.has(d); had.add(d); return again; });
+  c.addFilter("names", function () { calls++; return Object.keys(this.ctx).filter((k) => k === "title" || k === "date" || k === "nope").join("-"); });
+"#;
+    let front = DATED.replace("{n}", "1");
+    let body = format!(
+        "{front}{{% set nope = nothing %}}{}|{}|{{{{ '' | names }}}}|{{{{ '' | names }}}}",
+        "{{ 'date' | again }},".repeat(3),
+        "{{ 'date' | raw }},".repeat(3),
+    );
+    let t = site(&config(more), &[("a.njk", &body), ("b.njk", &body)]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    for p in ["a", "b"] {
+        assert_eq!(
+            page(t.path(), p),
+            format!(
+                "{}|{}|title-date-nope|title-date-nope",
+                "falsetruetrue2024,".repeat(3),
+                "false,".repeat(3)
+            )
+        );
+    }
+}
+
+/// A change to a date of `this.ctx` refuses the page, however often its variables were sent.
+#[test]
+fn a_date_among_the_variables_that_a_later_call_changes_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  c.addFilter("year", function (name) { calls++; const d = this.ctx[name]; if (calls > 5) d.setUTCFullYear(1999); return d.getUTCFullYear(); });
+"#;
+    let body = format!(
+        "{}{}",
+        DATED.replace("{n}", "1"),
+        "{{ 'date' | year }}".repeat(8)
+    );
+    let t = site(&config(more), &[("a.njk", &body)]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("changes the data it is given"), "{all}");
+}

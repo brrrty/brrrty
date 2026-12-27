@@ -737,6 +737,8 @@ struct Stats {
     /// The wait of the calls, by the function called (its handle): how many calls, and the
     /// wait, shared evenly over a ticket's requests.
     by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
+    /// How often a template's variables were written as text, and for how many calls.
+    vars: (u64, u64),
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -759,7 +761,32 @@ struct Request<'a> {
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
     /// Where in `text` the template's variables are (see [`SentVars`]).
-    ctx: Option<std::ops::Range<usize>>,
+    ctx: Option<Ctx>,
+}
+
+/// A template's variables in a request.
+struct Ctx {
+    at: std::ops::Range<usize>,
+    /// What the text there was written from, where that gives the same text again.
+    from: Option<Written>,
+}
+
+/// What a set of variables was written from. It is written the same while all of this is: the
+/// `Arc` is held, so nothing in it changes and no other takes its address.
+#[derive(Clone)]
+struct Written {
+    vars: Arc<brrrty_js::TemplateVars>,
+    /// [`Table::forgotten`] then.
+    forgotten: u64,
+    /// [`brrrty_js::traps::stood`] then.
+    stood: usize,
+    again: crate::wire::Again,
+}
+
+impl Written {
+    fn is(&self, vars: &Arc<brrrty_js::TemplateVars>, forgotten: u64, stood: usize) -> bool {
+        Arc::ptr_eq(&self.vars, vars) && self.forgotten == forgotten && self.stood == stood
+    }
 }
 
 /// The sets of a template's variables the worker was sent last, as text: a set is most of a call's
@@ -767,22 +794,49 @@ struct Request<'a> {
 /// by its id. Only on the wire: the replay check keeps, and sends, the whole request.
 #[derive(Default)]
 struct SentVars {
-    sets: VecDeque<(u64, Box<str>)>,
+    sets: VecDeque<SentSet>,
     next: u64,
+}
+
+struct SentSet {
+    id: u64,
+    text: Box<str>,
+    /// What it was last written from.
+    from: Option<Written>,
 }
 
 /// How many sets each side keeps, the first sent dropped first (`VARS_MAX` in the worker).
 const VARS_MAX: usize = 64;
 
 impl SentVars {
-    /// Write the set `text` to `out`: whole the first time, by its id after.
-    fn write(&mut self, text: &str, out: &mut String) {
-        // What isn't a plain value or a kept one (a trap, a date) is made anew for each call.
-        if text.matches("\"$").count() != text.matches("{\"$R\":").count() {
-            out.push_str(text);
-            return;
-        }
-        if let Some((id, _)) = self.sets.iter().rev().find(|(_, t)| **t == *text) {
+    /// The text that was written from `vars`, if writing them now gives the same, and from what.
+    fn known(
+        &self,
+        vars: &Arc<brrrty_js::TemplateVars>,
+        forgotten: u64,
+        stood: usize,
+    ) -> Option<(&SentSet, &Written)> {
+        self.sets.iter().rev().find_map(|s| {
+            let from = s.from.as_ref()?;
+            from.is(vars, forgotten, stood).then_some((s, from))
+        })
+    }
+
+    /// Write the set `text` to `out`: whole the first time, by its id after. `from` is what it was
+    /// written from, where that gives it again.
+    fn write(&mut self, text: &str, from: Option<Written>, out: &mut String) {
+        let known = from
+            .as_ref()
+            .and_then(|f| self.known(&f.vars, f.forgotten, f.stood))
+            .map(|(s, _)| s.id);
+        let id = known.or_else(|| {
+            let set = self.sets.iter_mut().rev().find(|s| *s.text == *text)?;
+            if from.is_some() {
+                set.from = from.clone();
+            }
+            Some(set.id)
+        });
+        if let Some(id) = id {
             let _ = write!(out, "{{\"$vars\":{id}}}");
             return;
         }
@@ -790,7 +844,11 @@ impl SentVars {
         if self.sets.len() == VARS_MAX {
             self.sets.pop_front();
         }
-        self.sets.push_back((self.next, text.into()));
+        self.sets.push_back(SentSet {
+            id: self.next,
+            text: text.into(),
+            from,
+        });
         let _ = write!(out, "{{\"$vars\":{},\"v\":{text}}}", self.next);
     }
 }
@@ -1301,9 +1359,10 @@ impl Worker {
                     }
                 }
                 match &req.ctx {
-                    Some(at) => {
+                    Some(Ctx { at, from }) => {
                         lines.push_str(&req.text[1..at.start]);
-                        self.sent_vars.write(&req.text[at.clone()], &mut lines);
+                        let set = &req.text[at.clone()];
+                        self.sent_vars.write(set, from.clone(), &mut lines);
                         lines.push_str(&req.text[at.end..]);
                     }
                     None => lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text)),
@@ -1698,28 +1757,41 @@ impl Worker {
                         guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
-                        let o = match n.base {
-                            Value::Object(o) => (**o).clone(),
-                            _ => Default::default(),
-                        };
                         text.push_str(",\"this\":");
-                        self.table.argument(
-                            &Value::Object(Arc::new(o)),
-                            true,
-                            &mut text,
-                            &mut added,
-                        )?;
+                        match n.base {
+                            Value::Object(o) => {
+                                self.table.own_object(o, &mut text, &mut added)?;
+                            }
+                            _ => text.push_str("{}"),
+                        }
                         if let Some(vars) = n.vars {
                             text.push_str(",\"ctx\":");
-                            let from = text.len();
-                            // They may hold `collections`, which a function may be handed.
-                            self.table.argument(
-                                &Value::Object(Arc::new(vars.values.clone())),
-                                true,
-                                &mut text,
-                                &mut added,
-                            )?;
-                            ctx = Some(from..text.len());
+                            let start = text.len();
+                            let forgotten = self.table.forgotten();
+                            let stood = brrrty_js::traps::stood();
+                            self.stats.vars.1 += 1;
+                            let from = if let Some((set, from)) =
+                                self.sent_vars.known(vars, forgotten, stood)
+                            {
+                                text.push_str(&set.text);
+                                from.again.used();
+                                Some(from.clone())
+                            } else {
+                                self.stats.vars.0 += 1;
+                                // They may hold `collections`, which a function may be handed.
+                                let again =
+                                    self.table.own_object(&vars.values, &mut text, &mut added)?;
+                                again.map(|again| Written {
+                                    vars: vars.clone(),
+                                    forgotten,
+                                    stood,
+                                    again,
+                                })
+                            };
+                            ctx = Some(Ctx {
+                                at: start..text.len(),
+                                from,
+                            });
                         }
                         guard = Some(n.guard);
                         match n.vars {
@@ -3321,6 +3393,12 @@ impl JsRuntime for Worker {
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
+        if trace() && self.stats.vars.1 > 0 {
+            let (written, calls) = self.stats.vars;
+            eprintln!(
+                "note: the templates' variables were written {written} times for {calls} calls that read them"
+            );
+        }
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
         if self.frozen {
@@ -4268,6 +4346,62 @@ mod guard_once {
         );
     }
 
+    /// The text of a set of variables names the values the worker has by id: once it forgot
+    /// them, the same variables are written again, with the ids they have then.
+    #[test]
+    fn variables_are_written_again_when_the_worker_forgot_the_values_in_them() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k].a; }, spoil: function (o) { n++; o.a = 2; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let (Value::Function(get), Value::Function(spoil)) =
+            (d.value.get("get"), d.value.get("spoil"))
+        else {
+            panic!("functions")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let site = Value::from_json(&serde_json::json!({"a": 1}));
+        let mut vars = TemplateVars::default();
+        vars.values.insert("site".to_string(), site.clone());
+        let vars = Arc::new(vars);
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let read = |w: &mut Worker| {
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(&vars),
+                filter: true,
+            };
+            let args = [Value::String("site".into())];
+            let JsResult::Ok(d) = w.call(get, This::Nunjucks(&this), &args, Settle::AsIs) else {
+                panic!("the call works")
+            };
+            assert_eq!(d.value, Value::Number(1.0));
+            w.stats.vars.0
+        };
+        assert_eq!(read(&mut w), 1);
+        assert_eq!(read(&mut w), 1);
+        let spoiled = w.call(spoil, This::Value(&base), &[site], Settle::AsIs);
+        assert!(matches!(spoiled, JsResult::Refused(_)), "{spoiled:?}");
+        assert_eq!(read(&mut w), 2);
+        assert_eq!(read(&mut w), 2);
+    }
+
     /// The variables of a template are most of a request that has them, and the same in each call
     /// a page makes: they go to Node once.
     #[test]
@@ -4297,6 +4431,7 @@ mod guard_once {
         assert_eq!(w.begin_calls(), JsResult::Ok(()));
         let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
         let mut call = |vars: &TemplateVars, key: &str| {
+            let vars = &Arc::new(vars.clone());
             let before = w.stats.sent;
             let this = NunjucksThis {
                 base: &base,
