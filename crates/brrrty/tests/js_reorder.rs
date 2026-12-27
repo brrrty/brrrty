@@ -1341,9 +1341,10 @@ fn a_layout_that_reverses_a_list_and_reads_it_through_an_item_is_never_in_the_ol
     expect(page("a"), "two,three,one", &out);
 }
 
-/// Only the order check can tell that the layouts show the same whichever is first.
+/// Only the order check can tell that the outer layout shows the same from the list as the inner one
+/// left it.
 #[test]
-fn layouts_that_sort_one_list_are_refused_without_the_order_check() {
+fn layouts_of_one_page_that_sort_one_list_are_refused_without_the_order_check() {
     if !has_node() {
         return;
     }
@@ -1352,8 +1353,8 @@ fn layouts_that_sort_one_list_are_refused_without_the_order_check() {
         [
             ("../brrrty.config.rhai", rhai),
             ("_includes/sorts.tt", "sorts"),
-            ("a.njk", "---\nlayout: sorts.tt\n---\na"),
-            ("b.njk", "---\nlayout: sorts.tt\n---\nb"),
+            ("_includes/inner.tt", "---\nlayout: sorts.tt\n---\nsorts"),
+            ("a.njk", "---\nlayout: inner.tt\n---\na"),
         ]
     };
     let on = "config.set_js_config(\"node\");\n";
@@ -1361,7 +1362,7 @@ fn layouts_that_sort_one_list_are_refused_without_the_order_check() {
     let (page, out) = built(&config, &files(on));
     assert_eq!(page("a").as_deref(), Some(SORTED), "{out}");
     let (page, out) = built(&config, &files(off));
-    assert_eq!((page("a"), page("b")), (None, None), "{out}");
+    assert_eq!(page("a"), None, "{out}");
 }
 
 /// Whether a layout in which a filter sorts gives the same from the sorted list takes a second render.
@@ -1416,7 +1417,6 @@ fn a_list_the_garbage_collector_left_is_not_one_a_custom_engine_keeps() {
             ("a.tt", "rev"),
             ("b.tt", "shows"),
             ("c.njk", page),
-            ("d.njk", page),
         ],
         &[leaves],
     );
@@ -1424,7 +1424,6 @@ fn a_list_the_garbage_collector_left_is_not_one_a_custom_engine_keeps() {
         ("a", "two,three,one"),
         ("b", "two,three,one"),
         ("c", SORTED),
-        ("d", SORTED),
     ] {
         assert_eq!(page(p).as_deref(), Some(text), "{p}: {out}");
     }

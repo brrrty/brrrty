@@ -544,7 +544,9 @@ impl LayoutMove {
     }
 }
 
-/// Settles which of `moves` give the same from the order they leave, where that matters. `view` is
+/// Settles which of `moves` give the same from the order they leave, where that matters. Where custom
+/// extensions' layouts of several pages reorder one list, none does: 11ty runs them side by side, so
+/// one that waits may see another reorder the list halfway, which no replay shows. `view` is
 /// what a page's layouts read, and `verify` runs the replay check, as
 /// [`brrrty_js::runtime::JsRuntime::verify_with`] does. Gives the pages whose own outer layouts may
 /// show a list as it was before their inner ones reordered it.
@@ -562,17 +564,19 @@ pub(crate) fn prove<'v>(
             continue;
         };
         let shows_own = m.shows_own(&page, reach);
-        if !shows_own && !moves.iter().any(|o| m.shares(o)) {
+        let shared = moves.iter().any(|o| m.shares(o));
+        if !shows_own && !shared {
             continue;
         }
         if shows_own {
             own.push(m.page);
         }
-        if m.provable(&page, reach) {
+        let provable = m.provable(&page, reach);
+        if provable {
+            // Refused or not: what it leaves in the site's code reaches other pages.
             ask.push(r.unit);
-        } else {
-            moves[i].unproven = true;
         }
+        moves[i].unproven = shared || !provable;
     }
     let other = verify(&ask);
     for m in moves.iter_mut() {
