@@ -234,11 +234,24 @@ pub(crate) struct Table {
     reported: usize,
     /// The values sent as text (see [`Writer::held`]), with the key of each.
     held: HashMap<Arc<str>, u32>,
-    /// By key of the pages' data, the last value sent as text, with the key of its text.
-    last_held: HashMap<String, (Value, u32)>,
+    /// By key of the pages' data, the last value sent as text, when it was [`plain`].
+    last_held: HashMap<String, Held>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
+}
+
+/// A [`plain`] value that was sent as text (see [`Writer::held`]).
+#[derive(Clone)]
+struct Held {
+    value: Value,
+    /// For [`check_as_written`].
+    #[cfg(debug_assertions)]
+    text: Arc<str>,
+    /// The key of its text.
+    key: u32,
+    /// How many ids it takes.
+    ids: usize,
 }
 
 /// How long the text of a value is, at least, to be held as text (see [`Writer::held`]).
@@ -614,12 +627,46 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     Some(c)
 }
 
-/// Whether `v` is written as `last` was, a value that went as text ([`Writer::held`]): the same plain
-/// values, and no list or object that something is noted of by its address. With each of its lists
-/// and objects, and their addresses, in the order they are written.
-fn same_text<'v>(v: &'v Value, last: &Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
+/// Whether what the writer writes for `v` follows from what [`same`] compares, and from nothing
+/// else: no key that is written in a way of its own, and no list or object that something is noted
+/// of by its address. `parts` gets its lists and objects, with their addresses, in the order the
+/// writer numbers them.
+fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
     use brrrty_js::traps;
-    match (v, last) {
+    match v {
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => true,
+        Value::Array(a) => {
+            let p = Arc::as_ptr(a) as usize;
+            parts.push((p, v));
+            traps::stands_for(p).is_none() && a.iter().all(|x| plain(x, parts))
+        }
+        Value::Object(o) => {
+            let p = Arc::as_ptr(o) as usize;
+            parts.push((p, v));
+            traps::stands_for(p).is_none()
+                && traps::links(o).is_none()
+                && traps::withheld_keys(o).is_none()
+                && !traps::is_watched(o)
+                && !traps::is_guarded_object(o)
+                && o.iter()
+                    .all(|(k, x)| !k.starts_with('$') && !is_trap(k, x) && plain(x, parts))
+        }
+        Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_)
+        | Value::Function(_)
+        | Value::Printable(_) => false,
+    }
+}
+
+/// Whether two [`plain`] values are the same in all that is written of them.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         // `0` and `-0` are written apart.
@@ -630,28 +677,40 @@ fn same_text<'v>(v: &'v Value, last: &Value, parts: &mut Vec<(usize, &'v Value)>
             ms(a) == ms(b)
         }
         (Value::Array(a), Value::Array(b)) => {
-            let p = Arc::as_ptr(a) as usize;
-            parts.push((p, v));
-            a.len() == b.len()
-                && traps::stands_for(p).is_none()
-                && a.iter().zip(b.iter()).all(|(x, y)| same_text(x, y, parts))
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same(x, y))
         }
         (Value::Object(a), Value::Object(b)) => {
-            let p = Arc::as_ptr(a) as usize;
-            parts.push((p, v));
             a.len() == b.len()
-                && traps::stands_for(p).is_none()
-                && traps::links(a).is_none()
-                && traps::withheld_keys(a).is_none()
-                && !traps::is_watched(a)
-                && !traps::is_guarded_object(a)
                 && a.iter()
                     .zip(b.iter())
-                    .all(|((k, x), (l, y))| k == l && same_text(x, y, parts))
+                    .all(|((k, x), (l, y))| k == l && same(x, y))
         }
         // value-wildcard-ok: two kinds, or one that isn't plain, is written out instead
         _ => false,
     }
+}
+
+/// Panics unless the writer itself writes `v` as `text` and numbers `parts`, in that order.
+#[cfg(debug_assertions)]
+fn check_as_written(v: &Value, parts: &[(usize, &Value)], text: &str) {
+    let (mut table, mut out) = (Table::default(), String::new());
+    let mut w = Writer {
+        table: &mut table,
+        added: &mut Added::default(),
+        guard: false,
+        root: Some(0),
+        needs: Vec::new(),
+        numbered: Vec::new(),
+        referred: 0,
+    };
+    let flags = w.value(v, Place::Definition, &mut out);
+    let numbered = std::mem::take(&mut w.numbered);
+    assert_eq!(flags, Ok(0), "a held value isn't plain");
+    assert!(out == text, "a held value isn't written as the last page's");
+    assert!(
+        numbered.iter().eq(parts.iter().map(|(p, _)| p)),
+        "a held value's ids aren't the writer's"
+    );
 }
 
 impl Writer<'_> {
@@ -733,11 +792,15 @@ impl Writer<'_> {
     /// writing it.
     fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
         let ids = self.table.flags.len();
-        if let Some((last, key)) = self.table.last_held.get(name) {
-            let key = *key;
-            let mut parts = Vec::new();
-            if same_text(x, last, &mut parts) && self.number(&parts) {
-                self.refer_held(ids, key, out);
+        if let Some(last) = self.table.last_held.get(name)
+            && same(x, &last.value)
+        {
+            let last = last.clone();
+            let mut parts = Vec::with_capacity(last.ids);
+            if plain(x, &mut parts) && parts.len() == last.ids && self.number(&parts) {
+                #[cfg(debug_assertions)]
+                check_as_written(x, &parts, &last.text);
+                self.refer_held(ids, last.key, out);
                 return Ok(0);
             }
         }
@@ -765,7 +828,8 @@ impl Writer<'_> {
             out.push_str(&text);
             return Ok(flags);
         }
-        let key = match self.table.held.get(text.as_str()) {
+        let text: Arc<str> = Arc::from(text);
+        let key = match self.table.held.get(&text) {
             Some(key) => *key,
             None => {
                 let key = self.table.held.len() as u32;
@@ -775,13 +839,21 @@ impl Writer<'_> {
                 );
                 self.table.lines.push(line.clone());
                 self.added.lines.push(line);
-                self.table.held.insert(Arc::from(text), key);
+                self.table.held.insert(text.clone(), key);
                 key
             }
         };
-        self.table
-            .last_held
-            .insert(name.to_string(), (x.clone(), key));
+        let (mut parts, written) = (Vec::new(), self.table.flags.len() - ids);
+        if plain(x, &mut parts) && parts.len() == written {
+            let last = Held {
+                value: x.clone(),
+                #[cfg(debug_assertions)]
+                text,
+                key,
+                ids: written,
+            };
+            self.table.last_held.insert(name.to_string(), last);
+        }
         self.refer_held(ids, key, out);
         Ok(flags)
     }
