@@ -2030,13 +2030,44 @@ function sameMembers(a, b) {
   });
 }
 
-// A list a filter kept (see `lentLists`), handed to the next filter of the expression: in the
-// order it was given in, as 11ty runs nothing between the two, where here another page's call may
-// have sorted it since. `changed` gives its number if it isn't as it was found.
-function handOn({ value, order }) {
+function sameOrder(a, b) {
+  return a.length === b.length && a.every((x, i) => Object.is(unwrapProxy(x), unwrapProxy(b[i])));
+}
+
+// A list a filter kept (see `lentLists`), as the expression that waits with it last left it: 11ty
+// runs only the next filter's arguments in between (`waitingLists`), where here another page's
+// call may have sorted it since.
+function putInOrder({ value, order }) {
+  if (!sameOrder(value, order) && sameMembers(value, order)) order.forEach((x, i) => (value[i] = x));
+}
+
+// The lists that wait for a later call of the expression, under the tokens `open`, for a call in
+// that one's arguments (`a | f | g(x)`: `f` gave one, `x` runs, then `g` gets it). The call finds
+// each as the expression left it, and `after` notes how it leaves them. `after` gives the numbers
+// of those that aren't as they were found.
+function waitingLists(open) {
+  const lists = [];
+  for (const token of open) {
+    const kept = keptResults.get(token);
+    if (kept === undefined || kept.order === null || !lentLists.has(kept.value)) continue;
+    lists.push({ kept, found: kept.value.slice(), id: lentLists.get(kept.value) });
+    putInOrder(kept);
+  }
+  return {
+    after() {
+      for (const { kept } of lists) kept.order = kept.value.slice();
+      return lists.filter(({ kept, found }) => !sameOrder(kept.value, found)).map(({ id }) => id);
+    },
+  };
+}
+
+// Such a list, handed to the next filter of the expression. `changed` gives its number if it
+// isn't as it was found.
+function handOn(kept) {
+  const { value } = kept;
   const found = value.slice();
   const id = lentLists.get(value);
-  if (!sameOrder(found, order) && sameMembers(found, order)) order.forEach((x, i) => (value[i] = x));
+  putInOrder(kept);
   return {
     changed() {
       if (sameOrder(value, found)) return undefined;
@@ -2046,13 +2077,9 @@ function handOn({ value, order }) {
         const x = unwrapProxy(value[i]);
         if (views.has(x)) value[i] = views.get(x);
       }
-      return id;
+      return [id];
     },
   };
-
-  function sameOrder(a, b) {
-    return a.length === b.length && a.every((x, i) => Object.is(unwrapProxy(x), unwrapProxy(b[i])));
-  }
 }
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
@@ -6465,16 +6492,19 @@ function callFunction(req) {
   const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
   // A link keeps the result for a later call, which a replay must find too.
   S().stateFree = link === null && touchesNoState(fn, args);
+  const waiting = Array.isArray(req.open) ? waitingLists(req.open) : null;
   const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
-  return utilTypes.isPromise(r) ? callReplyLater(r) : callReply(r);
+  return utilTypes.isPromise(r) ? callReplyLater(r, waiting) : callReply(r, waiting);
 }
 
-async function callReplyLater(r) {
-  return callReply(await r);
+async function callReplyLater(r, waiting) {
+  return callReply(await r, waiting);
 }
 
-function callReply(r) {
-  const { lent, took, resorted } = r;
+function callReply(r, waiting) {
+  const { lent, took } = r;
+  const changed = new Set([...(r.resorted ?? []), ...(waiting?.after() ?? [])]);
+  const resorted = changed.size > 0 ? [...changed] : undefined;
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, took, resorted };
   return r.moved ? { okText: r.okText, reordered: r.moved, took, resorted } : { okText: r.okText, lent, took, resorted };
 }

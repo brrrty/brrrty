@@ -197,6 +197,29 @@ pub fn new_link() -> u64 {
     NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+thread_local! {
+    static OPEN_LINKS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, what an expression evaluates between the two calls that `token` links: the arguments
+/// of the second (`a | f | g(x)` calls `f`, then evaluates `x`, then calls `g`).
+pub fn between_links<T>(token: u64, f: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            OPEN_LINKS.with(|o| o.borrow_mut().pop());
+        }
+    }
+    OPEN_LINKS.with(|o| o.borrow_mut().push(token));
+    let _close = Close;
+    f()
+}
+
+/// The links whose first call is made and whose second waits for the call being made.
+pub fn open_links() -> Vec<u64> {
+    OPEN_LINKS.with(|o| o.borrow().clone())
+}
+
 /// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
 pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -> T {
     CONTEXT.with(|c| c.borrow_mut().link = Link { keep, owned });

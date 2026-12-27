@@ -824,11 +824,24 @@ impl LentLists {
         }
     }
 
-    /// The list changed in a call of `unit`. Whether that render has a copy from before.
-    fn changed(&mut self, list: u64, unit: Option<u64>) -> bool {
+    /// Those of the links `open` that wait with a list.
+    fn waiting(&self, mut open: Vec<u64>) -> Vec<u64> {
+        open.retain(|token| self.handed.contains_key(token));
+        open
+    }
+
+    /// The list changed in a call of `unit`. Whether that render has a copy from before, other
+    /// than those the links `open` wait with: the calls they are for get the list itself.
+    fn changed(&mut self, list: u64, unit: Option<u64>, open: &[u64]) -> bool {
         *self.changes.entry(list).or_default() += 1;
         self.clash |= self.held.contains(&list);
-        self.given.get(&(list, unit)).is_some_and(|n| *n > 0)
+        let waiting = open
+            .iter()
+            .filter(|token| self.handed.get(token) == Some(&(list, unit)))
+            .count();
+        self.given
+            .get(&(list, unit))
+            .is_some_and(|n| *n as usize > waiting)
     }
 
     /// The site's code may have kept a copy.
@@ -1704,10 +1717,16 @@ impl Worker {
             let frame_dropped = frame.head.get("dropShared").is_some();
             let moved = frame.head.get("reordered").cloned();
             let number = |key: &str| frame.head.get(key).and_then(Json::as_u64);
-            let (lent, resorted) = (number("lent"), number("resorted"));
+            let lent = number("lent");
+            let resorted: Vec<u64> = frame
+                .head
+                .get("resorted")
+                .and_then(Json::as_array)
+                .map(|l| l.iter().filter_map(Json::as_u64).collect())
+                .unwrap_or_default();
             let took = frame.head.get("took").is_some();
             let mut r = self.interpret(frame, &what);
-            if let Some(refused) = self.follow_lent(req.link, took, resorted, lent, &r) {
+            if let Some(refused) = self.follow_lent(req.link, took, &resorted, lent, &r) {
                 r = JsResult::Refused(refused);
             }
             if let Some(moved) = moved
@@ -1955,6 +1974,10 @@ impl Worker {
                 }
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
+                }
+                let open = self.lent.waiting(brrrty_js::functions::open_links());
+                if !open.is_empty() {
+                    let _ = write!(text, ",\"open\":{open:?}");
                 }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
@@ -2410,13 +2433,13 @@ impl Worker {
     }
 
     /// Follow the lists the config's filters keep and give again (`lentLists` in the worker)
-    /// through a call's reply: `lent` is the one it gave, `resorted` the one it was handed and
-    /// changed. Why the call is refused, where Brrrty's copies of that list would show.
+    /// through a call's reply: `lent` is the one it gave, `resorted` those it changed, of the one
+    /// it was handed and those that wait for a later call of the expression. Why the call is refused, where Brrrty's copies of that list would show.
     fn follow_lent(
         &mut self,
         link: Link,
         took: bool,
-        resorted: Option<u64>,
+        resorted: &[u64],
         lent: Option<u64>,
         r: &JsResult<Decoded>,
     ) -> Option<Refusal> {
@@ -2424,7 +2447,13 @@ impl Worker {
         if took && let Some(token) = link.owned {
             self.lent.taken(token);
         }
-        let shown = resorted.is_some_and(|list| self.lent.changed(list, unit));
+        let mut shown = false;
+        if !resorted.is_empty() {
+            let open = self.lent.waiting(brrrty_js::functions::open_links());
+            for &list in resorted {
+                shown |= self.lent.changed(list, unit, &open);
+            }
+        }
         if let (Some(list), JsResult::Ok(d)) = (lent, r)
             && matches!(d.value, Value::Array(_))
         {

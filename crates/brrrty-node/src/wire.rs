@@ -193,8 +193,6 @@ pub(crate) struct Added {
 /// The values the worker was defined, by id (see [`Table::refs`]).
 pub(crate) type Refs = std::sync::Arc<std::sync::RwLock<Vec<Value>>>;
 
-/// The lists and objects the workers have, by address. Each is held, so
-/// its address stays its own.
 /// Which list of the site's own a copy is of (`lentLists` in the worker), and how often that list
 /// had changed when the copy was made.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -203,6 +201,8 @@ pub(crate) struct Copied {
     pub changes: u32,
 }
 
+/// The lists and objects the workers have, by address. Each is held, so
+/// its address stays its own.
 #[derive(Default)]
 pub(crate) struct Table {
     /// Every list and object a definition numbered, by id: what a reply's
