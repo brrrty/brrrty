@@ -270,15 +270,12 @@ pub(crate) struct Record {
     pub stood: usize,
 }
 
-impl Record {
-    /// Whether the request drew from `Math.random` or `crypto` (see `ambient` in the worker).
-    fn drew_random(&self) -> bool {
-        self.clock.as_deref().is_some_and(|c| {
-            ["random", "bytes", "uuid", "int"]
-                .iter()
-                .any(|kind| c.contains(&format!("[\"{kind}\",")))
-        })
-    }
+/// Whether a request that read `clock` drew from `Math.random` or `crypto` (see `ambient` in the
+/// worker).
+fn drew_random(clock: &str) -> bool {
+    ["random", "bytes", "uuid", "int"]
+        .iter()
+        .any(|kind| clock.contains(&format!("[\"{kind}\",")))
 }
 
 /// Where notes about a slow request go.
@@ -711,6 +708,11 @@ pub struct Worker {
     serial: bool,
     /// Functions whose calls the replay check doesn't run again (see `skip_replay_of`).
     replay_exempt: std::collections::HashSet<u32>,
+    /// A call the replay check would run again drew a random number, where the corpus harness seeds
+    /// them.
+    drew_seeded: bool,
+    /// The corpus harness seeds the random numbers.
+    seeded: bool,
     /// The longest a request took.
     slowest: Duration,
     /// How long a request may take before the worker is given up on (the
@@ -1190,6 +1192,8 @@ impl Worker {
             order_check,
             serial: replay.is_none() && brrrty_js::serial::requested(root),
             replay_exempt: std::collections::HashSet::new(),
+            drew_seeded: false,
+            seeded: std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some(),
             slowest: Duration::ZERO,
             deadline: None,
             last_template: None,
@@ -1643,6 +1647,12 @@ impl Worker {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
             }
+            let left_out = frame.as_ref().is_some_and(|f| f.state_free)
+                || (req.op == "call"
+                    && req.handle.is_some_and(|h| self.replay_exempt.contains(&h)));
+            if self.seeded && self.calls_begun && !left_out && logged(req.op) {
+                self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
+            }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
@@ -1655,12 +1665,7 @@ impl Worker {
                     body,
                     clock,
                 });
-            } else if logged(req.op)
-                && (!self.order_check
-                    || frame.as_ref().is_some_and(|f| f.state_free)
-                    || (req.op == "call"
-                        && req.handle.is_some_and(|h| self.replay_exempt.contains(&h))))
-            {
+            } else if logged(req.op) && (!self.order_check || left_out) {
                 // Nothing runs the calls again: nothing is kept of them.
                 let dropped = frame
                     .as_ref()
@@ -2588,9 +2593,7 @@ impl Worker {
             // Only the end of the build tells whether these are checked.
             return Err("one made images");
         }
-        if std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
-            && self.call_log.iter().any(|r| r.drew_random())
-        {
+        if self.drew_seeded {
             return Err("one drew a seeded random number");
         }
         let mut records = self.call_log.clone();
@@ -3656,10 +3659,7 @@ impl JsRuntime for Worker {
         // each call the next number, so which page gets which follows the order of the calls,
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.
-        if !self.serial
-            && std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
-            && self.call_log.iter().any(|r| r.drew_random())
-        {
+        if !self.serial && self.drew_seeded {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
         }
         let Some(replays) = self.replays.take() else {
@@ -3785,6 +3785,8 @@ impl JsRuntime for Worker {
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
             Err(crate::replay::Failure::Again(walk)) => {
                 self.sent_back(walk.clone());
+                // Without the check nothing would have said so.
+                brrrty_js::order_check::decided(&self.root);
                 let mut f = self.fail(&format!(
                     "the JavaScript worker has to check the data files' values after every call ({})",
                     walk.why
@@ -3808,6 +3810,16 @@ impl JsRuntime for Worker {
             JsResult::Thrown(e) => JsResult::Thrown(e),
             JsResult::Refused(r) => JsResult::Refused(r),
             JsResult::Failed(f) => JsResult::Failed(f),
+        }
+    }
+
+    fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        let text = op_text("loaded", |_| {});
+        match self.request(Request::new("loaded", text), "the list of files loaded") {
+            JsResult::Ok(d) => {
+                strings(&d.value).map(|l| l.into_iter().map(PathBuf::from).collect())
+            }
+            _ => None,
         }
     }
 }

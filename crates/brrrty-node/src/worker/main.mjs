@@ -1320,7 +1320,10 @@ if (loadHooks) {
       return r;
     },
     load(url, context, nextLoad) {
-      if (url.startsWith("file:")) note(url.split("?")[0]);
+      if (url.startsWith("file:")) {
+        note(url.split("?")[0]);
+        loadedModules.add(fileURLToPath(url.split("?")[0]));
+      }
       let r = watchImageModule(url, nextLoad(url, context));
       if (r && r.format === "module" && r.source && url.startsWith("file:") && NANOID_FILE.test(url)) {
         r = { ...r, source: withoutPool(url, typeof r.source === "string" ? r.source : Buffer.from(r.source).toString("utf8")) };
@@ -1529,6 +1532,13 @@ const VOUCHED_ADDONS = [
   /[\\/]node_modules[\\/](?:@img[\\/]sharp-(?!libvips)[^\\/]+|sharp)[\\/](?:.*[\\/])?[^\\/]*\.node$/,
   /[\\/]node_modules[\\/]lightningcss(?:-[^\\/]+)?[\\/](?:.*[\\/])?lightningcss\.[^\\/]*\.node$/,
 ];
+
+// The files loaded as modules, for the record of the order check: a change to one of them is a change
+// to the site's code, whatever its extension.
+const loadedModules = new Set();
+function allLoaded() {
+  return [...new Set([...loadedModules, ...Object.keys(requireHere.cache)])].filter((f) => path.isAbsolute(f)).sort();
+}
 
 function allReads() {
   for (const key of Object.keys(requireHere.cache)) note(key);
@@ -8019,6 +8029,8 @@ async function handle(req) {
       return { ok: null };
     case "reads":
       return { ok: allReads() };
+    case "loaded":
+      return { ok: loadHooks ? allLoaded() : null };
     case "info":
       return { ok: { loadHooks } };
     default:

@@ -7,6 +7,8 @@ use brrrty_core::{
     Problem, RunMode,
 };
 
+use crate::order_record::Watch;
+
 /// The build flags the command line takes.
 #[derive(Debug, Clone, Default)]
 pub struct Flags {
@@ -32,7 +34,28 @@ pub struct Flags {
 
 /// Read the config in `root` and combine it with `flags`. Flags on the command line win, as
 /// 11ty's do. The config's problems come back as the error.
+///
+/// The order check runs unless `flags` or the config turn it off: see [`recorded_options`].
 pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Problem>> {
+    options_for(root, flags, false).map(|(opts, _)| opts)
+}
+
+/// [`build_options`] for a build that leaves the order check out where only content changed since
+/// it last passed. Give the [`Watch`] the build's report.
+pub fn recorded_options(
+    root: &Path,
+    flags: &Flags,
+) -> Result<(BuildOptions, Option<Watch>), Vec<Problem>> {
+    options_for(root, flags, true)
+}
+
+fn options_for(
+    root: &Path,
+    flags: &Flags,
+    recorded: bool,
+) -> Result<(BuildOptions, Option<Watch>), Vec<Problem>> {
+    let started = std::time::SystemTime::now();
+    brrrty_js::order_check::begin(root);
     let site = brrrty_config::load(root)?;
     let mut dir = site.as_ref().map(|s| s.dir.clone()).unwrap_or_default();
     let mut config = site.map(|s| s.build_options()).unwrap_or_default();
@@ -43,7 +66,16 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
     } else {
         brrrty_node::RunMode::Build
     };
-    let order_check = flags.order_check.or(config.order_check).unwrap_or(true);
+    let asked = flags.order_check.or(config.order_check);
+    let order_check = asked.unwrap_or(true);
+    let runs_js = js_config == Some(JsData::Node)
+        || flags.js_data.or(config.js_data.map(|(m, _)| m)) == Some(JsData::Node);
+    let watch = (recorded && runs_js && order_check)
+        .then(|| Watch::new(root, flags, started))
+        .flatten();
+    if let Some(w) = watch.as_ref().filter(|_| asked.is_none()) {
+        w.skip_check();
+    }
     let cli_dirs = (
         flags
             .input
@@ -61,7 +93,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
             &mut config,
             &mut dir,
             run_mode,
-            order_check,
+            (order_check, watch.as_ref()),
             cli_dirs.clone(),
         )?;
     }
@@ -71,7 +103,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
         root.to_path_buf(),
         config.reads.clone(),
     ));
-    Ok(BuildOptions {
+    let opts = BuildOptions {
         input: flags
             .input
             .clone()
@@ -86,7 +118,7 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
         root: root.to_path_buf(),
         passthrough: flags.passthrough.clone(),
         strict: flags.strict,
-        js: js_options(root, &config, flags.js_data, flags.order_check, cli_dirs),
+        js: js_options(root, &config, flags, cli_dirs, watch.as_ref()),
         config,
         node_major: Some(NodeMajor(std::sync::Arc::new(|| {
             brrrty_node::find_node(std::env::var_os("BRRRTY_NODE").as_deref())
@@ -94,7 +126,8 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
                 .map(|n| n.version.0)
         }))),
         ..BuildOptions::default()
-    })
+    };
+    Ok((opts, watch))
 }
 
 /// Whether JavaScript data runs: `--js-data` over `config.set_js_data`, else off. When on,
@@ -102,12 +135,12 @@ pub fn build_options(root: &Path, flags: &Flags) -> Result<BuildOptions, Vec<Pro
 fn js_options(
     root: &Path,
     config: &ConfigOptions,
-    flag: Option<JsData>,
-    order_check: Option<bool>,
+    flags: &Flags,
     cli_dirs: (Option<String>, Option<String>),
+    watch: Option<&Watch>,
 ) -> JsOptions {
-    let order_check = order_check.or(config.order_check).unwrap_or(true);
-    let (mode, source) = match (flag, config.js_data) {
+    let order_check = flags.order_check.or(config.order_check).unwrap_or(true);
+    let (mode, source) = match (flags.js_data, config.js_data) {
         (Some(m), _) => (m, JsDataSource::Flag),
         (None, Some((m, line))) => (
             m,
@@ -136,6 +169,9 @@ fn js_options(
     }
     match brrrty_node::find_node(std::env::var_os("BRRRTY_NODE").as_deref()) {
         Ok(info) => {
+            if let Some(w) = watch {
+                w.runs_in(&info);
+            }
             js.node = Some(Ok(JsNode {
                 path: info.path.clone(),
                 version: info.version_text(),
@@ -161,6 +197,7 @@ fn js_options(
                 let mut tries_left = 2;
                 brrrty_js::rerun::begin_once(&root);
                 let w = loop {
+                    let order_check = order_check && !brrrty_js::order_check::skipped(&root);
                     let mut w = match config_file.as_ref().filter(|_| started.is_some()) {
                         Some(file) => brrrty_node::Worker::start_for_config(
                             &info.path,

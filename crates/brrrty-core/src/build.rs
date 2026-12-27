@@ -82,6 +82,8 @@ pub struct BuildReport {
     pub reads: Vec<PathBuf>,
     /// Each JavaScript data file the build saw, and what happened to it.
     pub js_files: Vec<(PathBuf, crate::data::JsFileState)>,
+    /// The files Node loaded as code, absolute; `None` when it didn't run or can't tell.
+    pub js_loaded: Option<Vec<PathBuf>>,
 }
 
 /// A page a build wrote.
@@ -3004,6 +3006,17 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
+/// What the order check finds decides what this build of `root` writes. Whether the check was left
+/// out: then the build stops here, and `rerun` has it made again with the check.
+fn needs_check(root: &Path, rerun: &std::sync::atomic::AtomicBool) -> bool {
+    let lacking = brrrty_js::order_check::needed(root);
+    if lacking {
+        rerun.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    brrrty_js::order_check::decided(root);
+    lacking
+}
+
 /// Whether what computed functions write onto other pages can be followed on this site: no function
 /// reads Brrrty's own copy of the collections.
 fn writes_followable(pages: &[Prepared]) -> bool {
@@ -3748,6 +3761,7 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
                 survey: None,
                 reads: Vec::new(),
                 js_files: Vec::new(),
+                js_loaded: None,
             };
             finish(report, opts.strict, start)
         }
@@ -3755,8 +3769,9 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
 }
 
 /// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
-/// for every render, and the serial one, and a spare.
-const MAX_RERUNS: u32 = 4;
+/// for every render, the serial one, the one with the order check that was left out (see
+/// [`brrrty_js::order_check`]), and a spare.
+const MAX_RERUNS: u32 = 5;
 
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed
@@ -3836,6 +3851,19 @@ fn build_in_pool(
             }
         }
         if again.is_empty() {
+            // The pages were rendered one at a time because that was needed once. A build that
+            // finds out itself may render them side by side, where fewer are refused.
+            if report.has_errors()
+                && reruns < MAX_RERUNS
+                && files.0.as_deref().is_some_and(|root| {
+                    brrrty_js::order_check::skipped_serially(root)
+                        && brrrty_js::order_check::needed(root)
+                })
+            {
+                reruns += 1;
+                begun = files.again(opts);
+                continue;
+            }
             return report;
         }
         found.extend(again);
@@ -3905,6 +3933,7 @@ fn build_once(
         survey: None,
         reads: Vec::new(),
         js_files: Vec::new(),
+        js_loaded: None,
     };
     let strict = opts.strict;
     let log_owned = mode.survey.then(Log::default);
@@ -5564,6 +5593,7 @@ fn build_once(
         let mut follow = writes_followable(&prepared)
             && (order_unknown.is_none()
                 || add_orders.is_some() && tries_orders && opts.js.order_check);
+        let checked = follow && order_unknown.is_some();
         // What each page's function added to other pages' data, in that case.
         let mut added: Vec<AddedBy> = Vec::new();
         // Where the order is known, these calls are in 11ty's order, so what one leaves for the
@@ -5692,6 +5722,9 @@ fn build_once(
                     refused[i] = true;
                 }
             }
+        }
+        if checked && wrote && needs_check(&root, rerun) {
+            return finish(report, strict, start);
         }
         // The keys of pages whose value changes from build to build.
         let mut in_any_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -6653,6 +6686,7 @@ fn build_once(
     let mut layout_moves = layout_moves.into_inner().unwrap_or_else(|e| e.into_inner());
     // A function whose results depended on the order of calls makes any
     // page's result from it differ from 11ty's: write nothing.
+    let mut lacks_check = false;
     let stale_layouts = reorders::prove(
         &mut layout_moves,
         |i| {
@@ -6664,15 +6698,24 @@ fn build_once(
         },
         &mut reach,
         |left| {
+            // Whether a page is refused is for the check to say.
+            if !left.is_empty() && opts.js.order_check && needs_check(&root, rerun) {
+                lacks_check = true;
+                return left.to_vec();
+            }
             (js_calls.as_ref())
                 .map_or_else(Vec::new, |c| c.verify(left, texts.as_deref(), js_hooks))
         },
     );
+    if lacks_check {
+        return finish(report, strict, start);
+    }
     let stop = js_stop(js_calls.as_ref());
     if !stop.is_empty() {
         report.problems.extend(stop);
         return finish(report, strict, start);
     }
+    report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
     if let Some(c) = &js_calls {
         for p in c.reads(js_hooks) {
             if p.is_relative() {

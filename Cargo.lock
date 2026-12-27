@@ -211,6 +211,7 @@ dependencies = [
  "mimalloc",
  "notify",
  "percent-encoding",
+ "rayon",
  "serde_json",
  "signal-hook",
  "similar",

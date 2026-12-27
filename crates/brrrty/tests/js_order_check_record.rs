@@ -83,17 +83,24 @@ fn write(dir: &Path, rel: &str, body: &str) {
     fs::write(p, body).unwrap();
 }
 
+/// A file written just before a build starts may be one written while it ran.
+fn settle() {
+    std::thread::sleep(std::time::Duration::from_millis(40));
+}
+
 impl Site {
     fn new(files: &[(&str, &str)]) -> Site {
         let dir = tempfile::tempdir().unwrap();
         for (rel, body) in files {
             write(dir.path(), rel, body);
         }
+        settle();
         Site { dir }
     }
 
     fn write(&self, rel: &str, body: &str) {
         write(self.dir.path(), rel, body);
+        settle();
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -416,36 +423,148 @@ fn pages_tried_in_several_orders_are_the_same_both_ways() {
     assert!(!ok && checking.contains("shows.md"), "{checking}");
 }
 
-/// Layouts of an engine of the site's own that sort one list: whether each gives the same from
-/// the order the other left is what the check finds out, so the check runs for them.
+/// Writes `body` to `rel`, which brings `s` to something only the check can tell: the build checks,
+/// gives what a checked build gives, and nothing is kept of it. `page` then has `text`.
+#[track_caller]
+fn comes_to_need_the_check(s: &Site, rel: &str, body: &str, page: &str, text: &str) {
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    s.write(rel, body);
+    assert!(!s.skips(&[]));
+    let page = fs::read_to_string(s.dir.path().join("proj/_site").join(page)).unwrap();
+    assert!(page.contains(text), "{page}");
+    let pages = s.pages();
+    assert!(!s.skips(&[]), "no build after it skips the check");
+    assert_eq!(s.pages(), pages);
+    assert!(!s.skips(&["--order-check"]));
+    assert_eq!(s.pages(), pages);
+}
+
+/// Whether what one page's function writes onto another follows the order (#1166).
 #[test]
-fn what_only_the_check_decides_is_the_same_both_ways() {
+fn a_write_onto_another_page_needs_the_check() {
     if !has_node() {
         return;
     }
+    let config = "module.exports = (c) => {
+  c.addGlobalData('eleventyComputed.a', () => async (data) => {
+    const all = data.collections.all;
+    if (!all.length || !data.adds) return 0;
+    (all.find((p) => p.fileSlug === 'a1').data.seen ??= []).push(data.page.fileSlug);
+    return 1;
+  });
+};
+";
+    let data = "module.exports = { tags: 'post' };\n";
+    let list = "---\neleventyExcludeFromCollections: true\n---\n{% for p in collections.post %}{{ p.data.seen | join(' ') if p.data.seen }};{% endfor %}\n";
     let s = Site::new(&[
         (
             "proj/brrrty.config.rhai",
             "config.set_js_config(\"node\");\n",
         ),
+        ("proj/eleventy.config.js", config),
+        ("proj/a/a.11tydata.js", data),
+        ("proj/b/b.11tydata.js", data),
+        ("proj/a/a1.md", "x\n"),
+        ("proj/b/b1.md", "x\n"),
+        ("proj/list.njk", list),
+    ]);
+    let adds = "---\nadds: true\n---\nx\n";
+    comes_to_need_the_check(&s, "proj/b/b1.md", adds, "list/index.html", "b1;");
+}
+
+/// Whether the outer layout shows the same from a list the inner one sorted (#1167).
+#[test]
+fn layouts_that_sort_one_list_need_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  const titles = (l) => l.map((p) => p.fileSlug).join(',');
+  const rank = (a, b) => b.data.rank - a.data.rank;
+  c.addTemplateFormats('tt');
+  c.addExtension('tt', { compile: () => (d) => titles(d.collections.post.sort(rank)) });
+};
+";
+    let s = Site::new(&[
+        ("proj/package.json", "{\"type\":\"commonjs\"}"),
         (
-            "proj/eleventy.config.js",
-            "module.exports = (c) => {\n  c.addTemplateFormats('tt');\n  c.addExtension('tt', { compile: (text) => (data) => { const l = data.collections.p.sort((a, b) => (a.url < b.url ? -1 : 1)); return text.replace('LIST', l.map((p) => p.url).join(' ')).replace('CONTENT', data.content); } });\n};\n",
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
         ),
+        ("proj/eleventy.config.js", config),
+        ("proj/_includes/sorts.tt", "sorts"),
         (
             "proj/_includes/inner.tt",
-            "---\nlayout: outer.tt\n---\n<i>LIST</i>CONTENT\n",
+            "---\nlayout: sorts.tt\n---\nsorts",
         ),
-        ("proj/_includes/outer.tt", "<o>LIST</o>CONTENT\n"),
-        ("proj/page.md", "---\nlayout: inner.tt\n---\npage\n"),
-        ("proj/p/1.md", "---\ntags: p\ndate: 2024-01-02\n---\none\n"),
-        ("proj/p/2.md", "---\ntags: p\ndate: 2024-01-01\n---\ntwo\n"),
+        (
+            "proj/p/one.md",
+            "---\nrank: 1\ntags: post\ndate: 2024-01-01\n---\nx\n",
+        ),
+        (
+            "proj/p/two.md",
+            "---\nrank: 2\ntags: post\ndate: 2024-01-01\n---\nx\n",
+        ),
+        ("proj/page.md", "page\n"),
     ]);
-    let (ok, first) = s.run(&mut s.command(&["build"]));
-    let pages = s.pages();
-    let (ok2, second) = s.run(&mut s.command(&["build"]));
-    assert_eq!(ok, ok2, "{first}\n{second}");
-    assert_eq!(s.pages(), pages);
+    let laid_out = "---\nlayout: inner.tt\n---\npage\n";
+    comes_to_need_the_check(&s, "proj/page.md", laid_out, "page/index.html", "two,one");
+}
+
+/// A version manager's program is the same file whichever Node it runs.
+#[cfg(unix)]
+#[test]
+fn another_node_behind_the_same_program_ends_it() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    let node = s.dir.path().join("shim");
+    let other = s.dir.path().join("other");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = -e ] && [ -f '{}' ]; then\n  exec node -e \"Object.defineProperty(process, 'version', {{ value: 'v99.0.0' }}); $2\"\nfi\nexec node \"$@\"\n",
+        other.display()
+    );
+    fs::write(&node, script).unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+    let skips = || {
+        let (ok, text) = s.run(s.command(&["build"]).env("BRRRTY_NODE", &node));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    assert!(!skips());
+    assert!(skips());
+    fs::write(&other, "").unwrap();
+    assert!(!skips());
+    assert!(skips());
+}
+
+/// A file the site's code writes again in each build is no change; one that comes out different is.
+#[test]
+fn files_the_build_writes_are_compared_with_the_last_ones() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    let config = |text: &str| {
+        format!(
+            "require('fs').writeFileSync('made.txt', {text});\nmodule.exports = (c) => {{\n  c.addFilter('shout', (s) => s);\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
+        )
+    };
+    s.write("proj/eleventy.config.js", &config("'same'"));
+    assert!(!s.skips(&[]));
+    settle();
+    // The first one can't tell it from an edit.
+    assert!(!s.skips(&[]));
+    settle();
+    assert!(s.skips(&[]));
+    s.write("proj/eleventy.config.js", &config("String(Math.random())"));
+    for _ in 0..3 {
+        assert!(!s.skips(&[]));
+        settle();
+    }
 }
 
 /// `brrrty doctor` always checks, and what it refuses isn't written by the next build.
