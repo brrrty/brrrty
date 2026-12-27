@@ -145,6 +145,19 @@ pub struct Refusal {
     pub impure: bool,
 }
 
+/// A member the calls added to a built-in prototype, which only code that
+/// names it can see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedMember {
+    pub name: String,
+    /// As messages show it: `Array.prototype.last`.
+    pub label: String,
+}
+
+/// Why the build is refused for members the calls added, if a template or the
+/// site's own code names one; the paths are every file the runtime read.
+pub type WhoNames<'a> = dyn Fn(&[AddedMember], &[PathBuf]) -> Option<String> + 'a;
+
 impl Refusal {
     pub fn new(why: impl Into<String>) -> Refusal {
         Refusal {
@@ -746,11 +759,27 @@ pub trait JsRuntime: Send {
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
     fn contents_done(&mut self) {}
+    /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data. 11ty starts
+    /// them all at once, in one of these orders of the pages: the check does too, in each. None: the
+    /// orders can't be told, and the check fails.
+    fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
     /// difference.
-    fn verify(&mut self) -> JsResult<()>;
+    ///
+    /// `names` is asked first when the calls added members to the built-in
+    /// prototypes that only code naming them can see.
+    fn verify_with(&mut self, names: &WhoNames<'_>) -> JsResult<()>;
+    /// [`Self::verify_with`] for a caller that can't say what names an added
+    /// member: any is refused.
+    fn verify(&mut self) -> JsResult<()> {
+        self.verify_with(&|added, _| {
+            added
+                .first()
+                .map(|m| format!("a function the pages call adds `{}`", m.label))
+        })
+    }
 }
 
 #[cfg(test)]

@@ -854,6 +854,31 @@ impl AddOrders {
         self.found.get_or_init(find).as_ref()
     }
 
+    /// Whether 11ty adds the template `a` before `b`, by index: in every order there is, or in none.
+    /// `None`: that changes from build to build, or can't be told.
+    pub fn always_before(&self, a: usize, b: usize) -> Option<bool> {
+        let mut before = self
+            .found()?
+            .visits
+            .iter()
+            .map(|v| v.places[a] < v.places[b]);
+        let first = before.next()?;
+        before.all(|b| b == first).then_some(first)
+    }
+
+    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page. None
+    /// when that can't be told.
+    pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
+        let visits = self.found().map_or(&[][..], |f| &f.visits);
+        let mut seen = HashSet::new();
+        let orders = visits.iter().map(|v| {
+            let mut pages = pages.to_vec();
+            pages.sort_by_key(|&p| (v.places[of[p]], p));
+            pages
+        });
+        orders.filter(|o| seen.insert(o.clone())).collect()
+    }
+
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
     /// of another set.
     fn moved(&self, v: &Visits, entries: &[usize]) -> bool {
