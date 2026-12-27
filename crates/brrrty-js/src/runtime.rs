@@ -766,7 +766,8 @@ pub trait JsRuntime: Send {
     fn contents_done(&mut self) {}
     /// Whether the calls of `units` ([`crate::functions::Unit::id`]), the transforms of some pages,
     /// show nothing that keeps the others' from being checked before they are made
-    /// ([`JsRuntime::plan`]). Of no units: whether it may be so.
+    /// ([`JsRuntime::plan`]). Of no units, just before the first of
+    /// them: whether it may be so.
     fn can_plan(&mut self, _units: &[u64]) -> bool {
         false
     }

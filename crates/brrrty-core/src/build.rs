@@ -7943,6 +7943,8 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
             .collect()
     };
     let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
+    // What the layouts did says nothing about the transforms.
+    let calls = calls.filter(|c| c.can_plan(&[]));
     let mut done = run(first);
     let order = calls.filter(|c| c.can_plan(&shown)).and_then(|c| {
         rest.iter().flatten().for_each(plan);

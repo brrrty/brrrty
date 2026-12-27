@@ -284,7 +284,8 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
 // The replays run the layouts' calls and the transforms while the build's own transforms run, and
 // may come to one before the build does (`leaveFiles`). Meanwhile they change no file: a write that
 // would change nothing is left out, and any other throws. What the replay gave is then not used
-// (`why`). `beside`: something of the site's runs where this can't see what it writes.
+// (`why`). `beside`: something of the site's runs where this can't see what it writes. The build's
+// worker only notes both, so that no replay is begun for nothing.
 const leaving = { on: false, why: null, beside: null };
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
@@ -342,6 +343,9 @@ const Thread = threads.Worker;
   const replace = (obj, name, make, makePromised = make) => {
     obj[name] = wrap(obj[name], make, makePromised);
   };
+  let changes = (what) => {
+    leaving.why ??= what;
+  };
   // A replay runs the `eleventy.before` handlers again while the build's pages read what they
   // wrote. Writing a file empties it first, so one that would only get what it holds already is
   // left as it is: a page never reads it half written.
@@ -371,7 +375,7 @@ const Thread = threads.Worker;
         return false;
       }
     };
-    const changes = (what) => {
+    changes = (what) => {
       if (!leaving.on) return;
       leaving.why ??= what;
       throw new Error(`Brrrty's order check leaves the files alone here (${what})`);
@@ -446,45 +450,46 @@ const Thread = threads.Worker;
     for (const n of ["open", "openSync"]) replace(fs, n, (real) => opens(real, false), (real) => opens(real, true));
     replace(fs.promises, "open", (real) => opens(real, true));
     for (const n of ["spawnSync", "execSync", "execFileSync"]) guard(childProcess, n);
-    // One of these may still run when the replay is told to leave the files alone.
-    for (const n of ["spawn", "exec", "execFile", "fork"]) {
-      const runs = (real) => function (...args) {
-        leaving.beside ??= n;
-        changes(n);
-        return real.apply(this, args);
-      };
-      replace(childProcess, n, runs);
-    }
-    threads.Worker = class Worker extends threads.Worker {
-      constructor(...args) {
-        leaving.beside ??= "a worker thread";
-        changes("a worker thread");
-        super(...args);
-      }
-    };
-    // sharp writes files itself; an addon Brrrty doesn't know may.
-    const dlopen = process.dlopen;
-    process.dlopen = function (module, file, ...rest) {
-      const out = dlopen.call(this, module, file, ...rest);
-      if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
-        leaving.beside ??= "a native addon";
-      } else if (typeof module.exports?.pipeline === "function") {
-        const { pipeline } = module.exports;
-        module.exports.pipeline = function (options, ...more) {
-          if (options?.fileOut) changes("sharp");
-          return pipeline.call(this, options, ...more);
-        };
-      }
-      return out;
-    };
   }
+  // One of these may still run when the replay is told to leave the files alone.
+  for (const n of ["spawn", "exec", "execFile", "fork"]) {
+    const runs = (real) => function (...args) {
+      leaving.beside ??= n;
+      changes(n);
+      return real.apply(this, args);
+    };
+    replace(childProcess, n, runs);
+  }
+  threads.Worker = class Worker extends threads.Worker {
+    constructor(...args) {
+      leaving.beside ??= "a worker thread";
+      changes("a worker thread");
+      super(...args);
+    }
+  };
+  // sharp writes files itself; an addon Brrrty doesn't know may.
+  const dlopen = process.dlopen;
+  process.dlopen = function (module, file, ...rest) {
+    const out = dlopen.call(this, module, file, ...rest);
+    if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
+      leaving.beside ??= "a native addon";
+    } else if (typeof module.exports?.pipeline === "function") {
+      const { pipeline } = module.exports;
+      module.exports.pipeline = function (options, ...more) {
+        if (options?.fileOut) changes("sharp");
+        return pipeline.call(this, options, ...more);
+      };
+    }
+    return out;
+  };
   if (!replay) {
     const wrote = (real) => function (...args) {
       fileMisses.wrote = true;
+      changes("write");
       return real.apply(this, args);
     };
-    const changes = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
-    for (const n of changes) {
+    const names = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
+    for (const n of names) {
       for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
         if (typeof obj[name] === "function") replace(obj, name, wrote);
       }
@@ -492,7 +497,10 @@ const Thread = threads.Worker;
     replace(fs, "createWriteStream", wrote);
     const opens = (real) => function (p, flags, ...rest) {
       const { O_WRONLY, O_RDWR, O_CREAT } = fs.constants;
-      if (typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & (O_WRONLY | O_RDWR | O_CREAT)) !== 0) fileMisses.wrote = true;
+      if (typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & (O_WRONLY | O_RDWR | O_CREAT)) !== 0) {
+        fileMisses.wrote = true;
+        changes("open");
+      }
       return real.call(this, p, flags, ...rest);
     };
     for (const [obj, name] of [[fs, "open"], [fs, "openSync"], [fs.promises, "open"]]) replace(obj, name, opens);
@@ -7857,7 +7865,8 @@ async function handle(req) {
       return { ok: null };
     }
     case "leaveFiles": {
-      // Turned off, whether anything tried to change one.
+      // Turned off, whether anything tried to change one; in the build's worker, whether anything
+      // changed one since this was last asked.
       const why = leaving.why ?? leaving.beside;
       leaving.on = req.on === true;
       leaving.why = null;

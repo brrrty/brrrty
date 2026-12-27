@@ -116,6 +116,7 @@ fn logged(op: &str) -> bool {
             | "callsBegin"
             | "missedFiles"
             | "hideFiles"
+            | "leaveFiles"
             | "loadsChanged"
             | "exportsFinal"
             | "describe"
@@ -3765,17 +3766,23 @@ impl JsRuntime for Worker {
                 && r.answers.is_empty()
                 && r.dynamic.is_empty()
         };
+        if !self.order_check || self.serial || self.drew_seeded || self.dropped {
+            return false;
+        }
+        let text = op_text("leaveFiles", |_| {});
+        let Ok(frame) = self.exchange(&text, None, "the files") else {
+            return false;
+        };
+        if units.is_empty() {
+            return true;
+        }
         let mut last: HashMap<u64, &Record> = HashMap::new();
         for r in &self.call_log {
             last.insert(r.unit, r);
         }
-        self.order_check
-            && !self.serial
-            && (self.replays_started || units.is_empty())
-            && !self.drew_seeded
-            && !self.dropped
-            && units
-                .iter()
+        self.replays_started
+            && frame.head.get("why").is_none_or(Json::is_null)
+            && (units.iter())
                 .all(|u| !self.ends_free.contains(u) && last.get(u).is_some_and(|r| clean(r)))
     }
 
@@ -3826,6 +3833,7 @@ impl JsRuntime for Worker {
         let planned = std::mem::replace(&mut self.planning, Ok(Vec::new()));
         let units: Vec<u64> = planned.iter().flatten().map(|r| r.unit).collect();
         let began = match planned {
+            Ok(p) if p.is_empty() => Err("there are none".to_string()),
             Ok(p) => self.replay_so_far(p).map_err(str::to_string),
             Err(why) => Err(why),
         };
