@@ -752,10 +752,17 @@ pub trait JsRuntime: Send {
         permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
+    /// The data of every page is computed, and no page has rendered: what comes after is never
+    /// called before what came so far, in 11ty either. As [`JsRuntime::contents_done`].
+    fn data_done(&mut self) {}
     /// The content of every page has rendered, and no layout has: what comes after is never
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
     fn contents_done(&mut self) {}
+    /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data. 11ty starts
+    /// them all at once, in one of these orders of the pages: the check does too, in each. None: the
+    /// orders can't be told, and the check fails.
+    fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
@@ -763,15 +770,26 @@ pub trait JsRuntime: Send {
     ///
     /// `names` is asked first when the calls added members to the built-in
     /// prototypes that only code naming them can see.
-    fn verify_with(&mut self, names: &WhoNames<'_>) -> JsResult<()>;
-    /// [`Self::verify_with`] for a caller that can't say what names an added
-    /// member: any is refused.
+    ///
+    /// Each render of `left` ([`crate::functions::Unit::id`]) is given the lists in the order it left
+    /// them, but for the first to reorder a list. Gives those that then showed something else, or
+    /// reordered a list again, or that weren't checked: where 11ty rendered another page before them
+    /// that left the lists so, they may not be as in 11ty.
+    fn verify_with(&mut self, left: &[u64], names: &WhoNames<'_>) -> JsResult<Vec<u64>>;
+    /// [`Self::verify_with`] with no such render, for a caller that can't say
+    /// what names an added member: any is refused.
     fn verify(&mut self) -> JsResult<()> {
-        self.verify_with(&|added, _| {
+        let names: &WhoNames<'_> = &|added, _| {
             added
                 .first()
                 .map(|m| format!("a function the pages call adds `{}`", m.label))
-        })
+        };
+        match self.verify_with(&[], names) {
+            JsResult::Ok(_) => JsResult::Ok(()),
+            JsResult::Thrown(e) => JsResult::Thrown(e),
+            JsResult::Refused(r) => JsResult::Refused(r),
+            JsResult::Failed(f) => JsResult::Failed(f),
+        }
     }
 }
 

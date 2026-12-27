@@ -9,7 +9,8 @@
 //! 11ty's output there would be JavaScript's own text for the function.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
 use crate::Value;
 use crate::by_address::{ByAddress, LARGE, address};
@@ -419,6 +420,21 @@ impl Drop for UnitGuard {
         let before = self.0.take();
         UNIT.with(|u| *u.borrow_mut() = before);
     }
+}
+
+static SUPERSEDED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that nothing of the render `unit` ([`Unit::id`]) is used: its page is rendered again, and may
+/// read something else then.
+pub fn supersede(unit: u64) {
+    if let Ok(mut s) = SUPERSEDED.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`supersede`] was told of `unit`.
+pub fn is_superseded(unit: u64) -> bool {
+    SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 /// Make `caller` this thread's caller from now on (none with `None`).

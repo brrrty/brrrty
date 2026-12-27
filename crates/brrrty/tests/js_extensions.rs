@@ -682,16 +682,17 @@ fn aliased_files_that_need_a_loader_the_config_registers_pass_the_replay_check()
     );
 }
 
-// brrrty#543: a template language a plugin supplies (Pug and the like) that reverses a shared
-// collection in place got the generic js-data-impure text, not the "sort a copy" one.
+// brrrty#543: a template language a plugin supplies (Pug and the like) that changes a shared
+// collection in place got the generic js-data-impure text, not the "sort a copy" one. (Only a new
+// order is followed: brrrty#1167.)
 #[test]
-fn an_extension_render_that_reverses_a_collection_in_place_names_the_cause() {
+fn an_extension_render_that_changes_a_collection_in_place_names_the_cause() {
     if !has_node() {
         return;
     }
     let config = r#"module.exports = (c) => {
   c.addTemplateFormats("yml2");
-  c.addExtension("yml2", { compile: () => async (d) => d.collections.posts.reverse().map((p) => p.data.title).join(",") });
+  c.addExtension("yml2", { compile: () => async (d) => String(d.collections.posts.push(1)) });
   return { dir: { input: "src", output: "_site" } };
 };
 "#;
@@ -1930,4 +1931,33 @@ fn a_replaced_render_function_is_found_however_the_config_loads_11ty() {
             }
         }
     }
+}
+
+/// The replay check defines an item whose data holds a class instance when a call first needs it.
+/// Its content was sent before that and lost, so the feed was refused there.
+#[test]
+fn a_feed_reads_the_content_of_items_whose_data_holds_a_class_instance() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addTemplateFormats("tt");
+  c.addExtension("tt", { compile: () => (d) => d.collections.post.map((p) => p.content.trim()).join() });
+  return { dir: { input: "src" } };
+};
+"#;
+    let data = r#"class Stamp { constructor(t) { this.t = t; } toString() { return "at " + this.t; } }
+module.exports = { eleventyComputed: { stamp: (d) => new Stamp(d.page.date.getTime()) } };
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/p/p.11tydata.js", data),
+        ("src/p/a.md", "---\ntags: post\ndate: 2024-01-01\n---\na"),
+        ("src/p/b.md", "---\ntags: post\ndate: 2024-01-02\n---\nb"),
+        ("src/feed.tt", "x"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let feed = fs::read_to_string(t.path().join("_site/feed/index.html")).unwrap();
+    assert_eq!(feed, "<p>a</p>,<p>b</p>");
 }

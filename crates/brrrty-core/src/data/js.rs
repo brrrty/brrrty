@@ -789,13 +789,14 @@ impl JsCalls {
     ///
     /// `texts` are the templates the build loaded, which may name what a call
     /// added to a built-in prototype; `hooks` is [`Self::reads`]'s.
-    pub fn verify(&self, texts: Option<&TemplateTexts>, hooks: bool) {
+    /// `left` and the result are as in [`JsRuntime::verify_with`].
+    pub fn verify(&self, left: &[u64], texts: Option<&TemplateTexts>, hooks: bool) -> Vec<u64> {
         let root = self
             .root
             .canonicalize()
             .unwrap_or_else(|_| self.root.clone());
         let r = self.with(|rt| {
-            rt.verify_with(&|added, reads| {
+            rt.verify_with(left, &|added, reads| {
                 let mut reads = reads.to_vec();
                 if !hooks {
                     reads.extend(coarse_reads(&root));
@@ -803,9 +804,20 @@ impl JsCalls {
                 crate::texts::who_names(texts, &root, added, &reads)
             })
         });
-        if let JsResult::Refused(r) = r {
-            let r = Refusal { impure: true, ..r };
-            self.note_refusal(&r);
+        match r {
+            JsResult::Ok(other) => return other,
+            JsResult::Refused(r) => {
+                self.note_refusal(&Refusal { impure: true, ..r });
+            }
+            JsResult::Thrown(_) | JsResult::Failed(_) => {}
+        }
+        left.to_vec()
+    }
+
+    /// See [`JsRuntime::data_done`].
+    pub fn data_done(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.data_done();
         }
     }
 
@@ -813,6 +825,13 @@ impl JsCalls {
     pub fn contents_done(&self) {
         if let Some(rt) = lock(&self.runtime).as_mut() {
             rt.contents_done();
+        }
+    }
+
+    /// See [`JsRuntime::starts`].
+    pub fn starts(&self, orders: Vec<Vec<usize>>) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.starts(orders);
         }
     }
 
@@ -2415,7 +2434,11 @@ mod tests {
         ) -> JsResult<Decoded> {
             unreachable!()
         }
-        fn verify_with(&mut self, _: &brrrty_js::runtime::WhoNames<'_>) -> JsResult<()> {
+        fn verify_with(
+            &mut self,
+            _left: &[u64],
+            _: &brrrty_js::runtime::WhoNames<'_>,
+        ) -> JsResult<Vec<u64>> {
             unreachable!()
         }
     }

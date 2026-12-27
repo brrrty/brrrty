@@ -10,19 +10,54 @@ use serde_json::Value as Json;
 
 /// Decode one encoded value.
 pub fn decode(json: &Json) -> Result<Decoded, String> {
-    decode_with(json, &[])
+    decode_with(json, &[], &Pieces::default())
 }
 
-/// Decode one encoded value; `{"$R": id}` is `refs[id]`, a list or object
-/// Brrrty defined for the worker, which the worker gives back by id.
-pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String> {
-    let mut d = Decoded {
+/// The values the worker sent apart, by the number it gave each (`{"$P": n}`).
+pub(crate) type Pieces = std::collections::HashMap<u32, Piece>;
+
+/// See [`Pieces`].
+pub(crate) struct Piece {
+    pub text: String,
+    pub json: Json,
+}
+
+/// `body` with the text of each piece it names in its place, which is what two runs of a call have
+/// in common.
+pub(crate) fn whole(body: &str, pieces: &Pieces) -> Result<String, String> {
+    const MARK: &str = "{\"$P\":";
+    let mut out = String::with_capacity(body.len() * 2);
+    let mut rest = body;
+    // A quote in a string is escaped: the mark is never text of the site's.
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + MARK.len()..];
+        let (piece, left) = after
+            .split_once('}')
+            .and_then(|(id, left)| Some((pieces.get(&id.parse().ok()?)?, left)))
+            .ok_or("a reply that names a value never sent")?;
+        out.push_str(&piece.text);
+        rest = left;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn empty() -> Decoded {
+    Decoded {
         value: Value::Undefined,
         functions: Vec::new(),
         refused: Vec::new(),
         safe: false,
         buffer: false,
-    };
+    }
+}
+
+/// Decode one encoded value; `{"$R": id}` is `refs[id]`, a list or object
+/// Brrrty defined for the worker, which the worker gives back by id, and `{"$P": n}` is
+/// `pieces[n]`.
+pub(crate) fn decode_with(json: &Json, refs: &[Value], pieces: &Pieces) -> Result<Decoded, String> {
+    let mut d = empty();
     // A Nunjucks filter's SafeString result: its text, marked safe.
     if let Json::Object(o) = json
         && o.len() == 1
@@ -37,7 +72,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         && o.len() == 1
         && let Some(inner) = o.get("$b")
     {
-        let mut d = decode_with(inner, refs)?;
+        let mut d = decode_with(inner, refs, pieces)?;
         d.buffer = true;
         return Ok(d);
     }
@@ -51,7 +86,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
     }
     let mut path = Vec::new();
     let mut seen = Vec::new();
-    d.value = value(json, &mut path, &mut d, false, refs, &mut seen)?;
+    d.value = value(json, &mut path, &mut d, false, (refs, pieces), &mut seen)?;
     Ok(d)
 }
 
@@ -108,7 +143,7 @@ fn value(
     path: &mut Vec<PathPart>,
     d: &mut Decoded,
     in_array: bool,
-    refs: &[Value],
+    known: (&[Value], &Pieces),
     seen: &mut Vec<Seen>,
 ) -> Result<Value, String> {
     let start = (path.len(), d.refused.len(), d.functions.len());
@@ -124,7 +159,7 @@ fn value(
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 path.push(PathPart::Index(i));
-                out.push(value(item, path, d, true, refs, seen)?);
+                out.push(value(item, path, d, true, known, seen)?);
                 path.pop();
             }
             finish(Value::Array(Arc::new(out)), start, d, seen)
@@ -172,7 +207,7 @@ fn value(
                     return Err(format!("not an object entry: {entry}"));
                 };
                 path.push(PathPart::Key(k.clone()));
-                let v = value(v, path, d, false, refs, seen)?;
+                let v = value(v, path, d, false, known, seen)?;
                 path.pop();
                 own.insert(k.clone(), v);
             }
@@ -217,7 +252,7 @@ fn value(
                             return Err(format!("not an object entry: {entry}"));
                         };
                         path.push(PathPart::Key(k.clone()));
-                        let v = value(v, path, d, false, refs, seen)?;
+                        let v = value(v, path, d, false, known, seen)?;
                         path.pop();
                         out.insert(k.clone(), v);
                     }
@@ -230,8 +265,8 @@ fn value(
                             return Err(format!("not a Map entry: {entry}"));
                         };
                         path.push(PathPart::Entry(entry_text(k, i)));
-                        let k = value(k, path, d, false, refs, seen)?;
-                        let v = value(v, path, d, false, refs, seen)?;
+                        let k = value(k, path, d, false, known, seen)?;
+                        let v = value(v, path, d, false, known, seen)?;
                         path.pop();
                         out.push((k, v));
                     }
@@ -239,9 +274,17 @@ fn value(
                 }
                 ("$R", Json::Number(id)) => id
                     .as_u64()
-                    .and_then(|id| refs.get(usize::try_from(id).ok()?))
+                    .and_then(|id| known.0.get(usize::try_from(id).ok()?))
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
+                ("$P", Json::Number(id)) => {
+                    let piece = id
+                        .as_u64()
+                        .and_then(|id| known.1.get(&u32::try_from(id).ok()?))
+                        .ok_or_else(|| format!("not a value sent before: {json}"))?;
+                    // Each value that holds it has one of its own.
+                    value(&piece.json, path, d, in_array, known, seen)?
+                }
                 ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
                 ("$i", Json::Number(n)) => {
                     let s = n

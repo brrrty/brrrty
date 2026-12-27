@@ -1,0 +1,1 @@
+{{ collections.post | titles }}

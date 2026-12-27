@@ -21,6 +21,7 @@ import util from "node:util";
 import nodeModule, { createRequire } from "node:module";
 import childProcess, { spawnSync } from "node:child_process";
 import { Worker as Thread } from "node:worker_threads";
+import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -220,6 +221,11 @@ function out(text, hold = false) {
   }
 }
 
+// From how many characters on a reply is large.
+const LARGE_REPLY = 4096;
+// The last large reply of each computed function, by its handle.
+const lastLarge = new Map();
+
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
 // function a call made, "s" for a reply of a call that provably neither
 // read nor changed state other calls share (see `touchesNoState`), "i"
@@ -228,7 +234,7 @@ function out(text, hold = false) {
 // header carries what differs between two runs of the same request (its
 // id, and the clock and random values it read); the body is the rest, so
 // the replay check compares bodies as text.
-function frame(kind, id, obj, clock) {
+function frame(kind, id, obj, clock, slot) {
   // A value already encoded as JSON text goes in as it is.
   let json;
   if (obj.okText !== undefined) {
@@ -239,9 +245,21 @@ function frame(kind, id, obj, clock) {
     json = JSON.stringify(obj);
   }
   const clockText = clock && clock.length ? JSON.stringify(clock) : "";
+  // A large reply is kept, and named (`=slot`) where it comes again: a computed function that
+  // describes the whole site (a graph, a file tree) gives the same on every page.
+  let size = null;
+  if (slot !== undefined && json.length >= LARGE_REPLY) {
+    if (lastLarge.get(slot) === json) {
+      json = "";
+      size = `=${slot}`;
+    } else {
+      lastLarge.set(slot, json);
+      size = `${Buffer.byteLength(json, "utf8")}+${slot}`;
+    }
+  }
   // A question goes at once: the worker waits for its answer.
   out(
-    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
+    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
     HOLDS && kind !== "q" && queued > 0,
   );
 }
@@ -503,6 +521,10 @@ let again = null;
 // they are frozen, and a failed write is what the worker looks for.
 let exportsMode = "walk";
 
+// The build that runs again is to give every render of a custom engine the same lists (see
+// `RenderScope`).
+let againShared = false;
+
 function cantVouch(why) {
   if (unprovable === null) unprovable = why;
   if (exportsMode === "frozen" && again === null) again = why;
@@ -512,6 +534,10 @@ function cantVouch(why) {
 // walk: strict mode may have changed what a file loaded as strict did.
 function redo(why) {
   if (again === null) again = why;
+}
+
+function askAgain() {
+  return againShared ? { again, shared: true } : { again };
 }
 
 // Set once something may tell strict code from sloppy: no file is loaded
@@ -545,8 +571,13 @@ function sawBuiltin(id) {
 // it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
 // nothing will be frozen; where a file already ran as strict, the config loads again in a worker
 // that walks.
+//
+// A handler added once the pages' calls have begun (`@11ty/eleventy-img` 6 adds one from its first
+// image) never runs in this build, as in 11ty, which has emitted the event by then: it has no work
+// to protect.
 let beforeWork = false;
 function hasBeforeWork(what) {
+  if (clockPhase === "calls") return;
   beforeWork = true;
   sawStrict(`${what} must run once, so nothing it does may send the build back`);
 }
@@ -588,6 +619,8 @@ const walkOnly = process.env.BRRRTY_JS_EXPORTS === "walk";
 // Why, when Brrrty asked: what it found of an earlier build, or of the config's text.
 if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY || "BRRRTY_JS_EXPORTS=walk");
 delete process.env.BRRRTY_JS_EXPORTS;
+const sharedLists = process.env.BRRRTY_JS_LISTS === "shared";
+delete process.env.BRRRTY_JS_LISTS;
 delete process.env.BRRRTY_JS_WALK_WHY;
 if (!loadHooks) cantVouch("this Node has no module load hooks (before 22.15), so the worker can't see every file that loads");
 if (/(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-(default-)?config-file|--inspect[\w-]*)([=\s]|$)/.test(`${process.execArgv.join(" ")} ${process.env.NODE_OPTIONS || ""}`)) {
@@ -1547,8 +1580,9 @@ let defProblem = null;
 // proxy's traps at its target, and would show the object without the missing name. It reads the target's
 // `Symbol.toStringTag` first, whatever its options, and nothing else reaches the decoy's.
 const guardTarget = new WeakMap();
+const guardedAs = new WeakMap();
 
-function guarded(o, c, decoyed = false) {
+function guarded(o, c, decoyed = false, see = watch, read = null) {
   const absent = (k) => typeof k === "string" && c.missing && !Object.prototype.hasOwnProperty.call(o, k) && !(k in Object.prototype);
   const refuseAbsent = (k) => {
     if (absent(k)) throw refuse(String(c.missing).replaceAll("{key}", k));
@@ -1564,7 +1598,8 @@ function guarded(o, c, decoyed = false) {
   const p = new Proxy(decoyed ? decoy : o, {
     get(_t, k, r) {
       refuseAbsent(k);
-      return watch(Reflect.get(o, k, r));
+      read?.(k);
+      return see(Reflect.get(o, k, r));
     },
     has(_t, k) {
       refuseAbsent(k);
@@ -1578,7 +1613,8 @@ function guarded(o, c, decoyed = false) {
     getOwnPropertyDescriptor(_t, k) {
       refuseAbsent(k);
       const d = reflectOwnDescriptor(o, k);
-      if (d && "value" in d && d.configurable) d.value = watch(d.value);
+      read?.(k);
+      if (d && "value" in d && d.configurable) d.value = see(d.value);
       return d;
     },
     set(_t, k, v) {
@@ -1599,6 +1635,7 @@ function guarded(o, c, decoyed = false) {
     },
   });
   guardTarget.set(p, o);
+  guardedAs.set(p, { c, decoyed });
   return p;
 }
 
@@ -1635,11 +1672,14 @@ const targetOf = new WeakMap();
 
 
 function unwrapProxy(v) {
-  return (v !== null && typeof v === "object" && targetOf.get(v)) || v;
+  const t = v !== null && typeof v === "object" ? targetOf.get(v) : undefined;
+  if (t === undefined) return v;
+  return ownLists.has(t) ? listOf(t) : t;
 }
 unwrapHook = unwrapProxy;
 
 function noteWrite() {
+  pageKeys = new WeakMap();
   W().wrote = true;
 }
 
@@ -1716,18 +1756,9 @@ function collectionPages(data) {
   return pages;
 }
 
-// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
-// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
-// the worker's copy of the item, which later calls are given too, and is sent back with the last
-// call's value (see `all`).
-function pageWrites(own, by) {
-  const pages = collectionPages(own);
-  const { items, byPage, written } = pages;
-  // The page's own item: in 11ty its data is the very object the function is given.
-  const me = dataKeyOf(own);
-  const self = me === null ? undefined : byPage.get(me);
-  for (const key of pageSlots.get(self)?.keys() ?? []) own[key] = self[key];
-
+// For the computed key `by`: whether a value written onto the data of a page can be followed, and
+// noting its lists and objects as written. `items`: see `collectionPages`.
+function writtenValues(items, by) {
   const followable = (v, inside = new Set()) => {
     if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
     v = unwrapProxy(v);
@@ -1753,6 +1784,22 @@ function pageWrites(own, by) {
     writtenBy.set(v, by);
     for (const x of Object.values(v)) noteOwn(x, met);
   };
+  return { followable, noteOwn };
+}
+
+// Follows what one call of the computed key `by`, for the page with data `own`, writes onto the
+// data of the pages in its `collections`. 11ty hands out the live pages: here the write lands on
+// the worker's copy of the item, which later calls are given too, and is sent back with the last
+// call's value (see `all`).
+function pageWrites(own, by) {
+  const pages = collectionPages(own);
+  const { items, byPage, written } = pages;
+  // The page's own item: in 11ty its data is the very object the function is given.
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  for (const key of pageSlots.get(self)?.keys() ?? []) own[key] = self[key];
+
+  const { followable, noteOwn } = writtenValues(items, by);
   // What this call set. The function may still change it, which nothing sees: it made it.
   const set = [];
   let open = true;
@@ -1824,6 +1871,256 @@ function pageWrites(own, by) {
   };
 }
 
+// A promise that is always waiting is stopped being counted after this many steps: nothing else
+// (a timer, a file) goes on until the count ends.
+const MOST_STEPS = 2000;
+
+// Counts the steps of the promises from now: how many times all that could go on has. `now` is null
+// once it isn't known, as after a wait for something else than a promise. `ended` runs at the end of
+// each step, when nothing else of the next one has.
+function promiseSteps(ended) {
+  const steps = { now: 0, done: false };
+  (async () => {
+    while (!steps.done && steps.now !== null) {
+      await null;
+      ended();
+      steps.now = steps.now < MOST_STEPS ? steps.now + 1 : null;
+    }
+  })();
+  return steps;
+}
+
+// The values computed functions put on pages' data where the order of the pages isn't known: by
+// that data, each key to its slot, and each list in one to the same slot.
+const addedSlots = new WeakMap();
+const slotOfList = new WeakMap();
+
+// `pageWrites` where the order 11ty runs the pages in isn't known, or not fully.
+//
+// 11ty starts every page's function at once, in the order of the pages, and each goes on a promise
+// step at a time. So what two pages add to one list comes in the order of the steps they add it at,
+// and, at the same step, in the order of the pages. Each call here says what it added itself, and
+// at which step; Brrrty puts the lists together, and knows which orders there are.
+//
+// That holds only for calls that take nothing from one another, which nothing here can tell: the
+// replay check starts them all at once, as 11ty does (see `together`), and compares.
+function pageAdds(own, by) {
+  const { items, byPage } = collectionPages(own);
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  for (const key of addedSlots.get(self)?.keys() ?? []) own[key] = self[key];
+  const { followable, noteOwn } = writtenValues(items, by);
+  // What this call did with each slot it wrote.
+  const wrote = new Map();
+  // Those it put a list in: it made that one, and can add to it with no write seen. What is new
+  // there at the end of a step was added in it.
+  const made = new Map();
+  const lookAtMade = () => {
+    for (const [slot, u] of made) {
+      const { length } = unwrapProxy(slot.data[slot.key]);
+      if (length === u.seen) continue;
+      u.seen = length;
+      u.to = steps.now ?? Infinity;
+    }
+  };
+  const steps = promiseSteps(lookAtMade);
+  let open = true;
+
+  const writes = (slot) => {
+    const now = steps.now ?? Infinity;
+    let u = wrote.get(slot);
+    if (u === undefined) {
+      const value = slot.data[slot.key];
+      // `from` and `to`: the steps it first and last wrote at.
+      u = { from: now, to: now, before: Array.isArray(value) ? value.slice() : value, replaces: false, seen: 0 };
+      wrote.set(slot, u);
+    }
+    u.to = now;
+    return u;
+  };
+
+  return {
+    get wrote() {
+      return wrote.size > 0;
+    },
+    outOfOrder: false,
+    follows(target, key, value) {
+      if (!open || typeof key !== "string" || !followable(value)) return false;
+      const listed = slotOfList.get(target);
+      if (listed !== undefined) {
+        if (listed.by !== by) return false;
+        const u = writes(listed);
+        u.seen = key === "length" ? value : Math.max(u.seen, Number(key) + 1);
+        return true;
+      }
+      const data = target === own ? self : target;
+      if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+      let slots = addedSlots.get(data);
+      if (slots === undefined) addedSlots.set(data, (slots = new Map()));
+      let slot = slots.get(key);
+      const first = slot === undefined;
+      // `list`: whether what it holds was all added to the end of a list; null until a call has
+      // ended that wrote it.
+      if (first) slot = { data, key, by, list: null };
+      else if (slot.by !== by) return false;
+      if (Array.isArray(value)) {
+        // One list on two pages.
+        if ((slotOfList.get(value) ?? slot) !== slot) return false;
+        slotOfList.set(value, slot);
+      }
+      const u = writes(slot);
+      if (first) {
+        slots.set(key, slot);
+        u.replaces = Object.hasOwn(data, key);
+      }
+      if (Array.isArray(value)) {
+        u.seen = value.length;
+        made.set(slot, u);
+      } else {
+        made.delete(slot);
+      }
+      if (data !== target) data[key] = value;
+      return true;
+    },
+    returns() {},
+    close() {
+      open = false;
+      steps.done = true;
+      lookAtMade();
+    },
+    settle: () => true,
+    // What the call added, as `[inputPath, url, outputPath, key, value, step, list, texts]`: the
+    // step is -1 when it isn't known, `list` says the value is what it added to the end of a list,
+    // and `texts` is for the replay check (see `textsOf`). Null when it can't be followed.
+    all() {
+      const out = [];
+      for (const [slot, u] of wrote) {
+        const value = unwrapProxy(slot.data[slot.key]);
+        if (!followable(value)) return null;
+        noteOwn(value);
+        const list = Array.isArray(value) && !u.replaces;
+        let added = value;
+        if (slot.list === null) {
+          slot.list = list;
+        } else {
+          // A later one can only add to the end of a list.
+          if (!list || !slot.list || !u.before.every((x, i) => i < value.length && x === value[i])) return null;
+          added = value.slice(u.before.length);
+        }
+        const step = u.from === u.to && u.to !== Infinity ? u.to : -1;
+        out.push([...pageNames(items.get(slot.data)), slot.key, added, step, list, textsOf(added)]);
+      }
+      return out;
+    },
+  };
+}
+
+const pageNames = (item) => [item.inputPath, item.url, item.page?.outputPath ?? item.outputPath];
+
+// The text of a value, or of each element of a list, each by itself: the same whatever else is in
+// the list.
+function textsOf(value) {
+  const text = (v) => JSON.stringify(encodeValue(unwrapProxy(v), register));
+  return Array.isArray(value) ? value.map(text) : [text(value)];
+}
+
+// The replay check of the calls `pageAdds` follows: starts them all at once, in the order given, on
+// data none of them has changed, as 11ty's `resolveRemainingComputedData` does. So each finds what
+// the others have done by then, in the data, in a variable of its own or anywhere else. Gives each
+// call's reply, and what they left on the pages, for Brrrty to compare with what it put together
+// from calls made one after another.
+async function together(req) {
+  // Each page's data as its own function has it, by its item's: one object in 11ty.
+  const ownOf = new Map();
+  // The keys written, by item's data, with the item.
+  const written = new Map();
+  const calls = req.calls.map((call) => {
+    const own = getPage(call.page).data;
+    const { items, byPage } = collectionPages(own);
+    const me = dataKeyOf(own);
+    const self = me === null ? undefined : byPage.get(me);
+    if (self !== undefined) ownOf.set(self, own);
+    return { call, own, self, items };
+  });
+  const run = async ({ call, own, self, items }) => {
+    const { followable } = writtenValues(items, call.set);
+    const follower = {
+      wrote: false,
+      outOfOrder: false,
+      follows(target, key, value) {
+        if (typeof key !== "string" || !followable(value)) return false;
+        if (slotOfList.has(target)) return true;
+        const data = target === own ? self : target;
+        if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+        this.wrote = true;
+        const keys = written.get(data) ?? { item: items.get(data), names: new Set() };
+        written.set(data, keys);
+        keys.names.add(key);
+        if (Array.isArray(value)) slotOfList.set(value, keys);
+        if (data !== target) data[key] = value;
+        const theirs = ownOf.get(data);
+        if (theirs !== undefined && theirs !== target) theirs[key] = value;
+        return true;
+      },
+      returns() {},
+      close() {},
+      settle: () => true,
+      all: () => [],
+    };
+    try {
+      return await pageCall(call, follower);
+    } catch (e) {
+      if (e instanceof Stale) throw e;
+      return failedReply(e);
+    }
+  };
+  const states = [];
+  const before = activeKinds();
+  const replies = await Promise.all(
+    calls.map((c) => {
+      const s = freshState();
+      s.clockFeed = Array.isArray(c.call.feed) ? c.call.feed.slice() : null;
+      states.push(s);
+      return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+    }),
+  );
+  // What they left running writes to the base state from here on (see `handleRequest`).
+  for (const s of states) {
+    s.closed = true;
+    if (s.wrote) baseState.wrote = true;
+    for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
+  }
+  // One may still add to a list it made, which 11ty shows: the pages render later.
+  const running = !(await settledSince(before));
+  const left = [];
+  for (const [data, { item, names }] of written) {
+    for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
+  }
+  // A call that failed after it wrote made the worker forget the values it was sent.
+  const dropShared = replies.some((r) => r.dropShared) || undefined;
+  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+}
+
+// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+function activeKinds() {
+  const kinds = new Map();
+  for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  return kinds;
+}
+
+// Waits until nothing runs that wasn't there `before`. False when that takes too long.
+async function settledSince(before) {
+  const until = rawNow() + 5000;
+  await new Promise((r) => setImmediate(r));
+  // The wait's own timer is still listed while its callback runs.
+  for (let own = 0; ; own = 1) {
+    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+    if (!more) return true;
+    if (rawNow() > until) return false;
+    await new Promise((r) => realSetTimeout(r, 10));
+  }
+}
+
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may
 // make (see `njkRunner`): the same read costs microseconds through the membrane and nanoseconds in
 // 11ty, so a filter that goes over a thousand-page collection on every page takes an hour. The
@@ -1849,10 +2146,10 @@ function listSearch(native, t, r) {
   };
 }
 
-function listMethod(k, v, t, r) {
-  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r);
+function listMethod(k, v, t, r, see = watch) {
+  if (LIST_WALKS.get(k) === v) return listWalk(k, v, t, r, see);
   if (LIST_SEARCHES.get(k) === v) return listSearch(v, t, r);
-  if (LIST_REORDERS.get(k) === v) return listReorder(v, t, r);
+  if (LIST_REORDERS.get(k) === v) return listReorder(v, t, r, see);
   return v;
 }
 
@@ -1862,19 +2159,24 @@ function listMethod(k, v, t, r) {
 // order the list had (see `reorderOf`), and for any other it is a write.
 const LIST_REORDERS = new Map(["sort", "reverse"].map((n) => [n, Array.prototype[n]]));
 
-function listReorder(native, t, r) {
+function listReorder(native, t, r, see) {
   return function () {
     // Borrowed for another list, or one with holes, which `sort` moves to the end: as it is.
     if (this !== r) return Reflect.apply(native, this, arguments);
     for (let i = 0; i < t.length; i++) if (!Object.prototype.hasOwnProperty.call(t, i)) return Reflect.apply(native, this, arguments);
     if ((readMeter.n += t.length) > readMeter.max) throw readMeter.over();
     const before = t.slice();
-    const copy = before.map((x) => watch(x));
+    const copy = before.map((x) => see(x));
     Reflect.apply(native, copy, arguments);
     const after = copy.map((x) => unwrapProxy(x));
     if (after.every((x, i) => Object.is(x, t[i]))) return r;
     const { reordered } = S();
-    if (reordered === null) noteWrite();
+    const own = ownLists.get(t);
+    if (own !== undefined) {
+      firstReorder ??= scopesEnded;
+      // Too late to tell of it.
+      if (own.scope.over) keepsList(own.of);
+    } else if (reordered === null) noteWrite();
     else if (!reordered.has(t)) reordered.set(t, before);
     for (let i = 0; i < after.length; i++) t[i] = after[i];
     return r;
@@ -1922,53 +2224,57 @@ function holds(value, list) {
   return false;
 }
 
-function listWalk(name, native, t, r) {
+function listWalk(name, native, t, r, see) {
   return function (cb, thisArg) {
     // Borrowed for another list (`list.filter.call(other, f)`), or nothing to call: as it is.
     if (this !== r || typeof cb !== "function") return Reflect.apply(native, this, arguments);
     const each = (x, i) => {
       if (++readMeter.n > readMeter.max) throw readMeter.over();
-      return cb.call(thisArg, watch(x), i, r);
+      return cb.call(thisArg, see(x), i, r);
     };
     if (name === "filter") {
       const out = [];
       native.call(t, (x, i) => {
-        if (each(x, i)) out.push(watch(x));
+        if (each(x, i)) out.push(see(x));
       });
       return out;
     }
     if (name === "find") {
       let found;
-      native.call(t, (x, i) => (each(x, i) ? ((found = watch(x)), true) : false));
+      native.call(t, (x, i) => (each(x, i) ? ((found = see(x)), true) : false));
       return found;
     }
     return native.call(t, each);
   };
 }
 
+// A read of `k` through the membrane around `t`; `see` wraps what it gives.
+function readThrough(t, k, r, see) {
+  if (++readMeter.n > readMeter.max) throw readMeter.over();
+  const v = Reflect.get(t, k, r);
+  if (v === null || typeof v !== "object") {
+    return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r, see) : v;
+  }
+  const d = reflectOwnDescriptor(t, k);
+  if (d && !d.configurable && "value" in d && !d.writable) return v;
+  // A collection item's `data` is that page's data, and its `page` the
+  // page's one `page` object.
+  if (k === "data" && isItem(t)) return dataOfItem(v);
+  if (k === "page") return pageObject(v);
+  return see(v);
+}
+
 const membrane = {
-  get(t, k, r) {
-    if (++readMeter.n > readMeter.max) throw readMeter.over();
-    const v = Reflect.get(t, k, r);
-    if (v === null || typeof v !== "object") {
-      return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r) : v;
-    }
-    const d = reflectOwnDescriptor(t, k);
-    if (d && !d.configurable && "value" in d && !d.writable) return v;
-    // A collection item's `data` is that page's data, and its `page` the
-    // page's one `page` object.
-    if (k === "data" && isItem(t)) return dataOfItem(v);
-    if (k === "page") return pageObject(v);
-    return watch(v);
-  },
+  get: (t, k, r) => readThrough(t, k, r, watch),
   getOwnPropertyDescriptor(t, k) {
-    const d = reflectOwnDescriptor(t, k);
+    const d = openDescriptor(t, k);
     if (d && "value" in d && d.configurable) d.value = watch(d.value);
     return d;
   },
   set(t, k, v) {
     const follower = itemWrites ?? S().follower ?? null;
     if (follower === null || !follower.follows(t, k, unwrapProxy(v))) noteWrite();
+    else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -1989,6 +2295,335 @@ const membrane = {
     return Reflect.preventExtensions(t);
   },
 };
+
+// --- The lists one render of a custom engine is given. ---
+//
+// 11ty gives every render the same lists, so one that reverses or sorts a list in place changes it
+// for the pages after it. Such a render (`addExtension`'s `compile`) gets wrappers of its own, for
+// `collections` and for each list in the page's data, around copies of the lists: what it does to
+// their order is then its own, however long it waits, and Brrrty is told of it (`end`) and hands
+// the new order to the pages 11ty would show it to.
+//
+// That is right only while the site's code keeps none of those wrappers: 11ty's next render has the
+// same list again, not another one. So a wrapper that is used once its render is over, that is the key
+// of a weak collection, or that the garbage collector finds still held (`findKept`) sends the build
+// back (`keepsList`), and it runs again with one wrapper of each list for every render, as `watch`
+// gives them. A reorder is a write there, and refused.
+
+// The lists of the renders, by the copy the render has: `{ of, scope }`.
+const ownLists = new WeakMap();
+// The wrappers of what 11ty gives every render, with the value each is of.
+const sharedWrappers = new WeakMap();
+// Whether a list can be reached through an object of a render's data (`reachesList`).
+const reaches = new WeakMap();
+// The wrappers of the renders that are over, by references that don't keep them.
+let overScopes = [];
+// How many renders ended, and how many of them when the garbage collector last ran for them.
+let scopesEnded = 0;
+let scopesLooked = 0;
+// How many had when a render first reordered a list.
+let firstReorder = null;
+let looks = 0;
+
+function keepsList(of) {
+  if (process.env.BRRRTY_JS_TRACE) {
+    process.stderr.write(`note: kept after its render: ${Array.isArray(of) ? "a list" : `an object with ${Object.keys(of).slice(0, 8).join(", ")}`}\n`);
+  }
+  againShared = true;
+  redo("a custom engine keeps a list its render was given");
+}
+
+// Whether there is a list in `value`. What is in a collection item isn't the render's own (see
+// `RenderScope.watch`).
+function reachesList(value) {
+  const start = guardTarget.get(value) ?? value;
+  if (!isObject(start)) return false;
+  const known = reaches.get(start);
+  if (known !== undefined) return known;
+  let any = false;
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length > 0 && !any) {
+    const v = todo.pop();
+    const o = guardTarget.get(v) ?? v;
+    if (!isObject(o) || seen.has(o) || (o === v && utilTypes.isProxy(o))) continue;
+    seen.add(o);
+    if (Array.isArray(o)) any = true;
+    else if (isPlainObject11ty(o) && !isItem(o)) {
+      for (const k of Object.keys(o)) {
+        const d = reflectOwnDescriptor(o, k);
+        if (d && isObject(d.value)) todo.push(d.value);
+      }
+    }
+  }
+  reaches.set(start, any);
+  return any;
+}
+
+// The garbage collector doesn't show the key of a weak collection, nor what a `WeakRef` is of.
+{
+  const noteKey = (k) => {
+    const of = isObject(k) ? sharedWrappers.get(k) : undefined;
+    if (of !== undefined) keepsList(of);
+  };
+  for (const [proto, name] of [
+    [WeakMap.prototype, "set"],
+    [WeakSet.prototype, "add"],
+  ]) {
+    const native = proto[name];
+    const { [name]: standIn } = {
+      [name](k, v) {
+        if (this !== sharedWrappers) noteKey(k);
+        return Reflect.apply(native, this, [k, v]);
+      },
+    };
+    disguise(standIn, native);
+    Object.defineProperty(proto, name, { value: standIn, writable: true, configurable: true, enumerable: false });
+  }
+}
+const OwnWeakRef = WeakRef;
+globalThis.WeakRef = new Proxy(OwnWeakRef, {
+  construct(t, args, as) {
+    const of = isObject(args[0]) ? sharedWrappers.get(args[0]) : undefined;
+    if (of !== undefined) keepsList(of);
+    return Reflect.construct(t, args, as);
+  },
+});
+
+// The list Brrrty defined where a render left its copy in that order, else the copy.
+function listOf(copy) {
+  const { of, scope } = ownLists.get(copy);
+  if (scope.over) scope.late(of);
+  return copy.length === of.length && copy.every((x, i) => Object.is(x, of[i])) ? of : copy;
+}
+
+class RenderScope {
+  // `left`: the replay gives the render these lists in another order than they are defined in, as
+  // `end` tells of them.
+  constructor(left = []) {
+    this.over = false;
+    this.left = new Map(left.map(({ list, order }) => [list, order]));
+    // Its wrappers, and its copies of the lists, by the value Brrrty defined. Once it is over, the
+    // wrappers by references that don't keep them: what the site's code kept of it is then only
+    // what it still has.
+    this.wrappers = new Map();
+    // Every wrapper by such a reference, with the value it is of.
+    this.given = [];
+    this.copies = new Map();
+    // The collections it read.
+    this.names = new Set();
+    // The name and list of every one of `collections`, once it was given that.
+    this.within = null;
+    const scope = this;
+    this.see = (v) => scope.watch(v);
+    this.handler = {
+      ...membrane,
+      get(t, k, r) {
+        if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
+        return readThrough(t, k, r, scope.see);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
+        const d = reflectOwnDescriptor(t, k);
+        if (d && "value" in d && d.configurable) d.value = scope.see(d.value);
+        return d;
+      },
+    };
+    this.collectionsHandler = {
+      ...this.handler,
+      get(t, k, r) {
+        scope.names.add(k);
+        return scope.handler.get(t, k, r);
+      },
+      getOwnPropertyDescriptor(t, k) {
+        scope.names.add(k);
+        return scope.handler.getOwnPropertyDescriptor(t, k);
+      },
+    };
+  }
+
+  // A read of `of` after the render ended.
+  late(of) {
+    if (reachesList(of)) keepsList(of);
+  }
+
+  // `p`, a wrapper of `of`, goes to the site's code.
+  gave(p, of) {
+    if (!REPLAY_ROLE && reachesList(of)) this.given.push({ ref: new OwnWeakRef(p), of });
+    return p;
+  }
+
+  known(v) {
+    const p = this.wrappers.get(v);
+    return this.over ? p?.deref() : p;
+  }
+
+  keep(v, p) {
+    this.wrappers.set(v, this.over ? new OwnWeakRef(p) : p);
+    if (!REPLAY_ROLE) sharedWrappers.set(p, v);
+    return this.gave(p, v);
+  }
+
+  watch(v) {
+    if (this.over) this.late(v);
+    if (v === null || typeof v !== "object") return v;
+    const known = this.known(v);
+    if (known !== undefined) return known;
+    if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
+    let p;
+    if (Array.isArray(v)) {
+      // Only a list Brrrty defined can be told of, and a trap in one stays one.
+      if (!idOf.has(v) || trappedLists.has(v)) return watch(v);
+      const copy = this.start(v).slice();
+      this.copies.set(v, copy);
+      ownLists.set(copy, { of: v, scope: this });
+      p = new Proxy(copy, this.handler);
+      targetOf.set(p, copy);
+    } else {
+      // An item is one for every page, and so is what is read through it.
+      if (v instanceof OriginalDate || !isPlainObject11ty(v) || isItem(v)) return watch(v);
+      // Nothing in it can be in another order: it is one object for every render, as in 11ty.
+      if (!reachesList(v)) return watch(v);
+      p = new Proxy(v, this.handler);
+      targetOf.set(p, v);
+    }
+    return this.keep(v, p);
+  }
+
+  // The order the render is given the list in.
+  start(of) {
+    const order = this.left.get(idOf.get(of));
+    return order === undefined ? of : order.map((i) => of[i]);
+  }
+
+  // The page's `collections`; `fresh`: a new wrapper each time, as a paginated page has.
+  collections(v, fresh) {
+    if (this.over) this.late(v);
+    const known = fresh ? undefined : this.known(v);
+    if (known !== undefined) return known;
+    const as = guardedAs.get(v);
+    if (as === undefined && (targetOf.has(v) || utilTypes.isProxy(v) || !isPlainObject11ty(v))) return null;
+    const o = as === undefined ? v : guardTarget.get(v);
+    this.within ??= Object.keys(o).flatMap((k) => {
+      const d = reflectOwnDescriptor(o, k);
+      return d && Array.isArray(d.value) ? [[k, d.value]] : [];
+    });
+    let p;
+    if (as === undefined) {
+      p = new Proxy(o, this.collectionsHandler);
+      targetOf.set(p, o);
+    } else {
+      p = guarded(o, as.c, as.decoyed, this.see, (k) => this.names.add(k));
+    }
+    return this.keep(v, p);
+  }
+
+  // The render is over: what it did to the order of each list, by the list's id. `null` when that
+  // can't be told.
+  end() {
+    const moves = [];
+    for (const [of, copy] of this.copies) {
+      const start = this.start(of);
+      if (copy.length === of.length && copy.every((x, i) => Object.is(x, start[i]))) continue;
+      const places = new Map();
+      of.forEach((x, i) => (places.has(x) ? places.get(x).push(i) : places.set(x, [i])));
+      const order = copy.map((x) => places.get(x)?.shift());
+      const list = idOf.get(of);
+      if (list === undefined || copy.length !== of.length || order.includes(undefined)) return null;
+      moves.push({ list, order });
+    }
+    return moves;
+  }
+
+  // The collections whose list the render left different.
+  changed() {
+    return (this.within ?? [])
+      .filter(([, of]) => {
+        const copy = this.copies.get(of);
+        return copy !== undefined && (copy.length !== of.length || copy.some((x, i) => !Object.is(x, of[i])));
+      })
+      .map(([name]) => name);
+  }
+
+  close() {
+    this.over = true;
+    if (!REPLAY_ROLE && this.given.length > 0) {
+      overScopes.push(this.given);
+      scopesEnded++;
+    }
+    for (const [v, p] of this.wrappers) this.wrappers.set(v, new OwnWeakRef(p));
+    this.copies.clear();
+    this.given = [];
+  }
+}
+
+// Node's own garbage collector, run to the end.
+let collectGarbage;
+let ownTurn;
+let finding = null;
+const gcLeaves = process.env.BRRRTY_JS_TEST_GC_LEAVES !== undefined;
+delete process.env.BRRRTY_JS_TEST_GC_LEAVES;
+const realSetImmediate = setImmediate;
+
+// Whether to look for what the renders so far left. Each look costs a whole garbage collection, so
+// there are none while no render reorders a list, then one after each of the next renders, and then
+// only as the renders grow by an eighth. What is kept to the end is found by the last look, before the
+// replay check. What is kept for less is found by the look it is there for, or when it is read (`late`).
+const EVERY_RENDER = 16;
+function lookIsDue() {
+  if (firstReorder === null) return false;
+  const renders = scopesEnded - firstReorder;
+  const since = scopesEnded - scopesLooked;
+  return since > 0 && (renders <= EVERY_RENDER || since * 8 >= renders);
+}
+
+// The first of `given` that something holds, after a collection. One collection can leave what nothing
+// holds (in one build of four of a site with 250 pages), and the next one or two always took it, so
+// what is there is collected again. No code of the site's runs in between: it
+// could let go of what it kept.
+function stillHeld(given) {
+  const there = () => given.filter(({ ref }) => ref.deref() !== undefined);
+  let held = there();
+  for (let i = 0; i < 5 && held.length > 0; i++) {
+    // Reading a reference keeps its object until the microtasks of the turn have run. Those of a
+    // context with a queue of its own run now.
+    ownTurn ??= vm.createContext({}, { microtaskMode: "afterEvaluate" });
+    vm.runInContext("0", ownTurn);
+    collectGarbage();
+    given = held;
+    held = there();
+  }
+  return held[0];
+}
+
+// Look for wrappers of the renders that are over which the site's code still has. Requests that ask
+// at the same time share one look.
+function findKept() {
+  finding ??= new Promise((resolve, reject) => {
+    // A reference that was just made or read keeps its object until the turn ends.
+    realSetImmediate(() => {
+      finding = null;
+      try {
+        if (collectGarbage === undefined) {
+          v8.setFlagsFromString("--expose-gc");
+          collectGarbage = vm.runInNewContext("gc");
+        }
+        // For the tests: one wrapper is still there after the first collection.
+        if (gcLeaves) overScopes.at(-1)?.[0].ref.deref();
+        collectGarbage();
+        looks++;
+        scopesLooked = scopesEnded;
+        const kept = stillHeld(overScopes.flat());
+        if (kept !== undefined) keepsList(kept.of);
+        overScopes = [];
+        resolve();
+      } catch (e) {
+        reject(e);
+      }
+    });
+  });
+  return finding;
+}
 
 // What a call may change: the copy of a list or object that a filter in the same expression
 // returned. Writes to it aren't noted; what is inside it is watched as ever.
@@ -2405,8 +3040,21 @@ function setLiveRoot(root) {
 }
 
 
+// The key of each `page` object Brrrty defined, worked out once: a computed function that goes over
+// a collection reads every item's `data` on every page. A write to one drops them all.
+let pageKeys = new WeakMap();
+
 function pageKeyOf(page) {
   if (page === null || typeof page !== "object") return null;
+  let key = pageKeys.get(page);
+  if (key === undefined) {
+    key = pageKeyText(page);
+    if (idOf.has(page)) pageKeys.set(page, key);
+  }
+  return key;
+}
+
+function pageKeyText(page) {
   const d = ownDescriptor(page, "inputPath");
   if (!d || typeof d.value !== "string") return null;
   const text = (name) => {
@@ -2487,7 +3135,7 @@ const ownHandler = {
     return this.child(k, v);
   },
   getOwnPropertyDescriptor(t, k) {
-    const d = reflectOwnDescriptor(t, k);
+    const d = openDescriptor(t, k);
     if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") d.value = this.child(k, d.value);
     return d;
   },
@@ -2498,6 +3146,12 @@ const ownHandler = {
   preventExtensions: membrane.preventExtensions,
   // The view of the value at `k`.
   child(k, v) {
+    const scope = this.scope;
+    const see = scope === null ? watch : scope.see;
+    if (scope !== null && this.root && k === "collections") {
+      const own = scope.collections(v, this.paged);
+      if (own !== null) return own;
+    }
     // An item's data holds a data file's list in the order it was made in: Brrrty is told what a
     // call read of it.
     if (this.item) S().itemKeys.add(k);
@@ -2507,7 +3161,7 @@ const ownHandler = {
       if (this.paged && k === "collections" && typeof k === "string") return freshView(v, false);
       return v;
     }
-    if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
+    if (typeof k !== "string" || Array.isArray(v) || !isPlainObject11ty(v)) return see(v);
     if (this.root && k === "page") return pageObject(v);
     // A collection item is the live page, put there after 11ty's merge (a config collection linked
     // the page to it, a computed function returned it): no page has its own copy.
@@ -2515,12 +3169,13 @@ const ownHandler = {
     if (this.root) {
       if (k === "eleventy" || k === "pkg") iceReserved(v);
       if (this.paged) {
-        if (SAME_WHEN_PAGED.has(k) || this.same.has(k)) return watch(v);
-        return freshView(v, k !== "pagination");
+        if (SAME_WHEN_PAGED.has(k)) return watch(v);
+        if (this.same.has(k)) return see(v);
+        return freshView(v, k !== "pagination", scope);
       }
       if (SHARED_AT_ROOT.has(k)) return watch(v);
     } else if (this.fresh) {
-      return freshView(v, true);
+      return freshView(v, true, scope);
     }
     // What the calling template handed the function is the page's own
     // (see `liveOwn`): the same object here as there.
@@ -2529,7 +3184,8 @@ const ownHandler = {
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
-    const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top });
+    const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top, scope });
+    scope?.gave(p, v);
     kids.set(k, { t: v, p });
     return p;
   },
@@ -2556,17 +3212,19 @@ function view(v, handler) {
 
 // A wrapper nothing else has: with `deep`, what is read through it is
 // new each time as well; without, it is the values themselves.
-function freshView(v, deep) {
+function freshView(v, deep, scope = null) {
+  if (scope !== null) return scope.gave(view(v, deep ? { __proto__: FRESH, scope } : scope.handler), v);
   return view(v, deep ? FRESH : membrane);
 }
 // Nothing is kept for a view like that, so they share one handler.
-const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, same: null, kids: null, top: null };
+const FRESH = { __proto__: ownHandler, root: false, paged: false, fresh: true, same: null, kids: null, top: null, scope: null };
 
 // A page's data as its functions and templates see it. `same` names the
 // keys of a paginated page's data that are the values themselves, when
 // known (see `pageOpen`).
 // `item`: it is a collection item's.
-function rootView(data, same, plain = false, item = false) {
+// `scope`: the render it is for has lists of its own.
+function rootView(data, same, plain = false, item = false, scope = null) {
   if (data === null || typeof data !== "object" || targetOf.has(data) || utilTypes.isProxy(data)) return watch(data);
   if (Array.isArray(data) || !isPlainObject11ty(data)) return watch(data);
   const pg = ownDescriptor(data, "pagination");
@@ -2584,9 +3242,10 @@ function rootView(data, same, plain = false, item = false) {
       if (cv !== null && typeof cv === "object") for (const k of Object.keys(cv)) keys.add(k);
     }
   }
-  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item };
+  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item, scope };
   handler.top = handler;
-  return (plain ? plainObject(data, handler) : null) ?? view(data, handler);
+  const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
+  return scope === null ? p : scope.gave(p, data);
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
@@ -2643,6 +3302,8 @@ function dropPersistent() {
   keptObjects = new WeakSet();
   pageObjects.clear();
   pageObjectOf = new WeakMap();
+  pageKeys = new WeakMap();
+  heldRanges = [];
   keptVars.clear();
 }
 
@@ -2678,11 +3339,14 @@ function seededStreams(seed) {
   };
   // This file, whose own frames are never the calling place.
   const own = /(?:at |\()([^()]+):\d+:\d+\)?$/.exec(stackBelow()[0])[1];
+  // The line of a function made from text names first where it was made: in the worker, this file.
+  const placeOf = (line) => (line.includes("(eval at ") ? line.slice(line.lastIndexOf(", ")) : line);
   // Nor are Node's, or nanoid's: a place that asks for an id is the one that draws it.
   const passed = (line) => line.includes(own) || /[( ]node:|[\\/]node_modules[\\/]nanoid[\\/]/.test(line);
   return function stream(below) {
     // The caller's file name, line and column: the two builds' folders differ.
     const frame = stackBelow(below)
+      .map(placeOf)
       .filter((line) => !passed(line))
       .map((line) => /([^\/\\( ]+):(\d+:\d+)\)?$/.exec(line.replace(/\?[^:)]*/, "")))
       .find(Boolean);
@@ -3470,15 +4134,19 @@ function forPrinting(v, seen = new Map()) {
   Object.defineProperties(copy, all);
   return copy;
 }
+// What to print for `args`: it goes by an object's properties, not by reading them.
+function printed(args) {
+  if (heldIn.size !== 0) openFor(args);
+  return plainReads ? args.map((x) => forPrinting(x)) : args;
+}
 for (const name of ["inspect", "format", "formatWithOptions"]) {
   const original = util[name];
   const standIn = new Proxy(original, {
     apply(t, self, args) {
-      if (plainReads) args = args.map((x) => forPrinting(x));
-      return Reflect.apply(t, self, args);
+      return Reflect.apply(t, self, printed(args));
     },
   });
-  if (!walkOnly) setFn(util, name, disguise(standIn, original));
+  setFn(util, name, disguise(standIn, original));
 }
 // `console` formats with Node's own copy of these, not with the ones above. (`console.trace` is left
 // as it is: it leaves itself out of the stack it prints, but not a function in front of it.)
@@ -3488,15 +4156,14 @@ function printValues(target) {
     if (typeof original !== "function") continue;
     const standIn = new Proxy(original, {
       apply(t, self, args) {
-        if (plainReads) args = args.map((x) => forPrinting(x));
-        return Reflect.apply(t, self, args);
+        return Reflect.apply(t, self, printed(args));
       },
     });
     setFn(target, name, disguise(standIn, original));
   }
   return target;
 }
-if (!walkOnly) {
+{
   const { Console } = console;
   const standIn = new Proxy(Console, {
     apply: (t, self, args) => printValues(Reflect.apply(t, self, args)),
@@ -3506,6 +4173,9 @@ if (!walkOnly) {
   setFn(console, "Console", disguise(standIn, Console));
 }
 nodeModule.syncBuiltinESMExports();
+
+// The objects with a value held as text (see `Held`), for `openAll`.
+let heldIn = new Set();
 
 const BUILTIN_PROTOS = [
   Object.prototype, Array.prototype, String.prototype, Number.prototype, Boolean.prototype,
@@ -4445,7 +5115,7 @@ if (!walkOnly) {
       if (name === "uncaughtException" || name === "unhandledRejection") {
         checkWatcher();
         if (again !== null) {
-          for (const stop of waiting) stop({ again });
+          for (const stop of waiting) stop(askAgain());
           return true;
         }
       }
@@ -4510,6 +5180,150 @@ function fromWire(w, def = false) {
   return v;
 }
 
+// --- Values held as text. ---
+//
+// An item's `data` has its page's computed values, and one that describes the site (a graph, a
+// file tree) is large, on every page, and seldom read there. Brrrty sends such a value as text, once
+// however many pages have it (`held`), and the definition says where it goes (`$h`). It is read, as
+// the page's own value with the ids Brrrty gave it, the first time anything looks at it.
+class Held {
+  constructor(id, n, key) {
+    this.id = id;
+    this.n = n;
+    this.key = key;
+    this.ranges = heldRanges;
+    this.value = undefined;
+  }
+}
+// The texts, by the key Brrrty gave each.
+const heldTexts = new Map();
+// The held values whose ids this worker still knows, in the order of their ids. `dropPersistent`
+// starts a new list.
+let heldRanges = [];
+// How many of them were read, for the trace.
+let heldRead = 0;
+// The getters that open one: a look at a property's descriptor opens it first.
+const heldGetters = new WeakSet();
+
+function openHeld(h) {
+  if (h.value !== undefined) return h.value;
+  heldRead++;
+  const known = h.ranges === heldRanges;
+  const at = nextObject;
+  nextObject = h.id;
+  try {
+    h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+  } finally {
+    nextObject = at;
+  }
+  // A value the worker forgot since: what is in it is as forgotten.
+  if (!known) forget(h.value);
+  return h.value;
+}
+
+function forget(v) {
+  if (v === null || typeof v !== "object" || forgotten.has(v)) return;
+  forgotten.add(v);
+  for (const k of Object.keys(v)) {
+    const d = ownDescriptor(v, k);
+    if ("value" in d) forget(d.value);
+  }
+}
+
+function placeHeld(o, k, h) {
+  const get = () => {
+    const v = openHeld(h);
+    const d = ownDescriptor(o, k);
+    if (d !== undefined && d.get === get && d.configurable) {
+      defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+    }
+    return v;
+  };
+  heldGetters.add(get);
+  defineProperty(o, k, {
+    get,
+    set(v) {
+      defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+    },
+    enumerable: true,
+    configurable: true,
+  });
+}
+
+// The descriptor of `k`, a value held as text opened first.
+function openDescriptor(o, k) {
+  const d = reflectOwnDescriptor(o, k);
+  if (d === undefined || d.get === undefined || !heldGetters.has(d.get)) return d;
+  d.get();
+  return reflectOwnDescriptor(o, k);
+}
+
+// The object with the id `id`, which may be in a value still held as text.
+function objectAt(id) {
+  const o = objects[id];
+  if (o !== undefined || heldRanges.length === 0) return o;
+  let [from, to] = [0, heldRanges.length];
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if (heldRanges[mid].id <= id) from = mid + 1;
+    else to = mid;
+  }
+  const h = heldRanges[from - 1];
+  if (h === undefined || id >= h.id + h.n || h.value !== undefined) return undefined;
+  openHeld(h);
+  return objects[id];
+}
+
+// The values held as text that printing `args` may show, opened: `util.inspect` shows a property's
+// getter, not its value. Most of what is printed (an error a function threw) holds none.
+function openFor(args) {
+  const seen = new Set();
+  const left = args.filter(isObject);
+  while (left.length !== 0) {
+    let v = left.pop();
+    if (utilTypes.isProxy(v)) v = targetOf.get(v) ?? guardTarget.get(v);
+    if (seen.has(v)) continue;
+    seen.add(v);
+    // What these show isn't in their properties, or is up to code of the site's.
+    if (
+      v === undefined ||
+      utilTypes.isProxy(v) ||
+      utilTypes.isPromise(v) ||
+      utilTypes.isMapIterator(v) ||
+      utilTypes.isSetIterator(v) ||
+      utilTypes.isWeakMap(v) ||
+      utilTypes.isWeakSet(v) ||
+      util.inspect.custom in v
+    ) {
+      return openAll();
+    }
+    if (ArrayBuffer.isView(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => left.push(...[k, x].filter(isObject)));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => isObject(x) && left.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if ("value" in d) {
+        if (isObject(d.value)) left.push(d.value);
+      } else if (heldGetters.has(d.get)) {
+        // Nothing else is held in it.
+        d.get();
+      } else if (d.get !== undefined && !(k === "stack" && utilTypes.isNativeError(v))) {
+        // One of the site's own, which `getters: true` runs. (An error's `stack` is text.)
+        return openAll();
+      }
+    }
+  }
+}
+
+// Every value still held as text, opened.
+function openAll() {
+  for (const h of heldRanges) openHeld(h);
+  for (const o of heldIn) {
+    for (const k of Object.keys(o)) openDescriptor(o, k);
+  }
+  heldIn = new Set();
+}
+
 // Put what `decodeWire` gave at `k` of the list or object `o`: a trap as a key that refuses.
 // Everything `decodeWire` builds is filled through here, so no `Trap` is ever a plain value.
 function place(o, k, v) {
@@ -4518,6 +5332,9 @@ function place(o, k, v) {
   } else if (v instanceof Trap) {
     (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
     if (Array.isArray(o)) trappedLists.add(o);
+  } else if (v instanceof Held) {
+    placeHeld(o, k, v);
+    heldIn.add(o);
   } else if (hasOwn.call(o, k)) {
     o[k] = v;
   } else {
@@ -4564,9 +5381,16 @@ function decodeWire(w, def) {
 function fromMarker(w, tag, def) {
   switch (tag) {
     case "$R": {
-      const v = objects[w.$R];
+      const v = objectAt(w.$R);
       if (v === undefined) throw new Stale(w.$R);
       return v;
+    }
+    case "$h": {
+      // Only in a definition: the ids of what is in it are the ones after the last.
+      const h = new Held(nextObject, w.$h[0], w.$h[1]);
+      nextObject += h.n;
+      heldRanges.push(h);
+      return h;
     }
     case "$u":
       return;
@@ -4605,7 +5429,9 @@ function fromMarker(w, tag, def) {
       // an own, hidden property so that awaiting the result doesn't count as reading a member.
       Object.defineProperty(result, "then", { value: undefined, enumerable: false });
       const read = guarded(result, { missing: `reads \`template.read().{key}\` ${what}` });
-      const template = { read: async () => read };
+      // As many promise steps as 11ty's, which returns a promise it keeps (see `pageAdds`).
+      const kept = Promise.resolve(read);
+      const template = { read: async () => kept };
       if (front !== undefined) template.frontMatter = front;
       return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
@@ -4675,6 +5501,8 @@ const sitesOwn = new WeakMap();
 // other functions hold, and takes the copy's id.
 function placeLatest(o, k, v) {
   const now = isObject(v) && !(v instanceof Trap) ? ownDescriptor(o, k) : undefined;
+  // What Brrrty sent before is no value of the site's: the new one needn't be read to tell.
+  if (v instanceof Held && now !== undefined && isObject(now.value) && (!idOf.has(now.value) || sitesOwn.has(now.value))) v = openHeld(v);
   if (now !== undefined && "value" in now && isObject(now.value)) {
     const pairs = new Map();
     if (copies(v, now.value, pairs)) {
@@ -4730,6 +5558,7 @@ function define(req) {
       // The ids it had handed out by then hold values half read, wire
       // markers still in them: they are unknown too.
       for (let id = req.id; id < req.id + req.n; id++) delete objects[id];
+      while (heldRanges.length && heldRanges[heldRanges.length - 1].id >= req.id) heldRanges.pop();
       return;
     }
     defProblem = `definition ${req.id}: ${e && e.message}`;
@@ -5004,7 +5833,8 @@ async function loadTemplate(req) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     const wire = encodeRoot(root, req.path, true);
-    templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
+    const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
+    templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
   const early = preloaded.get(req.path);
@@ -5594,13 +6424,25 @@ const LAYOUT_PAGE =
 // `eleventy` added to the instance unless it has them (so `this.page` is
 // the first page's: Brrrty sends page 0's page as `first`), the filters
 // assigned, then `render` called and awaited.
-async function renderTemplate(t, data, first) {
+// `follows`: Brrrty follows what it does to the order of a list; else that is a write. A custom
+// engine's render has lists of its own either way (see `RenderScope`).
+async function renderTemplate(t, data, first, follows = false, left = undefined) {
   const st = S();
   st.refusedInCall = null;
   const late = lateWrite();
   if (late) return late;
+  const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
+  if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
+  try {
+    return await renderWith(t, data, first, scope, follows);
+  } finally {
+    scope?.close();
+  }
+}
+
+async function renderWith(t, data, first, scope, follows) {
   const inst = t.inst;
-  const wdata = rootView(data, null);
+  const wdata = rootView(data, null, false, false, scope);
   const before = S().liveRoot;
   setLiveRoot({ key: dataKeyOf(data), view: wdata });
   let value;
@@ -5634,12 +6476,12 @@ async function renderTemplate(t, data, first) {
     }
   } catch (e) {
     setLiveRoot(before);
-    const failed = renderRefusal(inst);
+    const failed = renderRefusal(inst, scope);
     if (failed) return failed;
     throw e;
   }
   setLiveRoot(before);
-  const failed = renderRefusal(inst);
+  const failed = renderRefusal(inst, scope);
   if (failed) return failed;
   let text;
   try {
@@ -5649,7 +6491,16 @@ async function renderTemplate(t, data, first) {
     if (e && e.brrrtyRefusal) return { refused: `${describeRender(inst)} returns something that ${e.brrrtyRefusal}` };
     throw e;
   }
-  return { okText: text };
+  if (scope === null) return { okText: text };
+  const moves = scope.end();
+  if (moves === null) noteWrite();
+  if (moves === null || (moves.length > 0 && !follows)) {
+    // The lists it reordered are its own: what the worker keeps is as it was.
+    return renderRefusal(inst, scope) ?? changesData(inst, scope);
+  }
+  const reply = { okText: text, names: [...scope.names].filter((k) => typeof k === "string").sort() };
+  if (moves.length > 0) reply.moves = moves;
+  return reply;
 }
 
 // 11ty's `addExportsToBundles` (src/Engines/JavaScript.js): the template's `bundle` export (the
@@ -5683,17 +6534,21 @@ function describeRender(inst) {
 }
 
 // Why a render that just ran can't be used, if it can't.
-function renderRefusal(inst) {
+function renderRefusal(inst, scope = null) {
   const wroteData = takeWrote();
   if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
   if (wroteData) {
     dropPersistent();
-    return {
-      refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
-      dropShared: true,
-    };
+    return { ...changesData(inst, scope), dropShared: true };
   }
   return null;
+}
+
+function changesData(inst, scope) {
+  return {
+    refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
+    changed: scope?.changed(),
+  };
 }
 
 // --- Errors. ---
@@ -5769,9 +6624,21 @@ const CONTENT_KEY_NAMES = new Set(["templateContent", "content"]);
 
 // A definition's content for an item, sent once the item's page rendered:
 // the item reads it from then on, and says so.
+// Without `v`, its page renders again: the item is as it was before it had content.
+const unfilledContent = new WeakMap();
 function fillContent(req) {
   const o = objects[req.id];
   if (o === undefined || o === null || typeof o !== "object") return;
+  if (!("v" in req)) {
+    for (const [k, was] of unfilledContent.get(o) ?? []) {
+      if (was !== undefined) Object.defineProperty(o, k, was);
+      else delete o[k];
+    }
+    return;
+  }
+  if (!unfilledContent.has(o)) {
+    unfilledContent.set(o, [...CONTENT_KEY_NAMES].map((k) => [k, Object.getOwnPropertyDescriptor(o, k)]));
+  }
   const v = fromWire(req.v);
   const id = req.id;
   for (const k of CONTENT_KEY_NAMES) {
@@ -6263,7 +7130,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             : JSON.stringify(sent)
           : href !== undefined
             ? JSON.stringify({ $url: href })
-            : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
+            : page !== null
+              ? computedText(fn, result)
+              : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
     } catch (e) {
       if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
@@ -6279,6 +7148,26 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (menu !== null) menu.replies.set(menu.key, text);
     return { okText: text, value: result, moved, ...chained() };
   }
+}
+
+// The last large value each computed function gave (see `givenValues`).
+const lastComputed = new WeakMap();
+const sendApart = (id, text) => out(`\x1eBRRRTY p ${id} 0 ${Buffer.byteLength(text, "utf8")}\n${text}`, HOLDS);
+
+// The text of `value`, which the computed function `fn` gave. One that describes the whole site is
+// often the same on the next page: then it isn't encoded again.
+function computedText(fn, value) {
+  let last = lastComputed.get(fn);
+  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart);
+  if (last === undefined || wire !== last.wire) {
+    const text = JSON.stringify(wire);
+    if (text.length < LARGE_REPLY || !standsAlone(text)) return text;
+    last = { wire, text, id: null };
+    lastComputed.set(fn, last);
+  }
+  // The page's data holds it from here on, and other values may hold that.
+  if (isObject(value)) givenValues.set(value, last);
+  return last.text;
 }
 
 // The `href` of a `URL` (the class itself, not a subclass), or undefined for any other value.
@@ -6701,6 +7590,64 @@ function callReply(r) {
 
 // --- The request loop. ---
 
+// One call of a page's function. `follower`: what follows its writes, when that isn't for the request
+// to say (see `together`).
+async function pageCall(req, follower = null) {
+  const p = getPage(req.page);
+  const handle = getHandle(req.handle);
+  // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
+  const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
+  // A computed value is set where it goes; a plain permalink isn't.
+  const adds = req.writes === "add";
+  follower ??= req.writes === undefined ? null : adds ? pageAdds(p.data, req.set) : pageWrites(p.data, req.set);
+  // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
+  const without = (reply) => {
+    if (follower === null || !follower.wrote) return reply;
+    dropPersistent();
+    return { ...reply, dropShared: true };
+  };
+  S().follower = follower;
+  let r;
+  try {
+    r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+  } catch (e) {
+    if (e instanceof Stale) throw e;
+    return without(failedReply(e));
+  } finally {
+    S().follower = null;
+    if (adds) follower.close();
+  }
+  if (follower?.outOfOrder) {
+    return without({
+      refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
+      dropShared: r.dropShared,
+    });
+  }
+  if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
+  let writes = null;
+  if (follower !== null) {
+    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
+    if (!follower.settle()) return without(cant);
+    if (returnsWritten(r.value)) {
+      return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
+    }
+    if (adds || req.writes === "all") {
+      writes = follower.all();
+      if (writes === null) return without(cant);
+      if (writes.length === 0) writes = null;
+    } else if (follower.wrote) {
+      writes = [];
+    }
+  }
+  if (typeof req.set === "string") {
+    if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
+    ownPath(p.data, req.set);
+    lodashSet(p.data, req.set, r.value);
+  }
+  if (writes === null) return { okText: r.okText };
+  return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
+}
+
 async function handle(req) {
   switch (req.op) {
     case "setArg": {
@@ -7027,10 +7974,15 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue(out, register)) };
     }
     case "exportsFinal": {
+      if (overScopes.length > 0) await findKept();
+      if (process.env.BRRRTY_JS_TRACE && !replaying && scopesEnded > 0) {
+        process.stderr.write(`note: ${looks} garbage collections to look for lists that ${scopesEnded} renders left\n`);
+      }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
+        process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
@@ -7052,7 +8004,7 @@ async function handle(req) {
       if (nodeModule.wrap("X") !== WRAP_SAMPLE && (exportsMode === "frozen" || strictified.size > 0)) {
         redo("the site's code changes how Node wraps CommonJS modules");
       }
-      if (again !== null) return { again };
+      if (again !== null) return askAgain();
       {
         const late = lateWrite();
         if (late) return { refused: late.refused, impure: true };
@@ -7143,59 +8095,10 @@ async function handle(req) {
       if (failed) return failed;
       return { ok: vars.map((v) => toWellFormed(String(v))) };
     }
-    case "pageCall": {
-      const p = getPage(req.page);
-      const handle = getHandle(req.handle);
-      // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
-      const fn = req.hook === undefined ? handle : Object.assign((data) => renderPermalinkValue(req.hook.ext, req.hook.path, handle, data), { brrrtyUserFn: handle });
-      // A computed value is set where it goes; a plain permalink isn't.
-      const follower = req.writes === undefined ? null : pageWrites(p.data, req.set);
-      // A refusal or a throw leaves the worker's copies with writes Brrrty hasn't.
-      const without = (reply) => {
-        if (follower === null || !follower.wrote) return reply;
-        dropPersistent();
-        return { ...reply, dropShared: true };
-      };
-      S().follower = follower;
-      let r;
-      try {
-        r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
-      } catch (e) {
-        if (e instanceof Stale) throw e;
-        return without(failedReply(e));
-      } finally {
-        S().follower = null;
-      }
-      if (follower?.outOfOrder) {
-        return without({
-          refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
-          dropShared: r.dropShared,
-        });
-      }
-      if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
-      let writes = null;
-      if (follower !== null) {
-        const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-        if (!follower.settle()) return without(cant);
-        if (returnsWritten(r.value)) {
-          return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
-        }
-        if (req.writes === "all") {
-          writes = follower.all();
-          if (writes === null) return without(cant);
-          if (writes.length === 0) writes = null;
-        } else if (follower.wrote) {
-          writes = [];
-        }
-      }
-      if (typeof req.set === "string") {
-        if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
-        ownPath(p.data, req.set);
-        lodashSet(p.data, req.set, r.value);
-      }
-      if (writes === null) return { okText: r.okText };
-      return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
-    }
+    case "pageCall":
+      return pageCall(req);
+    case "together":
+      return together(req);
     case "pageSet": {
       const p = getPage(req.page);
       if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
@@ -7271,7 +8174,7 @@ async function handle(req) {
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
       const first = req.first === undefined ? undefined : fromWire(req.first);
-      return renderTemplate(t, data, first);
+      return renderTemplate(t, data, first, req.follows === true, req.left);
     }
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
@@ -7327,7 +8230,7 @@ let running = false;
 // The requests of one ticket run one after another, so their replies are in order.
 const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
-const LIGHT = new Set(["def", "link", "content"]);
+const LIGHT = new Set(["def", "held", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
@@ -7348,6 +8251,9 @@ function handleLine(line) {
   realNextTick(runNext);
 }
 
+// A line that brings a value to hold as text: the text isn't read.
+const HELD_LINE = /^\{"op":"held","key":(\d+),"v":/;
+
 // Runs the next line. Each has a turn of its own, after everything the one before it left ready
 // to run has run: a request that runs beside others has then started.
 function runNext() {
@@ -7362,7 +8268,8 @@ function runNext() {
   queued -= 1;
   let req;
   try {
-    req = JSON.parse(line);
+    const held = HELD_LINE.exec(line);
+    req = held === null ? JSON.parse(line) : { op: "held", key: +held[1], text: line.slice(held[0].length, -1) };
   } catch {
     // Left undefined: handleRequest says so.
   }
@@ -7504,6 +8411,10 @@ async function handleRequest(req, after) {
       define(req);
       return;
     }
+    if (req.op === "held") {
+      heldTexts.set(req.key, req.text);
+      return;
+    }
     if (req.op === "link") {
       setLinks(req);
       return;
@@ -7519,7 +8430,7 @@ async function handleRequest(req, after) {
     }
     if (again !== null) {
       // Nothing more is of use: Brrrty runs the build again, walking.
-      frame("r", req.id, { again }, null);
+      frame("r", req.id, askAgain(), null);
       return;
     }
     if (req.t !== undefined && req.t === staleTicket) {
@@ -7553,6 +8464,7 @@ async function handleRequest(req, after) {
     } catch (e) {
       reply = threwReply(req, e);
     }
+    if (again === null && lookIsDue()) await findKept();
     endRequest(req, run, reply);
   }
 }
@@ -7593,7 +8505,7 @@ function endRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
   if (watcher !== null) checkWatcher();
   checkStackHook();
-  if (again !== null) reply = { again };
+  if (again !== null) reply = askAgain();
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;
   }
@@ -7628,10 +8540,10 @@ function endRequest(req, run, reply) {
   // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
   // follows the time.
   const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
-  frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock);
+  frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
-  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
     checkAfterCall(() =>
       typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
     );

@@ -1,0 +1,5 @@
+---
+eleventyExcludeFromCollections: true
+---
+{% for p in collections.post %}{{ p.fileSlug }}:{% for b in p.data.backlinks %} {{ b.title }}{% endfor %}
+{% endfor %}

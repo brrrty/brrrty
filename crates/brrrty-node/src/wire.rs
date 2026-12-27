@@ -34,6 +34,7 @@
 //!                  `{"$o": [[key, value], ...]}`
 //!   guarded object `{"$o": [...], "$c": {"missing": why, "list": why}}`
 //!   a kept value   `{"$R": id}`
+//!   held as text   `{"$h": [n, key]}` (in a definition: see `Writer::held`)
 //!   a trap         `{"$t": why}` (anywhere; reading it refuses)
 //!   undefined, special numbers, dates and functions as `encode.mjs` has
 //!   them.
@@ -129,7 +130,7 @@ pub(crate) struct DynamicDef {
     pub line: Arc<str>,
     /// The definitions like it that it refers to, by root.
     pub needs: Vec<u32>,
-    /// The lines that set the links of the values in it, to send after it.
+    /// The lines that set the links and the content of the values in it, to send after it.
     pub links: Vec<Arc<str>>,
 }
 
@@ -137,6 +138,8 @@ pub(crate) struct DynamicDef {
 thread_local! {
     /// How many content checks [`Table::send_content`] made.
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times [`Writer::held`] wrote the text of a large value.
+    static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A line sent before the requests that need it.
@@ -230,6 +233,11 @@ pub(crate) struct Table {
     told: usize,
     /// The items defined without their content, by [`Item::ptr`].
     items: HashMap<usize, u32>,
+    /// Those whose content the worker has.
+    filled: HashMap<usize, u32>,
+    /// How many of the items that got other content it was told of
+    /// ([`brrrty_js::traps::content_changed_since`]).
+    changed: usize,
     /// Items defined since the last send: their content may be ready
     /// already.
     fresh: Vec<usize>,
@@ -237,10 +245,40 @@ pub(crate) struct Table {
     linked: Vec<(u32, brrrty_js::traps::Links)>,
     /// How many ready items the content source has reported.
     reported: usize,
+    /// The values sent as text (see [`Writer::held`]), with the key of each.
+    held: HashMap<Arc<str>, u32>,
+    /// By key of the pages' data, the last value sent as text, when it was [`plain`].
+    last_held: HashMap<String, Held>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
 }
+
+/// A [`plain`] value that was sent as text (see [`Writer::held`]).
+#[derive(Clone)]
+struct Held {
+    value: Value,
+    /// For [`check_as_written`].
+    #[cfg(debug_assertions)]
+    text: Arc<str>,
+    /// The key of its text.
+    key: u32,
+    /// How many ids it takes.
+    ids: usize,
+}
+
+/// How long the text of a value is, at least, to be held as text (see [`Writer::held`]).
+const HELD_MIN: usize = 4096;
+
+/// Whether `o` is the data of a page, wherever it is met first: under an item's `data`, or in a list
+/// a computed function made (`all.map((n) => ({ meta: n.data }))`).
+fn is_page_data(o: &indexmap::IndexMap<String, Value>) -> bool {
+    !o.contains_key("inputPath")
+        && matches!(o.get("page"), Some(Value::Object(p)) if p.contains_key("inputPath"))
+}
+
+/// The keys of a page's data the worker itself reads.
+const READ_OFTEN: [&str; 4] = ["page", "pagination", "collections", "eleventyComputed"];
 
 /// Where a value is being written.
 #[derive(Clone, Copy, PartialEq)]
@@ -262,6 +300,8 @@ struct Writer<'t> {
     needs: Vec<u32>,
     /// The addresses the definition being written numbered.
     numbered: Vec<usize>,
+    /// How many values written stand for text elsewhere: ones defined before, or held as text.
+    referred: usize,
 }
 
 impl Table {
@@ -313,6 +353,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = match data {
             Value::Object(o) => w.object(o, Place::Request, out, guard),
@@ -339,6 +380,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = w.value(v, Place::Request, out).map(note_watched);
         self.send_links(r.is_ok(), added);
@@ -362,6 +404,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = w.object(o, Place::Request, out, false);
         if let Ok(flags) = r {
@@ -431,6 +474,7 @@ impl Table {
                     root: None,
                     needs: Vec::new(),
                     numbered: Vec::new(),
+                    referred: 0,
                 };
                 match w.value(v, Place::Request, &mut text) {
                     Ok(of_v) if of_v & DYNAMIC == 0 => {
@@ -466,7 +510,23 @@ impl Table {
         let ready = brrrty_js::traps::ready_since(self.reported);
         self.reported += ready.len();
         let fresh = std::mem::take(&mut self.fresh);
-        for ptr in ready.into_iter().chain(fresh) {
+        let changed = brrrty_js::traps::content_changed_since(self.changed);
+        self.changed += changed.len();
+        for ptr in &changed {
+            let Some(id) = self.filled.remove(ptr) else {
+                continue;
+            };
+            self.items.entry(*ptr).or_insert(id);
+            // Its page is rendering: a call that reads it must wait for the new content.
+            if !matches!(
+                brrrty_js::traps::peek_content(*ptr),
+                Some(brrrty_js::traps::Content::Ready(_))
+            ) {
+                let text = format!("{{\"op\":\"content\",\"id\":{id}}}");
+                self.content_line(id, text, added);
+            }
+        }
+        for ptr in ready.into_iter().chain(fresh).chain(changed) {
             let Some(&id) = self.items.get(&ptr) else {
                 continue;
             };
@@ -477,14 +537,28 @@ impl Table {
                 continue;
             };
             self.items.remove(&ptr);
+            self.filled.insert(ptr, id);
             let mut text = String::new();
             let _ = write!(text, "{{\"op\":\"content\",\"id\":{id},\"v\":");
             scalar(&mut text, &v);
             text.push('}');
-            let line = Line::new(Arc::from(text), self.flags[id as usize] & CHANGES);
-            self.lines.push(line.clone());
-            added.lines.push(line);
+            self.content_line(id, text, added);
         }
+    }
+
+    /// Add the line that gives the item `id` its content, or takes it back.
+    fn content_line(&mut self, id: u32, text: String, added: &mut Added) {
+        let text: Arc<str> = Arc::from(text);
+        let mut flags = self.flags[id as usize] & CHANGES;
+        // A replay defines the item when a call first needs it: its content goes after that.
+        let root = self.roots[id as usize];
+        if let Some(d) = self.dynamic.get_mut(&root) {
+            d.links.push(text.clone());
+            flags |= DYNAMIC;
+        }
+        let line = Line::new(text, flags);
+        self.lines.push(line.clone());
+        added.lines.push(line);
     }
 
     /// The object a worker's id stands for.
@@ -577,6 +651,92 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     Some(c)
 }
 
+/// Whether what the writer writes for `v` follows from what [`same`] compares, and from nothing
+/// else: no key that is written in a way of its own, and no list or object that something is noted
+/// of by its address. `parts` gets its lists and objects, with their addresses, in the order the
+/// writer numbers them.
+fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
+    use brrrty_js::traps;
+    match v {
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => true,
+        Value::Array(a) => {
+            let p = Arc::as_ptr(a) as usize;
+            parts.push((p, v));
+            traps::stands_for(p).is_none() && a.iter().all(|x| plain(x, parts))
+        }
+        Value::Object(o) => {
+            let p = Arc::as_ptr(o) as usize;
+            parts.push((p, v));
+            traps::stands_for(p).is_none()
+                && traps::links(o).is_none()
+                && traps::withheld_keys(o).is_none()
+                && !traps::is_watched(o)
+                && !traps::is_guarded_object(o)
+                && o.iter()
+                    .all(|(k, x)| !k.starts_with('$') && !is_trap(k, x) && plain(x, parts))
+        }
+        Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_)
+        | Value::Function(_)
+        | Value::Printable(_) => false,
+    }
+}
+
+/// Whether two [`plain`] values are the same in all that is written of them.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        // `0` and `-0` are written apart.
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Date(a), Value::Date(b)) => {
+            let ms = |d: &brrrty_js::JsDate| d.time().map(|t| t.timestamp_millis());
+            ms(a) == ms(b)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|((k, x), (l, y))| k == l && same(x, y))
+        }
+        // value-wildcard-ok: two kinds, or one that isn't plain, is written out instead
+        _ => false,
+    }
+}
+
+/// Panics unless the writer itself writes `v` as `text` and numbers `parts`, in that order.
+#[cfg(debug_assertions)]
+fn check_as_written(v: &Value, parts: &[(usize, &Value)], text: &str) {
+    let (mut table, mut out) = (Table::default(), String::new());
+    let mut w = Writer {
+        table: &mut table,
+        added: &mut Added::default(),
+        guard: false,
+        root: Some(0),
+        needs: Vec::new(),
+        numbered: Vec::new(),
+        referred: 0,
+    };
+    let flags = w.value(v, Place::Definition, &mut out);
+    let numbered = std::mem::take(&mut w.numbered);
+    assert_eq!(flags, Ok(0), "a held value isn't plain");
+    assert!(out == text, "a held value isn't written as the last page's");
+    assert!(
+        numbered.iter().eq(parts.iter().map(|(p, _)| p)),
+        "a held value's ids aren't the writer's"
+    );
+}
+
 impl Writer<'_> {
     /// Write `v`; what it holds, as [`GUARDED`], [`DYNAMIC`], [`CHANGES`] and
     /// [`WATCHED`].
@@ -648,7 +808,117 @@ impl Writer<'_> {
         }
     }
 
+    /// Write `x`, the value of a key of a page's data (see [`is_page_data`]). A large one (a graph of the site, a
+    /// file tree: what a computed function gives every page) goes as text, in a line of its own
+    /// that is sent once for all the pages it is the same on, and the worker makes the value when
+    /// a function first reads it there (see the worker's `Held`): `{"$h":[n, key]}`, where `n` is
+    /// how many ids it takes, in its place as if it were written here.
+    ///
+    /// `name` is its key: on most pages it is the same as on the page before, which is seen without
+    /// writing it.
+    fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
+        let ids = self.table.flags.len();
+        if let Some(last) = self.table.last_held.get(name)
+            && same(x, &last.value)
+        {
+            let last = last.clone();
+            let mut parts = Vec::with_capacity(last.ids);
+            if plain(x, &mut parts) && parts.len() == last.ids && self.number(&parts) {
+                #[cfg(debug_assertions)]
+                check_as_written(x, &parts, &last.text);
+                self.refer_held(ids, last.key, out);
+                return Ok(0);
+            }
+        }
+        let (referred, fresh, linked, needs) = (
+            self.referred,
+            self.table.fresh.len(),
+            self.table.linked.len(),
+            self.needs.len(),
+        );
+        let mut text = String::new();
+        let flags = self.value(x, Place::Definition, &mut text)?;
+        #[cfg(test)]
+        if text.len() >= HELD_MIN {
+            WRITTEN.with(|w| w.set(w.get() + 1));
+        }
+        // Only what stands for itself: no item in it, nothing defined elsewhere, nothing that
+        // changes or is told apart later.
+        if text.len() < HELD_MIN
+            || flags != 0
+            || self.referred != referred
+            || self.table.fresh.len() != fresh
+            || self.table.linked.len() != linked
+            || self.needs.len() != needs
+        {
+            out.push_str(&text);
+            return Ok(flags);
+        }
+        let text: Arc<str> = Arc::from(text);
+        let key = match self.table.held.get(&text) {
+            Some(key) => *key,
+            None => {
+                let key = self.table.held.len() as u32;
+                let line = Line::new(
+                    Arc::from(format!("{{\"op\":\"held\",\"key\":{key},\"v\":{text}}}")),
+                    0,
+                );
+                self.table.lines.push(line.clone());
+                self.added.lines.push(line);
+                self.table.held.insert(text.clone(), key);
+                key
+            }
+        };
+        let (mut parts, written) = (Vec::new(), self.table.flags.len() - ids);
+        if plain(x, &mut parts) && parts.len() == written {
+            let last = Held {
+                value: x.clone(),
+                #[cfg(debug_assertions)]
+                text,
+                key,
+                ids: written,
+            };
+            self.table.last_held.insert(name.to_string(), last);
+        }
+        self.refer_held(ids, key, out);
+        Ok(flags)
+    }
+
+    /// Write that the value whose ids start at `ids` is the text `key`.
+    fn refer_held(&mut self, ids: usize, key: u32, out: &mut String) {
+        // One held in another would come into the worker's view out of the order of the ids (see
+        // its `objectAt`): what holds this one is written in its place.
+        self.referred += 1;
+        let _ = write!(out, "{{\"$h\":[{},{key}]}}", self.table.flags.len() - ids);
+    }
+
+    /// Give `parts`, the lists and objects of a value in the order they are written, the next ids,
+    /// as [`Writer::container`] does. `false`, with none given, where one has an id already (it is
+    /// in there twice, or was defined before): it is referred to by that.
+    fn number(&mut self, parts: &[(usize, &Value)]) -> bool {
+        let start = self.table.flags.len();
+        for (n, (p, _)) in parts.iter().enumerate() {
+            if self.table.ids.contains_key(p) {
+                for (p, _) in &parts[..n] {
+                    self.table.ids.remove(p);
+                }
+                return false;
+            }
+            self.table.ids.insert(*p, (start + n) as u32);
+        }
+        self.numbered.extend(parts.iter().map(|(p, _)| *p));
+        let end = start + parts.len();
+        let root = self.root;
+        self.table.flags.resize(end, 0);
+        self.table
+            .roots
+            .extend((start..end).map(|id| root.unwrap_or(id as u32)));
+        refs(&self.table.refs).extend(parts.iter().map(|(_, v)| (*v).clone()));
+        true
+    }
+
     fn refer(&mut self, id: u32, out: &mut String) -> Result<u8, String> {
+        self.referred += 1;
         let flags = self.table.flags[id as usize];
         if flags & GUARDED != 0 && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
@@ -814,6 +1084,7 @@ impl Writer<'_> {
         }
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));
         out.push_str(if escaped { "{\"$o\":[" } else { "{" });
+        let holds = place == Place::Definition && is_page_data(o);
         let mut first = true;
         let mut entry = |out: &mut String, k: &str| {
             if !first {
@@ -859,6 +1130,11 @@ impl Writer<'_> {
                 } else {
                     trap(out, &trap_reason(k));
                 }
+            } else if holds
+                && matches!(x, Value::Object(_) | Value::Array(_))
+                && !READ_OFTEN.contains(&k.as_str())
+            {
+                flags |= self.held(k, x, out)?;
             } else {
                 flags |= self.value(x, place, out)?;
             }
@@ -1148,6 +1424,167 @@ mod tests {
         assert_eq!(out, r#"{"$R":1}"#);
         assert_eq!(added.lines.len(), 1);
         drop(keep);
+    }
+
+    /// The `data` of page `n`, with `graph` in it.
+    fn page_with(n: usize, graph: Value) -> Value {
+        let page = value(json!({ "inputPath": format!("./n{n}.md") }));
+        let entries = [("page".to_string(), page), ("graph".to_string(), graph)];
+        Value::Object(Arc::new(entries.into_iter().collect()))
+    }
+
+    /// A value large enough to be held as text, with 42 lists and objects in it.
+    fn graph() -> serde_json::Value {
+        let nodes: Vec<_> = (0..40)
+            .map(|i| json!({"id": i, "text": "word ".repeat(40), "none": null}))
+            .collect();
+        json!({ "nodes": nodes, "home": "/" })
+    }
+
+    /// What a request that hands `v` to a call sends before it.
+    fn sent(t: &mut Table, v: &Value) -> Vec<String> {
+        let _held = v.clone();
+        let (mut out, mut added) = (String::new(), Added::default());
+        t.argument(v, false, &mut out, &mut added).unwrap();
+        added.lines.iter().map(|l| l.text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_large_value_that_is_the_same_on_every_page_is_written_once() {
+        const PAGES: usize = 20;
+        let mut t = Table::default();
+        WRITTEN.with(|w| w.set(0));
+        // Each page has a value of its own, as in 11ty.
+        let pages: Vec<Value> = (0..PAGES).map(|n| page_with(n, value(graph()))).collect();
+        let lines = sent(&mut t, &Value::Array(Arc::new(pages.clone())));
+        assert_eq!(lines.len(), 2, "its text, then the list");
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), PAGES);
+        assert_eq!(WRITTEN.with(|w| w.get()), 1);
+        // The ids are those the worker gives them when it reads the text: the list, then 44 for
+        // each page (its data, its `page`, the value and what is in that).
+        for (n, page) in pages.iter().enumerate() {
+            let Value::Object(data) = page else { panic!() };
+            let nodes = data["graph"].get("nodes");
+            let Value::Array(list) = &nodes else { panic!() };
+            for (v, at) in [(&data["graph"], 0), (&nodes, 1), (&list[39], 41)] {
+                let (mut out, mut added) = (String::new(), Added::default());
+                t.argument(v, false, &mut out, &mut added).unwrap();
+                assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_value_that_is_almost_the_last_pages_is_written_as_itself() {
+        let after = |second: Value| after(&value(graph()), &second);
+        let changed = |change: &dyn Fn(&mut indexmap::IndexMap<String, Value>)| {
+            let Value::Object(mut o) = value(graph()) else {
+                panic!()
+            };
+            change(Arc::make_mut(&mut o));
+            Value::Object(o)
+        };
+        let number = |n: f64| {
+            changed(&|o| {
+                o.insert("home".into(), Value::Number(n));
+            })
+        };
+        assert!(after(value(graph()))[0].contains("{\"$h\":[42,0]}"));
+        let lines = after(changed(&|o| {
+            o.insert("home".into(), Value::Undefined);
+        }));
+        assert!(lines[0].contains("\"home\":{\"$u\":1}"), "{}", lines[0]);
+        // The same keys in another order.
+        let lines = after(changed(&|o| o.reverse()));
+        assert!(
+            lines[0].contains("\"v\":{\"home\":\"/\",\"nodes\":"),
+            "{}",
+            lines[0]
+        );
+        // `0 === -0`, and a function can tell them apart.
+        let lines = self::after(&number(0.0), &number(-0.0));
+        assert!(lines[0].contains("{\"$n\":\"-0\"}"), "{}", lines[0]);
+        // One object in two places stays one object.
+        let node = value(json!({"id": 0, "text": "word ".repeat(40), "none": null}));
+        let lines = after(changed(&|o| {
+            let Some(Value::Array(nodes)) = o.get_mut("nodes") else {
+                panic!()
+            };
+            let nodes = Arc::make_mut(nodes);
+            nodes[0] = node.clone();
+            nodes[1] = node.clone();
+        }));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("{\"$R\":48},"), "{}", lines[0]);
+        // One the worker has already is that one.
+        let mut t = Table::default();
+        let known = value(graph());
+        sent(&mut t, &page_with(0, value(graph())));
+        sent(&mut t, &known);
+        let lines = sent(&mut t, &page_with(1, known.clone()));
+        assert!(lines[0].contains("\"graph\":{\"$R\":44}"), "{}", lines[0]);
+        // Brrrty is to know when a function is handed a watched object.
+        let watched = value(graph());
+        let Value::Object(o) = &watched else { panic!() };
+        let id = brrrty_js::traps::object_id(o);
+        brrrty_js::traps::watch(id);
+        let lines = after(watched.clone());
+        brrrty_js::traps::unwatch(id);
+        assert!(!lines[0].contains("$h"), "{}", lines[0]);
+    }
+
+    /// What page 1 with `second` sends after page 0 with `first`. It must be what it sends when the
+    /// last page's text isn't at hand, and take as many ids.
+    fn after(first: &Value, second: &Value) -> Vec<String> {
+        let (first, second) = (page_with(0, first.clone()), page_with(1, second.clone()));
+        let send = |compare: bool| {
+            let mut t = Table::default();
+            sent(&mut t, &first);
+            if !compare {
+                t.last_held.clear();
+            }
+            (sent(&mut t, &second), t.len())
+        };
+        let compared = send(true);
+        assert_eq!(compared, send(false));
+        compared.0
+    }
+
+    /// [`graph`] with one more key.
+    fn graph_with(key: &str, x: serde_json::Value) -> Value {
+        let mut g = graph();
+        g[key] = x;
+        value(g)
+    }
+
+    #[test]
+    fn a_key_the_worker_is_not_sent_takes_no_ids_on_the_next_page() {
+        for key in [
+            brrrty_js::traps::FRONT_MATTER,
+            brrrty_js::traps::UNPREPROCESSED,
+        ] {
+            let g = || graph_with("extra", json!({ key: {"a": [1]} }));
+            let lines = after(&g(), &g());
+            // `extra`, and nothing for what is in it.
+            assert!(lines[0].contains("{\"$h\":[43,0]}"), "{}", lines[0]);
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_withheld_key_is_not_taken_for_one_without() {
+        let withheld = value(graph());
+        let Value::Object(o) = &withheld else {
+            panic!()
+        };
+        let id = brrrty_js::traps::object_id(o);
+        brrrty_js::traps::withhold(id, Arc::from(["gone".to_string()]));
+        let lines = after(&withheld, &value(graph()));
+        // Nor the other way round.
+        let other = after(&value(graph()), &withheld);
+        brrrty_js::traps::release(id);
+        assert_eq!(lines.len(), 2, "its own text, then the page");
+        assert!(!lines[0].contains("gone"), "{}", lines[0]);
+        assert!(other[0].contains("gone"), "{}", other[0]);
     }
 
     /// A source whose items become ready one by one.

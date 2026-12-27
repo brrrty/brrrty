@@ -13,6 +13,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use serde_json::Value as Json;
+
 use crate::RunMode;
 
 /// The lockfiles of the package managers: what is installed follows them.
@@ -115,6 +117,32 @@ fn outside(folder: &Path, root: &Path) -> Option<PathBuf> {
     (!real.starts_with(root)).then_some(real)
 }
 
+/// A build that walks.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Walk {
+    pub why: String,
+    /// Every render of a custom engine is given the same lists: one kept a list, so a render
+    /// can't have its own (see `RenderScope` in the worker).
+    pub shared_lists: bool,
+}
+
+impl Walk {
+    pub(crate) fn because(why: &str) -> Walk {
+        Walk {
+            why: why.to_string(),
+            shared_lists: false,
+        }
+    }
+
+    /// What a worker's reply asks for, whose `again` is `why`.
+    pub(crate) fn asked(why: &Json, reply: &Json) -> Walk {
+        Walk {
+            why: why.as_str().unwrap_or("").to_string(),
+            shared_lists: reply.get("shared").is_some(),
+        }
+    }
+}
+
 /// Which folders' builds walk, and for how long. A build that was sent back runs again walking,
 /// and one that walked from the start says so; the build after that looks again (under `brrrty
 /// serve` the code may have been fixed). A folder found to walk again and again does so for
@@ -122,11 +150,13 @@ fn outside(folder: &Path, root: &Path) -> Option<PathBuf> {
 /// the try.
 ///
 /// The walk that a build sent back runs again with is apart from the entries: without it the
-/// build fails, so it is never read from a file, nor counted in one.
+/// build fails, so it is never read from a file, nor counted in one. Only that one has
+/// [`Walk::shared_lists`]: a reorder is refused there, so an entry that is out of date would cost
+/// more than time.
 #[derive(Default)]
 pub(crate) struct WalkMemo {
     /// The folders whose build was sent back and hasn't started again yet, and why.
-    reruns: HashMap<PathBuf, String>,
+    reruns: HashMap<PathBuf, Walk>,
     /// As this process has them. A file is read only for a folder that isn't here.
     roots: HashMap<PathBuf, Walks>,
     keys: HashMap<Asked, u64>,
@@ -216,14 +246,16 @@ impl WalkMemo {
             .or_insert_with(|| key(node, root, run_mode, config))
     }
 
-    /// A build of `root` was sent back: it runs again walking, and that is the first of the
-    /// builds that do.
-    pub(crate) fn sent_back(&mut self, root: &Path, key: u64, folder: Option<&Path>, why: String) {
+    /// A build of `root` was sent back: it runs again as `walk` says, and that is the first of the
+    /// builds that walk.
+    pub(crate) fn sent_back(&mut self, root: &Path, key: u64, folder: Option<&Path>, walk: Walk) {
         // Several of one build's requests may say so.
-        if self.reruns.contains_key(root) {
+        if let Some(said) = self.reruns.get_mut(root) {
+            said.shared_lists |= walk.shared_lists;
             return;
         }
-        self.reruns.insert(root.to_path_buf(), why.clone());
+        let why = walk.why.clone();
+        self.reruns.insert(root.to_path_buf(), walk);
         self.keep(root, key, folder, why, 1);
     }
 
@@ -259,9 +291,9 @@ impl WalkMemo {
         root: &Path,
         key: u64,
         folder: Option<&Path>,
-    ) -> Option<String> {
-        if let Some(why) = self.reruns.remove(root) {
-            return Some(why);
+    ) -> Option<Walk> {
+        if let Some(walk) = self.reruns.remove(root) {
+            return Some(walk);
         }
         if self.roots.get(root).is_some_and(|w| w.key != key) {
             self.roots.remove(root);
@@ -281,7 +313,7 @@ impl WalkMemo {
             w.left = 0;
             return None;
         }
-        Some(w.why.clone())
+        Some(Walk::because(&w.why))
     }
 
     /// A build of `root` froze and passed.
@@ -295,7 +327,7 @@ impl WalkMemo {
 
 #[cfg(test)]
 mod tests {
-    use super::WalkMemo;
+    use super::{Walk, WalkMemo};
     use std::path::Path;
 
     /// A build sent back runs again walking, and the one after tries the
@@ -313,10 +345,10 @@ mod tests {
                 if folder.is_some() && m.reruns.is_empty() {
                     *m = WalkMemo::default();
                 }
-                m.starting(root, 1, folder)
+                m.starting(root, 1, folder).map(|w| w.why)
             };
             let walks = |m: &mut WalkMemo, why: &str| {
-                m.sent_back(root, 1, folder, why.to_string());
+                m.sent_back(root, 1, folder, Walk::because(why));
             };
             assert_eq!(starting(&mut m), None);
             walks(&mut m, "why");
@@ -363,9 +395,31 @@ mod tests {
         let folder = Some(kept.path());
         let mut m = WalkMemo::default();
         assert_eq!(m.starting(root, 1, folder), None);
-        m.sent_back(root, 1, folder, "why".to_string());
+        m.sent_back(root, 1, folder, Walk::because("why"));
         while WalkMemo::default().starting(root, 1, folder).is_some() {}
-        assert_eq!(m.starting(root, 1, folder).as_deref(), Some("why"));
+        assert_eq!(m.starting(root, 1, folder), Some(Walk::because("why")));
+    }
+
+    /// Only the build that was sent back for a kept list gives every render the same lists: the next
+    /// ones find out themselves, as the site may have let go of it.
+    #[test]
+    fn only_the_rerun_shares_its_lists() {
+        let root = Path::new("/site");
+        let kept = tempfile::tempdir().unwrap();
+        let folder = Some(kept.path());
+        let mut m = WalkMemo::default();
+        let shared = Walk {
+            shared_lists: true,
+            ..Walk::because("kept")
+        };
+        m.sent_back(root, 1, folder, Walk::because("why"));
+        // Another request of the same build.
+        m.sent_back(root, 1, folder, shared);
+        let rerun = m.starting(root, 1, folder).unwrap();
+        assert!(rerun.shared_lists);
+        m.walked(root, 1, folder, "walked".to_string());
+        let next = WalkMemo::default().starting(root, 1, folder);
+        assert_eq!(next, Some(Walk::because("walked")));
     }
 
     /// An entry that can't be counted down isn't followed: it would never end.

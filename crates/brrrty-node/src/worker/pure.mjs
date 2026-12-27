@@ -985,7 +985,8 @@ function letsParameterGo(fn, i) {
 
 // Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:
 //   (api) => api.getFilteredByGlob("posts/*.md")
-// or the same in a block, by way of one name. Then nothing of the site's holds the list.
+// or the same in a block, by way of one name, or with its pages put in a new list (`[...LIST]`). Then
+// nothing of the site's holds the list.
 function givesNewList(fn) {
   if (typeof fn !== "function") return false;
   const tokens = pureTokens(Function.prototype.toString.call(fn));
@@ -1001,7 +1002,8 @@ function givesNewList(fn) {
     if (!names.has(v)) names.set(v, `$${names.size}`);
     return names.get(v);
   }).join(" ");
-  const call = String.raw`\$0 \. (?:getAll|getAllSorted|getFilteredByGlob|getFilteredByTag|getFilteredByTags|getSortedByDate) \( (?:\[ )?(?:L(?: , L)*(?: ,)? )?(?:\] )?\)`;
+  const asks = String.raw`\$0 \. (?:getAll|getAllSorted|getFilteredByGlob|getFilteredByTag|getFilteredByTags|getSortedByDate) \( (?:\[ )?(?:L(?: , L)*(?: ,)? )?(?:\] )?\)`;
+  const call = String.raw`(?:${asks}|\[ \.\.\. ${asks}(?: ,)? \])`;
   const body = String.raw`\{ (?:return ${call}(?: ;)?|(?:const|let|var) \$1 = ${call}(?: ;)? return \$1(?: ;)?) \}`;
   return new RegExp(String.raw`^(?:(?:\( \$0 \)|\$0) => (?:${call}|${body})|function (?:\w+ )?\( \$0 \) ${body})$`).test(text);
 }
