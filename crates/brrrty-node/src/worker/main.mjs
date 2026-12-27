@@ -2241,6 +2241,8 @@ class RenderScope {
 // Node's own garbage collector, run to the end.
 let collectGarbage;
 let finding = null;
+const gcLeaves = process.env.BRRRTY_JS_TEST_GC_LEAVES !== undefined;
+delete process.env.BRRRTY_JS_TEST_GC_LEAVES;
 const realSetImmediate = setImmediate;
 
 // Whether to look for what the renders so far left. Each look costs a whole garbage collection, so
@@ -2267,6 +2269,8 @@ function findKept() {
           v8.setFlagsFromString("--expose-gc");
           collectGarbage = vm.runInNewContext("gc");
         }
+        // For the tests: one wrapper is still there after the first collection.
+        if (gcLeaves) overScopes.at(-1)?.[0].ref.deref();
         collectGarbage();
         looks++;
         scopesLooked = scopesEnded;

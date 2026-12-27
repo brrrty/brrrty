@@ -1330,3 +1330,47 @@ fn what_a_layout_with_a_filters_sort_adds_to_a_log_is_added_once() {
         assert_eq!(page("b").as_deref(), Some("/a/"), "{what}: {out}");
     }
 }
+
+/// Node's garbage collector can leave a wrapper that nothing holds, now and then. That is no list the
+/// engine kept, for which the build would run again and be refused.
+#[test]
+fn a_list_the_garbage_collector_left_is_not_one_a_custom_engine_keeps() {
+    if !has_node() {
+        return;
+    }
+    let leaves = ("BRRRTY_JS_TEST_GC_LEAVES", "1");
+    let config = engine(RANK, &[SORTS_TT, REVERSES, SHOWS]);
+    let page = "---\nlayout: sorts.tt\n---\nx";
+    let (page, out) = built_with(
+        &config,
+        &[
+            ("_includes/sorts.tt", "sorts"),
+            ("a.tt", "rev"),
+            ("b.tt", "shows"),
+            ("c.njk", page),
+            ("d.njk", page),
+        ],
+        &[leaves],
+    );
+    for (p, text) in [
+        ("a", "two,three,one"),
+        ("b", "two,three,one"),
+        ("c", SORTED),
+        ("d", SORTED),
+    ] {
+        assert_eq!(page(p).as_deref(), Some(text), "{p}: {out}");
+    }
+    // One it does keep is still found.
+    let config = engine(
+        "let kept;",
+        &[
+            (
+                "keeps",
+                "(d) => { kept ??= d.collections.post; return \"k\"; }",
+            ),
+            REVERSES,
+        ],
+    );
+    let (page, out) = built_with(&config, &[("a.tt", "keeps"), ("b.tt", "rev")], &[leaves]);
+    assert_eq!(page("b"), None, "{out}");
+}
