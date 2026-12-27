@@ -3768,6 +3768,8 @@ function relFile(file) {
 
 let calledCount = 0;
 let walkedCount = 0;
+// How often the built-in prototypes were compared (`BRRRTY_JS_TRACE`).
+let comparedCount = 0;
 // The walk costs as much as the data files hold, so a site with big data
 // files and many calls would spend all its time on it. Walks are limited to
 // this share of the time since the first call; the calls since the last walk
@@ -3800,6 +3802,7 @@ function checkAfterCall(labelOf) {
     cantVouch("the site's code defines a property on a value a data file gave, or on a built-in prototype");
     return;
   }
+  comparedCount++;
   if (complete ? !sameList(protosRecord(), startProtos) : !protosSame()) {
     exportChange = `${labelOf()} changes one of JavaScript's built-in prototypes (\`Array.prototype\` and the like), which 11ty's templates use and Brrrty's don't`;
     return;
@@ -6624,6 +6627,7 @@ async function handle(req) {
     case "exportsFinal": {
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
