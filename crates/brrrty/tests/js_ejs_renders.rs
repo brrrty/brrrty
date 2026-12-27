@@ -253,6 +253,7 @@ fn only_a_render_that_is_proven_is_left_out() {
         "<% list = []; for (const p of collections.post) { list.push(p.url); } %><%= list.join() %>",
         "<%= page.url.toUpperCase() %>",
         "<% s = collections.post.map((p) => p.url).join(); %><%= s ? s : 'none' %>",
+        "<% t = 1; page.nope?.includes(u = 1); %><%= t %><%= page.url?.toUpperCase() %>",
     ];
     let not = [
         // Set only on one way through.
@@ -277,6 +278,15 @@ fn only_a_render_that_is_proven_is_left_out() {
         "<% var m17 = 1; %><%= m17 %>",
         "<% x18 = this; %>1",
         "<%= [1, 2].map(String).join() %>",
+        // What comes after a `?.` runs only when there is something before it.
+        "<% page.nope?.includes(m19 = 1); %><%= typeof m19 %>",
+        "<% page.nope?.[(m20 = 1)]; %><%= typeof m20 %>",
+        "<% page.nope?.a.b.includes(m21 = 1); %><%= typeof m21 %>",
+        "<% page.nope?.a[(m22 = 1)].b; %><%= typeof m22 %>",
+        "<% page.url.nope?.(m23 = 1); %><%= typeof m23 %>",
+        "<% page.url.includes('a', page.nope?.at(m24 = 1)); %><%= typeof m24 %>",
+        // A function the page's data has of Brrrty's own.
+        "<% l25 = [collections.post[0].template.read]; l25[0].count = 1; %>1",
     ];
     let mut files: Vec<(String, &str)> = Vec::new();
     for (i, body) in proven.iter().enumerate() {
@@ -335,4 +345,183 @@ fn a_render_is_run_again_where_its_text_does_not_say_what_it_does() {
     let t = site("", "", &[("src/one.ejs", page)]);
     let out = traced(t.path());
     assert_eq!(left_out(&out), ["one.ejs"], "{out}");
+}
+
+/// Renders that follow the order of the calls through something their text doesn't show: none may
+/// be left out, and each page is what it is in 11ty's order. What is wrong, if anything is.
+fn order_missed(
+    what: &str,
+    before: &str,
+    files: &[(&str, &str)],
+    want: &[(&str, &str)],
+) -> Option<String> {
+    let t = site(before, "", files);
+    let out = traced(t.path());
+    let left = left_out(&out);
+    let wrong: Vec<String> = want
+        .iter()
+        .map(|(page, text)| (page, text, read(t.path(), &format!("{page}/index.html"))))
+        .filter(|(_, text, got)| got != *text)
+        .map(|(page, text, got)| format!("{page} is {got}, not {text}"))
+        .collect();
+    (!left.is_empty() || !wrong.is_empty())
+        .then(|| format!("{what}: left out {left:?}; wrong {wrong:?}"))
+}
+
+/// A function in the page's data is the site's code, whatever it is called through.
+#[test]
+fn a_render_whose_data_holds_a_function_is_run_again() {
+    if !has_node() {
+        return;
+    }
+    let cases = [
+        (
+            "a function's own method",
+            "const h = () => 0; h.get = () => ++n; module.exports = { h };",
+            "<%= o.h.get('x') %>",
+        ),
+        (
+            "a function in a list",
+            "const h = () => 0; h.get = () => ++n; module.exports = { l: [h] };",
+            "<%= o.l[0].get('x') %>",
+        ),
+        (
+            "a class",
+            "module.exports = { h: class { static get() { return ++n; } } };",
+            "<%= o.h.get('x') %>",
+        ),
+        (
+            "a function's text",
+            "const h = () => 0; h.toString = () => `${++n}`; module.exports = { h };",
+            "<%= o.h %>",
+        ),
+    ];
+    let mut missed = Vec::new();
+    for (what, data, body) in cases {
+        let data = format!("let n = 0;\n{data}\n");
+        missed.extend(order_missed(
+            what,
+            "",
+            &[
+                ("src/_data/o.js", &data),
+                ("src/one.ejs", body),
+                ("src/two.ejs", body),
+            ],
+            &[("one", "1"), ("two", "2")],
+        ));
+    }
+    missed.extend(order_missed(
+        "a write to a function",
+        "",
+        &[
+            ("src/_data/o.js", "module.exports = { h: () => 0 };\n"),
+            ("src/one.ejs", "<% l = [o.h]; l[0].count = 1; %>1"),
+            ("src/two.ejs", "<%= typeof o.h.count %>"),
+        ],
+        &[("one", "1"), ("two", "number")],
+    ));
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// ejs runs functions of its own, and of JavaScript, that no template names.
+#[test]
+fn a_render_is_run_again_where_the_site_changed_what_ejs_runs() {
+    if !has_node() {
+        return;
+    }
+    let page = "<%= 'x' %>";
+    let cases = [
+        (
+            "ejs's escape function",
+            "let n = 0; require(\"ejs/lib/utils\").escapeXML = (s) => s + ++n;",
+        ),
+        (
+            "`replace`",
+            "let n = 0; const own = String.prototype.replace; String.prototype.replace = function (a, b) { return this == 'x' ? `x${++n}` : own.call(this, a, b); };",
+        ),
+        (
+            "`Symbol.replace`",
+            "let n = 0; const own = RegExp.prototype[Symbol.replace]; RegExp.prototype[Symbol.replace] = function (s, b) { return s === 'x' ? `x${++n}` : own.call(this, s, b); };",
+        ),
+        (
+            "`exec`",
+            "let n = 0; const own = RegExp.prototype.exec; RegExp.prototype.exec = function (s) { n++; return own.call(this, s); };",
+        ),
+    ];
+    let mut missed = Vec::new();
+    for (what, before) in cases {
+        let want: &[(&str, &str)] = if what == "`exec`" {
+            &[]
+        } else {
+            &[("one", "x1"), ("two", "x2")]
+        };
+        missed.extend(order_missed(
+            what,
+            before,
+            &[("src/one.ejs", page), ("src/two.ejs", page)],
+            want,
+        ));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// The same, before the site loads ejs itself.
+#[test]
+fn a_render_is_run_again_where_ejs_was_changed_before_it_was_loaded() {
+    if !has_node() {
+        return;
+    }
+    let page = "<%= 'x' %>";
+    let t = site("", "", &[("src/one.ejs", page), ("src/two.ejs", page)]);
+    let config = fs::read_to_string(t.path().join("eleventy.config.js")).unwrap();
+    write(
+        t.path(),
+        "eleventy.config.js",
+        &format!("let n = 0; require(\"ejs/lib/utils\").escapeXML = (s) => s + ++n;\n{config}"),
+    );
+    let out = traced(t.path());
+    assert!(left_out(&out).is_empty(), "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), "x1");
+    assert_eq!(read(t.path(), "two/index.html"), "x2");
+}
+
+/// The same, only while the template was compiled: it keeps the function it found.
+#[test]
+fn a_render_is_run_again_where_ejs_was_changed_while_it_compiled() {
+    if !has_node() {
+        return;
+    }
+    let missed = order_missed(
+        "put back after the first page",
+        "let n = 0; const utils = require(\"ejs/lib/utils\"); const own = utils.escapeXML; utils.escapeXML = (s) => { utils.escapeXML = own; return s + ++n; };",
+        &[(
+            "src/one.ejs",
+            "---\npagination: { data: list, size: 1 }\nlist: [a, b]\npermalink: \"/<%- pagination.pageNumber %>/index.html\"\n---\n<%= 'x' %>",
+        )],
+        &[("0", "x1"), ("1", "x2")],
+    );
+    assert_eq!(missed, None);
+}
+
+/// What comes after a `?.` may not have run.
+#[test]
+fn a_global_set_after_an_optional_chain_is_not_taken_for_set() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "",
+        &[
+            (
+                "src/one.ejs",
+                "<% page.nope?.includes(q = 1); %><%= typeof q %>",
+            ),
+            ("src/two.ejs", "<% q = 1; %><%= q %>"),
+        ],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["two.ejs"], "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), "undefined");
+    assert_eq!(read(t.path(), "two/index.html"), "1");
 }
