@@ -24,6 +24,7 @@ use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
 use crate::plugins::bundle::Added;
+use crate::render::LayoutReads;
 
 type List = Arc<Vec<Value>>;
 type Names = Arc<IndexMap<String, Value>>;
@@ -321,8 +322,22 @@ impl<'a> Reorders<'a> {
             page,
             left,
             lists,
+            unproven: false,
+            rendered: None,
             function: made.first().and_then(|r| r.function.clone()),
         })
+    }
+
+    /// The collections whose lists `made` is about.
+    pub fn names_of(&mut self, made: &[Reorder]) -> Vec<String> {
+        let mut names: Vec<String> = made
+            .iter()
+            .filter_map(|r| self.known(r))
+            .flat_map(|k| k.names.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// The lists each page of `turns` (in 11ty's order) starts with, and the ones left at the
@@ -441,10 +456,72 @@ pub(crate) struct LayoutMove {
     pub left: Orders,
     /// Where each one's list is, and its names.
     lists: Vec<(usize, Vec<String>)>,
+    /// They aren't known to give the same where another layout left the lists as they do
+    /// (`list.reverse()` doesn't).
+    unproven: bool,
+    /// Set where custom extensions' renders reordered them, each on lists of its own.
+    pub rendered: Option<Rendered>,
     pub function: Option<String>,
 }
 
+/// The one render of a page's layouts, which is the one 11ty makes. The page is not rendered again to
+/// see whether it gives the same from the order it left: that would run the site's code once more
+/// than 11ty does. The replay check finds out, in a Node of its own
+/// ([`brrrty_js::runtime::JsRuntime::verify_with`]).
+pub(crate) struct Rendered {
+    /// [`brrrty_js::functions::Unit::id`].
+    pub unit: u64,
+    /// By layout, innermost first.
+    pub layouts: Vec<LayoutReads>,
+}
+
 impl LayoutMove {
+    /// Whether several of the page's own layouts can show a list they reordered: the outer ones were
+    /// given it as it was before the inner ones. `page` is what all of them read.
+    fn shows_own(&self, page: &View<'_>, reach: &mut Reach) -> bool {
+        let Some(r) = &self.rendered else {
+            return false;
+        };
+        self.lists.iter().any(|(list, names)| {
+            let shows = r.layouts.iter().filter(|l| {
+                let reads = |n: &str| l.reads.reads(n);
+                let view = View {
+                    reads: &reads,
+                    ..*page
+                };
+                reach.shows(&view, *list, names)
+            });
+            shows.count() > 1
+        })
+    }
+
+    /// Whether every layout of the page that can show a list they reordered is one the replay check
+    /// can give another order.
+    fn provable(&self, page: &View<'_>, reach: &mut Reach) -> bool {
+        let Some(r) = &self.rendered else {
+            return true;
+        };
+        r.layouts.iter().filter(|l| !l.own_lists).all(|l| {
+            let reads = |n: &str| l.reads.reads(n);
+            let view = View {
+                reads: &reads,
+                ..*page
+            };
+            !self
+                .lists
+                .iter()
+                .any(|(list, names)| reach.shows(&view, *list, names))
+        })
+    }
+
+    fn shares(&self, other: &LayoutMove) -> bool {
+        self.page != other.page
+            && self
+                .lists
+                .iter()
+                .any(|(l, _)| other.lists.iter().any(|(o, _)| o == l))
+    }
+
     /// The first of these collections that the layouts of another `page` can show and don't leave
     /// in the same order; `own` is what they reorder.
     pub fn differs(
@@ -454,7 +531,10 @@ impl LayoutMove {
         reach: &mut Reach,
     ) -> Option<&str> {
         let same = |l: &(usize, Vec<String>)| {
-            own.is_some_and(|o| o.lists.contains(l) && o.left.agree(&self.left, l.0))
+            !self.unproven
+                && own.is_some_and(|o| {
+                    !o.unproven && o.lists.contains(l) && o.left.agree(&self.left, l.0)
+                })
         };
         self.lists
             .iter()
@@ -462,6 +542,48 @@ impl LayoutMove {
             .and_then(|(_, n)| n.first())
             .map(String::as_str)
     }
+}
+
+/// Settles which of `moves` give the same from the order they leave, where that matters. Where custom
+/// extensions' layouts of several pages reorder one list, none does: 11ty runs them side by side, so
+/// one that waits may see another reorder the list halfway, which no replay shows. `view` is
+/// what a page's layouts read, and `verify` runs the replay check, as
+/// [`brrrty_js::runtime::JsRuntime::verify_with`] does. Gives the pages whose own outer layouts may
+/// show a list as it was before their inner ones reordered it.
+pub(crate) fn prove<'v>(
+    moves: &mut [LayoutMove],
+    view: impl Fn(usize) -> Option<View<'v>>,
+    reach: &mut Reach,
+    verify: impl FnOnce(&[u64]) -> Vec<u64>,
+) -> Vec<usize> {
+    let mut ask = Vec::new();
+    let mut own = Vec::new();
+    for i in 0..moves.len() {
+        let m = &moves[i];
+        let (Some(r), Some(page)) = (&m.rendered, view(m.page)) else {
+            continue;
+        };
+        let shows_own = m.shows_own(&page, reach);
+        let shared = moves.iter().any(|o| m.shares(o));
+        if !shows_own && !shared {
+            continue;
+        }
+        if shows_own {
+            own.push(m.page);
+        }
+        let provable = m.provable(&page, reach);
+        if provable {
+            // Refused or not: what it leaves in the site's code reaches other pages.
+            ask.push(r.unit);
+        }
+        moves[i].unproven = shared || !provable;
+    }
+    let other = verify(&ask);
+    for m in moves.iter_mut() {
+        m.unproven |= m.rendered.as_ref().is_some_and(|r| other.contains(&r.unit));
+    }
+    own.retain(|p| moves.iter().any(|m| m.page == *p && m.unproven));
+    own
 }
 
 /// `v` with the lists in it in `orders`, if it holds any of them where [`Reach::holds`] finds them.
@@ -566,6 +688,11 @@ impl<'a> Turns<'a> {
         self.data[i].as_ref()
     }
 
+    /// Whether every page was rendered before.
+    pub fn again(&self) -> bool {
+        self.rounds > 0
+    }
+
     pub fn follows(&self, i: usize) -> bool {
         !self.refused[i]
     }
@@ -626,7 +753,11 @@ impl<'a> Turns<'a> {
                     return self.refuse(&bad, pages);
                 }
                 let mut before = Vec::new();
+                // A render whose lists are its own showed each as it was at that moment.
                 for i in changers {
+                    if pages[i].made.iter().all(|r| r.by_render) {
+                        continue;
+                    }
                     before.push((i, given(i)));
                     if let Some(left) = self.reorders.after(&self.starts[i], pages[i].made) {
                         self.start(i, left, pages[i].view.data);

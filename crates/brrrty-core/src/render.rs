@@ -589,6 +589,61 @@ impl Job<'_> {
     }
 }
 
+/// What one layout read of the `collections`.
+pub(crate) struct LayoutReads {
+    pub reads: brrrty_js::traps::Reads,
+    /// A custom extension's render: the replay check can give it its lists in another order.
+    pub own_lists: bool,
+}
+
+/// Tells one layout's reads from those before it on this thread, which has all of them again once
+/// this drops.
+struct Reading {
+    before: Option<brrrty_js::traps::Reads>,
+    handed: bool,
+    unnamed: bool,
+}
+
+impl Reading {
+    fn start() -> Reading {
+        Reading {
+            before: Some(brrrty_js::traps::swap_reads(Default::default())),
+            handed: brrrty_js::traps::swap_handed(false),
+            unnamed: brrrty_js::traps::swap_unnamed(false),
+        }
+    }
+
+    fn finish(mut self, js: bool) -> LayoutReads {
+        let (mut reads, handed, unnamed) = self.end();
+        // A custom extension's render is handed all of them too, and says which it read.
+        reads.all |= unnamed || handed && !js;
+        LayoutReads {
+            reads,
+            own_lists: js && !unnamed,
+        }
+    }
+
+    fn end(&mut self) -> (brrrty_js::traps::Reads, bool, bool) {
+        let Some(mut all) = self.before.take() else {
+            return Default::default();
+        };
+        let mine = brrrty_js::traps::swap_reads(Default::default());
+        all.add(mine.clone());
+        brrrty_js::traps::swap_reads(all);
+        let handed = brrrty_js::traps::swap_handed(false);
+        brrrty_js::traps::swap_handed(handed || self.handed);
+        let unnamed = brrrty_js::traps::swap_unnamed(false);
+        brrrty_js::traps::swap_unnamed(unnamed || self.unnamed);
+        (mine, handed, unnamed)
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// A rendered page and the variables it read that nothing defined.
 pub(crate) struct Output {
     pub html: String,
@@ -864,16 +919,17 @@ impl Pipeline<'_> {
     /// or what a JavaScript template gave). `js` in the result is what the
     /// last layout gave when that isn't text. A failure comes with what the
     /// layouts read that nothing defined, as [`Pipeline::content`]'s does. `reversed` and `writes`
-    /// are what the content's render did ([`Output`]).
+    /// are what the content's render did ([`Output`]). Each layout's reads go to `reads`.
     pub fn layouts(
         &self,
         job: &Job<'_>,
         content: &Value,
         reversed: bool,
         writes: &Writes,
+        reads: &mut Vec<LayoutReads>,
     ) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
-        self.layouts_into(job, content, reversed, writes, &mut undefined)
+        self.layouts_into(job, content, reversed, writes, &mut undefined, reads)
             .map_err(|p| (p, undefined))
     }
 
@@ -884,6 +940,7 @@ impl Pipeline<'_> {
         reversed: bool,
         writes: &Writes,
         undefined: &mut BTreeSet<String>,
+        reads: &mut Vec<LayoutReads>,
     ) -> Result<Output, Problem> {
         let mut content = content.clone();
         let mut page_data = writes.over(job.data);
@@ -925,6 +982,7 @@ impl Pipeline<'_> {
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
             let mut wrote = Writes::default();
+            let reading = Reading::start();
             let mut template = |t: &Compiled, undefined: &mut BTreeSet<String>| {
                 let r = self.render(t, &layout_data, undefined, job, mode)?;
                 if shares_data {
@@ -949,6 +1007,7 @@ impl Pipeline<'_> {
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
+            reads.push(reading.finish(matches!(layout.kind, Kind::Js(_))));
             if !wrote.is_empty() {
                 page_data = std::borrow::Cow::Owned(wrote.over(&page_data).into_owned());
             }
