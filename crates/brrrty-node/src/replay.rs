@@ -1229,7 +1229,7 @@ const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
-/// [`Handle::finish`]'s.
+/// [`Handle::finish`]'s, and `early` is [`replay`]'s.
 fn ahead(
     w: &mut Worker,
     calls: &Calls,
