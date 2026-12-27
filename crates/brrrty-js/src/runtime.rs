@@ -756,6 +756,10 @@ pub trait JsRuntime: Send {
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
     fn contents_done(&mut self) {}
+    /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data. 11ty starts
+    /// them all at once, in one of these orders of the pages: the check does too, in each. None: the
+    /// orders can't be told, and the check fails.
+    fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first

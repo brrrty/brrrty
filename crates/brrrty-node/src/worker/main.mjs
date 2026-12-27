@@ -2035,6 +2035,7 @@ async function together(req) {
     }
   };
   const states = [];
+  const before = activeKinds();
   const replies = await Promise.all(
     calls.map((c) => {
       const s = freshState();
@@ -2049,13 +2050,35 @@ async function together(req) {
     if (s.wrote) baseState.wrote = true;
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
+  // One may still add to a list it made, which 11ty shows: the pages render later.
+  const running = !(await settledSince(before));
   const left = [];
   for (const [data, { item, names }] of written) {
     for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
   }
   // A call that failed after it wrote made the worker forget the values it was sent.
   const dropShared = replies.some((r) => r.dropShared) || undefined;
-  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))}}` };
+  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+}
+
+// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+function activeKinds() {
+  const kinds = new Map();
+  for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  return kinds;
+}
+
+// Waits until nothing runs that wasn't there `before`. False when that takes too long.
+async function settledSince(before) {
+  const until = rawNow() + 5000;
+  await new Promise((r) => setImmediate(r));
+  // The wait's own timer is still listed while its callback runs.
+  for (let own = 0; ; own = 1) {
+    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+    if (!more) return true;
+    if (rawNow() > until) return false;
+    await new Promise((r) => realSetTimeout(r, 10));
+  }
 }
 
 // How many reads of the site's data one call of a site's filter on a Nunjucks environment may

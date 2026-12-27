@@ -420,8 +420,9 @@ pub enum FollowWrites {
     /// The same, for the last such call: it sends back what they all wrote.
     Send,
     /// Write onto it, where the order 11ty makes the calls in isn't known: each sends back what it
-    /// added itself, and the replay check makes them all at once.
-    Add,
+    /// added itself, and the replay check makes them all at once. With the number of the page, for
+    /// [`crate::runtime::JsRuntime::starts`].
+    Add(usize),
 }
 
 thread_local! {

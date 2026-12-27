@@ -36,8 +36,11 @@
 //! the pages isn't known, 11ty's way of calling them matters too: it starts
 //! every page's at once, and each goes on while the others wait. The build
 //! calls them one after another, so the replays start them all at once
-//! ([`Together`]), one in the build's order and one in the reverse. What a
-//! function takes from another page's call, by whatever way, differs in one.
+//! ([`Together`]) in each of the orders 11ty may add the pages in, one order
+//! to a worker: a worker that has made the calls keeps what they left. With
+//! more than two orders, others make only these calls ([`Orders::only_start`]).
+//! What a function takes from another page's call, by whatever way, differs in
+//! one of them.
 //!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
@@ -58,8 +61,28 @@ use serde_json::{Value as Json, json};
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
 use crate::wire::{DynamicDef, Line};
 
+/// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
+/// In a string, the quotes would be escaped.
+pub(crate) const ADDS: &str = r#","writes":"add","at":"#;
+
+/// With more orders than this to start them in, they aren't checked, and the check fails.
+pub(crate) const MOST_STARTS: usize = 8;
+
+/// The orders one replay takes.
+#[derive(Clone, Copy)]
+pub(crate) struct Orders {
+    /// The data files and the calls in the reverse of the build's order; otherwise the files rotated
+    /// by one, and the calls by name.
+    pub reverse: bool,
+    /// Which of [`Calls::starts`], or the first when there is no such.
+    pub start: usize,
+    /// It is done once it has started those calls, with all that comes before them.
+    pub only_start: bool,
+}
+
 /// What a replay's worker needs to start Node, known before the first run
 /// has loaded anything: its Node starts then, while the first run loads.
+#[derive(Clone)]
 pub(crate) struct Boot {
     pub node: PathBuf,
     pub root: PathBuf,
@@ -112,6 +135,9 @@ pub(crate) struct Calls {
     /// [`brrrty_js::serial`]): the replay is in 11ty's order, a page's
     /// content and layouts together.
     pub serial: bool,
+    /// The orders 11ty may start the calls of [`Together`] in, by the numbers of their pages, when
+    /// one of them wrote (see [`brrrty_js::runtime::JsRuntime::starts`]).
+    pub starts: Option<Arc<Vec<Vec<usize>>>>,
 }
 
 pub(crate) enum Failure {
@@ -172,8 +198,8 @@ impl Drop for Handle {
 impl Handle {
     /// Start a worker that loads the data again with the template and
     /// directory data modules in the reverse of the build's order
-    /// (`reverse`) or rotated by one, then waits for the calls.
-    pub fn start(boot: Boot, reverse: bool) -> Handle {
+    /// ([`Orders::reverse`]) or rotated by one, then waits for the calls.
+    pub fn start(boot: Boot, orders: Orders) -> Handle {
         let (tx, rx) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let live = Arc::new(Mutex::new(None));
@@ -187,7 +213,7 @@ impl Handle {
                 let done = done.clone();
                 let (live, cancelled) = (live.clone(), cancelled.clone());
                 move || {
-                    let _ = done.send(work(&boot, reverse, rx, &live, &cancelled));
+                    let _ = done.send(work(&boot, orders, rx, &live, &cancelled));
                 }
             });
         if let Err(e) = spawned {
@@ -287,7 +313,7 @@ fn floor() -> Duration {
 
 fn work(
     boot: &Boot,
-    reverse: bool,
+    orders: Orders,
     rx: Receiver<Msg>,
     live: &Mutex<Option<u32>>,
     cancelled: &AtomicBool,
@@ -300,7 +326,7 @@ fn work(
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
-        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, reverse, rx, cancelled),
+        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, orders, rx, cancelled),
         // The build ended without the check.
         _ => Ok(()),
     };
@@ -314,7 +340,7 @@ fn work(
 fn work_with(
     w: &mut Worker,
     loads: &Loads,
-    reverse: bool,
+    orders: Orders,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
@@ -336,7 +362,7 @@ fn work_with(
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
     hide(w, &loads.missed)?;
-    let mut early = loads_reordered(w, loads, reverse, cancelled).and_then(|()| {
+    let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
             if loads.plain {
@@ -367,8 +393,8 @@ fn work_with(
             Ok(Msg::Run(calls)) => {
                 let done = early
                     .and_then(|()| hide(w, &calls.missed))
-                    .and_then(|()| replay(w, &calls, reverse));
-                if !calls.more {
+                    .and_then(|()| replay(w, &calls, orders));
+                if !calls.more || orders.only_start {
                     return done;
                 }
                 early = done;
@@ -520,27 +546,32 @@ struct Together {
 }
 
 impl Together {
-    /// Those of `units`, which run in `order`: started in the build's order, or in the reverse.
-    fn of(calls: &Calls, units: &[Unit], order: &[usize], reverse: bool) -> Together {
+    /// Those of `units`, which run in `order`, when one of them wrote.
+    fn of(calls: &Calls, units: &[Unit], order: &[usize], start: usize) -> Together {
         let mut out = Together {
             before: Vec::new(),
             calls: Vec::new(),
         };
+        let Some(pages) = calls.starts.as_deref() else {
+            return out;
+        };
+        let Some(pages) = pages.get(start).or(pages.first()) else {
+            return out;
+        };
+        let place: HashMap<usize, usize> = pages.iter().enumerate().map(|(n, &p)| (p, n)).collect();
         for &u in order {
             let records = &units[u].records;
-            let Some(last) = records.iter().rposition(|&i| calls.adds(i)) else {
+            let Some(last) = records.iter().rposition(|&i| calls.adds(i).is_some()) else {
                 continue;
             };
-            let (adds, before): (Vec<usize>, _) =
-                records[..=last].iter().partition(|&&i| calls.adds(i));
+            let (adds, before): (Vec<usize>, _) = records[..=last]
+                .iter()
+                .partition(|&&i| calls.adds(i).is_some());
             out.before.extend(before);
             out.calls.extend(adds);
         }
-        // The records are in the order the build made the calls in.
-        out.calls.sort_unstable();
-        if reverse {
-            out.calls.reverse();
-        }
+        let place = |&i: &usize| calls.adds(i).and_then(|page| place.get(&page));
+        out.calls.sort_by_key(|i| (place(i), *i));
         out
     }
 
@@ -635,6 +666,13 @@ fn compare_together(
     mut same: impl FnMut(&Json, &Json) -> bool,
 ) -> Result<(), Failure> {
     let mut got = parse(got);
+    if got["ok"]["running"] == true {
+        return Err(Failure::Differs(
+            "a computed function leaves something running that may still add to other pages' data"
+                .into(),
+            None,
+        ));
+    }
     let replies = got["ok"]["calls"].take();
     let replies = replies.as_array().map_or(&[][..], Vec::as_slice);
     if replies.len() != order.len() {
@@ -747,11 +785,13 @@ impl Calls {
                 .all(|r| !r.made && !r.names_made && r.dynamic.is_empty())
     }
 
-    /// Whether record `i` is one of the calls 11ty starts at once ([`Together`]).
-    fn adds(&self, i: usize) -> bool {
+    /// The number of the page of record `i`, when it is one of the calls 11ty starts at once
+    /// ([`Together`]).
+    fn adds(&self, i: usize) -> Option<usize> {
         let r = &self.records[i];
-        // In a string, the quotes would be escaped.
-        r.op == "pageCall" && r.text.contains(r#","writes":"add""#)
+        let (_, page) = r.text.split_once(ADDS).filter(|_| r.op == "pageCall")?;
+        let end = page.find(|c: char| !c.is_ascii_digit());
+        page[..end.unwrap_or(page.len())].parse().ok()
     }
 
     /// The functions calls made that request `i` names: in itself, and in
@@ -893,7 +933,16 @@ pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure> {
+fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<(), Failure> {
+    let interleave = orders.reverse;
+    if let Some(starts) = &calls.starts
+        && (starts.is_empty() || starts.len() > MOST_STARTS)
+    {
+        return Err(Failure::Differs(
+            "computed functions write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
+            None,
+        ));
+    }
     w.deadline = Some(deadline(calls.slowest));
     // The clock and random values the first run's calls read, by kind,
     // in the order it read them.
@@ -924,8 +973,12 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
             steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
             let units = calls.units(&phase.records, false);
             let order = order_of(calls, &units, interleave);
-            let together = Together::of(calls, &units, &order, interleave);
+            let together = Together::of(calls, &units, &order, orders.start);
             steps.extend(together.steps(sequence(&units, &order, interleave)));
+        }
+        if orders.only_start {
+            let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
+            steps.truncate(end.map_or(0, |end| end + 1));
         }
         return ahead(w, calls, &steps);
     }
@@ -943,7 +996,9 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         }
         let units = calls.units(&phase.records, true);
         let order = order_of(calls, &units, interleave);
-        stepped(w, &mut st, &units, &order, interleave)?;
+        if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
+            break;
+        }
     }
     Ok(())
 }
@@ -1144,14 +1199,15 @@ struct State<'c> {
 
 /// Replay one request at a time: for a build where requests name functions
 /// that calls made (each worker numbers them as it makes them), or where a
-/// call changed a kept value (the worker is then sent every value again).
+/// call changed a kept value (the worker is then sent every value again). Gives whether it made the
+/// calls of [`Together`], after which it stops when they are all that is asked for.
 fn stepped(
     w: &mut Worker,
     st: &mut State,
     units: &[Unit],
     order: &[usize],
-    interleave: bool,
-) -> Result<(), Failure> {
+    orders: Orders,
+) -> Result<bool, Failure> {
     let calls = st.calls;
     let unready = || {
         Failure::Differs(
@@ -1163,15 +1219,16 @@ fn stepped(
     let Together {
         before,
         calls: at_once,
-    } = Together::of(calls, units, order, interleave);
+    } = Together::of(calls, units, order, orders.start);
     let mine: HashSet<usize> = before.iter().chain(&at_once).copied().collect();
     let mut started = false;
+    // Gives whether that was all.
     let mut step = |st: &mut State, w: &mut Worker, i: usize| {
         if !mine.contains(&i) {
-            return st.step(w, i);
+            return st.step(w, i).map(|()| false);
         }
         if std::mem::replace(&mut started, true) {
-            return Ok(());
+            return Ok(false);
         }
         let known = |i: &usize| calls.uses(*i).iter().all(|h| st.functions.contains_key(h));
         if !mine.iter().all(known) {
@@ -1180,9 +1237,9 @@ fn stepped(
         for &i in &before {
             st.step(w, i)?;
         }
-        st.together(w, &at_once)
+        st.together(w, &at_once).map(|()| orders.only_start)
     };
-    if interleave {
+    if orders.reverse {
         let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
         while !active.is_empty() {
             let mut progressed = false;
@@ -1192,7 +1249,9 @@ fn stepped(
                 if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
                     continue;
                 }
-                step(st, w, i)?;
+                if step(st, w, i)? {
+                    return Ok(true);
+                }
                 slot.1 += 1;
                 progressed = true;
             }
@@ -1212,11 +1271,13 @@ fn stepped(
             };
             let u = pending.remove(pos);
             for &i in &units[u].records {
-                step(st, w, i)?;
+                if step(st, w, i)? {
+                    return Ok(true);
+                }
             }
         }
     }
-    Ok(())
+    Ok(started)
 }
 
 impl State<'_> {

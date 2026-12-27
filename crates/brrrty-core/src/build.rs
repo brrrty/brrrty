@@ -5601,7 +5601,7 @@ fn build_once(
                     &p.source.shown,
                     match follow {
                         false => FollowWrites::No,
-                        true if order_unknown.is_some() => FollowWrites::Add,
+                        true if order_unknown.is_some() => FollowWrites::Add(i),
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
@@ -5698,6 +5698,12 @@ fn build_once(
         if let (Some(orders), Some(why)) = (&add_orders, &order_unknown)
             && !lost
         {
+            if let Some(c) = js_calls.as_ref().filter(|_| !added.is_empty()) {
+                let pages: Vec<usize> = (0..prepared.len())
+                    .filter(|&i| !prepared[i].deferred.is_empty())
+                    .collect();
+                c.starts(orders.page_orders(&pages, &page_entry));
+            }
             let (known, unknown) =
                 put_together(added, |a, b| match (page_entry[a], page_entry[b]) {
                     (x, y) if x == y => Some(a < b),

@@ -688,6 +688,13 @@ pub struct Worker {
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// Those that only start the calls of [`JsRuntime::starts`] in the orders the two don't.
+    starters: Vec<crate::replay::Handle>,
+    /// See [`JsRuntime::starts`].
+    starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// How to start one more replay, and what it is told of the loads.
+    boot: Option<crate::replay::Boot>,
+    loaded: Option<Arc<crate::replay::Loads>>,
     /// The replays have been sent how this worker loaded the data.
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
@@ -1061,16 +1068,21 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         // The replay check's Node starts now, while this one loads.
-        let replays = (replay.is_none() && order_check).then(|| {
-            let boot = || crate::replay::Boot {
-                node: node.to_path_buf(),
-                root: root.to_path_buf(),
-                run_mode,
-                walk: walk.clone(),
+        let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+            node: node.to_path_buf(),
+            root: root.to_path_buf(),
+            run_mode,
+            walk: walk.clone(),
+        });
+        let replays = boot.as_ref().map(|boot| {
+            let whole = |reverse, start| crate::replay::Orders {
+                reverse,
+                start,
+                only_start: false,
             };
             [
-                crate::replay::Handle::start(boot(), true),
-                crate::replay::Handle::start(boot(), false),
+                crate::replay::Handle::start(boot.clone(), whole(true, 1)),
+                crate::replay::Handle::start(boot.clone(), whole(false, 0)),
             ]
         });
         Ok(Worker {
@@ -1107,6 +1119,10 @@ impl Worker {
             load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
+            starters: Vec::new(),
+            starts: None,
+            boot,
+            loaded: None,
             replays_started: false,
             order_check,
             serial: replay.is_none() && brrrty_js::serial::requested(root),
@@ -2457,6 +2473,7 @@ impl Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            starts: self.starts.clone(),
         };
         if !self.table.dynamic.is_empty() || !calls.plain() {
             return Err("one made a function or changed a value it was given");
@@ -2479,7 +2496,34 @@ impl Worker {
         for r in self.replays.iter().flatten() {
             r.run(calls.clone());
         }
+        self.start_others(&calls);
         Ok(self.replayed)
+    }
+
+    /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take, each in a
+    /// Node of its own: what a function keeps from one order would hide what it does in the next.
+    fn start_others(&mut self, calls: &Arc<crate::replay::Calls>) {
+        let many = self.starts.as_ref().map_or(0, |s| s.len());
+        let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
+            return;
+        };
+        if many > crate::replay::MOST_STARTS {
+            return;
+        }
+        for start in 2..many {
+            let orders = crate::replay::Orders {
+                reverse: true,
+                start,
+                only_start: true,
+            };
+            let r = crate::replay::Handle::start(boot.clone(), orders);
+            r.loads(loads.clone());
+            for line in calls.lines.iter().filter(|l| l.goes_ahead()) {
+                r.line(line.text.clone());
+            }
+            r.run(calls.clone());
+            self.starters.push(r);
+        }
     }
 
     /// Start the replay check's two workers: they load the data again, in
@@ -2510,6 +2554,7 @@ impl Worker {
         for r in replays {
             r.loads(loads.clone());
         }
+        self.loaded = Some(loads);
         for line in &self.table.lines {
             if line.goes_ahead() {
                 for r in replays {
@@ -2668,7 +2713,9 @@ fn call_request(
             FollowWrites::No => {}
             FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
             FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
-            FollowWrites::Add => t.push_str(",\"writes\":\"add\""),
+            FollowWrites::Add(page) => {
+                let _ = write!(t, "{}{page}", crate::replay::ADDS);
+            }
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -3406,6 +3453,16 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
+    fn starts(&mut self, orders: Vec<Vec<usize>>) {
+        if trace() {
+            eprintln!(
+                "note: the order check starts the computed functions in {} orders",
+                orders.len()
+            );
+        }
+        self.starts = Some(Arc::new(orders));
+    }
+
     fn contents_done(&mut self) {
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.
@@ -3510,6 +3567,7 @@ impl JsRuntime for Worker {
             lines: self.table.lines.clone(),
             dropped: self.dropped,
             serial: self.serial,
+            starts: self.starts.clone(),
         });
         if trace() {
             self.trace("the pages' calls ended");
@@ -3531,8 +3589,15 @@ impl JsRuntime for Worker {
             (Ok(()), b.finish())
         } else {
             a.run(calls.clone());
-            b.run(calls);
-            (a.finish(), b.finish())
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
+            let mut a = a.finish();
+            for r in self.starters.drain(..) {
+                a = a.and(r.finish());
+            }
+            (a, b.finish())
         };
         if trace() {
             eprintln!(

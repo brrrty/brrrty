@@ -866,6 +866,19 @@ impl AddOrders {
         before.all(|b| b == first).then_some(first)
     }
 
+    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page. None
+    /// when that can't be told.
+    pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
+        let visits = self.found().map_or(&[][..], |f| &f.visits);
+        let mut seen = HashSet::new();
+        let orders = visits.iter().map(|v| {
+            let mut pages = pages.to_vec();
+            pages.sort_by_key(|&p| (v.places[of[p]], p));
+            pages
+        });
+        orders.filter(|o| seen.insert(o.clone())).collect()
+    }
+
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
     /// of another set.
     fn moved(&self, v: &Visits, entries: &[usize]) -> bool {
