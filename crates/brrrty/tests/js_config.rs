@@ -8187,8 +8187,7 @@ fn the_order_check_does_not_write_the_same_file_again() {
     }
 }
 
-/// The ways to write "body{}" and not wait for it. The last can't be compared with what the file
-/// holds, so the order check's workers write it again.
+/// The ways to write "body{}" and not wait for it.
 const NOT_WAITED_FOR: [&str; 3] = [
     // The callback is one too many, and is never called.
     r#"fs.promises.writeFile("gen/s.css", "body{}", "utf8", () => {});"#,
@@ -8233,14 +8232,18 @@ export default function (c) {{
 /// it, and was stopped before its own write: the file stayed empty.
 ///
 /// The build's write goes on once a worker has begun its own (or after a second, when none does
-/// before), which empties the file only after 4 pieces of work, and writes it after 8 more.
+/// before), which empties the file only after 4 pieces of work, and writes it well after the check
+/// has compared: after 8 more, or after a timer.
 #[test]
 fn the_order_check_leaves_no_file_empty_that_a_handler_does_not_wait_for() {
     if !has_node() {
         return;
     }
     let filter = r#"c.addAsyncFilter("wait", async (s) => { await new Promise((r) => setTimeout(r, 1000)); return s; });"#;
-    for write in [NOT_WAITED_FOR[0], NOT_WAITED_FOR[2]] {
+    for write in [
+        r#"fs.promises.writeFile("gen/s.css", "body{}"); fs.writeFileSync("begun", ""); busy(8, 1000000);"#,
+        r#"fs.promises.writeFile("gen/s.css", (async function* () { await new Promise((r) => setTimeout(r, 2000)); yield "body{}"; })()); fs.writeFileSync("begun", "");"#,
+    ] {
         let handler = format!(
             r#"async function* slow() {{
       for (let i = 0; i < 100 && !fs.readdirSync(".").includes("begun"); i++) await new Promise((r) => setTimeout(r, 10));
@@ -8248,9 +8251,7 @@ fn the_order_check_leaves_no_file_empty_that_a_handler_does_not_wait_for() {
     }}
     if (first) return void fs.promises.writeFile("gen/s.css", slow());
     busy(4, 300000);
-    {write}
-    fs.writeFileSync("begun", "");
-    busy(8, 1000000);"#
+    {write}"#
         );
         let got = written_without_waiting(filter, &handler, &[]);
         assert_eq!(got, ["body{}", "body{}"], "{write}");
