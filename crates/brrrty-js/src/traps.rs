@@ -419,6 +419,11 @@ pub enum FollowWrites {
     Note,
     /// The same, for the last such call: it sends back what they all wrote.
     Send,
+    /// Write onto it, where the order 11ty makes the calls in isn't known: each sends back what it
+    /// added itself.
+    Add,
+    /// The same, for the last such call: the worker checks what they all left.
+    AddLast,
 }
 
 thread_local! {
