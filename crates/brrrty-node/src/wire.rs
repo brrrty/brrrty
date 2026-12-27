@@ -34,6 +34,7 @@
 //!                  `{"$o": [[key, value], ...]}`
 //!   guarded object `{"$o": [...], "$c": {"missing": why, "list": why}}`
 //!   a kept value   `{"$R": id}`
+//!   held as text   `{"$h": [n, key]}` (in a definition: see `Writer::held`)
 //!   a trap         `{"$t": why}` (anywhere; reading it refuses)
 //!   undefined, special numbers, dates and functions as `encode.mjs` has
 //!   them.
@@ -229,10 +230,25 @@ pub(crate) struct Table {
     linked: Vec<(u32, brrrty_js::traps::Links)>,
     /// How many ready items the content source has reported.
     reported: usize,
+    /// The values sent as text (see [`Writer::held`]), with the key of each.
+    held: HashMap<Arc<str>, u32>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
 }
+
+/// How long the text of a value is, at least, to be held as text (see [`Writer::held`]).
+const HELD_MIN: usize = 4096;
+
+/// Whether `o` is the data of a page, wherever it is met first: under an item's `data`, or in a list
+/// a computed function made (`all.map((n) => ({ meta: n.data }))`).
+fn is_page_data(o: &indexmap::IndexMap<String, Value>) -> bool {
+    !o.contains_key("inputPath")
+        && matches!(o.get("page"), Some(Value::Object(p)) if p.contains_key("inputPath"))
+}
+
+/// The keys of a page's data the worker itself reads.
+const READ_OFTEN: [&str; 4] = ["page", "pagination", "collections", "eleventyComputed"];
 
 /// Where a value is being written.
 #[derive(Clone, Copy, PartialEq)]
@@ -254,6 +270,8 @@ struct Writer<'t> {
     needs: Vec<u32>,
     /// The addresses the definition being written numbered.
     numbered: Vec<usize>,
+    /// How many values written stand for text elsewhere: ones defined before, or held as text.
+    referred: usize,
 }
 
 impl Table {
@@ -294,6 +312,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = match data {
             Value::Object(o) => w.object(o, Place::Request, out, guard),
@@ -320,6 +339,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = w.value(v, Place::Request, out).map(note_watched);
         self.send_links(r.is_ok(), added);
@@ -343,6 +363,7 @@ impl Table {
             root: None,
             needs: Vec::new(),
             numbered: Vec::new(),
+            referred: 0,
         };
         let r = w.object(o, Place::Request, out, false);
         if let Ok(flags) = r {
@@ -412,6 +433,7 @@ impl Table {
                     root: None,
                     needs: Vec::new(),
                     numbered: Vec::new(),
+                    referred: 0,
                 };
                 match w.value(v, Place::Request, &mut text) {
                     Ok(of_v) if of_v & DYNAMIC == 0 => {
@@ -657,7 +679,56 @@ impl Writer<'_> {
         }
     }
 
+    /// Write `x`, the value of a key of a page's data (see [`is_page_data`]). A large one (a graph of the site, a
+    /// file tree: what a computed function gives every page) goes as text, in a line of its own
+    /// that is sent once for all the pages it is the same on, and the worker makes the value when
+    /// a function first reads it there (see the worker's `Held`): `{"$h":[n, key]}`, where `n` is
+    /// how many ids it takes, in its place as if it were written here.
+    fn held(&mut self, x: &Value, out: &mut String) -> Result<u8, String> {
+        let ids = self.table.flags.len();
+        let (referred, fresh, linked, needs) = (
+            self.referred,
+            self.table.fresh.len(),
+            self.table.linked.len(),
+            self.needs.len(),
+        );
+        let mut text = String::new();
+        let flags = self.value(x, Place::Definition, &mut text)?;
+        // Only what stands for itself: no item in it, nothing defined elsewhere, nothing that
+        // changes or is told apart later.
+        if text.len() < HELD_MIN
+            || flags != 0
+            || self.referred != referred
+            || self.table.fresh.len() != fresh
+            || self.table.linked.len() != linked
+            || self.needs.len() != needs
+        {
+            out.push_str(&text);
+            return Ok(flags);
+        }
+        let key = match self.table.held.get(text.as_str()) {
+            Some(key) => *key,
+            None => {
+                let key = self.table.held.len() as u32;
+                let line = Line::new(
+                    Arc::from(format!("{{\"op\":\"held\",\"key\":{key},\"v\":{text}}}")),
+                    0,
+                );
+                self.table.lines.push(line.clone());
+                self.added.lines.push(line);
+                self.table.held.insert(Arc::from(text), key);
+                key
+            }
+        };
+        // One held in another would come into the worker's view out of the order of the ids (see
+        // its `objectAt`): what holds this one is written in its place.
+        self.referred += 1;
+        let _ = write!(out, "{{\"$h\":[{},{key}]}}", self.table.flags.len() - ids);
+        Ok(flags)
+    }
+
     fn refer(&mut self, id: u32, out: &mut String) -> Result<u8, String> {
+        self.referred += 1;
         let flags = self.table.flags[id as usize];
         if flags & GUARDED != 0 && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
@@ -823,6 +894,7 @@ impl Writer<'_> {
         }
         let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));
         out.push_str(if escaped { "{\"$o\":[" } else { "{" });
+        let holds = place == Place::Definition && is_page_data(o);
         let mut first = true;
         let mut entry = |out: &mut String, k: &str| {
             if !first {
@@ -868,6 +940,11 @@ impl Writer<'_> {
                 } else {
                     trap(out, &trap_reason(k));
                 }
+            } else if holds
+                && matches!(x, Value::Object(_) | Value::Array(_))
+                && !READ_OFTEN.contains(&k.as_str())
+            {
+                flags |= self.held(x, out)?;
             } else {
                 flags |= self.value(x, place, out)?;
             }

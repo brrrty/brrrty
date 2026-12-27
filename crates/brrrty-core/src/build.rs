@@ -5910,6 +5910,9 @@ fn build_once(
     }
 
     crate::trace::phase("collections and data ready");
+    if let Some(c) = &js_calls {
+        c.data_done();
+    }
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).

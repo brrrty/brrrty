@@ -20,7 +20,7 @@ use brrrty_js::runtime::{
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
-use crate::decode::decode_with;
+use crate::decode::{Piece, Pieces, decode_with, whole};
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, Walk, WalkMemo};
@@ -178,7 +178,9 @@ pub(crate) struct Frame {
     ok: Option<Result<Decoded, String>>,
     /// The reply as sent, without its id and clock: what the replay check
     /// compares.
-    pub body: Box<str>,
+    pub body: Arc<str>,
+    /// How many bytes of it crossed: none where it repeats an earlier one.
+    pub crossed: usize,
     /// The clock and random values the request read, as JSON text.
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
@@ -211,7 +213,7 @@ pub(crate) struct LoadRecord {
     /// or neither.
     pub kind: LoadKind,
     pub path: String,
-    pub body: Box<str>,
+    pub body: Arc<str>,
     pub clock: Option<Box<str>>,
 }
 
@@ -238,7 +240,7 @@ pub(crate) struct Record {
     /// The request as sent, without its id. It refers to the values the
     /// workers keep by id, which are the same in every worker.
     pub text: Box<str>,
-    pub body: Box<str>,
+    pub body: Arc<str>,
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
     pub made: bool,
@@ -581,7 +583,7 @@ impl Ticket {
                     .next(&self.rx, &self.what, &mut wait, self.deadline)
                 {
                     Ok(f) if f.question => match self.mux.answer(&f, filters) {
-                        Ok(reply) => questions.push((f.body.clone(), reply)),
+                        Ok(reply) => questions.push((Box::from(&*f.body), reply)),
                         Err(why) => {
                             failure = Some(why);
                             break 'all;
@@ -752,6 +754,8 @@ struct Stats {
     received: u64,
     /// Replies of calls that touched no shared state (see [`Frame::state_free`]).
     state_free: u64,
+    /// How often a request named a value the worker no longer had, and went again.
+    lost: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
@@ -1554,7 +1558,7 @@ impl Worker {
             let e = self.stats.by_kind.entry(ops.join("+")).or_default();
             e.0 += sent.len() as u64;
             e.1 += waited;
-            e.2 += frames.iter().map(|f| f.body.len() as u64).sum::<u64>();
+            e.2 += frames.iter().map(|f| f.crossed as u64).sum::<u64>();
             if !sent.is_empty() {
                 let share = waited / sent.len() as u32;
                 for h in sent
@@ -1593,13 +1597,14 @@ impl Worker {
             };
             if let Some(f) = &frame {
                 self.stats.requests += 1;
-                self.stats.received += f.body.len() as u64;
+                self.stats.received += f.crossed as u64;
                 self.stats.state_free += u64::from(f.state_free);
                 if f.head.get("stale").is_some() {
                     // The worker forgot the values this refers to (a call
                     // another page made changed one): it ran nothing of
                     // this request or the ones sent with it after it. They
                     // go again, the values with them.
+                    self.stats.lost += 1;
                     if results.iter().all(|r| matches!(r, JsResult::Ok(_))) {
                         self.table.forget();
                         self.sent_vars.sets.clear();
@@ -2362,7 +2367,7 @@ impl Worker {
         let reply: Box<str> = match self.answers_feed.as_mut() {
             Some(feed) => {
                 let reply: Box<str> = match feed.pop_front() {
-                    Some((q, a)) if q == frame.body => a,
+                    Some((q, a)) if *q == *frame.body => a,
                     _ => r#"{"refused":"asks for a filter the first run didn't ask for at this point"}"#
                         .into(),
                 };
@@ -2377,7 +2382,7 @@ impl Worker {
             }
             None => self.mux.answer(frame, filters)?,
         };
-        self.asked.push((frame.body.clone(), reply));
+        self.asked.push((Box::from(&*frame.body), reply));
         Ok(())
     }
 
@@ -2408,7 +2413,7 @@ impl Worker {
         self.slowest = self.slowest.max(took);
         self.stats.requests += 1;
         self.stats.sent += line.len() as u64;
-        self.stats.received += frame.body.len() as u64;
+        self.stats.received += frame.crossed as u64;
         self.stats.waited += took;
         // A build that never ends still says where its time goes.
         if trace()
@@ -2573,10 +2578,10 @@ impl Worker {
         Ok(frame.head["missed"].take())
     }
 
-    /// Have the replays run the calls made so far while the layouts render. `Err` is why they
-    /// run them with the others, at the end.
-    fn replay_contents(&mut self) -> Result<usize, &'static str> {
-        if self.failed.is_some() || !self.replays_started || self.call_log.is_empty() {
+    /// Have the replays run the calls made so far, and not run yet, while the build goes on. How
+    /// many; `Err` is why they run them with the others, later.
+    fn replay_so_far(&mut self) -> Result<usize, &'static str> {
+        if self.failed.is_some() || !self.replays_started || self.call_log.len() == self.replayed {
             return Err("there are none");
         }
         if self.call_log.iter().any(|r| r.images) {
@@ -2589,14 +2594,17 @@ impl Worker {
             return Err("one drew a seeded random number");
         }
         let mut records = self.call_log.clone();
-        records.sort_by_key(|r| r.at);
-        // No content renders again after this.
-        drop_superseded(&mut records);
+        // Those the replays have come first already.
+        let mut rest = records.split_off(self.replayed);
+        rest.sort_by_key(|r| r.at);
+        // Of the pages' contents, none renders again once they are all done.
+        drop_superseded(&mut rest);
+        records.append(&mut rest);
         let mut calls = crate::replay::Calls {
             missed: Json::Null,
             feeds: Vec::new(),
-            replayed: 0,
-            lines_sent: 0,
+            replayed: self.replayed,
+            lines_sent: self.lines_sent,
             more: true,
             contents_end: self.contents_end,
             records,
@@ -2622,15 +2630,18 @@ impl Worker {
         }
         calls.missed = frame.head["missed"].take();
         calls.feeds = crate::replay::feeds(&calls.records);
-        self.replayed = calls.records.len();
+        let before = std::mem::replace(&mut self.replayed, calls.records.len());
         self.lines_sent = calls.lines.len();
         self.call_log.clone_from(&calls.records);
         let calls = Arc::new(calls);
         for r in self.replays.iter().flatten() {
             r.run(calls.clone());
         }
-        self.start_others(&calls);
-        Ok(self.replayed)
+        // The computed functions that start together are all among the first calls sent.
+        if before == 0 {
+            self.start_others(&calls);
+        }
+        Ok(self.replayed - before)
     }
 
     /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take.
@@ -3567,6 +3578,14 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
+    fn data_done(&mut self) {
+        if self.serial || !self.order_check {
+            return;
+        }
+        let early = self.replay_so_far();
+        note_early(early, "pages");
+    }
+
     fn starts(&mut self, orders: Vec<Vec<usize>>) {
         if trace() {
             eprintln!(
@@ -3584,17 +3603,8 @@ impl JsRuntime for Worker {
             return;
         }
         self.contents_end = Some(self.next_id);
-        let early = self.replay_contents();
-        if trace() {
-            match early {
-                Ok(n) => {
-                    eprintln!("note: the order check runs {n} calls while the layouts render")
-                }
-                Err(why) => {
-                    eprintln!("note: the order check runs no calls while the layouts render: {why}")
-                }
-            }
-        }
+        let early = self.replay_so_far();
+        note_early(early, "layouts");
     }
 
     fn verify_with(
@@ -3693,6 +3703,10 @@ impl JsRuntime for Worker {
         });
         if trace() {
             self.trace("the pages' calls ended");
+            eprintln!(
+                "note: {} requests named a value the worker had lost, and went again",
+                self.stats.lost
+            );
             if self.stats.state_free > 0 {
                 eprintln!(
                     "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",
@@ -4066,6 +4080,106 @@ fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// Where a reply's body is.
+#[derive(Clone, Copy)]
+enum BodyAt {
+    /// After the header, so many bytes long; a large one is kept in a slot.
+    Here(usize, Option<u32>),
+    /// The one kept in the slot, again.
+    Again(u32),
+}
+
+impl BodyAt {
+    /// `12`, `5000+3` (kept in slot 3) or `=3` (what slot 3 has).
+    fn parse(s: &str) -> Option<BodyAt> {
+        if let Some(slot) = s.strip_prefix('=') {
+            return Some(BodyAt::Again(slot.parse().ok()?));
+        }
+        Some(match s.split_once('+') {
+            Some((len, slot)) => BodyAt::Here(len.parse().ok()?, Some(slot.parse().ok()?)),
+            None => BodyAt::Here(s.parse().ok()?, None),
+        })
+    }
+}
+
+/// A large reply, which a computed function may give again on the next page.
+struct Large {
+    body: Arc<str>,
+    /// What it gave, when a copy of that is as good as reading the text again.
+    read: Option<(Json, Value)>,
+}
+
+impl Large {
+    fn new(body: &Arc<str>, head: &Json, ok: &Option<Result<Decoded, String>>) -> Large {
+        // Not one that refers to a value Brrrty has, to one sent apart or to a part of itself.
+        let own = ["{\"$R\":", "{\"$P\":", "{\"$i\":"]
+            .iter()
+            .all(|mark| !body.contains(mark));
+        Large {
+            body: body.clone(),
+            read: match ok {
+                Some(Ok(d)) if own && d.is_exact() && !d.safe && !d.buffer => {
+                    Some((head.clone(), d.value.clone()))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Each page has its own value in 11ty, so each reply has its own lists and objects.
+    fn copy(&self) -> Option<(Json, Decoded)> {
+        let (head, value) = self.read.as_ref()?;
+        Some((
+            head.clone(),
+            Decoded {
+                value: own_copy(value)?,
+                functions: Vec::new(),
+                refused: Vec::new(),
+                safe: false,
+                buffer: false,
+            },
+        ))
+    }
+}
+
+/// `v` with lists and objects of its own; `None` where it holds anything but plain values.
+fn own_copy(v: &Value) -> Option<Value> {
+    Some(match v {
+        Value::Array(a) => Value::Array(Arc::new(
+            a.iter().map(own_copy).collect::<Option<Vec<_>>>()?,
+        )),
+        Value::Object(o) => Value::Object(Arc::new(
+            o.iter()
+                .map(|(k, x)| Some((k.clone(), own_copy(x)?)))
+                .collect::<Option<_>>()?,
+        )),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => v.clone(),
+        Value::Function(_)
+        | Value::Printable(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_) => return None,
+    })
+}
+
+/// Say what [`Worker::replay_so_far`] did (`BRRRTY_JS_TRACE`).
+fn note_early(early: Result<usize, &'static str>, rendered: &str) {
+    if !trace() {
+        return;
+    }
+    match early {
+        Ok(n) => eprintln!("note: the order check runs {n} calls while the {rendered} render"),
+        Err(why) => {
+            eprintln!("note: the order check runs no calls while the {rendered} render: {why}")
+        }
+    }
+}
+
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`
 /// frames until Node closes its output. Anything else is a protocol error,
 /// sent once.
@@ -4089,6 +4203,11 @@ fn read_frames_to(
     mux: &Mux,
 ) {
     let mut r = BufReader::with_capacity(1 << 16, stdout);
+    // The large replies that may come again, by the slot the worker named (see its `frame`).
+    let mut large: HashMap<u32, Large> = HashMap::new();
+    // The values sent apart, and how many bytes of them since the last reply.
+    let mut pieces = Pieces::new();
+    let mut piece_bytes = 0;
     loop {
         let mut header = Vec::new();
         match r.read_until(b'\n', &mut header) {
@@ -4108,11 +4227,11 @@ fn read_frames_to(
                 let kind = it.next()?;
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
-                let body = it.next()?.parse::<usize>().ok()?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q"))
+                let body = BodyAt::parse(it.next()?)?;
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q" | "p"))
                     .then_some((kind, id, clock, body))
             });
-        let Some((kind, id, clock_len, body_len)) = fields else {
+        let Some((kind, id, clock_len, body_at)) = fields else {
             let shown = String::from_utf8_lossy(&header);
             let _ = tx.send(Err(format!(
                 "something other than the worker wrote to its output: {:?}",
@@ -4126,7 +4245,16 @@ fn read_frames_to(
                 .map_err(|e| format!("a cut-off reply: {e}"))?;
             String::from_utf8(bytes).map_err(|_| "a reply that isn't UTF-8".to_string())
         };
-        let parts = read(clock_len).and_then(|c| read(body_len).map(|b| (c, b)));
+        let parts = read(clock_len).and_then(|c| {
+            let body: Arc<str> = match body_at {
+                BodyAt::Here(len, _) => read(len)?.into(),
+                BodyAt::Again(slot) => match large.get(&slot) {
+                    Some(l) => l.body.clone(),
+                    None => return Err("a reply that repeats one never sent".to_string()),
+                },
+            };
+            Ok((c, body))
+        });
         let (clock, body) = match parts {
             Ok(p) => p,
             Err(e) => {
@@ -4134,27 +4262,67 @@ fn read_frames_to(
                 return;
             }
         };
-        let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
-        let parsed = parse_reply(body.as_bytes()).map(|mut head| {
-            let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-            let ok = if decode_ok || kind == "q" {
-                value
-                    .as_ref()
-                    .map(|v| decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner())))
-            } else {
-                None
+        if kind == "p" {
+            piece_bytes += body.len();
+            let json = match parse_reply(body.as_bytes()) {
+                Ok(json) => json,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
             };
-            Frame {
-                question: kind == "q",
-                id,
-                head,
-                ok,
-                body: body.into_boxed_str(),
-                clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
-                made: kind == "f",
-                state_free: kind == "s",
-                images: kind == "i",
+            let text = body.to_string();
+            pieces.insert(id as u32, Piece { text, json });
+            continue;
+        }
+        let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
+        // A copy of what the same text gave before, where that is the same as reading it again.
+        let again = match body_at {
+            BodyAt::Again(slot) => large.get(&slot).and_then(Large::copy),
+            BodyAt::Here(..) => None,
+        };
+        let read = match again {
+            Some((head, ok)) => Ok((head, decode_ok.then_some(Ok(ok)))),
+            None => parse_reply(body.as_bytes()).map(|mut head| {
+                let value = head.as_object_mut().and_then(|o| o.remove("ok"));
+                let ok = if decode_ok || kind == "q" {
+                    value.as_ref().map(|v| {
+                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                    })
+                } else {
+                    None
+                };
+                (head, ok)
+            }),
+        };
+        if let (BodyAt::Here(_, Some(slot)), Ok((head, ok))) = (body_at, &read) {
+            large.insert(slot, Large::new(&body, head, ok));
+        }
+        // What the replay check compares has the pieces in it: another run numbers them its own way.
+        let named = !pieces.is_empty() && body.contains("{\"$P\":");
+        let full = match named.then(|| whole(&body, &pieces)).transpose() {
+            Ok(full) => full.map(Arc::from),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
             }
+        };
+        let crossed_before = std::mem::take(&mut piece_bytes);
+        let parsed = read.map(|(head, ok)| Frame {
+            question: kind == "q",
+            id,
+            head,
+            ok,
+            body: full.unwrap_or(body),
+            crossed: crossed_before
+                + match body_at {
+                    BodyAt::Here(len, _) => len,
+                    BodyAt::Again(_) => 0,
+                },
+            clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
+            made: kind == "f",
+            state_free: kind == "s",
+            images: kind == "i",
         });
         // A frame a ticket waits for goes to it; any other to the worker.
         let route = match &parsed {
