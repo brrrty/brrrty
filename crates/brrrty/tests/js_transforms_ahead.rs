@@ -188,6 +188,44 @@ fn a_file_a_transform_makes_is_never_made_by_the_check_first() {
     });
 }
 
+/// Where the replays could tell nothing ahead, the check goes as it does for any other site: none is
+/// begun that is then thrown away.
+#[test]
+fn a_site_that_shows_it_cannot_be_checked_ahead_is_not() {
+    if !has_node() {
+        return;
+    }
+    let sites = [
+        // Every transform writes.
+        r#"  eleventyConfig.addTransform("log", (content) => {
+    fs.appendFileSync("log.txt", content);
+    return content;
+  });"#,
+        // A program that may write runs beside.
+        r#"  eleventyConfig.addTransform("keep", (content) => {
+    kept.set(content, true);
+    return content;
+  });
+  const { spawn } = await import("node:child_process");
+  spawn(process.execPath, ["-e", "setTimeout(() => {}, 100)"], { stdio: "ignore" }).unref();"#,
+    ];
+    for config in sites {
+        let t = site(&format!(
+            "  eleventyConfig.addShortcode(\"mark\", () => \"\");\n{config}"
+        ));
+        let file = t.path().join("eleventy.config.js");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            text.replace("default function", "default async function"),
+        )
+        .unwrap();
+        let all = check(&t, |n| format!("<p>{n}</p>x"));
+        assert!(!all.contains(AHEAD), "{all}");
+        assert!(!all.contains(AFRESH), "{all}");
+    }
+}
+
 /// The clock's values of the build's calls aren't known yet when they are run ahead.
 #[test]
 fn a_transform_that_reads_the_clock_is_checked_afresh() {
