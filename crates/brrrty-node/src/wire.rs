@@ -44,6 +44,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::by_address::{ByAddress, address};
 
 /// A hasher for addresses: they are spread already.
 #[derive(Default)]
@@ -194,12 +195,24 @@ pub(crate) type Refs = std::sync::Arc<std::sync::RwLock<Vec<Value>>>;
 
 /// The lists and objects the workers have, by address. Each is held, so
 /// its address stays its own.
+/// Which list of the site's own a copy is of (`lentLists` in the worker), and how often that list
+/// had changed when the copy was made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Copied {
+    pub list: u64,
+    pub changes: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Table {
     /// Every list and object a definition numbered, by id: what a reply's
     /// `{"$R": id}` stands for. Shared with the thread reading replies.
     pub refs: Refs,
     ids: PtrMap<u32>,
+    /// Copies of lists the site's code may keep ([`Lent`]), by the list they are.
+    lent: ByAddress<Copied>,
+    /// What is being written is such a copy that the worker has the list itself for.
+    pub on_its_own: bool,
     forgotten: u64,
     /// The root of each definition, held.
     holds: Vec<Value>,
@@ -258,6 +271,17 @@ impl Table {
             refs,
             ..Table::default()
         }
+    }
+
+    /// What `v` is a copy of, where [`Table::note_copied`] was told.
+    pub fn copied(&self, v: &Value) -> Option<Copied> {
+        self.lent.get(address(v)?).copied()
+    }
+
+    /// Note that `v` is a copy of a list the site's code may keep. The worker is then sent it as a
+    /// value with an id, by which it tells when a function may have kept the copy.
+    pub fn note_copied(&mut self, v: &Value, of: Copied) {
+        self.lent.keep(v, of);
     }
 
     /// Forget every value: a call changed one in the worker. Ids go on
@@ -610,7 +634,9 @@ impl Writer<'_> {
         }
         match place {
             Place::Definition => self.container(v, p, out),
-            Place::Request if shared(v) => {
+            Place::Request
+                if shared(v) || (!self.table.on_its_own && self.table.copied(v).is_some()) =>
+            {
                 let id = self.define(v, p)?;
                 self.refer(id, out)
             }

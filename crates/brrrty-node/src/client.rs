@@ -1,6 +1,6 @@
 //! One Node process running the worker, and the requests Brrrty makes of it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
+use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
     JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
@@ -24,7 +25,7 @@ use crate::decode::decode_with;
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, WalkMemo};
-use crate::wire::{Added, Refs, Table};
+use crate::wire::{Added, Copied, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
 /// protocol. Written to a file Node runs (see [`crate::source_file`]).
@@ -255,6 +256,8 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
+    /// The link of a call ([`brrrty_js::functions::Link`]).
+    pub link: Link,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -531,6 +534,8 @@ struct Sent {
     /// Which call of its function this is, in one of several renders of a page
     /// ([`brrrty_js::traps::next_call`]).
     nth: Option<usize>,
+    /// See [`Request::link`].
+    link: Link,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -707,6 +712,7 @@ pub struct Worker {
     last_template: Option<(u64, bool)>,
     next_ticket: u64,
     sent_vars: SentVars,
+    lent: LentLists,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
@@ -774,6 +780,62 @@ struct Request<'a> {
     lists: Vec<Option<Arc<Vec<Value>>>>,
     /// Where in `text` the template's variables are (see [`SentVars`]).
     ctx: Option<Ctx>,
+    /// The link of a call.
+    link: Link,
+}
+
+/// What became of Brrrty's copies of the lists the config's filters keep and give again
+/// (`lentLists` in the worker, which numbers them). A filter that sorts one in place sorts the
+/// site's own list, as in 11ty: the copies made before then have an order 11ty shows no more.
+#[derive(Default)]
+struct LentLists {
+    /// How often each list changed after it was given.
+    changes: HashMap<u64, u32>,
+    /// How often each list was given to each render, but for the calls that only handed it to the
+    /// next.
+    given: HashMap<(u64, Option<u64>), u32>,
+    /// A list given under a link's token, until the next call has taken it.
+    handed: HashMap<u64, (u64, Option<u64>)>,
+    /// The lists of which the site's code may have kept a copy.
+    held: HashSet<u64>,
+    /// The site's code may hold a copy that isn't what 11ty has.
+    clash: bool,
+}
+
+impl LentLists {
+    /// The list was given to `unit`, under the token `keep` if a call is to take it. How often it
+    /// had changed.
+    fn gave(&mut self, list: u64, unit: Option<u64>, keep: Option<u64>) -> u32 {
+        *self.given.entry((list, unit)).or_default() += 1;
+        if let Some(token) = keep {
+            self.handed.insert(token, (list, unit));
+        }
+        self.changes.get(&list).copied().unwrap_or(0)
+    }
+
+    /// The call the token was for has the list itself.
+    fn taken(&mut self, token: u64) {
+        if let Some(n) = self
+            .handed
+            .remove(&token)
+            .and_then(|to| self.given.get_mut(&to))
+        {
+            *n -= 1;
+        }
+    }
+
+    /// The list changed in a call of `unit`. Whether that render has a copy from before.
+    fn changed(&mut self, list: u64, unit: Option<u64>) -> bool {
+        *self.changes.entry(list).or_default() += 1;
+        self.clash |= self.held.contains(&list);
+        self.given.get(&(list, unit)).is_some_and(|n| *n > 0)
+    }
+
+    /// The site's code may have kept a copy.
+    fn kept(&mut self, copy: Copied) {
+        self.held.insert(copy.list);
+        self.clash |= self.changes.get(&copy.list).copied().unwrap_or(0) != copy.changes;
+    }
 }
 
 /// A template's variables in a request.
@@ -893,6 +955,7 @@ impl<'a> Request<'a> {
             on_collection: Vec::new(),
             lists: Vec::new(),
             ctx: None,
+            link: Link::default(),
         }
     }
 }
@@ -1116,6 +1179,7 @@ impl Worker {
             last_template: None,
             next_ticket: 0,
             sent_vars: SentVars::default(),
+            lent: LentLists::default(),
             stats: Stats {
                 started: Some(Instant::now()),
                 ..Stats::default()
@@ -1433,6 +1497,7 @@ impl Worker {
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
+                    link: req.link,
                 });
             }
         }
@@ -1617,6 +1682,7 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    link: req.link,
                 }));
                 unchecked |= dropped;
             }
@@ -1637,7 +1703,13 @@ impl Worker {
             }
             let frame_dropped = frame.head.get("dropShared").is_some();
             let moved = frame.head.get("reordered").cloned();
+            let number = |key: &str| frame.head.get(key).and_then(Json::as_u64);
+            let (lent, resorted) = (number("lent"), number("resorted"));
+            let took = frame.head.get("took").is_some();
             let mut r = self.interpret(frame, &what);
+            if let Some(refused) = self.follow_lent(req.link, took, resorted, lent, &r) {
+                r = JsResult::Refused(refused);
+            }
             if let Some(moved) = moved
                 && let JsResult::Ok(d) = &mut r
             {
@@ -1865,16 +1937,19 @@ impl Worker {
                         crate::wire::string(&mut text, what);
                     }
                 }
+                let context = brrrty_js::functions::take_context();
+                let link = context.link;
                 text.push_str(",\"args\":[");
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         text.push(',');
                     }
-                    self.table.argument(a, true, &mut text, &mut added)?;
+                    self.table.on_its_own = i == 0 && link.owned.is_some();
+                    let written = self.table.argument(a, true, &mut text, &mut added);
+                    self.table.on_its_own = false;
+                    written?;
                 }
                 text.push(']');
-                let context = brrrty_js::functions::take_context();
-                let link = context.link;
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
@@ -1943,6 +2018,7 @@ impl Worker {
                     added,
                     lists,
                     ctx,
+                    link,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2333,6 +2409,48 @@ impl Worker {
         }
     }
 
+    /// Follow the lists the config's filters keep and give again (`lentLists` in the worker)
+    /// through a call's reply: `lent` is the one it gave, `resorted` the one it was handed and
+    /// changed. Why the call is refused, where Brrrty's copies of that list would show.
+    fn follow_lent(
+        &mut self,
+        link: Link,
+        took: bool,
+        resorted: Option<u64>,
+        lent: Option<u64>,
+        r: &JsResult<Decoded>,
+    ) -> Option<Refusal> {
+        let unit = brrrty_js::functions::unit().map(|u| u.id);
+        if took && let Some(token) = link.owned {
+            self.lent.taken(token);
+        }
+        let shown = resorted.is_some_and(|list| self.lent.changed(list, unit));
+        if let (Some(list), JsResult::Ok(d)) = (lent, r)
+            && matches!(d.value, Value::Array(_))
+        {
+            let changes = self.lent.gave(list, unit, link.keep);
+            self.table.note_copied(&d.value, Copied { list, changes });
+        }
+        let name = brrrty_js::functions::calling()
+            .map_or_else(|| "a function".to_string(), |f| format!("`{f}`"));
+        let advice =
+            "return a new list instead (to sort or reorder, do it on a copy: `[...arr].sort(...)`)";
+        if std::mem::take(&mut self.lent.clash) {
+            return Some(Refusal {
+                why: format!(
+                    "{name} is given a list that one function keeps and changes on later pages (it sorts it in place, say) and another function keeps too, so what that one shows follows 11ty's own page order; {advice}"
+                ),
+                impure: true,
+            });
+        }
+        shown.then(|| Refusal {
+            why: format!(
+                "{name} changes a list the config keeps, which this page was given before: in 11ty what the page has of it changes too, which Brrrty can't follow, so {advice}"
+            ),
+            impure: false,
+        })
+    }
+
     /// What a reply means.
     fn interpret(&mut self, frame: Frame, what: &str) -> JsResult<Decoded> {
         let Frame {
@@ -2366,6 +2484,9 @@ impl Worker {
             let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
             if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
                 brrrty_js::traps::note_held_list(&l);
+                if let Some(copy) = self.table.copied(&Value::Array(l)) {
+                    self.lent.kept(copy);
+                }
             }
         }
         if let Some(why) = reply.get("again") {

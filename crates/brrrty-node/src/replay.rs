@@ -750,6 +750,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: calls.lines_sent,
+        handed: Handed::default(),
     };
     for phase in &phases {
         for &i in &phase.lines {
@@ -761,7 +762,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<(), Failure
         let order = order_of(calls, &units, interleave);
         stepped(w, &mut st, &units, &order, interleave)?;
     }
-    Ok(())
+    st.handed.end()
 }
 
 /// The order a replay runs `units` in, by index.
@@ -831,6 +832,7 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
         w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
         let mut sent = 0;
+        let mut handed = Handed::default();
         // What each kind of call cost this Node, which runs them one after another: the time
         // since the reply before (`BRRRTY_JS_TRACE`).
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
@@ -894,14 +896,12 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if !r.unchecked && !same_body(&got.body, &r.body) {
-                    break 'all Err(Failure::Differs(
-                        difference(r, &got.body),
-                        r.handle.map(u64::from),
-                    ));
+                let same = r.unchecked || same_body(&got.body, &r.body);
+                if let Err(f) = handed.judge(r, &got.body, same) {
+                    break 'all Err(f);
                 }
             }
-            Ok(())
+            handed.end()
         };
         w.answers_feed = None;
         w.answer_on(None);
@@ -929,6 +929,52 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<(), Failure> {
     out
 }
 
+/// The replies that differ from the first run's only in what the next filter of the expression
+/// was handed (`a | f | g`): `f` gave a list it keeps, which another page's `g` has sorted since.
+/// The template never sees that list. `g` has the site's own in either run, not a copy, so its
+/// result tells whether the order of the pages shows. By the link's token, `f`'s call and reply.
+#[derive(Default)]
+struct Handed(HashMap<u64, (Arc<Record>, Box<str>)>);
+
+impl Handed {
+    /// Whether the replay may go on after a reply. `same`: it is the first run's.
+    fn judge(&mut self, r: &Arc<Record>, got: &str, same: bool) -> Result<(), Failure> {
+        let both = |key: &str| {
+            [&*r.body, got]
+                .iter()
+                .all(|body| parse(body).get(key).is_some_and(|v| !v.is_null()))
+        };
+        if let Some(before) = r.link.owned.and_then(|token| self.0.remove(&token))
+            && !both("took")
+        {
+            return Err(differs(&before.0, &before.1));
+        }
+        if same {
+            return Ok(());
+        }
+        // A function in the list is told apart by where it first appears (`State::same`).
+        match r.link.keep {
+            Some(token) if !r.made && both("lent") => {
+                self.0.insert(token, (r.clone(), got.into()));
+                Ok(())
+            }
+            _ => Err(differs(r, got)),
+        }
+    }
+
+    /// Every call is made: one whose reply no other call took is a difference.
+    fn end(self) -> Result<(), Failure> {
+        match self.0.values().next() {
+            Some((r, got)) => Err(differs(r, got)),
+            None => Ok(()),
+        }
+    }
+}
+
+fn differs(r: &Record, got: &str) -> Failure {
+    Failure::Differs(difference(r, got), r.handle.map(u64::from))
+}
+
 /// The first run's handles of functions calls made, to the replay's, and
 /// what the replay's worker has been sent.
 struct State<'c> {
@@ -938,6 +984,7 @@ struct State<'c> {
     defined: HashSet<u32>,
     /// The lines that change items were sent up to here, by index into [`Calls::lines`].
     changed: usize,
+    handed: Handed,
 }
 
 /// Replay one request at a time: for a build where requests name functions
@@ -1070,12 +1117,7 @@ impl State<'_> {
         } else {
             same_body(&got.body, &r.body)
         };
-        if !same {
-            return Err(Failure::Differs(
-                difference(r, &got.body),
-                r.handle.map(u64::from),
-            ));
-        }
+        self.handed.judge(r, &got.body, same)?;
         if got.head.get("dropShared").is_some() {
             // The worker forgot its values: every one again, made afresh.
             send(w, r#"{"op":"resetDefs"}"#, None)?;
@@ -1122,6 +1164,10 @@ fn result(body: &str) -> Json {
         o.remove("itemReads");
         o.remove("itemTraps");
         o.remove("itemKeys");
+        // Which list of the site's own a filter gave, and what the next did with it.
+        o.remove("lent");
+        o.remove("took");
+        o.remove("resorted");
         // Told once each, by the build's worker alone.
         o.remove("held");
     }
@@ -1272,6 +1318,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
+            link: Default::default(),
             at: 0,
             stood: 0,
         }

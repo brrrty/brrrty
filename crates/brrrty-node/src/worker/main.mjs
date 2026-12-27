@@ -2006,12 +2006,53 @@ const ownedMembrane = {
 // What a call made that no one else holds, by the token its request gave it (`keep`): the
 // next call of the same expression takes it by the same token (`owned`). Taking it removes it.
 const keptResults = new Map();
-const KEPT_MAX = 1024;
+// A replay may run the first call of every page before the second of any.
+const KEPT_MAX = REPLAY_ROLE ? 1 << 16 : 1024;
 
 function takeKept(token) {
-  const v = keptResults.get(token);
+  const kept = keptResults.get(token);
   keptResults.delete(token);
-  return v === undefined ? null : v;
+  if (kept === undefined) return null;
+  // Brrrty has it from elsewhere by now, where a change wouldn't show.
+  if (kept.order !== null && !lentLists.has(kept.value)) return null;
+  return kept;
+}
+
+// Whether two lists hold the same values, each as often.
+function sameMembers(a, b) {
+  if (a.length !== b.length) return false;
+  const count = new Map();
+  for (const x of a) count.set(unwrapProxy(x), (count.get(unwrapProxy(x)) ?? 0) + 1);
+  return b.every((x) => {
+    const n = count.get(unwrapProxy(x)) ?? 0;
+    count.set(unwrapProxy(x), n - 1);
+    return n > 0;
+  });
+}
+
+// A list a filter kept (see `lentLists`), handed to the next filter of the expression: in the
+// order it was given in, as 11ty runs nothing between the two, where here another page's call may
+// have sorted it since. `changed` gives its number if it isn't as it was found.
+function handOn({ value, order }) {
+  const found = value.slice();
+  const id = lentLists.get(value);
+  if (!sameOrder(found, order) && sameMembers(found, order)) order.forEach((x, i) => (value[i] = x));
+  return {
+    changed() {
+      if (sameOrder(value, found)) return undefined;
+      // The filter's sort put the items themselves where the list had Brrrty's views of them.
+      const views = new Map(found.map((x) => [unwrapProxy(x), x]));
+      for (let i = 0; i < value.length; i++) {
+        const x = unwrapProxy(value[i]);
+        if (views.has(x)) value[i] = views.get(x);
+      }
+      return id;
+    },
+  };
+
+  function sameOrder(a, b) {
+    return a.length === b.length && a.every((x, i) => Object.is(unwrapProxy(x), unwrapProxy(b[i])));
+  }
 }
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
@@ -5882,7 +5923,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
   S().refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
-  const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
+  const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
+  const ownedObj = kept === null ? null : kept.value;
   const late = lateWrite();
   if (late) return late;
   // A menu made before from the same collection (see `navigationReply`).
@@ -5893,6 +5935,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     return { okText: made };
   }
   let moved = null;
+  const lent = kept !== null && kept.order !== null ? handOn(kept) : null;
   const before = S().liveRoot;
   const threw = (e) => {
     setLiveRoot(before);
@@ -5907,8 +5950,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
-    const handed = page !== null ? [page.view] : args.map((a, i) => handArgument(fn, a, i));
-    if (ownedObj !== null) handed[0] = ownedView(ownedObj);
+    const handed = page !== null ? [page.view] : args.map((a, i) => (i === 0 && ownedObj !== null ? ownedView(ownedObj) : handArgument(fn, a, i)));
     if (own !== null) {
       own.args = new Map();
       for (let i = 0; i < args.length; i++) {
@@ -5957,8 +5999,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   function gave(value) {
     setLiveRoot(before);
     S().liveOwn = null;
+    const chained = lent === null ? {} : { took: true, resorted: lent.changed() };
     const failed = callRefusal(fn);
-    if (failed) return failed;
+    if (failed) return { ...failed, ...chained };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved };
     const result = unwrapProxy(value);
@@ -5967,14 +6010,24 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
     // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
     // the reply's own encoding covers it.
+    // A list a filter gave before, in no other way, is still the site's own (see `lentLists`).
+    const lend =
+      link !== null &&
+      Array.isArray(result) &&
+      !Object.isFrozen(result) &&
+      !idOf.has(result) &&
+      !args.includes(result) &&
+      !frozenByUs.has(result) &&
+      (lentLists.has(result) || !sentObjects.has(result));
     const keepIt =
       link !== null &&
       link.keep !== null &&
       result !== null &&
       typeof result === "object" &&
       (Array.isArray(result) || isPlainObject11ty(result)) &&
-      (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
+      (lend || result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
     let text;
+    lending = lend;
     try {
       // `keep`: a Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
       // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
@@ -5994,15 +6047,22 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             ? JSON.stringify({ $url: href })
             : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
     } catch (e) {
-      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
+      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained };
       throw e;
+    } finally {
+      lending = false;
+    }
+    if (lend) {
+      // Numbered by the first call that gave it, so that a replay's number is the same.
+      if (!lentLists.has(result)) lentLists.set(result, link.keep !== null ? link.keep * 2 : link.owned * 2 + 1);
+      chained.lent = lentLists.get(result);
     }
     if (keepIt) {
       if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
-      keptResults.set(link.keep, result);
+      keptResults.set(link.keep, { value: result, order: lend ? result.slice() : null });
     }
     if (menu !== null) menu.replies.set(menu.key, text);
-    return { okText: text, value: result, moved };
+    return { okText: text, value: result, moved, ...chained };
   }
 }
 
@@ -6414,8 +6474,9 @@ async function callReplyLater(r) {
 }
 
 function callReply(r) {
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-  return r.moved ? { okText: r.okText, reordered: r.moved } : { okText: r.okText };
+  const { lent, took, resorted } = r;
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, took, resorted };
+  return r.moved ? { okText: r.okText, reordered: r.moved, took, resorted } : { okText: r.okText, lent, took, resorted };
 }
 
 // --- The request loop. ---
