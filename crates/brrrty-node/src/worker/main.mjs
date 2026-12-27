@@ -4788,8 +4788,8 @@ function openFor(args) {
       } else if (heldGetters.has(d.get)) {
         // Nothing else is held in it.
         d.get();
-      } else if (d.get !== undefined) {
-        // One of the site's own, which `getters: true` runs.
+      } else if (d.get !== undefined && !(k === "stack" && utilTypes.isNativeError(v))) {
+        // One of the site's own, which `getters: true` runs. (An error's `stack` is text.)
         return openAll();
       }
     }
