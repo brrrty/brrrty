@@ -1,0 +1,4 @@
+# Computed functions that write onto the data of other pages they find in `collections`, as a
+# backlinks plugin does (brrrty#1166). Expected output from real 11ty 3.1.8 (fixtures-refresh).
+node = true
+input = "src"
