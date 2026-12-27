@@ -843,8 +843,8 @@ fn from_js() -> bool {
     brrrty_js::functions::js_caller().is_some()
 }
 
-/// `htmlBaseUrl(url, baseOverride, pageUrlOverride)`, whose default base is the config's
-/// `pathPrefix`.
+/// `htmlBaseUrl(url, baseOverride, pageUrlOverride)`, whose default base is `href`, the
+/// plugin's `baseHref`, under the config's `pathPrefix` (`prefix`).
 fn html_base_url(href: &str, prefix: &str, input: &Value, args: &[Value], ctx: &FilterCtx) -> Res {
     let base = arg(args, 0);
     let base = if base.js_truthy() {
@@ -876,7 +876,8 @@ fn html_base_url(href: &str, prefix: &str, input: &Value, args: &[Value], ctx: &
 
 /// `transformWithHtmlBase(content, baseOverride, pageUrlOverride)`: with the
 /// default base `/` it returns `content` unchanged; otherwise it
-/// rewrites the URLs in the HTML like 11ty's HtmlBase plugin.
+/// rewrites the URLs in the HTML like 11ty's HtmlBase plugin. `href` is that
+/// default and `prefix` the `pathPrefix`.
 fn transform_with_html_base(
     href: &str,
     prefix: &str,
@@ -956,7 +957,7 @@ fn feed_head(input: &Value, args: &[Value], _ctx: &FilterCtx) -> Res {
 }
 
 /// The HTML `<base>` plugin's filters for a config whose `pathPrefix` is `prefix`, without
-/// the RSS plugin's.
+/// the RSS plugin's. `plugin` says what the default base is.
 pub(crate) fn html_base_filters(
     plugin: super::HtmlBase,
     prefix: &str,

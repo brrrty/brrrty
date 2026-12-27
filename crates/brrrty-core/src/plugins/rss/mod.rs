@@ -143,7 +143,8 @@ impl HtmlBase {
 }
 
 /// The filters `addPlugin(EleventyHtmlBasePlugin)` adds: `htmlBaseUrl` and
-/// `addPathPrefixToFullUrl`, and `transformWithHtmlBase`, for a config whose `pathPrefix` is `prefix`.
+/// `addPathPrefixToFullUrl`, and `transformWithHtmlBase`, for a config whose `pathPrefix` is `prefix` and
+/// whose plugin's `baseHref` is `plugin`.
 pub fn html_base_filters(
     plugin: HtmlBase,
     prefix: &str,
