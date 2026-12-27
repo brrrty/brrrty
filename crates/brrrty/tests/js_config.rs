@@ -8272,6 +8272,46 @@ fn an_after_handler_reads_whole_files_a_before_handler_did_not_wait_for() {
     }
 }
 
+/// A plugin may start to read files as the config adds it, and not wait. 11ty has work of its own
+/// before it runs the `before` handlers, and the files are read by then: a handler that writes
+/// them again must not have the plugin read them empty.
+#[test]
+fn a_before_handler_starts_after_the_files_the_config_reads() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"import fs from "node:fs";
+import { readFile } from "node:fs/promises";
+export default function (c) {
+  const read = (async () => {
+    let all = "";
+    for (let i = 0; i < 40; i++) all += (await readFile("token.txt", "utf8")) || "-";
+    return all;
+  })();
+  c.on("eleventy.before", () => {
+    fs.writeFileSync("token.txt", "");
+    setTimeout(() => fs.writeFileSync("token.txt", "x"), 100);
+  });
+  c.on("eleventy.after", async () => fs.writeFileSync("seen.txt", await read));
+}
+"#;
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_with(
+            &[
+                ("package.json", "{\"type\":\"module\"}\n"),
+                ("eleventy.config.js", config),
+                ("token.txt", "x"),
+                ("a.njk", "a"),
+            ],
+            args,
+        );
+        let s = text(&o);
+        assert!(o.status.success(), "{s}");
+        let seen = fs::read_to_string(t.path().join("seen.txt")).expect(&s);
+        assert_eq!(seen, "x".repeat(40), "{args:?}");
+    }
+}
+
 /// A file only the first run wrote is still there when the build is done, as is one that was
 /// there before it.
 #[test]
