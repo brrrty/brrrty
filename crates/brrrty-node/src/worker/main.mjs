@@ -3617,7 +3617,7 @@ function forPrinting(v, seen = new Map()) {
 }
 // What to print for `args`: it goes by an object's properties, not by reading them.
 function printed(args) {
-  if (heldIn.size !== 0 && args.some(isObject)) openAll();
+  if (heldIn.size !== 0) openFor(args);
   return plainReads ? args.map((x) => forPrinting(x)) : args;
 }
 for (const name of ["inspect", "format", "formatWithOptions"]) {
@@ -4755,7 +4755,48 @@ function objectAt(id) {
   return objects[id];
 }
 
-// Every value still held as text, opened: `util.inspect` shows a property's getter, not its value.
+// The values held as text that printing `args` may show, opened: `util.inspect` shows a property's
+// getter, not its value. Most of what is printed (an error a function threw) holds none.
+function openFor(args) {
+  const seen = new Set();
+  const left = args.filter(isObject);
+  while (left.length !== 0) {
+    let v = left.pop();
+    if (utilTypes.isProxy(v)) v = targetOf.get(v) ?? guardTarget.get(v);
+    if (seen.has(v)) continue;
+    seen.add(v);
+    // What these show isn't in their properties, or is up to code of the site's.
+    if (
+      v === undefined ||
+      utilTypes.isProxy(v) ||
+      utilTypes.isPromise(v) ||
+      utilTypes.isMapIterator(v) ||
+      utilTypes.isSetIterator(v) ||
+      utilTypes.isWeakMap(v) ||
+      utilTypes.isWeakSet(v) ||
+      util.inspect.custom in v
+    ) {
+      return openAll();
+    }
+    if (ArrayBuffer.isView(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => left.push(...[k, x].filter(isObject)));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => isObject(x) && left.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if ("value" in d) {
+        if (isObject(d.value)) left.push(d.value);
+      } else if (heldGetters.has(d.get)) {
+        // Nothing else is held in it.
+        d.get();
+      } else if (d.get !== undefined) {
+        // One of the site's own, which `getters: true` runs.
+        return openAll();
+      }
+    }
+  }
+}
+
+// Every value still held as text, opened.
 function openAll() {
   for (const h of heldRanges) openHeld(h);
   for (const o of heldIn) {
