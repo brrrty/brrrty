@@ -225,7 +225,7 @@ fn an_addition_a_computed_string_of_a_data_file_names_is_refused() {
         return;
     }
     refused_for(
-        "index",
+        "eleventyComputed.n",
         &[
             ("src/index.njk", "---\n---\n{{ word.a | up }}{{ n }}"),
             (
