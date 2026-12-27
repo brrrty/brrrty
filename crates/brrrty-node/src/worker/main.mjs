@@ -2497,6 +2497,7 @@ function dropPersistent() {
   keptObjects = new WeakSet();
   pageObjects.clear();
   pageObjectOf = new WeakMap();
+  keptVars.clear();
 }
 
 // --- The clock, timers and random numbers. ---
@@ -6302,6 +6303,24 @@ async function runFrontMatter(code, file, inputPath) {
   }
 }
 
+// The sets of a template's variables Brrrty sent last, by id: a call with the same ones as one
+// before names them (see `SentVars` in the client, which keeps as many).
+const VARS_MAX = 64;
+const keptVars = new Map();
+function templateVars(w) {
+  // A variable of that name comes in another form, or after the others.
+  if (Object.keys(w)[0] !== "$vars") return fromWire(w);
+  if (w.v === undefined) {
+    const vars = keptVars.get(w.$vars);
+    if (vars === undefined) throw new Stale(w.$vars);
+    return vars;
+  }
+  const vars = fromWire(w.v);
+  if (keptVars.size === VARS_MAX) keptVars.delete(keptVars.keys().next().value);
+  keptVars.set(w.$vars, vars);
+  return vars;
+}
+
 // `njk` of a request that sends none of the template's variables, by what is called.
 const NJK_WITHOUT_CTX = {
   filter: { filter: true, lazy: true, withheld: [] },
@@ -6326,7 +6345,7 @@ function callFunction(req) {
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(fromWire(req.this), set, njk)
+        ? nunjucksThis(req.ctx === undefined ? fromWire(req.this) : { ...fromWire(req.this), ctx: templateVars(req.ctx) }, set, njk)
         : req.guard !== undefined
         ? guardedThis(fromWire(req.this), set)
         : fromWire(req.this);

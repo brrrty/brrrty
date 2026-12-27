@@ -705,6 +705,7 @@ pub struct Worker {
     /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
     last_template: Option<(u64, bool)>,
     next_ticket: u64,
+    sent_vars: SentVars,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
@@ -757,6 +758,41 @@ struct Request<'a> {
     /// The arguments that are lists, by place, for a call that may reorder one
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
+    /// Where in `text` the template's variables are (see [`SentVars`]).
+    ctx: Option<std::ops::Range<usize>>,
+}
+
+/// The sets of a template's variables the worker was sent last, as text: a set is most of a call's
+/// request, and a page's calls mostly have the same one. A request that has one of these names it
+/// by its id. Only on the wire: the replay check keeps, and sends, the whole request.
+#[derive(Default)]
+struct SentVars {
+    sets: VecDeque<(u64, Box<str>)>,
+    next: u64,
+}
+
+/// How many sets each side keeps, the first sent dropped first (`VARS_MAX` in the worker).
+const VARS_MAX: usize = 64;
+
+impl SentVars {
+    /// Write the set `text` to `out`: whole the first time, by its id after.
+    fn write(&mut self, text: &str, out: &mut String) {
+        // What isn't a plain value or a kept one (a trap, a date) is made anew for each call.
+        if text.matches("\"$").count() != text.matches("{\"$R\":").count() {
+            out.push_str(text);
+            return;
+        }
+        if let Some((id, _)) = self.sets.iter().rev().find(|(_, t)| **t == *text) {
+            let _ = write!(out, "{{\"$vars\":{id}}}");
+            return;
+        }
+        self.next += 1;
+        if self.sets.len() == VARS_MAX {
+            self.sets.pop_front();
+        }
+        self.sets.push_back((self.next, text.into()));
+        let _ = write!(out, "{{\"$vars\":{},\"v\":{text}}}", self.next);
+    }
 }
 
 /// The list a reply's `reordered` is about, and the same in its new order.
@@ -786,6 +822,7 @@ impl<'a> Request<'a> {
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
+            ctx: None,
         }
     }
 }
@@ -999,6 +1036,7 @@ impl Worker {
             deadline: None,
             last_template: None,
             next_ticket: 0,
+            sent_vars: SentVars::default(),
             stats: Stats {
                 started: Some(Instant::now()),
                 ..Stats::default()
@@ -1262,7 +1300,14 @@ impl Worker {
                         let _ = write!(lines, "\"feed\":{drew},");
                     }
                 }
-                lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
+                match &req.ctx {
+                    Some(at) => {
+                        lines.push_str(&req.text[1..at.start]);
+                        self.sent_vars.write(&req.text[at.clone()], &mut lines);
+                        lines.push_str(&req.text[at.end..]);
+                    }
+                    None => lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text)),
+                }
                 lines.push('\n');
                 if !req.one_way {
                     routes.insert(id, tx.clone());
@@ -1371,6 +1416,7 @@ impl Worker {
                     // go again, the values with them.
                     if results.iter().all(|r| matches!(r, JsResult::Ok(_))) {
                         self.table.forget();
+                        self.sent_vars.sets.clear();
                         return Finished::Again;
                     }
                     break;
@@ -1621,6 +1667,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut guard: Option<&[(&str, &str)]> = None;
+                let mut ctx = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1651,24 +1698,29 @@ impl Worker {
                         guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
-                        let mut o = match n.base {
+                        let o = match n.base {
                             Value::Object(o) => (**o).clone(),
                             _ => Default::default(),
                         };
-                        if let Some(vars) = n.vars {
-                            o.insert(
-                                "ctx".to_string(),
-                                Value::Object(Arc::new(vars.values.clone())),
-                            );
-                        }
                         text.push_str(",\"this\":");
-                        // The variables may hold `collections`, which a function may be handed.
                         self.table.argument(
                             &Value::Object(Arc::new(o)),
                             true,
                             &mut text,
                             &mut added,
                         )?;
+                        if let Some(vars) = n.vars {
+                            text.push_str(",\"ctx\":");
+                            let from = text.len();
+                            // They may hold `collections`, which a function may be handed.
+                            self.table.argument(
+                                &Value::Object(Arc::new(vars.values.clone())),
+                                true,
+                                &mut text,
+                                &mut added,
+                            )?;
+                            ctx = Some(from..text.len());
+                        }
                         guard = Some(n.guard);
                         match n.vars {
                             None => {
@@ -1769,6 +1821,7 @@ impl Worker {
                 let req = Request {
                     added,
                     lists,
+                    ctx,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2209,6 +2262,7 @@ impl Worker {
         if reply.get("dropShared").is_some() {
             // The worker forgot them; ids go on rising, so none is reused.
             self.table.forget();
+            self.sent_vars.sets.clear();
         }
         if let Some(t) = reply.get("thrown") {
             return JsResult::Thrown(js_error(t, &self.root));
