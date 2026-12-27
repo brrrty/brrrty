@@ -37,6 +37,7 @@
 //! collections, the computed data, the renders), so the calls made before it
 //! are replayed before it, in the replay's order, then those made after it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -211,7 +212,7 @@ impl Handle {
         let _ = self.tx.send(Msg::Run(calls));
     }
 
-    /// The units with a [`Record::from_left`] that gave something else.
+    /// The units with a [`Record::left`] that gave something else.
     pub fn finish(self) -> Result<Vec<u64>, Failure> {
         self.result.recv().unwrap_or_else(|_| {
             Err(Failure::Runtime(RuntimeFailure {
@@ -756,6 +757,7 @@ fn replay(w: &mut Worker, calls: &Calls, interleave: bool) -> Result<Vec<u64>, F
         defined: HashSet::new(),
         changed: calls.lines_sent,
         other: Vec::new(),
+        moved: HashSet::new(),
     };
     for phase in &phases {
         for &i in &phase.lines {
@@ -843,6 +845,9 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
         let mut last = Instant::now();
         let mut other = Vec::new();
+        let mut moved = HashSet::new();
+        // What the renders sent with a [`Record::left`] should give, in the order they were sent.
+        let mut wants: VecDeque<Json> = VecDeque::new();
         let out = 'all: {
             for (done, &step) in steps.iter().enumerate() {
                 while sent < steps.len() && sent - done < AHEAD {
@@ -850,7 +855,16 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
                         Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::Call(i) => {
                             let r = &calls.records[i];
-                            let (id, line) = w.line_for(&r.text, calls.feed(i));
+                            let own;
+                            let text: &str = if !r.left.is_empty() {
+                                let (t, want) = from_left(r, &mut moved);
+                                wants.push_back(want);
+                                own = t;
+                                &own
+                            } else {
+                                &r.text
+                            };
+                            let (id, line) = w.line_for(text, calls.feed(i));
                             if !r.one_way {
                                 ids.push_back(id);
                             }
@@ -902,8 +916,9 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if r.from_left {
-                    if !r.unchecked && !same_from_left(&got.body, &r.body) {
+                if !r.left.is_empty() {
+                    let want = wants.pop_front();
+                    if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
                         other.push(r.unit);
                     }
                 } else if !r.unchecked && !same_body(&got.body, &r.body) {
@@ -952,6 +967,8 @@ struct State<'c> {
     changed: usize,
     /// See [`Handle::finish`].
     other: Vec<u64>,
+    /// The lists that renders of this replay have reordered (see [`from_left`]).
+    moved: HashSet<u64>,
 }
 
 /// Replay one request at a time: for a build where requests name functions
@@ -1058,12 +1075,18 @@ impl State<'_> {
                 self.defined.insert(*root);
             }
         }
+        let (plain, want) = if !r.left.is_empty() {
+            let (text, want) = from_left(r, &mut self.moved);
+            (Cow::Owned(text), want)
+        } else {
+            (Cow::Borrowed(&*r.text), Json::Null)
+        };
         let rewritten;
         let text: &str = if r.names_made {
-            rewritten = self.rewrite(&parse(&r.text), true).to_string();
+            rewritten = self.rewrite(&parse(&plain), true).to_string();
             &rewritten
         } else {
-            &r.text
+            &plain
         };
         if r.one_way {
             let (_, line) = w.line_for(text, None);
@@ -1079,12 +1102,12 @@ impl State<'_> {
             // It ran on what a call sent with it had changed: the first
             // run made nothing of its reply.
             true
-        } else if r.from_left {
+        } else if !r.left.is_empty() {
             // Functions it made still go by their places.
             let same = if r.made || got.made {
-                self.same(&without_moves(&r.body), &result(&got.body))
+                self.same(&want, &result(&got.body))
             } else {
-                same_from_left(&got.body, &r.body)
+                want == result(&got.body)
             };
             if !same {
                 self.other.push(r.unit);
@@ -1155,19 +1178,33 @@ fn result(body: &str) -> Json {
     j
 }
 
-/// The first run's reply `body` as a render gives it that finds the lists as this one left them, if
-/// it does nothing more to them.
-fn without_moves(body: &str) -> Json {
-    let mut j = result(body);
-    if let Json::Object(o) = &mut j {
-        o.remove("moves");
+/// The request of a call with a [`Record::left`], in a replay where renders reordered the lists
+/// `moved` before it, and the reply it should get. Those lists are given as they were left, as in
+/// 11ty, and the others as they were made: this call is then the first to reorder them.
+fn from_left(r: &Record, moved: &mut HashSet<u64>) -> (String, Json) {
+    let id = |m: &Json| m.get("list").and_then(Json::as_u64);
+    let given: Vec<&Json> = r
+        .left
+        .iter()
+        .filter(|m| id(m).is_some_and(|l| moved.contains(&l)))
+        .collect();
+    let text = match r.text.strip_prefix('{') {
+        Some(rest) if !given.is_empty() => {
+            format!("{{\"left\":{},{rest}", json!(given))
+        }
+        _ => r.text.to_string(),
+    };
+    let mut want = result(&r.body);
+    if let Json::Object(o) = &mut want
+        && let Some(Json::Array(mut moves)) = o.remove("moves")
+    {
+        moves.retain(|m| id(m).is_some_and(|l| !moved.contains(&l)));
+        moved.extend(moves.iter().filter_map(id));
+        if !moves.is_empty() {
+            o.insert("moves".into(), Json::Array(moves));
+        }
     }
-    j
-}
-
-/// Whether `got`, of a [`Record::from_left`], is what the first run gave.
-fn same_from_left(got: &str, first: &str) -> bool {
-    result(got) == without_moves(first)
+    (text, want)
 }
 
 /// Whether two replies are the same. (A thrown error is its name and
@@ -1314,7 +1351,7 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
-            from_left: false,
+            left: Vec::new(),
             at: 0,
             stood: 0,
         }

@@ -256,8 +256,9 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
-    /// The replay gives it its lists in the order its render left them (see [`left_lists`]).
-    pub from_left: bool,
+    /// How it left the lists it reordered, where a replay gives them to it so once a render before
+    /// it did the same (see [`left_lists`]). Empty for every other call.
+    pub left: Vec<Json>,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -886,7 +887,9 @@ fn drop_superseded(records: &mut Vec<Arc<Record>>) {
     records.retain(|r| !brrrty_js::functions::is_superseded(r.unit));
 }
 
-/// Has the replay give the renders of each unit in `units` the lists in the order the unit left them.
+/// Has the replay give the renders of each unit in `units` the lists in the order the unit left them,
+/// but for the first to reorder a list: 11ty gives that one the list as it was made, and code that
+/// compares the orders it saw finds two.
 /// Gives the units it can't: what they left isn't one order.
 fn left_lists(records: &mut [Arc<Record>], units: &[u64]) -> Vec<u64> {
     let mut cant = Vec::new();
@@ -912,16 +915,12 @@ fn left_lists(records: &mut [Arc<Record>], units: &[u64]) -> Vec<u64> {
             cant.push(unit);
             continue;
         }
-        let left = Json::Array(left);
         for r in records
             .iter_mut()
             .filter(|r| r.unit == unit && r.op == "render")
         {
             let r = Arc::make_mut(r);
-            if let Some(rest) = r.text.strip_prefix('{') {
-                r.text = format!("{{\"left\":{left},{rest}").into();
-                r.from_left = true;
-            }
+            r.left = left.clone();
         }
     }
     cant
@@ -1680,7 +1679,7 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
-                    from_left: false,
+                    left: Vec::new(),
                 }));
                 unchecked |= dropped;
             }
