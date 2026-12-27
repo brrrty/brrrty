@@ -1804,3 +1804,132 @@ fn a_kept_result_beside_the_content_of_a_later_page_is_in_the_order_all_pages_le
         expect(read("b"), &format!("{BY_TITLE}/{BY_RANK}"), &out);
     }
 }
+
+/// [`MEMO`], and calls outside a filter chain that sort the kept list: a shortcode, one that waits
+/// first, and a filter on something else.
+fn with_sorts() -> String {
+    format!(
+        "{MEMO}
+  const sortMemo = (how) => {{
+    if (how === \"rank\") by(memo.x); else memo.x.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return \"\";
+  }};
+  c.addShortcode(\"sortit\", sortMemo);
+  c.addShortcode(\"sortlater\", async (how) => {{ await null; return sortMemo(how); }});
+  c.addFilter(\"sortMemo\", (s, how) => sortMemo(how) + s);
+  let calls = 0;
+  c.addShortcode(\"note\", (s) => {{ calls++; return s; }});
+  c.addAsyncShortcode(\"noteLater\", async (s) => {{ await null; calls++; return s; }});"
+    )
+}
+
+/// A call outside the chain changes what the page has of the kept list as well. Real 11ty 3.1.8:
+/// corpus probes `1204q-k-short`, `1204q-k-short2`, `1204q-d-filter-sort` and `1204q-d-short-loop`.
+#[test]
+fn a_pages_copy_of_a_kept_result_is_never_in_the_order_before_a_call_outside_the_chain() {
+    if !has_node() {
+        return;
+    }
+    let config = with_sorts();
+    let set = "{% set x = collections.post | tagged(\"x\") | byRank %}";
+    let shortcode = format!("{set}{{% sortit \"title\" %}}{{{{ x | titles }}}}");
+    let later = format!("{set}{{% sortlater \"title\" %}}{{{{ x | titles }}}}");
+    let filter = format!("{set}{{{{ \"\" | sortMemo(\"title\") }}}}{{{{ x | titles }}}}");
+    let in_loop = "{% for p in collections.post | tagged(\"x\") | byRank %}{{ p.data.title }},{% sortit \"title\" %}{% endfor %}";
+    for (page, others, want) in [
+        (shortcode.as_str(), TITLE_CHAIN, BY_TITLE),
+        (&shortcode, &shortcode, BY_TITLE),
+        (&later, TITLE_CHAIN, BY_TITLE),
+        (&filter, TITLE_CHAIN, BY_TITLE),
+        (in_loop, TITLE_CHAIN, "two,three,two,"),
+    ] {
+        let (pages, out) = among(&config, page, others);
+        for got in pages {
+            expect(got, want, &out);
+        }
+    }
+}
+
+/// A call that leaves the kept list alone refuses nothing, whatever it keeps itself.
+#[test]
+fn a_page_with_a_kept_result_and_calls_that_leave_it_alone_is_built() {
+    if !has_node() {
+        return;
+    }
+    let config = with_sorts();
+    for note in ["note", "noteLater"] {
+        let page = format!(
+            "{{% set x = collections.post | tagged(\"x\") | byRank %}}{{% {note} \"n\" %}}{{{{ x | titles }}}}"
+        );
+        let (pages, out) = among(&config, &page, TITLE_CHAIN);
+        for got in pages {
+            assert_eq!(got, Some(format!("n{BY_RANK}")), "{note}: {out}");
+        }
+    }
+}
+
+/// A page that reads the content of a later one is tried again in 11ty, after its first calls ran
+/// (corpus probe `1204q-c-memosort2`): where it has a kept list too, it is refused.
+#[test]
+fn a_page_with_a_kept_result_that_reads_the_content_of_a_later_page_is_never_wrong() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let page = "{{ collections.post | tagged(\"x\") | byRank | titles }};{{ collections.other[0].templateContent }}";
+    let other = "---\ntags: other\n---\n{{ collections.post | tagged(\"x\") | titles }}";
+    for _ in 0..3 {
+        let (read, out) = built(
+            &config,
+            &[("b.njk", page), ("n.njk", "n"), ("o.njk", other)],
+        );
+        expect(read("b"), &format!("{BY_RANK};{BY_RANK}"), &out);
+        expect(read("o"), BY_RANK, &out);
+        // Only the pages this is about.
+        assert_eq!(read("n").as_deref(), Some("n"), "{out}");
+    }
+}
+
+/// With no kept list, a page that reads the content of a later one is checked as before (corpus
+/// probe `1204q-d-first-noidle`): its first calls run before the other page's.
+#[test]
+fn what_a_page_does_before_it_reads_the_content_of_a_later_page_comes_first() {
+    if !has_node() {
+        return;
+    }
+    let (read, out) = built(
+        "let first; c.addFilter(\"first1\", (s) => (first ??= s));",
+        &[
+            (
+                "b.njk",
+                "{{ \"b\" | first1 }};{{ collections.other[0].templateContent }}",
+            ),
+            ("o.njk", "---\ntags: other\n---\n{{ \"o\" | first1 }}"),
+        ],
+    );
+    expect(read("b"), "b;b", &out);
+    expect(read("o"), "b", &out);
+}
+
+/// Lists no filter keeps go through a chain beside another page's content, as in a feed.
+#[test]
+fn a_new_list_beside_the_content_of_another_page_is_built() {
+    if !has_node() {
+        return;
+    }
+    let config = "let n = 0;
+  c.addFilter(\"copy\", (l) => { n++; return l.slice(); });
+  c.addFilter(\"byTitle\", (l) => l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1)));";
+    let page = "{% for p in collections.post | copy | byTitle | byRank %}{{ p.data.title }},{% endfor %}{{ collections.other[0].templateContent }}";
+    let (read, out) = built(
+        config,
+        &[
+            ("b.njk", page),
+            ("c.njk", page),
+            ("o.njk", "---\ntags: other\n---\no"),
+        ],
+    );
+    for p in ["b", "c"] {
+        assert_eq!(read(p), Some(format!("{BY_RANK},o")), "{out}");
+    }
+}
