@@ -5907,6 +5907,9 @@ fn build_once(
         &jobs,
         turns.as_mut(),
     );
+    if let Some(c) = &js_calls {
+        c.contents_done();
+    }
     let stale = turns.as_ref().map_or(Vec::new(), |t| t.stale.clone());
     let settled = contents.settled_source();
     // The layouts render once every page's content has: they are given the lists that left.

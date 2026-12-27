@@ -303,9 +303,14 @@ export default function (eleventyConfig) {
 }
 "#,
         &[
-            ("src/a.njk", "A{{ 'a' | see }}"),
-            ("src/b.njk", "B{{ 'b' | see }}"),
-            ("src/c.njk", "C{{ 'c' | see }}"),
+            // In the layout: every content comes before the first transform, in 11ty too.
+            (
+                "src/_includes/l.njk",
+                "{{ page.url | see }}{{ content | safe }}",
+            ),
+            ("src/a.njk", "---\nlayout: l.njk\n---\nA"),
+            ("src/b.njk", "---\nlayout: l.njk\n---\nB"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nC"),
         ],
     );
     assert_eq!(note, None, "{all}");
