@@ -265,7 +265,7 @@ struct Writer<'t> {
     needs: Vec<u32>,
     /// The addresses the definition being written numbered.
     numbered: Vec<usize>,
-    /// How many values written were ones defined before.
+    /// How many values written stand for text elsewhere: ones defined before, or held as text.
     referred: usize,
 }
 
@@ -685,6 +685,9 @@ impl Writer<'_> {
                 key
             }
         };
+        // One held in another would come into the worker's view out of the order of the ids (see
+        // its `objectAt`): what holds this one is written in its place.
+        self.referred += 1;
         let _ = write!(out, "{{\"$h\":[{},{key}]}}", self.table.flags.len() - ids);
         Ok(flags)
     }
