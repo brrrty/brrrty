@@ -1131,7 +1131,7 @@ impl Worker {
     fn sent_back(&self, why: &str) {
         if let Some(m) = &self.memo {
             let why = format!("this folder's last build was sent back: {why}");
-            walk_roots().walks(&self.root, m.key, m.folder.as_deref(), why);
+            walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), why);
         }
     }
 
@@ -1149,7 +1149,7 @@ impl Worker {
             && std::env::var_os("BRRRTY_JS_EXPORTS").is_none_or(|v| v != "walk")
         {
             let why = format!("an earlier build of this folder walked: {why}");
-            walk_roots().walks(&self.root, m.key, m.folder.as_deref(), why);
+            walk_roots().walked(&self.root, m.key, m.folder.as_deref(), why);
         }
     }
 

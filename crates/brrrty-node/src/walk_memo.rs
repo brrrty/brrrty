@@ -120,8 +120,14 @@ fn outside(folder: &Path, root: &Path) -> Option<PathBuf> {
 /// serve` the code may have been fixed). A folder found to walk again and again does so for
 /// twice as many builds each time, up to 64, so a site that can't be frozen stops paying for
 /// the try.
+///
+/// The walk that a build sent back runs again with is apart from the entries: without it the
+/// build fails, so it is never read from a file, nor counted in one.
 #[derive(Default)]
 pub(crate) struct WalkMemo {
+    /// The folders whose build was sent back and hasn't started again yet, and why.
+    reruns: HashMap<PathBuf, String>,
+    /// As this process has them. A file is read only for a folder that isn't here.
     roots: HashMap<PathBuf, Walks>,
     keys: HashMap<Asked, u64>,
 }
@@ -162,18 +168,21 @@ impl Walks {
         })
     }
 
-    /// Keep it for the next build. Whole or not at all: another build may be reading.
-    fn save(&self) {
+    /// Keep it for the next build; whether it could be. Whole or not at all: another build may
+    /// be reading.
+    fn save(&self) -> bool {
         let Some((file, folder)) = self.file.as_ref().and_then(|f| Some((f, f.parent()?))) else {
-            return;
+            return false;
         };
         let text = format!("{:x}\n{}\n{}\n{}", self.key, self.left, self.last, self.why);
         // Only time depends on it: a cache folder that can't be written costs that.
-        let _ = std::fs::create_dir_all(folder).and_then(|()| {
-            let mut new = tempfile::NamedTempFile::new_in(folder)?;
-            std::io::Write::write_all(&mut new, text.as_bytes())?;
-            new.persist(file).map_err(|e| e.error)
-        });
+        std::fs::create_dir_all(folder)
+            .and_then(|()| {
+                let mut new = tempfile::NamedTempFile::new_in(folder)?;
+                std::io::Write::write_all(&mut new, text.as_bytes())?;
+                new.persist(file).map_err(|e| e.error)
+            })
+            .is_ok()
     }
 }
 
@@ -207,8 +216,29 @@ impl WalkMemo {
             .or_insert_with(|| key(node, root, run_mode, config))
     }
 
-    /// A build of `root` was found to walk. `folder` is where that is kept (see [`folder`]).
-    pub(crate) fn walks(&mut self, root: &Path, key: u64, folder: Option<&Path>, why: String) {
+    /// A build of `root` was sent back: it runs again walking, and that is the first of the
+    /// builds that do.
+    pub(crate) fn sent_back(&mut self, root: &Path, key: u64, folder: Option<&Path>, why: String) {
+        // Several of one build's requests may say so.
+        if self.reruns.contains_key(root) {
+            return;
+        }
+        self.reruns.insert(root.to_path_buf(), why.clone());
+        self.keep(root, key, folder, why, 1);
+    }
+
+    /// A build of `root` was found to walk, and did: the next ones walk from the start.
+    /// `folder` is where that is kept (see [`folder`]).
+    pub(crate) fn walked(&mut self, root: &Path, key: u64, folder: Option<&Path>, why: String) {
+        // Said already.
+        if (self.roots.get(root)).is_some_and(|w| w.left > 0 && w.key == key) {
+            return;
+        }
+        self.keep(root, key, folder, why, 0);
+    }
+
+    /// Walk for twice as many builds as the last time, less those already `spoken_for`.
+    fn keep(&mut self, root: &Path, key: u64, folder: Option<&Path>, why: String, spoken_for: u32) {
         let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
             key,
             why: String::new(),
@@ -216,14 +246,10 @@ impl WalkMemo {
             last: 0,
             file: file_of(folder, root),
         });
-        // Several of one build's requests may say so.
-        if w.left > 0 && w.key == key {
-            return;
-        }
         w.key = key;
         w.why = why;
         w.last = w.last.saturating_mul(2).clamp(1, Self::MOST);
-        w.left = w.last;
+        w.left = w.last - spoken_for;
         w.save();
     }
 
@@ -234,20 +260,27 @@ impl WalkMemo {
         key: u64,
         folder: Option<&Path>,
     ) -> Option<String> {
-        // Another process may have moved it on since: what is kept wins.
-        if let Some(w) = file_of(folder, root).and_then(|f| Walks::read(f, key)) {
+        if let Some(why) = self.reruns.remove(root) {
+            return Some(why);
+        }
+        if self.roots.get(root).is_some_and(|w| w.key != key) {
+            self.roots.remove(root);
+        }
+        let read = !self.roots.contains_key(root);
+        if read {
+            let w = Walks::read(file_of(folder, root)?, key)?;
             self.roots.insert(root.to_path_buf(), w);
         }
         let w = self.roots.get_mut(root)?;
-        if w.key != key {
-            self.roots.remove(root);
-            return None;
-        }
         if w.left == 0 {
             return None;
         }
         w.left -= 1;
-        w.save();
+        if !w.save() && read {
+            // It can't be counted down, so it would never end.
+            w.left = 0;
+            return None;
+        }
         Some(w.why.clone())
     }
 
@@ -275,15 +308,15 @@ mod tests {
         let kept = tempfile::tempdir().unwrap();
         for folder in [None, Some(kept.path())] {
             let mut m = WalkMemo::default();
-            // A new process each time, where the entries are kept.
+            // A new process each time, where the entries are kept, but for a rerun.
             let starting = |m: &mut WalkMemo| {
-                if folder.is_some() {
+                if folder.is_some() && m.reruns.is_empty() {
                     *m = WalkMemo::default();
                 }
                 m.starting(root, 1, folder)
             };
             let walks = |m: &mut WalkMemo, why: &str| {
-                m.walks(root, 1, folder, why.to_string());
+                m.sent_back(root, 1, folder, why.to_string());
             };
             assert_eq!(starting(&mut m), None);
             walks(&mut m, "why");
@@ -310,8 +343,13 @@ mod tests {
             walks(&mut m, "new");
             assert_eq!(starting(&mut m).as_deref(), Some("new"));
             assert_eq!(starting(&mut m), None);
+            // One found to walk without being sent back has no rerun to count.
+            m.walked(root, 1, folder, "walked".to_string());
+            assert_eq!(starting(&mut m).as_deref(), Some("walked"));
+            assert_eq!(starting(&mut m).as_deref(), Some("walked"));
+            assert_eq!(starting(&mut m), None);
             // Something the entry rests on changed.
-            walks(&mut m, "old");
+            m.walked(root, 1, folder, "old".to_string());
             assert_eq!(m.starting(root, 2, folder), None);
         }
     }
@@ -325,8 +363,28 @@ mod tests {
         let folder = Some(kept.path());
         let mut m = WalkMemo::default();
         assert_eq!(m.starting(root, 1, folder), None);
-        m.walks(root, 1, folder, "why".to_string());
+        m.sent_back(root, 1, folder, "why".to_string());
         while WalkMemo::default().starting(root, 1, folder).is_some() {}
         assert_eq!(m.starting(root, 1, folder).as_deref(), Some("why"));
+    }
+
+    /// An entry that can't be counted down isn't followed: it would never end.
+    #[cfg(unix)]
+    #[test]
+    fn an_entry_in_a_folder_that_cant_be_written_isnt_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Path::new("/site");
+        let kept = tempfile::tempdir().unwrap();
+        let folder = Some(kept.path());
+        WalkMemo::default().walked(root, 1, folder, "why".to_string());
+        let mode = |m| {
+            std::fs::set_permissions(kept.path(), std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o555);
+        // Root writes anyway.
+        let writable = tempfile::NamedTempFile::new_in(kept.path()).is_ok();
+        let why = WalkMemo::default().starting(root, 1, folder);
+        mode(0o755);
+        assert_eq!(why.is_some(), writable);
     }
 }
