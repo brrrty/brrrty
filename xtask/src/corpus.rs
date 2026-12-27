@@ -245,7 +245,11 @@ pub struct Compare {
 pub struct Timing {
     pub eleventy_docker_ms: Vec<u64>,
     pub brrrty_docker_ms: Vec<u64>,
+    /// Brrrty's first build of the site, with the order check: its cache folder is empty.
     pub brrrty_host_ms: Vec<u64>,
+    /// The build after that one, with a line added to a Markdown page in between. None where the
+    /// site has no such page.
+    pub brrrty_edit_ms: Vec<u64>,
     /// 11ty on the host, with `--runner native`: like for like with `brrrty_host_ms`.
     pub eleventy_native_ms: Vec<u64>,
 }
@@ -508,13 +512,59 @@ fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
     )
 }
 
-/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`.
-fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path) -> Command {
+/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`. `cache` is the
+/// user's cache folder: one that is empty makes it a first build.
+fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path, cache: &Path) -> Command {
     let mut c = brrrty_build_in(brrrty, offline, Build::Timed);
+    c.env("XDG_CACHE_HOME", cache);
     c.args(["build", "--quiet", "--output"])
         .arg(out)
         .current_dir(site);
     c
+}
+
+/// A Markdown page of the site in `site`, for a content edit: the first by name in the folder with
+/// the most of them. Only pages with front matter count, as a README has none.
+fn page_to_edit(site: &Path) -> Option<PathBuf> {
+    fn look(dir: &Path, best: &mut Option<(usize, PathBuf)>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        entries.sort();
+        let mut pages = Vec::new();
+        for p in entries {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let kind = fs::symlink_metadata(&p).map(|m| m.file_type());
+            if kind.as_ref().is_ok_and(|k| k.is_dir()) {
+                if name != "node_modules" && !name.starts_with(['.', '_']) {
+                    look(&p, best);
+                }
+            } else if kind.is_ok_and(|k| k.is_file())
+                && name.ends_with(".md")
+                && fs::read(&p).is_ok_and(|b| b.starts_with(b"---\n") || b.starts_with(b"---\r\n"))
+            {
+                pages.push(p);
+            }
+        }
+        if pages.len() > best.as_ref().map_or(0, |(n, _)| *n) {
+            *best = Some((pages.len(), pages.swap_remove(0)));
+        }
+    }
+    let mut best = None;
+    look(site, &mut best);
+    best.map(|(_, p)| p)
+}
+
+/// Runs `f` with a line added to `page`, and puts the page back.
+fn with_edit<T>(page: &Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
+    let was = fs::read(page)?;
+    fs::write(page, [&was, &b"\n\nOne more line.\n"[..]].concat())?;
+    let out = f();
+    fs::write(page, was)?;
+    Ok(out)
 }
 
 /// The flags the site's own build script passes to 11ty that decide what it
@@ -1721,6 +1771,8 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         let _ = fs::create_dir_all(out);
         step_as_project(d, &host_root, |p| {
             let mut c = brrrty_build_in(&ctx.brrrty, ctx.brrrty_offline, Build::Compared);
+            // What is compared is always checked: nothing is known of an earlier build.
+            c.env("XDG_CACHE_HOME", p.tmp.join("cache"));
             c.args(["build", "--quiet", "--output"])
                 .arg(out)
                 .current_dir(p.root.join(&d.sub));
@@ -1788,7 +1840,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         if let Some(linux) = ctx.opts.linux_brrrty.clone() {
             let name = docker_name("timebrrrty", &r.slug);
             let script = format!(
-                "{TIMED}; {}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done",
+                "{TIMED}; {}; mkdir /w; cp -a /src/. /w/; cd /w; for i in $(seq {runs}); do rm -rf /tmp/t /tmp/cache; export XDG_CACHE_HOME=/tmp/cache; timed /opt/brrrty build --quiet --output /tmp/t >/dev/null; done",
                 export(&Build::Timed.brrrty_env())
             );
             let mut c = docker_run(&name, false);
@@ -1806,34 +1858,44 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let tmp = d.outs.join("_time");
     let timed = as_project(d, &host_root, |p| {
         let host = p.root.join(&d.sub);
-        for _ in 0..runs {
+        let cache = p.tmp.join("cache");
+        let build = |log: &str, trace: bool| {
             let _ = fs::remove_dir_all(&tmp);
-            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
-            let step = p.run(
-                &mut c,
-                left(deadline),
-                &d.logs.join("time-brrrty-host.log"),
-                None,
-            );
+            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host, &cache);
+            if trace {
+                c.env("BRRRTY_JS_TRACE", "1");
+            }
+            p.run(&mut c, left(deadline), &d.logs.join(log), None)
+        };
+        let ms = |step: &Step| (step.secs * 1000.0).round() as u64;
+        let page = page_to_edit(&host);
+        // Each first build, and the one after an edit that goes by what the first one found.
+        for _ in 0..runs {
+            let _ = fs::remove_dir_all(&cache);
+            let step = build("time-brrrty-host.log", false);
             if !step.ok {
                 if step.timed_out {
                     r.timed_out = Some("timing brrrty (host)".into());
                 }
                 break;
             }
-            t.brrrty_host_ms.push((step.secs * 1000.0).round() as u64);
+            t.brrrty_host_ms.push(ms(&step));
+            let Some(page) = &page else { continue };
+            // A site that doesn't build with the edit has no time for it.
+            if let Ok(step) = with_edit(page, || build("time-brrrty-edit.log", false))
+                && step.ok
+            {
+                t.brrrty_edit_ms.push(ms(&step));
+            }
         }
-        // One more build, not timed, with the phase trace on: the log says where the time went.
+        // Once more, not timed, with the phase trace on: the logs say where the time went, and why
+        // a build after an edit ran the order check.
         if !t.brrrty_host_ms.is_empty() {
-            let _ = fs::remove_dir_all(&tmp);
-            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host);
-            c.env("BRRRTY_JS_TRACE", "1");
-            p.run(
-                &mut c,
-                left(deadline),
-                &d.logs.join("time-brrrty-trace.log"),
-                None,
-            );
+            let _ = fs::remove_dir_all(&cache);
+            build("time-brrrty-trace.log", true);
+            if let Some(page) = page.as_ref().filter(|_| !t.brrrty_edit_ms.is_empty()) {
+                let _ = with_edit(page, || build("time-brrrty-edit-trace.log", true));
+            }
         }
     });
     if let Err(e) = timed {
@@ -2443,6 +2505,37 @@ esac
         assert_eq!(wrote("_ref"), wrote("_brrrty"));
     }
 
+    /// A first build finds an empty cache folder, and the one after it the first one's cache and
+    /// a page with one more line. The build that is compared is a first one too.
+    #[test]
+    fn first_builds_and_builds_after_an_edit_are_timed_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("builds.txt");
+        stand_in_run(
+            dir.path(),
+            "fs.writeFileSync(`${out}/a.txt`, 'a');",
+            &format!(
+                r#"printf a > "$2/a.txt"; [ -e "$XDG_CACHE_HOME/seen" ] && was=later || was=first
+    mkdir -p "$XDG_CACHE_HOME"; : > "$XDG_CACHE_HOME/seen"
+    echo "$was $(grep -c more posts/a.md)" >> {}"#,
+                sh_quote(&log.to_string_lossy())
+            ),
+            &[
+                ("README.md", "read me\n"),
+                ("about.md", "---\ntitle: x\n---\n"),
+                ("posts/a.md", "---\ntitle: a\n---\n"),
+                ("posts/b.md", "---\ntitle: b\n---\n"),
+            ],
+        );
+        let builds = fs::read_to_string(log).unwrap();
+        // The compared build, one timed pair and the traced pair.
+        assert_eq!(builds, "first 0\nfirst 0\nlater 1\nfirst 0\nlater 1\n");
+        let results = fs::read_to_string(dir.path().join("results.json")).unwrap();
+        let results: Vec<SiteResult> = serde_json::from_str(&results).unwrap();
+        let t = results[0].timing.as_ref().unwrap();
+        assert_eq!((t.brrrty_host_ms.len(), t.brrrty_edit_ms.len()), (1, 1));
+    }
+
     /// With seeded `crypto` both builds make up the same names for temporary
     /// folders, and the second must not find the first one's.
     #[test]
@@ -2567,7 +2660,8 @@ esac
             .unwrap();
         assert!(ok.success());
         for _ in 0..2 {
-            let ok = timed_brrrty(&stub, false, &dir.path().join("t"), &site)
+            let cache = dir.path().join("cache");
+            let ok = timed_brrrty(&stub, false, &dir.path().join("t"), &site, &cache)
                 .status()
                 .unwrap();
             assert!(ok.success());
