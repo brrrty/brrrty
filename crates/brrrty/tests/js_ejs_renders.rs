@@ -525,3 +525,145 @@ fn a_global_set_after_an_optional_chain_is_not_taken_for_set() {
     assert_eq!(read(t.path(), "one/index.html"), "undefined");
     assert_eq!(read(t.path(), "two/index.html"), "1");
 }
+
+/// A getter the site adds to a built-in prototype runs wherever a value of that kind is read.
+#[test]
+fn a_render_is_run_again_where_the_site_added_to_a_built_in_prototype() {
+    if !has_node() {
+        return;
+    }
+    let getter = "{ configurable: true, get() { return ++n; } }";
+    let cases = [
+        (
+            "a text's getter",
+            format!("Object.defineProperty(String.prototype, \"nth\", {getter});"),
+            "<%= page.url.nth %>",
+        ),
+        (
+            "a number's getter",
+            format!("Object.defineProperty(Number.prototype, \"nth\", {getter});"),
+            "<% x = [1]; %><%= x.length.nth %>",
+        ),
+        (
+            "a boolean's getter",
+            format!("Object.defineProperty(Boolean.prototype, \"nth\", {getter});"),
+            "<%= true.nth %>",
+        ),
+        (
+            "a prototype put before a text's",
+            format!(
+                "Object.setPrototypeOf(String.prototype, Object.create(Object.prototype, {{ nth: {getter} }}));"
+            ),
+            "<%= page.url.nth %>",
+        ),
+    ];
+    let mut missed = Vec::new();
+    for (what, before, body) in cases {
+        missed.extend(order_missed(
+            what,
+            &format!("let n = 0; {before}"),
+            &[("src/one.ejs", body), ("src/two.ejs", body)],
+            &[("one", "1"), ("two", "2")],
+        ));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// What a render writes to is its own only while no value in it can be a function.
+#[test]
+fn a_render_that_can_write_to_a_built_in_is_run_again() {
+    if !has_node() {
+        return;
+    }
+    let mut missed = Vec::new();
+    for (what, body, reader) in [
+        (
+            "the `length` of its own object",
+            "<% o3 = { length: o.k }; l3 = [[][o3.length]]; l3[0].foo = page.url; %>x",
+            "<%= Array.foo %>",
+        ),
+        (
+            "a `length` it sets later",
+            "<% o3 = {}; o3.length = o.k; l3 = [[][o3.length]]; l3[0].foo = page.url; %>x",
+            "<%= Array.foo %>",
+        ),
+        (
+            "a callback that runs later",
+            "<% m = new Map(); m.set(1, 1); x = []; it = m.keys().map(() => { x = ''.split; }); x = []; for (y of it) { } x.foo = page.url; %>x",
+            "<%= ''.split.foo %>",
+        ),
+    ] {
+        missed.extend(order_missed(
+            what,
+            "",
+            &[
+                ("src/_data/o.json", r#"{ "k": "constructor" }"#),
+                ("src/one.ejs", body),
+                ("src/two.ejs", body),
+                ("src/z.ejs", reader),
+            ],
+            &[("z", "/two/")],
+        ));
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// The order check says it runs everything after all.
+const WHOLE: &str = "the order check runs every call again";
+
+/// A read of a global that a render left says only that the render can't be left out, not that
+/// anything follows the order: here every page's transform reads what the contents left.
+#[test]
+fn a_read_of_a_global_a_render_left_that_changes_nothing_builds() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "",
+        "c.addTransform(\"t\", (h) => h + (typeof q === \"undefined\" ? \"\" : q));",
+        &[("src/one.ejs", "<% q = 1; %>x"), ("src/z.ejs", "z")],
+    );
+    let out = traced(t.path());
+    assert_eq!(left_out(&out), ["one.ejs", "z.ejs"], "{out}");
+    assert!(out.contains(WHOLE), "{out}");
+    assert!(!out.contains(AGAIN), "{out}");
+    assert_eq!(read(t.path(), "one/index.html"), "x1");
+    assert_eq!(read(t.path(), "z/index.html"), "z1");
+}
+
+/// A look at how such a global is defined reads it too.
+#[test]
+fn a_look_at_how_a_global_a_render_left_is_defined_is_found() {
+    if !has_node() {
+        return;
+    }
+    let looks = [
+        "Object.getOwnPropertyDescriptor(globalThis, 'q')?.value",
+        "Reflect.getOwnPropertyDescriptor(globalThis, 'q')?.value",
+        "(globalThis.__lookupGetter__('q') ? 'a getter' : globalThis.q)",
+        "(Object.defineProperty(globalThis, 'q', { enumerable: true }), globalThis.q)",
+    ];
+    // In a build with such a handler the worker's own reflection functions aren't in place.
+    for (inside, left) in [
+        ("", &["one.ejs", "two.ejs"][..]),
+        ("c.on(\"eleventy.before\", () => {});", &[][..]),
+    ] {
+        for look in looks {
+            let reader = format!("module.exports = () => String({look});\n");
+            let page = "<% q = page.url; %>x";
+            let t = site(
+                "",
+                inside,
+                &[
+                    ("src/one.ejs", page),
+                    ("src/two.ejs", page),
+                    ("src/z.11ty.js", &reader),
+                ],
+            );
+            let out = traced(t.path());
+            assert_eq!(left_out(&out), left, "{look}: {out}");
+            assert!(out.contains(AGAIN), "{look}: {out}");
+            assert_eq!(read(t.path(), "z/index.html"), "/two/", "{look}: {out}");
+        }
+    }
+}
