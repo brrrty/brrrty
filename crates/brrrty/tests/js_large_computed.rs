@@ -395,3 +395,56 @@ module.exports = {
     }
     assert_eq!(pages.len(), PAGES, "{pages:?}");
 }
+
+/// Printing something, as the worker itself does an error a function throws, reads the large values
+/// it holds and no others.
+#[test]
+fn printing_a_value_reads_only_the_large_values_in_it() {
+    if !has_node() {
+        return;
+    }
+    let print = |config: &str| {
+        let t = site(
+            config,
+            "{% if page.url == '/n07/' %}{{ collections.note | say | safe }}{% endif %}",
+        );
+        let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+        let log = text(&o);
+        assert!(o.status.success(), "{log}");
+        let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+        (page, log)
+    };
+    let (page, log) = print(
+        r#"  c.addFilter("say", (all) => { all[0].data.title; return util.format("%s %o", new TypeError("none").message, { a: [1] }).length > 5 && util.inspect(new RangeError("far")).split("\n")[0]; });"#,
+    );
+    assert_eq!(page, "RangeError: far");
+    assert!(
+        log.contains("note: 0 large values of other pages were read"),
+        "{log}"
+    );
+    // Wherever the value is, it is shown and never as a getter.
+    let (page, _) = print(
+        r#"  c.addFilter("say", (all) => {
+    const d = (i) => all[i].data;
+    class Box { constructor(v) { this.v = v; } }
+    const inside = {
+      list: [[d(1)]],
+      error: Object.assign(new Error("e"), { info: d(2) }),
+      map: new Map([["k", d(3)]]),
+      set: new Set([d(4)]),
+      box: new Box(d(5)),
+      promise: Promise.resolve(d(6)),
+      entries: new Map([["k", d(8)]]).entries(),
+      custom: { [util.inspect.custom]: (n, o, inspect) => inspect(d(9), { depth: 0 }) },
+      getter: { get it() { return d(10); } },
+    };
+    const bad = [];
+    for (const [k, v] of Object.entries(inside)) {
+      const text = util.inspect(v, { depth: 6, getters: true, maxStringLength: 20, breakLength: Infinity });
+      if (!/graph: (\{|\[Object)/.test(text) || /graph: \[Getter/.test(text)) bad.push(k + ": " + text.match(/graph: .{0,30}/)?.[0]);
+    }
+    return "bad: " + bad.join("; ");
+  });"#,
+    );
+    assert_eq!(page, "bad: ");
+}

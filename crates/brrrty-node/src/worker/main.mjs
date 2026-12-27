@@ -4681,11 +4681,14 @@ const heldTexts = new Map();
 // The held values whose ids this worker still knows, in the order of their ids. `dropPersistent`
 // starts a new list.
 let heldRanges = [];
+// How many of them were read, for the trace.
+let heldRead = 0;
 // The getters that open one: a look at a property's descriptor opens it first.
 const heldGetters = new WeakSet();
 
 function openHeld(h) {
   if (h.value !== undefined) return h.value;
+  heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
   nextObject = h.id;
@@ -7346,6 +7349,7 @@ async function handle(req) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
+        process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
