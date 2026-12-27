@@ -48,7 +48,7 @@
 //! are replayed before it, in the replay's order, then those made after it.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -599,6 +599,8 @@ enum Step {
     Call(usize),
     /// [`Together::calls`].
     Together(Vec<usize>),
+    /// See [`Calls::unsteady`].
+    Unsteady(String),
 }
 
 /// The calls of computed functions that 11ty starts all at once (see the worker's `together`), by
@@ -922,6 +924,20 @@ impl Calls {
         split
     }
 
+    /// The request that asks, once `records` are made, whether a list that a filter of the config
+    /// gave a render that shows other pages' content is one the config keeps and changes. 11ty may
+    /// try such a page again after all others, an order no replay runs.
+    fn unsteady(&self, records: &[usize]) -> Option<String> {
+        let renders: BTreeSet<u64> = records
+            .iter()
+            .map(|&i| &self.records[i])
+            .filter(|r| r.lent && brrrty_js::functions::is_beside_content(r.unit))
+            .map(|r| r.unit)
+            .collect();
+        (!renders.is_empty())
+            .then(|| json!({"op": "unsteadyLists", "renders": renders}).to_string())
+    }
+
     fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
         let mut index: HashMap<u64, usize> = HashMap::new();
         let mut units: Vec<Unit> = Vec::new();
@@ -1046,6 +1062,7 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Fai
             let order = order_of(calls, &units, interleave);
             let together = Together::of(calls, &units, &order, orders.start);
             steps.extend(together.steps(sequence(&units, &order, interleave)));
+            steps.extend(calls.unsteady(&phase.records).map(Step::Unsteady));
         }
         if orders.only_start {
             let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
@@ -1072,6 +1089,9 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Fai
         let order = order_of(calls, &units, interleave);
         if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
             break;
+        }
+        if let Some(ask) = calls.unsteady(&phase.records) {
+            steady(&send(w, &ask, None)?)?;
         }
     }
     // A replay of the start alone leaves out calls that take what others gave.
@@ -1182,6 +1202,11 @@ fn ahead(
                             ids.push_back(id);
                             line
                         }
+                        Step::Unsteady(ask) => {
+                            let (id, line) = w.line_for(ask, None);
+                            ids.push_back(id);
+                            line
+                        }
                         &Step::Call(i) => {
                             let r = &calls.records[i];
                             let own;
@@ -1209,6 +1234,20 @@ fn ahead(
                 }
                 let r = match step {
                     Step::Line(_) => continue,
+                    Step::Unsteady(_) => {
+                        let mut wait = w.wait();
+                        let got = match w.next_frame("a request of the replay check", &mut wait) {
+                            Ok(got) => got,
+                            Err(f) => break 'all Err(failed(f)),
+                        };
+                        if ids.pop_front() != Some(got.id) {
+                            break 'all Err(runtime("the replay check got a reply out of order"));
+                        }
+                        match heard(got).and_then(|got| steady(&got)) {
+                            Ok(()) => continue,
+                            Err(e) => break 'all Err(e),
+                        }
+                    }
                     // Named by the first of them; a computed function asks nothing.
                     Step::Together(order) => &calls.records[order[0]],
                     &Step::Call(i) => &calls.records[i],
@@ -1338,6 +1377,19 @@ impl Handed {
             Some((r, got)) => Err(differs(r, got)),
             None => Ok(()),
         }
+    }
+}
+
+/// The reply to [`Calls::unsteady`].
+fn steady(got: &Frame) -> Result<(), Failure> {
+    let reply = parse(&got.body);
+    match reply["ok"].as_array().map(Vec::as_slice) {
+        Some([]) => Ok(()),
+        Some(_) => Err(Failure::Differs(
+            "a page shows the content of other pages (`templateContent`) and a list that a filter of the config keeps between pages, which the pages' calls sort in place: 11ty may render that page again after every other page, so the list's order follows them".into(),
+            None,
+        )),
+        None => Err(runtime("the replay check got a reply it can't read")),
     }
 }
 

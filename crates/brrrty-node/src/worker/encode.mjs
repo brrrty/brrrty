@@ -229,6 +229,8 @@ const sentObjects = new WeakSet();
 // of its own: the site's code may keep one, and Brrrty's copies of it are where Brrrty knows. One
 // that crosses any other way (in data, in a collection, inside another value) isn't one any more.
 const lentLists = new WeakMap();
+// Those that aren't any more: a page may still have a copy of one from before.
+const crossedLists = new WeakMap();
 // Whether the value being encoded is such a result.
 let lending = false;
 
@@ -447,7 +449,10 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
     }
     if (Array.isArray(v) && proto === Array.prototype) {
-      if (!lending || stack.length > 0) lentLists.delete(v);
+      if ((!lending || stack.length > 0) && lentLists.has(v)) {
+        crossedLists.set(v, lentLists.get(v));
+        lentLists.delete(v);
+      }
       // Templates can read a property set on an array (`list.total`).
       const extra = Object.keys(v).filter((k) => !(String(k >>> 0) === k && (k >>> 0) !== 4294967295));
       if (extra.length) return { $x: `an array with other properties (${extra.join(", ")})` };

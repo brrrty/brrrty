@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::Value;
@@ -373,6 +374,37 @@ pub struct Unit {
     /// page's content or layouts: the order a serial build renders pages in
     /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
     pub page: Option<usize>,
+    /// The lists the config's filters gave it.
+    pub lists: GivenLists,
+}
+
+/// For each list a render was given by the config's filters, whether the config is known to keep it
+/// and to change its order: other pages' calls may tell so later ([`note_list`]).
+#[derive(Clone, Default)]
+pub struct GivenLists(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+
+impl GivenLists {
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_ok_and(|l| l.is_empty())
+    }
+
+    /// Whether one of them is kept and changes, as far as is known by now.
+    pub fn any_unsteady(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|l| l.iter().any(|u| u.load(Ordering::Relaxed)))
+    }
+}
+
+/// Note that the render this thread is in was given a list, with what is known of it.
+pub fn note_list(unsteady: &Arc<AtomicBool>) {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow()
+            && let Ok(mut lists) = u.lists.0.lock()
+        {
+            lists.push(unsteady.clone());
+        }
+    });
 }
 
 impl Unit {
@@ -382,6 +414,7 @@ impl Unit {
             id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             label: label.into(),
             page: None,
+            lists: GivenLists::default(),
         }
     }
 }
@@ -435,6 +468,21 @@ pub fn supersede(unit: u64) {
 /// Whether [`supersede`] was told of `unit`.
 pub fn is_superseded(unit: u64) -> bool {
     SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
+}
+
+static BESIDE_CONTENT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that the render `unit` ([`Unit::id`]) was given lists by the config's filters and shows the
+/// content of other pages, so that 11ty may render its page again after every other.
+pub fn beside_content(unit: u64) {
+    if let Ok(mut s) = BESIDE_CONTENT.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`beside_content`] was told of `unit`.
+pub fn is_beside_content(unit: u64) -> bool {
+    BESIDE_CONTENT.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 /// Make `caller` this thread's caller from now on (none with `None`).

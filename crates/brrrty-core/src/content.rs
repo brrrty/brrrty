@@ -22,6 +22,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
+use brrrty_js::functions::GivenLists;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
 
 use crate::any_order::{self, Attempt, Names, Places};
@@ -181,6 +182,8 @@ struct Left {
     draws: traps::Draws,
     /// Each try at it, to the replay check ([`brrrty_js::functions::Unit::id`]).
     units: Vec<u64>,
+    /// The lists the config's filters gave each try.
+    lists: Vec<GivenLists>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -270,9 +273,10 @@ impl Run<'_, '_> {
                 i,
             );
             let mut before = std::mem::take(&mut *lock(&self.left[i]));
-            before
-                .units
-                .extend(brrrty_js::functions::unit().map(|u| u.id));
+            if let Some(unit) = brrrty_js::functions::unit() {
+                before.units.push(unit.id);
+                before.lists.push(unit.lists);
+            }
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
@@ -304,6 +308,7 @@ impl Run<'_, '_> {
                 through,
                 draws: drew,
                 units: before.units,
+                lists: before.lists,
             };
             Attempt {
                 result,
@@ -525,6 +530,7 @@ pub(crate) fn render_all(
         }
         if flipped.is_empty() {
             contents.refuse_second_renders(pages);
+            contents.refuse_kept_lists();
             enter(Stage::Layouts);
             return contents;
         }
@@ -586,6 +592,7 @@ fn render_pass(
     // is used.
     if again {
         for i in (0..n).filter(|&i| redo[i]) {
+            left[i].lists.clear();
             for unit in std::mem::take(&mut left[i].units) {
                 brrrty_js::functions::supersede(unit);
             }
@@ -885,6 +892,47 @@ impl Contents {
             .collect();
         for (i, p) in refused {
             self.states[i] = State::Failed(p);
+        }
+    }
+
+    /// Refuses the pages that show the content of others and have a list a filter of the config
+    /// keeps and the site reorders. 11ty may start such a page, stop at content that isn't there, and
+    /// render it again after every other page, so the list's order follows when it stopped, which
+    /// isn't known here.
+    fn refuse_kept_lists(&mut self) {
+        let mut refused = Vec::new();
+        for (i, (state, left)) in self.states.iter().zip(&self.left).enumerate() {
+            if !matches!(state, State::Done { reads, .. } if !reads.is_empty()) {
+                continue;
+            }
+            if left.lists.iter().any(GivenLists::any_unsteady) {
+                refused.push(i);
+                continue;
+            }
+            // The order check may find more of them, in another order of the pages.
+            for (&unit, lists) in left.units.iter().zip(&left.lists) {
+                if !lists.is_empty() {
+                    brrrty_js::functions::beside_content(unit);
+                }
+            }
+        }
+        for &i in &refused {
+            let p = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                self.on_page(i, "the page shows the content of other pages (`templateContent`), and a list that a filter of the config keeps between pages and that is sorted in place: 11ty may render the page twice, and the list's order then follows the pages in between".to_string()),
+            )
+            .with_help("11ty builds this page; Brrrty can't match it yet. Have the filters sort a copy (`[...list].sort(...)`), or show that content in a layout: layouts render once, after every page's content.");
+            self.states[i] = State::Failed(self.at(i, p));
+        }
+        // What shows the content of one of them.
+        let mut gone = refused;
+        while let Some(j) = gone.pop() {
+            for (i, s) in self.states.iter_mut().enumerate() {
+                if matches!(s, State::Done { reads, .. } if reads.contains(&j)) {
+                    *s = State::Needs(j);
+                    gone.push(i);
+                }
+            }
         }
     }
 

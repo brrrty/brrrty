@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -816,6 +816,10 @@ struct LentLists {
     held: HashSet<u64>,
     /// The site's code may hold a copy that isn't what 11ty has.
     clash: bool,
+    /// The renders that made a call with a link, so that may have such a list.
+    renders: HashSet<u64>,
+    /// Whether each list is known to be kept and to change ([`brrrty_js::functions::note_list`]).
+    unsteady: HashMap<u64, Arc<AtomicBool>>,
 }
 
 impl LentLists {
@@ -834,6 +838,14 @@ impl LentLists {
         }
     }
 
+    fn unsteady(&mut self, list: &Lent) -> &Arc<AtomicBool> {
+        let known = self.unsteady.entry(list.id).or_default();
+        if list.unsteady {
+            known.store(true, Ordering::Relaxed);
+        }
+        known
+    }
+
     /// The site's code may have kept a copy.
     fn kept(&mut self, copy: Copied) {
         self.held.insert(copy.list);
@@ -841,22 +853,36 @@ impl LentLists {
     }
 }
 
-/// What a reply says of the lists the config's filters keep (`lentCall` in the worker): each with
-/// how often it has changed.
+/// A list one of the config's filters gave, as a reply names it.
+struct Lent {
+    id: u64,
+    /// How often it has changed.
+    changes: u64,
+    /// The config keeps it, and it changes.
+    unsteady: bool,
+}
+
+/// What a reply says of the lists the config's filters keep (`lentCall` in the worker).
 struct LentReply {
     /// The one the call gave.
-    gave: Option<(u64, u64)>,
+    gave: Option<Lent>,
     /// It took the one the call before it gave, not a copy.
     took: bool,
     /// Those that changed.
-    resorted: Vec<(u64, u64)>,
+    resorted: Vec<Lent>,
     /// What the render has of one of them isn't in the order the list is in now.
     outdated: bool,
 }
 
 impl LentReply {
     fn of(frame: &Frame) -> LentReply {
-        let list = |v: &Json| Some((v.get(0)?.as_u64()?, v.get(1)?.as_u64()?));
+        let list = |v: &Json| {
+            Some(Lent {
+                id: v.get(0)?.as_u64()?,
+                changes: v.get(1)?.as_u64()?,
+                unsteady: v.get(2)?.as_u64()? == 1,
+            })
+        };
         let head = &frame.head;
         LentReply {
             gave: head.get("lent").and_then(list),
@@ -2117,7 +2143,9 @@ impl Worker {
                     let _ = write!(text, ",\"open\":{open:?}");
                 }
                 if let Some(unit) = unit
-                    && (link.keep.is_some() || link.owned.is_some() || !open.is_empty())
+                    && (self.lent.renders.contains(&unit)
+                        || (link.keep.is_some() || link.owned.is_some())
+                            && self.lent.renders.insert(unit))
                 {
                     let _ = write!(text, ",\"render\":{unit}");
                 }
@@ -2605,17 +2633,23 @@ impl Worker {
         {
             self.lent.handed.remove(&token);
         }
-        for &(list, changes) in &lent.resorted {
-            self.lent.changed(list, changes);
+        for list in &lent.resorted {
+            self.lent.changed(list.id, list.changes);
+            self.lent.unsteady(list);
         }
-        if let (Some((list, changes)), JsResult::Ok(d)) = (lent.gave, r)
+        if let (Some(list), JsResult::Ok(d)) = (&lent.gave, r)
             && matches!(d.value, Value::Array(_))
         {
+            brrrty_js::functions::note_list(self.lent.unsteady(list));
             if let Some(token) = link.keep {
                 let unit = brrrty_js::functions::unit().map(|u| u.id);
                 self.lent.handed.insert(token, unit);
             }
-            self.table.note_copied(&d.value, Copied { list, changes });
+            let copied = Copied {
+                list: list.id,
+                changes: list.changes,
+            };
+            self.table.note_copied(&d.value, copied);
         }
         let name = brrrty_js::functions::calling()
             .map_or_else(|| "a function".to_string(), |f| format!("`{f}`"));
