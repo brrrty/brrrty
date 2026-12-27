@@ -2038,7 +2038,12 @@ function keepResult(token, kept) {
 // its order and the token of the call that is to take the list itself instead (or null).
 
 function sameOrder(a, b) {
-  return a === b || (a.length === b.length && a.every((x, i) => Object.is(unwrapProxy(x), unwrapProxy(b[i]))));
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i] && !Object.is(unwrapProxy(a[i]), unwrapProxy(b[i]))) return false;
+  }
+  return true;
 }
 
 // Whether two lists hold the same values, each as often.

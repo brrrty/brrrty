@@ -789,6 +789,25 @@ fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
         });
         return order;
     }
+    if !interleave {
+        // 11ty renders the pages in the build's order. One that reads the content of a page to
+        // come, or of one that did so itself, it tries again when all others are done.
+        let mut last: HashSet<usize> = HashSet::new();
+        loop {
+            let known = last.len();
+            for u in units {
+                if let (Some(page), Some(a)) = (u.page, u.after.as_ref().and_then(|a| a.get()))
+                    && a.pages.iter().any(|p| *p > page || last.contains(p))
+                {
+                    last.insert(page);
+                }
+            }
+            if last.len() == known {
+                break;
+            }
+        }
+        order.sort_by_key(|&u| units[u].page.is_some_and(|p| last.contains(&p)));
+    }
     if units
         .iter()
         .all(|u| u.after.as_ref().is_none_or(|a| a.get().is_none()))
