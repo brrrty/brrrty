@@ -217,3 +217,57 @@ fn a_page_that_changes_a_grammar_changes_other_pages() {
         assert_ne!(read(out.path(), page), read(&expected, page), "{page}");
     }
 }
+
+/// `eleventy.after` names each page's `outputPath` the way the output folder
+/// is spelled, as `directories.output` does, when a symlink is on the way to
+/// it: macOS's temporary folder is one (`/var` -> `/private/var`).
+#[cfg(unix)]
+#[test]
+fn after_handlers_get_output_paths_through_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = fixtures_dir().join("js-config-events");
+    if !node_ready(&fixture) {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let real = temp.path().join("real");
+    let site = real.join("site");
+    fs::create_dir_all(site.join("src")).expect("src");
+    for file in [
+        "brrrty.config.rhai",
+        "eleventy.config.js",
+        "package.json",
+        "src/about.njk",
+        "src/index.md",
+    ] {
+        fs::copy(fixture.join("site").join(file), site.join(file)).expect("copy");
+    }
+    let link = temp.path().join("link");
+    symlink(&real, &link).expect("link to the project");
+    // An output folder inside the project that is a symlink itself.
+    fs::create_dir(real.join("elsewhere")).expect("elsewhere");
+    symlink(real.join("elsewhere"), site.join("_site")).expect("link to the output");
+
+    for output in [PathBuf::from("_site"), link.join("out")] {
+        let result = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(link.join("site"))
+            .env_remove("SOURCE_DATE_EPOCH")
+            .args(["build", "--input", "src", "--output"])
+            .arg(&output)
+            .output()
+            .expect("run brrrty");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let written = link.join("site").join(&output).join("events-after.txt");
+        assert_eq!(
+            fs::read_to_string(written).expect("events-after.txt"),
+            fs::read_to_string(fixture.join("expected/events-after.txt")).expect("expected"),
+            "--output {}",
+            output.display()
+        );
+    }
+}
