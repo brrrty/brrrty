@@ -20,10 +20,10 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
-    AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
-    JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global, frozen_keys,
-    frozen_problem, is_js, js_help, js_object, key_line, load_global, merge, page_data,
-    reserved_keys, reserved_problem, run_deferred,
+    Added, AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
+    JsSession, JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global,
+    frozen_keys, frozen_problem, is_js, js_help, js_object, key_line, load_global, merge,
+    page_data, reserved_keys, reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
@@ -1167,6 +1167,9 @@ enum Withheld {
     /// It differs with the order of the names in `collections`, which 11ty
     /// doesn't keep from build to build.
     NameOrder,
+    /// Computed functions of other pages add to it in the order of the pages, which 11ty doesn't
+    /// keep from build to build.
+    PageOrder,
 }
 
 impl Withheld {
@@ -1185,6 +1188,9 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
+            ),
+            Withheld::PageOrder => format!(
+                "reads `{key}` of a page that other pages' computed functions add to, in an order 11ty changes from build to build"
             ),
             Withheld::NameOrder => format!(
                 "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
@@ -1224,7 +1230,9 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections | Withheld::NameOrder => continue,
+                Withheld::AfterCollections | Withheld::NameOrder | Withheld::PageOrder => {
+                    continue;
+                },
             });
         }
         Ok(())
@@ -2996,16 +3004,91 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
-/// Whether what computed functions write onto other pages can be followed on this site: the order
-/// 11ty runs them in is known (`ordered`), and no function reads Brrrty's own copy of the
-/// collections.
-fn writes_followable(pages: &[Prepared], ordered: bool) -> bool {
+/// Whether what computed functions write onto other pages can be followed on this site: no function
+/// reads Brrrty's own copy of the collections.
+fn writes_followable(pages: &[Prepared]) -> bool {
     // 11ty runs every page's first such value before any page's second, and Brrrty a page at a
     // time. A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
-    ordered
-        && pages
-            .iter()
-            .all(|p| p.deferred.len() <= 1 && p.deferred.iter().all(AfterCollections::is_function))
+    pages
+        .iter()
+        .all(|p| p.deferred.len() <= 1 && p.deferred.iter().all(AfterCollections::is_function))
+}
+
+/// What the page at an index added to another page's data.
+type AddedBy = (usize, PageWrite, Added);
+
+/// Puts together what each page's function added to other pages' data, where the order 11ty runs
+/// them in isn't known. 11ty starts them all at once, in the order of the pages, and they go on a
+/// promise step at a time: what they add to one list is in the order of the steps, then of the
+/// pages. `before`: whether 11ty has one page before another, when it always does or never.
+///
+/// Gives the values, and those that change from build to build: each with two pages that add to it.
+fn put_together(
+    added: Vec<AddedBy>,
+    before: impl Fn(usize, usize) -> Option<bool>,
+) -> (Vec<PageWrite>, Vec<(PageWrite, [usize; 2])>) {
+    let mut values: IndexMap<([String; 3], String), Vec<AddedBy>> = IndexMap::new();
+    for by in added {
+        let page = by.1.page.each_ref().map(written_name);
+        values.entry((page, by.1.key.clone())).or_default().push(by);
+    }
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for mut by in values.into_values() {
+        // One that only made the list, for others to add to, may come anywhere.
+        let made_only =
+            |(_, w, how): &AddedBy| how.list && matches!(&w.value, Value::Array(l) if l.is_empty());
+        if by.iter().any(|b| !made_only(b)) {
+            by.retain(|b| !made_only(b));
+        }
+        // The pages are in the order Brrrty takes for the one 11ty has, which `before` knows too.
+        by.sort_by_key(|(page, _, how)| (how.step, *page));
+        let in_order = |a: &AddedBy, b: &AddedBy| {
+            let both_known = a.2.list && b.2.list && a.2.step.is_some() && b.2.step.is_some();
+            both_known && (a.2.step < b.2.step || before(a.0, b.0) == Some(true))
+        };
+        let clash = by.windows(2).find(|w| !in_order(&w[0], &w[1]));
+        let clash = clash.map(|w| [w[0].0, w[1].0]);
+        let mut by = by.into_iter();
+        let Some((_, mut first, _)) = by.next() else {
+            continue;
+        };
+        if let Some(clash) = clash {
+            unknown.push((first, clash));
+            continue;
+        }
+        let rest: Vec<Value> = by
+            .flat_map(|(_, w, _)| {
+                let Value::Array(l) = w.value else {
+                    return Vec::new();
+                };
+                l.as_ref().clone()
+            })
+            .collect();
+        if let Value::Array(list) = &mut first.value {
+            Arc::make_mut(list).extend(rest);
+        }
+        known.push(first);
+    }
+    (known, unknown)
+}
+
+/// The index of each page by what the worker tells it by. `None`: two pages have the same.
+fn pages_by_name(pages: &[Prepared]) -> HashMap<[String; 3], Option<usize>> {
+    let mut by_name: HashMap<[String; 3], Option<usize>> = HashMap::new();
+    for (i, p) in pages.iter().enumerate() {
+        if let Some(page) = p.data.get("page") {
+            let key = ["inputPath", "url", "outputPath"].map(|k| written_name(&page.get(k)));
+            by_name
+                .entry(key)
+                .and_modify(|at| *at = None)
+                .or_insert(Some(i));
+        }
+    }
+    by_name
+}
+
+fn written_name(v: &Value) -> String {
+    format!("{v:?}")
 }
 
 /// Puts what a computed function wrote onto pages in their data, noting which in `written`.
@@ -3015,20 +3098,9 @@ fn apply_writes(
     writes: Vec<PageWrite>,
     written: &mut BTreeSet<usize>,
 ) -> Result<(), String> {
-    // Each page by what the worker tells it by. `None`: two pages have the same.
-    let mut by_name: HashMap<[String; 3], Option<usize>> = HashMap::new();
-    let name = |v: &Value| format!("{v:?}");
-    for (i, p) in pages.iter().enumerate() {
-        if let Some(page) = p.data.get("page") {
-            let key = ["inputPath", "url", "outputPath"].map(|k| name(&page.get(k)));
-            by_name
-                .entry(key)
-                .and_modify(|at| *at = None)
-                .or_insert(Some(i));
-        }
-    }
+    let by_name = pages_by_name(pages);
     for w in writes {
-        let Some(&Some(j)) = by_name.get(&w.page.each_ref().map(name)) else {
+        let Some(&Some(j)) = by_name.get(&w.page.each_ref().map(written_name)) else {
             return Err("and Brrrty can't tell which page".to_string());
         };
         let target = &mut pages[j];
@@ -3383,13 +3455,24 @@ fn missing_data_problem(
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
     let mut ordered: Vec<&(String, Withheld)> = Vec::new();
+    let mut added_to: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
             Withheld::NameOrder => ordered.push(entry),
+            Withheld::PageOrder => added_to.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if failed.is_empty() && !added_to.is_empty() {
+        return Some(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "this page uses {} of a page that other pages' computed functions add to, in an order 11ty changes from build to build on this site",
+                names(&added_to)
+            ),
+        ));
     }
     if failed.is_empty() && !ordered.is_empty() {
         return Some(Problem::error(
@@ -5019,6 +5102,8 @@ fn build_once(
         slots.push(slot);
     }
     let mut collections_value: Option<Arc<IndexMap<String, Value>>> = None;
+    // The orders 11ty may add the templates in, when that isn't known.
+    let mut add_orders: Option<Arc<collections::AddOrders>> = None;
     // Collections left out because a page Brrrty can't date is in them.
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     // The config's collections that failed.
@@ -5054,7 +5139,7 @@ fn build_once(
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
         let graphs = collections::Graphs::of(&brrrty_js::eleventy_version(&root));
-        let add_orders = load_site.map(|site| {
+        add_orders = load_site.map(|site| {
             let config = &opts.config.collections;
             Arc::new(collections::AddOrders::new(site, &entries, config, graphs))
         });
@@ -5385,6 +5470,8 @@ fn build_once(
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
     let mut page_item: Vec<Option<usize>> = Vec::new();
+    // The template of each page, by its place among the files.
+    let mut page_entry: Vec<usize> = Vec::new();
     // Whether each page is in some collection.
     let mut page_in_collections: Vec<bool> = Vec::new();
     // The item each page has in the collections.
@@ -5396,6 +5483,7 @@ fn build_once(
         };
         for (n, _) in pages.iter().enumerate() {
             page_template.push(template_order[i]);
+            page_entry.push(i);
             page_in_collections.push(in_collections[i] && (n == 0 || adds_all[i]));
             // Registered even when the collections are refused: a page that
             // paginated one before that still holds its items.
@@ -5471,10 +5559,17 @@ fn build_once(
         // A function failed after writes: what the later ones would see isn't known.
         let mut lost = false;
         // Where writes can't be followed they aren't at all: each function that writes is refused.
-        let mut follow = writes_followable(&prepared, order_unknown.is_none());
-        // Where they are, these calls are in 11ty's order, so what one leaves for the next is what
-        // it is there: they stay in that order in the replay check.
-        let calls = follow.then(|| brrrty_js::functions::Unit::new("4 computed"));
+        // Where the order isn't known, that needs the replay check, which makes the calls all at
+        // once as 11ty does: a build it found a difference in is made again without following.
+        let mut follow = writes_followable(&prepared)
+            && (order_unknown.is_none()
+                || add_orders.is_some() && tries_orders && opts.js.order_check);
+        // What each page's function added to other pages' data, in that case.
+        let mut added: Vec<AddedBy> = Vec::new();
+        // Where the order is known, these calls are in 11ty's order, so what one leaves for the
+        // next is what it is there: they stay in that order in the replay check.
+        let calls = (follow && order_unknown.is_none())
+            .then(|| brrrty_js::functions::Unit::new("4 computed"));
         // What they all wrote comes back with the last call, for Brrrty needs it only then.
         let last = prepared.iter().rposition(|p| !p.deferred.is_empty());
         for i in 0..prepared.len() {
@@ -5506,6 +5601,7 @@ fn build_once(
                     &p.source.shown,
                     match follow {
                         false => FollowWrites::No,
+                        true if order_unknown.is_some() => FollowWrites::Add(i),
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
@@ -5561,10 +5657,14 @@ fn build_once(
             };
             wrote |= writes.is_some();
             let result = result.and_then(|()| {
+                let mut writes = writes.unwrap_or_default();
+                if order_unknown.is_some() {
+                    added.extend(writes.drain(..).filter_map(|w| Some((i, w.added?, w))).map(|(i, how, w)| (i, w, how)));
+                }
                 // Empty but for the last call's.
-                let Some(writes) = writes.filter(|w| !w.is_empty()) else {
+                if writes.is_empty() {
                     return Ok(());
-                };
+                }
                 let shown = prepared[i].source.shown.clone();
                 apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
                     Problem::error(
@@ -5593,13 +5693,80 @@ fn build_once(
                 }
             }
         }
+        // The keys of pages whose value changes from build to build.
+        let mut in_any_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        if let (Some(orders), Some(why)) = (&add_orders, &order_unknown)
+            && !lost
+        {
+            if let Some(c) = js_calls.as_ref().filter(|_| !added.is_empty()) {
+                let pages: Vec<usize> = (0..prepared.len())
+                    .filter(|&i| !prepared[i].deferred.is_empty())
+                    .collect();
+                c.starts(orders.page_orders(&pages, &page_entry));
+            }
+            let (known, unknown) =
+                put_together(added, |a, b| match (page_entry[a], page_entry[b]) {
+                    (x, y) if x == y => Some(a < b),
+                    (x, y) => orders.always_before(x, y),
+                });
+            let by_name = pages_by_name(&prepared);
+            let mut problems: Vec<(Option<usize>, Problem)> = Vec::new();
+            for (w, [a, b]) in unknown {
+                let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
+                let at = at.flatten();
+                let [a, b] = [a, b].map(|p| prepared[p].source.shown.display().to_string());
+                let on = at.unwrap_or(0);
+                problems.push((
+                    at,
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("computed functions add to this page's `{}` from {a} and {b}, {why}", w.key),
+                    )
+                    .with_path(&prepared[on].source.shown)
+                    .with_help("Build the list in a collection (`addCollection`) from a sorted one instead, and read it from there."),
+                ));
+                if let Some(at) = at {
+                    in_any_order.entry(at).or_default().push(w.key);
+                }
+            }
+            if let Err(why) = apply_writes(&mut prepared, known, &mut written) {
+                problems.push((
+                    last,
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("a computed function writes onto other pages' data, {why}"),
+                    )
+                    .with_path(&prepared[last.unwrap_or(0)].source.shown)
+                    .with_help("Build the list in a collection (`addCollection`) instead, and read it from there."),
+                ));
+            }
+            for (at, problem) in problems {
+                if let Some(at) = at {
+                    refused[at] = true;
+                }
+                if let (Some(log), Some(path)) = (log, &problem.path) {
+                    log.refused(path);
+                    log.problem(path, &problem);
+                }
+                report.problems.push(problem);
+            }
+            // A page that shows it on this one's item is refused too.
+            for key in in_any_order.values().flatten() {
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(key.clone())
+                    .or_insert(Withheld::PageOrder);
+            }
+        }
         if let Some(old) = &collections_value {
             let old_items: Vec<OldItem> = page_items
                 .iter()
                 .zip(&prepared)
                 .enumerate()
                 .map(|(i, (item, p))| {
-                    let late = late.binary_search(&i).is_ok() || written.contains(&i);
+                    let lacking = in_any_order.get(&i);
+                    let late =
+                        late.binary_search(&i).is_ok() || written.contains(&i) || lacking.is_some();
                     OldItem {
                         versions: item.iter().cloned().collect(),
                         data: late.then(|| {
@@ -5610,8 +5777,10 @@ fn build_once(
                         }),
                         output_path: None,
                         own: IndexMap::new(),
-                        lacks: late
-                            .then(|| p.source.withheld.iter().map(|(k, _)| k.clone()).collect()),
+                        lacks: late.then(|| {
+                            let own = p.source.withheld.iter().map(|(k, _)| k);
+                            own.chain(lacking.into_iter().flatten()).cloned().collect()
+                        }),
                     }
                 })
                 .collect();
@@ -6892,7 +7061,8 @@ fn build_once(
             Withheld::JsValue { .. }
             | Withheld::Failed
             | Withheld::AfterCollections
-            | Withheld::NameOrder => None,
+            | Withheld::NameOrder
+            | Withheld::PageOrder => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
