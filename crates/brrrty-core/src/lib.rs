@@ -40,6 +40,7 @@ mod scan;
 pub mod serve_lock;
 mod survey;
 mod templates;
+mod texts;
 pub mod trace;
 mod yaml;
 

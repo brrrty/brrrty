@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use brrrty_liquid::{LoadError, Loader};
 
+use crate::texts::Texts;
+
 /// One folder partials are looked up in.
 #[derive(Debug, Clone)]
 struct Root {
@@ -30,6 +32,8 @@ pub(crate) struct FsLoader {
     /// resolves `./` names against the including template's path. A name
     /// outside every root is missing, as Nunjucks reports it.
     nunjucks: bool,
+    /// Where each text it loads is noted.
+    texts: Texts,
 }
 
 /// `path` with `.` and `..` resolved, as Node's `path.resolve` does for an
@@ -94,6 +98,7 @@ impl FsLoader {
                 },
             ],
             nunjucks: false,
+            texts: None,
         }
     }
 
@@ -112,7 +117,13 @@ impl FsLoader {
                 },
             ],
             nunjucks: true,
+            texts: None,
         }
+    }
+
+    pub fn noting(mut self, texts: Texts) -> FsLoader {
+        self.texts = texts;
+        self
     }
 
     fn folders(&self) -> String {
@@ -210,7 +221,11 @@ impl Loader for FsLoader {
                     tried.clone(),
                 )
             })?;
-            return Ok((real.display().to_string(), text));
+            let real = real.display().to_string();
+            if let Some(texts) = &self.texts {
+                texts.note(&real, &text);
+            }
+            return Ok((real, text));
         }
         Err(LoadError { tried, io: None })
     }
