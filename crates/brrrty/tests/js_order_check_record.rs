@@ -622,6 +622,69 @@ fn files_the_build_writes_are_compared_with_the_last_ones() {
     }
 }
 
+/// A config whose own output folder is `dist`, where it writes a file of its own as `code` says.
+fn writes_in_dist(input: &str, code: &str) -> String {
+    format!(
+        "const fs = require('fs');\nfs.mkdirSync('dist', {{ recursive: true }});\n{code}\nmodule.exports = (c) => {{\n  c.addFilter('shout', (s) => s);\n  return {{ dir: {{ input: '{input}', output: 'dist' }} }};\n}};\n"
+    )
+}
+
+/// With `--output`, the folder the config names is still where the site's plugins put what they
+/// make. That is no part of the site's code, as it isn't without the flag.
+#[test]
+fn what_is_made_in_the_configs_own_output_folder_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    s.write(
+        "proj/eleventy.config.js",
+        &writes_in_dist(
+            "src",
+            "fs.writeFileSync('dist/icon.png', String(Math.random()));",
+        ),
+    );
+    for args in [&[][..], &["--output", "../out"]] {
+        assert!(!s.skips(args), "the first build checks: {args:?}");
+        settle();
+        assert!(s.skips(args), "{args:?}");
+        settle();
+        s.write("proj/src/post.md", &format!("edited {}\n", args.len()));
+        assert!(s.skips(args), "after an edit: {args:?}");
+    }
+}
+
+/// What the site's code loads from that folder counts, and so does a template there that is one of
+/// the site's pages.
+#[test]
+fn code_and_pages_in_the_configs_own_output_folder_count() {
+    if !has_node() {
+        return;
+    }
+    let args = &["--output", "../out"];
+    let s = Site::new(SITE);
+    s.write("proj/dist/made.js", "module.exports = 1;\n");
+    s.write(
+        "proj/eleventy.config.js",
+        &writes_in_dist("src", "require('./dist/made.js');"),
+    );
+    assert!(!s.skips(args));
+    assert!(s.skips(args));
+    s.write("proj/dist/made.js", "module.exports = 2;\n");
+    assert!(!s.skips(args), "a loaded file changed");
+
+    let s = Site::new(&[
+        SITE[0],
+        ("proj/index.njk", "{{ 'home' | shout }}\n"),
+        ("proj/dist/old.njk", "{{ 'old' | shout }}\n"),
+    ]);
+    s.write("proj/eleventy.config.js", &writes_in_dist(".", ""));
+    assert!(!s.skips(args));
+    assert!(s.skips(args));
+    s.write("proj/dist/old.njk", "{{ 'new' | shout }}\n");
+    assert!(!s.skips(args), "a page's template changed");
+}
+
 /// `brrrty doctor` always checks, and what it refuses isn't written by the next build.
 #[test]
 fn doctor_checks_whatever_is_kept() {
