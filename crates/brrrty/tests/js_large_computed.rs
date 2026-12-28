@@ -465,7 +465,7 @@ fn reading_a_large_value_puts_nothing_in_a_weak_collection() {
       return Reflect.apply(native, this, args);
     };
   }
-  c.addFilter("entries", (graph) => `${Object.keys(graph.nodes).length} nodes, ${entries} entries`);"#,
+  c.addFilter("entries", (graph) => `${Reflect.ownKeys(graph.nodes).length} nodes, ${entries} entries`);"#,
         "{{ graph | entries }}",
     );
     let o = build(&t, &[]);
