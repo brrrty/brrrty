@@ -1908,7 +1908,10 @@ function configRecorder() {
       }
       return result;
     };
-    const run = (orders, ...input) => (orders ? inEveryOrder(orders, ...input) : once(...input));
+    const run = (orders, ...input) => {
+      S().lost = { items: input[0], log: [] };
+      return orders ? inEveryOrder(orders, ...input) : once(...input);
+    };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
   };

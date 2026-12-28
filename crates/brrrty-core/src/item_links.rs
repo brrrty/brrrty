@@ -130,6 +130,21 @@ pub(crate) struct OldItem {
     pub own: IndexMap<String, Value>,
     /// The keys its data lacks from now on ([`traps::withhold`]), when they are others.
     pub lacks: Option<Vec<String>>,
+    /// Keys its data lacks besides, and keys the item itself lacks: what a failed callback wrote.
+    pub lost_data: Vec<String>,
+    pub lost_own: Vec<String>,
+}
+
+/// `keys` and `lost`, or `None` when there are none.
+fn with_lost(keys: Option<Arc<[String]>>, lost: &[String]) -> Option<Arc<[String]>> {
+    let mut all: Vec<String> = keys.iter().flat_map(|k| k.iter().cloned()).collect();
+    all.extend(
+        lost.iter()
+            .filter(|k| !all.contains(k))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    (!all.is_empty()).then(|| all.into())
 }
 
 /// The items made anew.
@@ -205,7 +220,11 @@ impl Remade {
                 links.insert(k.clone(), v.clone());
             }
         }
-        if old.data.is_none() && old.output_path.is_none() && old.own.is_empty() && links.is_empty()
+        if old.data.is_none()
+            && old.output_path.is_none()
+            && old.own.is_empty()
+            && old.lost_own.is_empty()
+            && links.is_empty()
         {
             // The newest one stays.
             let (now, before) = old.versions.split_last()?;
@@ -229,7 +248,7 @@ impl Remade {
             Some(keys) => Some(keys.as_slice().into()),
             None => traps::withheld_keys(now_data),
         };
-        if let Some(keys) = lacks.filter(|k| !k.is_empty()) {
+        if let Some(keys) = with_lost(lacks, &old.lost_data) {
             traps::withhold(traps::object_id(&data), keys);
             self.lacking.0.push(data.clone());
         }
@@ -242,7 +261,16 @@ impl Remade {
                 Value::String(path.as_str().into()),
             );
         }
-        let item = Value::Object(Arc::new(item));
+        for k in &old.lost_own {
+            item.shift_remove(k);
+        }
+        let lacks = with_lost(traps::withheld_keys(now), &old.lost_own);
+        let item = Arc::new(item);
+        if let Some(keys) = lacks {
+            traps::withhold(traps::object_id(&item), keys);
+            self.lacking.0.push(item.clone());
+        }
+        let item = Value::Object(item);
         self.replace(&old.versions, &item, &data);
         let before: Vec<&Object> = old.versions.iter().filter_map(object).collect();
         if let Some(item) = object(&item) {

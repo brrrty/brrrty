@@ -2902,6 +2902,20 @@ impl Worker {
                 ..JsError::default()
             });
         }
+        if let Some(lost) = reply.get("lost").and_then(Json::as_array) {
+            let lost = lost.iter().filter_map(|w| {
+                let [page, in_data, key] = w.as_array()?.as_slice() else {
+                    return None;
+                };
+                Some(brrrty_js::functions::LostWrite {
+                    page: usize::try_from(page.as_u64()?).ok()?,
+                    in_data: in_data.as_bool()?,
+                    key: key.as_str()?.to_string(),
+                })
+            });
+            let lost: Vec<_> = lost.collect();
+            brrrty_js::functions::set_lost_writes(lost);
+        }
         if let Some(r) = reply.get("refused") {
             return JsResult::Refused(Refusal {
                 why: r.as_str().unwrap_or("").to_string(),

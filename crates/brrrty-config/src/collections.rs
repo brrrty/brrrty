@@ -244,10 +244,13 @@ fn run(
             at,
         );
         p.help = Some("Use `get_all_sorted()`, `get_filtered_by_tag()` or `get_filtered_by_glob()`, which are sorted by date. Pages that read this collection were not written.".into());
-        return Err(CollectionError::Failed(p));
+        return Err(CollectionError::Failed(p, Vec::new()));
     }
     let failed = |message: String, code, pos| {
-        Err(CollectionError::Failed(problem(name, message, code, pos)))
+        Err(CollectionError::Failed(
+            problem(name, message, code, pos),
+            Vec::new(),
+        ))
     };
     let value = match result {
         Err(why) => return failed(why, codes::CONFIG_ERROR, at),

@@ -1051,7 +1051,23 @@ pub(crate) struct Written {
     pub own: IndexMap<String, Value>,
     /// As the function gave it: an item in it is one the worker was sent.
     pub data: IndexMap<String, Value>,
+    /// The keys of the item, and of its `data`, that a failed callback wrote, each with why it
+    /// failed: they are left out, so that what reads one is refused.
+    pub lost_own: BTreeMap<String, String>,
+    pub lost_data: BTreeMap<String, String>,
 }
+
+/// Keys a lost write leaves as they were: Brrrty reads these itself to place and render the page.
+const KEPT_ITEM_KEYS: [&str; 3] = ["inputPath", "data", "page"];
+const KEPT_DATA_KEYS: [&str; 7] = [
+    "collections",
+    "eleventyComputed",
+    "eleventyExcludeFromCollections",
+    "layout",
+    "page",
+    "permalink",
+    "templateEngineOverride",
+];
 
 impl ItemWrites {
     /// Take `writes`, made to the items of `added`. `Err`: the key and page of one Brrrty can't
@@ -1081,14 +1097,44 @@ impl ItemWrites {
             self.stale = true;
             let written = self.pages.entry(w.page).or_default();
             if w.in_data {
+                written.lost_data.remove(&w.key);
                 written.data.insert(w.key, w.value);
-            } else if w.key != "outputPath" {
+                continue;
+            }
+            written.lost_own.remove(&w.key);
+            if w.key != "outputPath" {
                 written.own.insert(w.key, w.value);
             } else if let Value::String(s) = w.value {
                 written.output_path = Some(s.to_string());
             }
         }
         Ok(())
+    }
+
+    /// Leave out what a callback that failed for `why` wrote.
+    fn lose(&mut self, added: &[Page], lost: Vec<brrrty_js::functions::LostWrite>, why: &str) {
+        for w in lost {
+            let kept: &[&str] = if w.in_data {
+                &KEPT_DATA_KEYS
+            } else {
+                &KEPT_ITEM_KEYS
+            };
+            if w.page >= added.len() || kept.contains(&w.key.as_str()) {
+                continue;
+            }
+            self.stale = true;
+            let written = self.pages.entry(w.page).or_default();
+            if w.in_data {
+                written.data.shift_remove(&w.key);
+                written.lost_data.insert(w.key, why.to_string());
+            } else {
+                written.own.shift_remove(&w.key);
+                if w.key == "outputPath" {
+                    written.output_path = None;
+                }
+                written.lost_own.insert(w.key, why.to_string());
+            }
+        }
     }
 
     /// Bring `remade` up to date with what was written onto the items of `added`.
@@ -1107,6 +1153,9 @@ impl ItemWrites {
             let data = written.and_then(|w| {
                 let mut data = object(object(&versions[0])?.get("data")?)?.as_ref().clone();
                 data.extend(w.data.iter().map(|(k, v)| (k.clone(), v.clone())));
+                for k in w.lost_data.keys() {
+                    data.shift_remove(k);
+                }
                 Some(data)
             });
             old.push(OldItem {
@@ -1115,6 +1164,12 @@ impl ItemWrites {
                 output_path: written.and_then(|w| w.output_path.clone()),
                 own: written.map(|w| w.own.clone()).unwrap_or_default(),
                 lacks: None,
+                lost_data: written
+                    .map(|w| w.lost_data.keys().cloned().collect())
+                    .unwrap_or_default(),
+                lost_own: written
+                    .map(|w| w.lost_own.keys().cloned().collect())
+                    .unwrap_or_default(),
             });
         }
         let made = self.remade.remake(&old);
@@ -1510,12 +1565,23 @@ pub(crate) fn build(
             match (name.run)(&input) {
                 Ok(out) => {
                     poisoned.remove(&key);
+                    let wrote: Vec<_> = out
+                        .writes
+                        .iter()
+                        .map(|w| brrrty_js::functions::LostWrite {
+                            page: w.page,
+                            in_data: w.in_data,
+                            key: w.key.clone(),
+                        })
+                        .collect();
                     if let Err((k, page)) = writes.apply(&added, out.writes) {
                         let problem = Problem::error(
                             codes::CONFIG_ERROR,
                             format!("collection `{key}` failed: it writes `data.{k}` onto {page}, whose own `{k}` Brrrty doesn't have when the collections are made"),
                         )
                         .with_help("pages that read this collection were not written");
+                        writes.lose(&added, wrote, &problem.message);
+                        writes.resend(&mut added);
                         data.shift_remove(&key);
                         broken.insert(key, problem);
                         continue;
@@ -1552,7 +1618,8 @@ pub(crate) fn build(
                     }
                     broken.insert(key, problem);
                 }
-                Err(CollectionError::Failed(problem)) => {
+                Err(CollectionError::Failed(problem, lost)) => {
+                    writes.lose(&added, lost, &problem.message);
                     writes.resend(&mut added);
                     data.shift_remove(&key);
                     broken.insert(key, problem);

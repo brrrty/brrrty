@@ -1448,6 +1448,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 )
                 .with_path(shown.clone())
                 .with_help("pages that read this collection were not written"),
+                brrrty_js::functions::take_lost_writes(),
             )
         };
         let Some(caller) = brrrty_js::functions::installed() else {
@@ -1566,13 +1567,16 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
         let only_the_list = |refused: Result<_, CollectionError>, lists| match refused {
-            Err(CollectionError::Failed(p)) => Err(CollectionError::OnlyTheList(p, lists)),
+            // A call that lost writes did more than list pages.
+            Err(CollectionError::Failed(p, lost)) if lost.is_empty() => {
+                Err(CollectionError::OnlyTheList(p, lists))
+            }
             other => other,
         };
         let _collection = brrrty_js::functions::CollectionGuard::enter();
         let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
-            (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
+            (Err(CollectionError::Failed(p, _)), Some(why)) => p.message.contains(why.as_str()),
             _ => false,
         };
         if !asked_order {
@@ -1587,12 +1591,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
-            Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
-                Err(CollectionError::Failed(p))
+            Err(CollectionError::Failed(p, lost))
+                if p.message.contains("onto the pages it is given") =>
+            {
+                Err(CollectionError::Failed(p, lost))
             }
             // The callback works in every order and does nothing but return a list that follows
             // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
-            Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
+            Err(CollectionError::Failed(p, _)) if p.message.contains("brrrty-only-the-result") => {
                 only_the_list(first, None)
             }
             Ok(tried) => match lists_in_orders(&tried.value) {

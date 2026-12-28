@@ -191,6 +191,30 @@ thread_local! {
     static SAFE_RESULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A key of a collection item that a config collection's callback wrote before it failed: Brrrty
+/// takes none of its writes, so it doesn't have the value 11ty's item holds there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostWrite {
+    /// The item's index among those the callback was given.
+    pub page: usize,
+    /// A key of the item's `data`, not of the item.
+    pub in_data: bool,
+    pub key: String,
+}
+
+thread_local! {
+    static LOST_WRITES: RefCell<Vec<LostWrite>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn set_lost_writes(lost: Vec<LostWrite>) {
+    LOST_WRITES.with_borrow_mut(|l| *l = lost);
+}
+
+/// What the call that just failed on this thread wrote.
+pub fn take_lost_writes() -> Vec<LostWrite> {
+    LOST_WRITES.take()
+}
+
 /// The call that just returned gave the text of a Nunjucks `SafeString`: its caller says so
 /// to the filter's engine (see [`take_safe_result`]).
 pub fn mark_safe_result() {

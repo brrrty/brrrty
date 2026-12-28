@@ -1321,8 +1321,9 @@ pub struct ListInOrders {
 /// Why a config collection has no value.
 #[derive(Debug, Clone)]
 pub enum CollectionError {
-    /// It failed: the problem says where in the config.
-    Failed(Problem),
+    /// It failed: the problem says where in the config. With it, what it had written onto its
+    /// items, which Brrrty takes none of.
+    Failed(Problem, Vec<brrrty_js::functions::LostWrite>),
     /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where
     /// nothing looks at the collection is as 11ty builds it. The problem is as for `Failed`. With
     /// the list each order gives, a page that reads it can be tried in all of them.
