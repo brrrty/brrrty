@@ -2462,12 +2462,17 @@ module.exports = (c) => { c.addFilter("shout", shout); c.addPassthroughCopy("src
         ("eleventy.config.js", config),
         (
             "src/_includes/l.njk",
-            "{{ page.url | shout }}|{{ content | safe }}",
+            "{{ page.url | shout }}|{{ waited }}|{{ content | safe }}",
         ),
         ("src/a.njk", page),
         ("src/b.njk", page),
         ("src/c.njk", page),
         ("src/assets/t.txt", "there"),
+        // A data file waits too, as it loads and when it is called.
+        (
+            "src/_data/waited.js",
+            "const wait = () => { const t = Date.now(); while (Date.now() < t + 100); };\nwait();\nmodule.exports = () => { wait(); return \"waited\"; };\n",
+        ),
     ]);
     let log = t.path().join("build.log");
     let out = fs::File::create(&log).unwrap();
@@ -2493,7 +2498,7 @@ module.exports = (c) => { c.addFilter("shout", shout); c.addPassthroughCopy("src
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     assert!(status.success(), "{}", fs::read_to_string(&log).unwrap());
-    assert_eq!(read(t.path(), "a/index.html"), "/a/|page");
+    assert_eq!(read(t.path(), "a/index.html"), "/a/|waited|page");
 }
 
 /// A replay would write the contents' files again while the layouts read them: it waits.
