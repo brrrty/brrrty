@@ -5232,13 +5232,6 @@ fn build_once(
                                 help,
                             )
                         };
-                        // A config collection's function is given the pages in one
-                        // order, and may keep anything it sees there.
-                        if in_collections[i] && !opts.config.collections.is_empty() {
-                            return Err(refused(
-                                "The template's own pages are in `collections` too, in an order that changes with the order its files load, and the config's collections are given them in that order. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
-                            ));
-                        }
                         let known = names
                             // A function that keeps state, or the I18n plugin's map of
                             // pages, may follow the order the pages come in.
@@ -5258,7 +5251,10 @@ fn build_once(
                             made[i] = Some(pages);
                             return Ok(Vec::new());
                         }
-                        held.extend(publishes[i].iter().cloned());
+                        // The config's own collections never hold them: a function that asks
+                        // for these pages is refused (see `collections::build`).
+                        let tags = publishes[i].iter();
+                        held.extend(tags.filter(|t| !config_names.contains(*t)).cloned());
                         let items: Vec<Page> = pages.iter().map(|p| p.collection_page()).collect();
                         lock(&shared.items_withheld).add(&items, &pages);
                         slot_items[i] = items.iter().map(|x| x.item.clone()).collect();
@@ -5322,6 +5318,9 @@ fn build_once(
                     }
                     for v in p.data.values_mut() {
                         remade.update(v);
+                    }
+                    for place in p.places.iter_mut().flatten() {
+                        place.update(&mut remade);
                     }
                     remade.update(item);
                     // A page that isn't written (`permalink: false`) stays so.
@@ -5856,6 +5855,9 @@ fn build_once(
                     if k != "collections" {
                         remade.update(v);
                     }
+                }
+                for place in p.places.iter_mut().flatten() {
+                    place.update(&mut remade);
                 }
                 p.data
                     .insert("collections".to_string(), Value::Object(rebuilt.clone()));

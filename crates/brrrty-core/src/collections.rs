@@ -1244,12 +1244,23 @@ pub(crate) fn blocked_by<'a>(
     (first != t && config.contains(first) && blocked(first)).then_some(first)
 }
 
+/// The problem of the config collection `name`, whose function asked for a list that holds the pages
+/// the template `by` makes from the names in `collections`.
+fn given_name_pages(name: &str, by: &str, why: &str) -> Problem {
+    let by = by.strip_prefix("./").unwrap_or(by);
+    Problem::error(
+        codes::DATA_UNSUPPORTED,
+        format!("collection `{name}` failed: it is given the pages of {by}, one for each name in `collections`, {why}"),
+    )
+    .with_help(format!("Set `eleventyExcludeFromCollections: true` on {by}, or take the pages by a tag or glob that leaves it out. Pages that read this collection were not written."))
+}
+
 /// The pages added so far, as a config collection's function sees them.
 fn collection_input(
     added: &[Page],
     sorted: &mut Vec<usize>,
     dirty: &mut bool,
-    undated: &[UndatedPage],
+    undated: Vec<UndatedPage>,
 ) -> CollectionInput {
     sort_added(added, sorted, dirty);
     CollectionInput {
@@ -1280,7 +1291,7 @@ fn collection_input(
             added.iter().filter(|p| p.date_ms.is_none()).count() > 0 && added.len() > 1
                 || dates.windows(2).any(|w| w[0].0 == w[1].0)
         },
-        undated: undated.to_vec(),
+        undated,
         unordered: None,
         orders: None,
     }
@@ -1452,6 +1463,8 @@ pub(crate) fn build(
     let mut in_orders: BTreeMap<String, ListInOrders> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
     let mut undated: Vec<UndatedPage> = Vec::new();
+    // Those a template made from the names in `collections`, in one of the orders the names may have.
+    let mut by_name: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
 
     let snapshot = |added: &Vec<Page>, sorted: &mut Vec<usize>, dirty: &mut bool, tag: &str| {
@@ -1474,7 +1487,11 @@ pub(crate) fn build(
     macro_rules! run_config {
         ($name:expr, $node:expr) => {{
             let name: &ConfigCollection = $name;
-            let mut input = collection_input(&added, &mut sorted, &mut dirty, &undated);
+            // A call that would return one of the pages made from the names is refused as for a page
+            // that has no place: a function that is given none of them can't tell their order,
+            // whatever it does or keeps.
+            let unplaced = [undated.as_slice(), by_name.as_slice()].concat();
+            let mut input = collection_input(&added, &mut sorted, &mut dirty, unplaced);
             input.unordered = unordered.map(|(why, _)| why.to_string());
             let times = runs.entry($node.clone()).or_default();
             input.orders = unordered.map(|(_, orders)| OtherOrders {
@@ -1510,6 +1527,16 @@ pub(crate) fn build(
                             *now = v;
                         }
                     }
+                }
+                // What else the function does with those pages isn't known either, so this is a
+                // failure of the function, not only of its list.
+                Err(CollectionError::Undated(by))
+                    if by_name.iter().any(|p| p.input_path == by) =>
+                {
+                    writes.resend(&mut added);
+                    data.shift_remove(&key);
+                    let why = unordered.map_or("", |(why, _)| why);
+                    broken.insert(key.clone(), given_name_pages(&key, &by, why));
                 }
                 Err(CollectionError::Undated(by)) => {
                     writes.resend(&mut added);
@@ -1608,8 +1635,16 @@ pub(crate) fn build(
             };
             let add_all = entries[i].membership.add_all;
             let excluded = entries[i].all_excluded;
+            let from_names = unordered.is_some() && pages.len() > 1 && lists_names(&entries[i]);
             for (counter, page) in pages.iter().enumerate() {
                 if (counter == 0 || add_all) && !excluded {
+                    // The template's pages all have its tags.
+                    if from_names && counter == 0 {
+                        by_name.push(UndatedPage {
+                            input_path: page.input_path.clone(),
+                            tags: page.tags.iter().filter(|t| *t != "all").cloned().collect(),
+                        });
+                    }
                     added.push(page.clone());
                     dirty = true;
                 }

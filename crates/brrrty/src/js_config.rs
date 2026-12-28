@@ -1538,10 +1538,13 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             )
             .map(collection_output)
             .map_err(|why| {
-                if let Some(at) = why.find("brrrty-undated:") {
-                    let rest = &why[at + "brrrty-undated:".len()..];
-                    let path = rest.lines().next().unwrap_or(rest).trim();
-                    return CollectionError::Undated(path.to_string());
+                // Where the callback stands in the config may follow the number.
+                if let Some((_, rest)) = why.split_once("brrrty-undated:")
+                    && let digits = rest.split(|c: char| !c.is_ascii_digit()).next()
+                    && let Some(at) = digits.and_then(|d| d.parse::<usize>().ok())
+                    && let Some(page) = input.undated.get(at)
+                {
+                    return CollectionError::Undated(page.input_path.clone());
                 }
                 let why = why
                     .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
