@@ -462,16 +462,11 @@ pub(crate) fn local_data_files_custom(
     let dir = rel.parent().unwrap_or(Path::new(""));
     // `removeTemplateExtension`: `c.11ty.js` is `c`, not `c.11ty`, and `c.mod.css` is `c`
     // when the config added `mod.css`.
-    let name = rel.file_name().map(|n| n.to_string_lossy().into_owned());
-    let whole = |name| {
-        let added = formats.templates.iter().find(|c| c.matches(name));
-        crate::page::without_js_extension(name)
-            .or_else(|| crate::page::without_extension(name, &added?.name))
-    };
-    let stem = match name.as_deref().and_then(whole) {
-        Some(base) => Some(std::ffi::OsString::from(base)),
-        None => rel.file_stem().map(|s| s.to_os_string()),
-    };
+    let stem = rel.file_name().map(|n| {
+        let name = n.to_string_lossy();
+        let added = formats.templates.iter().find(|c| c.matches(&name));
+        crate::page::stem(n, added.map(|c| c.name.as_str()))
+    });
     if let Some(stem) = stem {
         bases.push(dir.join(stem));
     }
