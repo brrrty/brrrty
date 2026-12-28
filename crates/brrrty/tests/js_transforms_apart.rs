@@ -232,6 +232,33 @@ fn transforms_stay_where_a_handler_runs_after_them() {
     }
 }
 
+/// What a page's new text has a transform do, no check has seen: here it uses what the page's own
+/// filter left, and would go on without it.
+#[test]
+fn a_page_with_new_text_has_its_transforms_in_the_builds_own_node() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(&format!(
+        r#"{FILTERS}  eleventyConfig.addTransform("some", (content) => {{
+    kept.set(content, true);
+    const n = Number(/<p>(\d+)</.exec(content)[1]);
+    return content.includes("edited") && !kept.has(`seen${{n}}`) ? "LOST" : content;
+  }});"#
+    ));
+    let want = |n: usize| format!("<p>{n}</p><p>x</p>");
+    let first = s.check(want);
+    assert!(first.contains(APART), "{first}");
+    // Some come late enough that the other Nodes are there by then.
+    for n in (0..PAGES).filter(|n| n % 3 > 0) {
+        s.page(n, "edited");
+    }
+    s.settle();
+    let edit = s.check(want);
+    assert!(edit.contains(SKIPPED), "{edit}");
+    assert!(edit.contains(APART), "{edit}");
+}
+
 /// Another Node changes no file: a transform that comes to write one runs in the build's own, also
 /// one that would go on without the file.
 #[test]
@@ -242,7 +269,7 @@ fn a_transform_that_writes_a_file_runs_in_the_builds_own_node() {
     let s = Site::new(&format!(
         r#"{FILTERS}  eleventyConfig.addTransform("save", (content) => {{
     kept.set(content, true);
-    if (!content.includes("edited")) return content;
+    if (!content.includes("<p>50<") || !fs.existsSync("src/_data/save.json")) return content;
     try {{
       fs.appendFileSync("saved.txt", "saved");
       return content;
@@ -254,7 +281,7 @@ fn a_transform_that_writes_a_file_runs_in_the_builds_own_node() {
     let want = |n: usize| format!("<p>{n}</p><p>x</p>");
     let first = s.check(want);
     assert!(first.contains(APART), "{first}");
-    s.page(3, "edited");
+    write(s.dir.path(), "proj/src/_data/save.json", "{}");
     s.settle();
     let edit = s.check(want);
     assert!(edit.contains(SKIPPED), "{edit}");
