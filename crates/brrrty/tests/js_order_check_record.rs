@@ -253,6 +253,78 @@ fn any_other_change_runs_the_check() {
     assert!(!s.skips(&[]), "a data file removed");
 }
 
+/// A site whose config is an ES module that loads from everywhere a file can come from.
+const MODULES: &[(&str, &str)] = &[
+    (
+        "proj/brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    ),
+    (
+        "proj/eleventy.config.mjs",
+        "import { createRequire } from 'node:module';\nimport linked from '../shared/linked.mjs';\nimport names from './lib/names.json' with { type: 'json' };\nimport pkg from 'pkg';\nconst require = createRequire(import.meta.url);\nconst common = require('../shared/common.cjs');\nconst dropped = require('./lib/dropped.json');\ndelete require.cache[require.resolve('./lib/dropped.json')];\nconst late = await import('../shared/late.mjs?v=1');\nawait import('../shared/throws.mjs').catch(() => {});\nexport default (c) => {\n  c.addFilter('shout', (s) => s + names.mark + dropped.mark + linked + common + pkg + late.default);\n  return { dir: { input: 'src' } };\n};\n",
+    ),
+    ("proj/lib/names.json", "{ \"mark\": \"!\" }\n"),
+    ("proj/lib/dropped.json", "{ \"mark\": \"!\" }\n"),
+    ("shared/linked.mjs", "export default 'a';\n"),
+    ("shared/common.cjs", "module.exports = 'b';\n"),
+    ("shared/late.mjs", "export default 'c';\n"),
+    ("shared/throws.mjs", "throw new Error('no');\n"),
+    (
+        "proj/node_modules/pkg/package.json",
+        "{ \"name\": \"pkg\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./index.js\" }\n",
+    ),
+    ("proj/node_modules/pkg/index.js", "export default 'd';\n"),
+    ("proj/src/_data/site.json", "{ \"title\": \"one\" }\n"),
+    ("proj/src/post.md", "{{ site.title | shout }}\n"),
+];
+
+/// Before 22.15 Node has no hooks to see each file load with. What it loaded is known all the same.
+#[test]
+fn a_node_without_load_hooks_keeps_a_record_too() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(MODULES);
+    let preload = s.dir.path().join("no-hooks.cjs");
+    fs::write(&preload, "delete require('node:module').registerHooks;\n").unwrap();
+    settle();
+    let options = format!(
+        "--require \"{}\"",
+        preload.display().to_string().replace('\\', "/")
+    );
+    let skips = || {
+        let mut c = s.command(&["build"]);
+        let (ok, text) = s.run(c.env("NODE_OPTIONS", &options));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    assert!(!skips(), "the first build checks");
+    for (rel, body) in [
+        ("proj/src/post.md", "{{ 'edited' | shout }}\n"),
+        ("proj/src/added.md", "added\n"),
+        ("proj/src/_data/site.json", "{ \"title\": \"two\" }\n"),
+    ] {
+        s.write(rel, body);
+        assert!(skips(), "{rel}");
+    }
+    for (rel, body) in [
+        ("proj/lib/names.json", "{ \"mark\": \"?\" }\n"),
+        ("proj/lib/dropped.json", "{ \"mark\": \"?\" }\n"),
+        ("shared/linked.mjs", "export default 'e';\n"),
+        ("shared/common.cjs", "module.exports = 'f';\n"),
+        ("shared/late.mjs", "export default 'g';\n"),
+        ("shared/throws.mjs", "export default 'h';\n"),
+        (
+            "proj/node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"version\": \"1.0.1\", \"type\": \"module\", \"exports\": \"./index.js\" }\n",
+        ),
+    ] {
+        s.write(rel, body);
+        assert!(!skips(), "{rel}");
+        assert!(skips(), "after {rel}");
+    }
+}
+
 /// The contents count, not the times.
 #[test]
 fn a_file_written_again_as_it_was_ends_nothing() {
