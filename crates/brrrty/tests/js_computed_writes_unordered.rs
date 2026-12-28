@@ -359,3 +359,17 @@ fn without_the_order_check_nothing_is_followed() {
     let err = build_with("", &one, &["--no-order-check"]).expect_err("the build is refused");
     assert!(err.contains(CHANGES), "{err}");
 }
+
+/// The check that makes the calls at once gets the same word on a returned list the key already
+/// held (brrrty#1202).
+#[test]
+fn a_function_that_gives_back_the_list_its_key_holds_is_followed() {
+    if has_node() {
+        let list = build_with(
+            "c.addGlobalData(\"a\", [\"z\"]);",
+            "if (slug === 'b2') on('a2').seen = [slug, 'x']; return data.a;",
+            &[],
+        );
+        assert_eq!(list.as_deref(), Ok(";b2 x;;;"));
+    }
+}

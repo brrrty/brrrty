@@ -38,6 +38,7 @@ use brrrty_js::runtime::PageStep;
 use brrrty_js::traps::FollowWrites;
 use indexmap::IndexMap;
 
+use super::js::Gave;
 use crate::frontmatter::Data;
 use crate::permalink::{Locator, Permalink};
 use crate::problem::{Problem, codes};
@@ -101,21 +102,38 @@ pub(crate) struct Applied {
     pub hidden: Vec<String>,
 }
 
-/// Whether setting a top-level key that holds `old` to `value` hides it from Nunjucks. 11ty 2.x
+/// Whether setting a top-level key that holds `old` to what an entry `gave` hides it from Nunjucks. 11ty 2.x
 /// gives a paginated page its data as a proxy of the page's own values over the template's,
 /// without a `set` trap: a key only the template's data has is made non-enumerable by being set,
 /// so Nunjucks, which copies the data, doesn't get it. Liquid and `data.key` in JavaScript still
-/// do. lodash doesn't set a value equal to the one there (probed on 1.0.2, 2.0.0, 2.0.1 and
-/// 3.0.0).
-fn hides(old: Option<&Value>, value: &Value) -> bool {
-    match (old, value) {
+/// do. lodash doesn't set a value equal to the one there: for a list or object, the same one, not
+/// one with the same in it (probed on 1.0.2, 2.0.0, 2.0.1 and 3.0.0).
+fn hides(old: Option<&Value>, gave: &Gave) -> bool {
+    match (old, &gave.value) {
         (None, _) => false,
         (Some(Value::Undefined), Value::Undefined) | (Some(Value::Null), Value::Null) => false,
         (Some(Value::Bool(a)), Value::Bool(b)) => a != b,
-        (Some(Value::Number(a)), Value::Number(b)) => a != b,
+        (Some(Value::Number(a)), Value::Number(b)) => a != b && !(a.is_nan() && b.is_nan()),
         (Some(Value::String(a)), Value::String(b)) => a != b,
-        // value-wildcard-ok: lodash compares by identity: every other value set is a new one
-        _ => true,
+        // value-wildcard-ok: two of different kinds, or lists and objects, which `kept` is about
+        _ => !gave.kept,
+    }
+}
+
+/// The keys of a page that setting them hides from Nunjucks (see [`hides`]).
+struct Hiding<'a> {
+    /// The template's data, on a page where that can happen.
+    under: Option<&'a Data>,
+    keys: Vec<String>,
+}
+
+impl Hiding<'_> {
+    /// The template's value of the top-level key at `path`.
+    fn under(&self, path: &[String]) -> Option<&Value> {
+        match path {
+            [key] => self.under?.get(key),
+            _ => None,
+        }
     }
 }
 
@@ -249,22 +267,21 @@ pub(crate) fn run_deferred(
     let mut at = 0;
     while at < deferred.len() {
         let d = &deferred[at];
-        let set =
-            |data: &mut Data, hidden: &mut Vec<String>, d: &AfterCollections, value: Value| {
-                if d.clashes && hides(data.get(d.root()), &value) {
-                    hidden.push(d.key.clone());
-                }
-                set_path(data, &d.path, value).map_err(|why| {
-                    unsupported(
-                        format!("computed key `{}` can't be set: {why}", d.key),
-                        format!(
-                            "Compute the whole `{}` value instead, or set it in front matter.",
-                            d.path[0]
-                        ),
-                    )
-                    .with_path(shown)
-                })
-            };
+        let set = |data: &mut Data, hidden: &mut Vec<String>, d: &AfterCollections, gave: Gave| {
+            if d.clashes && hides(data.get(d.root()), &gave) {
+                hidden.push(d.key.clone());
+            }
+            set_path(data, &d.path, gave.value).map_err(|why| {
+                unsupported(
+                    format!("computed key `{}` can't be set: {why}", d.key),
+                    format!(
+                        "Compute the whole `{}` value instead, or set it in front matter.",
+                        d.path[0]
+                    ),
+                )
+                .with_path(shown)
+            })
+        };
         if let Late::Template(plan, value) = &d.what {
             let out = plan.render(
                 value,
@@ -283,7 +300,7 @@ pub(crate) fn run_deferred(
                 &mut undefined,
                 traps,
             )?;
-            set(data, hidden, d, out.clone())?;
+            set(data, hidden, d, Gave::made(out.clone()))?;
             if let Some(p) = page.as_mut() {
                 p.set(&d.key, &out);
             }
@@ -324,8 +341,9 @@ pub(crate) fn run_deferred(
             },
             None => e,
         })?;
-        for (d, value) in deferred[from..at].iter().zip(values) {
-            set(data, hidden, d, take_writes(value, writes))?;
+        for (d, gave) in deferred[from..at].iter().zip(values) {
+            let value = take_writes(gave.value, writes);
+            set(data, hidden, d, Gave { value, ..gave })?;
         }
     }
     if let Some(p) = page {
@@ -641,11 +659,9 @@ impl Plan {
         fallback: Option<&Data>,
     ) -> Result<Applied, Problem> {
         let mut data = super::plain::PageData::new(base.clone());
-        let mut hidden: Vec<String> = Vec::new();
-        // The template's value of the top-level key an entry sets, where setting it can hide it.
-        let under = |path: &[String]| match path {
-            [key] => fallback.and_then(|f| f.get(key)),
-            _ => None,
+        let mut hiding = Hiding {
+            under: fallback,
+            keys: Vec::new(),
         };
         let nunjucks = self.engine.lang == Some(Lang::Nunjucks) && self.extension.is_none();
         let calls = if self.has_functions() {
@@ -682,7 +698,8 @@ impl Plan {
             Some(page) => {
                 for leaf in &self.leaves {
                     if lodash_get(&data, &leaf.path).is_none() {
-                        self.set(&mut data, &leaf.path, Value::String("".into()), shown)?;
+                        let empty = Gave::made(Value::String("".into()));
+                        self.set(&mut data, &mut hiding, &leaf.path, empty, shown)?;
                     }
                 }
                 // What each entry reads. For the functions Brrrty can't follow, the page's data
@@ -764,10 +781,8 @@ impl Plan {
                         .filter(super::plain::crosses);
                     match &value {
                         Some(value) => {
-                            if hides(under(&next.path), value) {
-                                hidden.push(key.clone());
-                            }
-                            self.set(&mut data, &next.path, value.clone(), shown)?;
+                            let gave = Gave::made(value.clone());
+                            self.set(&mut data, &mut hiding, &next.path, gave, shown)?;
                         }
                         None => data.wait_for(&next.path),
                     }
@@ -797,12 +812,10 @@ impl Plan {
                         },
                         None => e,
                     })?;
-                for ((i, _, _, known), value) in run.iter().zip(values) {
+                for ((i, _, _, known), gave) in run.iter().zip(values) {
                     if known.is_none() {
-                        if hides(under(&self.leaves[*i].path), &value) {
-                            hidden.push(self.leaves[*i].path.join("."));
-                        }
-                        self.set(&mut data, &self.leaves[*i].path, value, shown)?;
+                        let path = &self.leaves[*i].path;
+                        self.set(&mut data, &mut hiding, path, gave, shown)?;
                     }
                 }
                 continue;
@@ -823,7 +836,7 @@ impl Plan {
                 // The permalink is placed by reading `data.permalink`, which still works.
                 let seen = match locator.data_engine.lang {
                     Some(Lang::Nunjucks) => {
-                        let mut seen = without_hidden(&data, &hidden);
+                        let mut seen = without_hidden(&data, &hiding.keys);
                         if let Some(v) = data.get("permalink")
                             && !seen.contains_key("permalink")
                         {
@@ -857,7 +870,7 @@ impl Plan {
                     &key,
                     langs,
                     shown,
-                    &without_hidden(&data, if nunjucks { &hidden } else { &[] }),
+                    &without_hidden(&data, if nunjucks { &hiding.keys } else { &[] }),
                     locator.collections,
                     undefined,
                     locator.traps,
@@ -875,10 +888,8 @@ impl Plan {
                     p.set(&format!("eleventyComputed.{key}"), &value);
                 }
             }
-            if step.page.is_none() && hides(under(&step.path), &value) {
-                hidden.push(key.clone());
-            }
-            self.set(&mut data, &step.path, value.clone(), shown)?;
+            let gave = Gave::made(value.clone());
+            self.set(&mut data, &mut hiding, &step.path, gave, shown)?;
             if let Some(p) = page.as_mut() {
                 p.set(&key, &value);
             }
@@ -911,23 +922,28 @@ impl Plan {
             deferred: deferred
                 .into_iter()
                 .map(|d| AfterCollections {
-                    clashes: under(&d.path).is_some(),
+                    clashes: hiding.under(&d.path).is_some(),
                     ..d
                 })
                 .collect(),
-            hidden,
+            hidden: hiding.keys,
         })
     }
 
-    /// `lodash.set` of a computed result, or the problem when Brrrty can't.
+    /// `lodash.set` of a computed result, noting whether that hides the key, or the problem when
+    /// Brrrty can't.
     fn set(
         &self,
         data: &mut super::plain::PageData,
+        hiding: &mut Hiding<'_>,
         path: &[String],
-        value: Value,
+        gave: Gave,
         shown: &Path,
     ) -> Result<(), Problem> {
-        data.set(path, value).map_err(|why| {
+        if hides(hiding.under(path), &gave) {
+            hiding.keys.push(path.join("."));
+        }
+        data.set(path, gave.value).map_err(|why| {
             unsupported(
                 format!("computed key `{}` can't be set: {why}", path.join(".")),
                 format!(

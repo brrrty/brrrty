@@ -81,6 +81,8 @@ pub struct Decoded {
     /// The value is the text of a Buffer a template's `render` resolved to (a page's render
     /// only): 11ty hands the page's first transform that Buffer when no layout wraps the page.
     pub buffer: bool,
+    /// A computed function gave back the very list or object its key already held.
+    pub kept: bool,
 }
 
 impl Decoded {
@@ -550,6 +552,7 @@ pub trait JsRuntime: Send {
                                         refused: Vec::new(),
                                         safe: false,
                                         buffer: false,
+                                        kept: false,
                                     })
                                 })
                                 .collect(),
@@ -674,6 +677,7 @@ pub trait JsRuntime: Send {
                         refused: Vec::new(),
                         safe: false,
                         buffer: false,
+                        kept: false,
                     }),
                     JsResult::Thrown(e) => JsResult::Thrown(e),
                     JsResult::Refused(r) => JsResult::Refused(r),
