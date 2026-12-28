@@ -731,6 +731,8 @@ pub struct Worker {
     walks: Option<String>,
     /// Whether it was started walking.
     started_walking: bool,
+    /// The thread that keeps the compile cache from growing without end (see [`empty_if_large`]).
+    compiled: Option<std::thread::JoinHandle<()>>,
     /// Where the build's own worker notes that this folder's builds walk; `None` for the
     /// replay check's.
     memo: Option<Memo>,
@@ -1029,7 +1031,10 @@ impl Worker {
     /// worker's `hasBeforeWork`), and loads twice where one already was when it registers the
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
-    /// Only the time depends on this guess: the worker decides by what the config registers.
+    ///
+    /// A small site's worker starts walking too (see [`small_site`]), unless
+    /// `BRRRTY_JS_EXPORTS=freeze`.
+    /// Only the time depends on these guesses: the worker decides by what the config registers.
     ///
     /// `node` is the program alone, which may not have said yet that it is Node (see
     /// [`crate::ask_node`]): wait for that before the first request.
@@ -1041,7 +1046,11 @@ impl Worker {
         config: &Path,
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
-            .then(|| Walk::because("the config names an event that runs before the build"));
+            .then(|| Walk::because("the config names an event that runs before the build"))
+            .or_else(|| {
+                let asked = std::env::var_os("BRRRTY_JS_EXPORTS").is_some_and(|v| v == "freeze");
+                (!asked && small_site(root)).then(|| Walk::because("the site is small"))
+            });
         Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
 
@@ -1096,6 +1105,27 @@ impl Worker {
         }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
+        }
+        // Keep what V8 compiles, of the worker and of the site's code, for the next build:
+        // compiling is most of what loading them costs. In the user's own cache folder, not Node's
+        // default under the system's temporary one, where another user could make the folder first
+        // and plant code. In the environment, as only that covers the worker's own source too; the
+        // worker takes it out again before any of the site's code runs. The user's own variables
+        // win (Node follows `NODE_DISABLE_COMPILE_CACHE` whatever is set here).
+        cmd.env_remove("BRRRTY_COMPILE_CACHE");
+        let mut compiled = None;
+        if std::env::var_os("NODE_COMPILE_CACHE").is_none_or(|v| v.is_empty())
+            && let Some(folder) = walk_memo::cache_folder(root, "node-compile-cache")
+        {
+            cmd.env("NODE_COMPILE_CACHE", &folder);
+            cmd.env("BRRRTY_COMPILE_CACHE", "1");
+            // Not for the replay check's workers, which start beside the build's own.
+            if replay.is_none() {
+                compiled = std::thread::Builder::new()
+                    .name("brrrty-compile-cache".into())
+                    .spawn(move || empty_if_large(&folder))
+                    .ok();
+            }
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -1208,6 +1238,7 @@ impl Worker {
             walks: None,
             started_walking,
             memo,
+            compiled,
         })
     }
 
@@ -3849,6 +3880,35 @@ impl Drop for Worker {
         }
         self.stop_group();
         self.finish_stderr();
+        // Done long ago, unless it had something to remove.
+        if let Some(t) = self.compiled.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Node never removes what its compile cache keeps, and a site's own code may import a file under a
+/// new URL each time (`./lib.js?t=<now>`), so past a limit a folder starts again. Each version of
+/// Node has one of its own in `cache`.
+///
+/// Beside the build, as counting the files takes a while: only a cache, so a file may go while Node
+/// looks for it.
+fn empty_if_large(cache: &Path) {
+    const MOST: usize = 20_000;
+    let Ok(versions) = std::fs::read_dir(cache) else {
+        return;
+    };
+    for version in versions.flatten() {
+        // A link isn't Node's doing.
+        if !version.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let files = || std::fs::read_dir(version.path()).into_iter().flatten();
+        if files().count() > MOST {
+            for file in files().flatten() {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 }
 
@@ -3891,6 +3951,98 @@ fn config_names_before_event(config: &Path) -> bool {
         }
     }
     false
+}
+
+/// Up to how many files a small site has that may be pages or data, and how many bytes in them.
+///
+/// Frozen lists are read faster, and a menu made on every page is remembered, which counts by pages
+/// times pages: on a site made of that alone, freezing wins from about 150 pages on.
+const SMALL_FILES: usize = 100;
+const SMALL_BYTES: u64 = 2 << 20;
+/// How many files and folders of any kind are looked at to tell.
+const SMALL_SEEN: usize = 5000;
+
+/// Whether the project in `root` is so small that freezing the data files' values can't pay: finding
+/// out whether they can be frozen means a thread, the inspector and a look through each file the
+/// config loads (0.1 to 0.6 s), while going through the values after a call takes as long as they are
+/// large, and a fifth of the calls' time at most.
+///
+/// Stops at the limit, so a large project isn't read through to learn that it is one.
+fn small_site(root: &Path) -> bool {
+    let (mut files, mut bytes, mut seen) = (0, 0, 0);
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > SMALL_SEEN {
+                return false;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // Links aren't followed, so this ends. What is behind one is as good as unknown.
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            if kind.is_symlink() {
+                if entry.path().is_dir() && name != "node_modules" {
+                    return false;
+                }
+                continue;
+            }
+            if kind.is_dir() {
+                if !name.starts_with('.') && name != "node_modules" && name != "_site" {
+                    folders.push(entry.path());
+                }
+                continue;
+            }
+            if crate::walk_memo::LOCKFILES.contains(&&*name) || !may_be_content(&name) {
+                continue;
+            }
+            files += 1;
+            bytes += entry.metadata().map_or(0, |m| m.len());
+            if files > SMALL_FILES || bytes > SMALL_BYTES {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether a file of this name is likely a page or data, not an image or a font.
+fn may_be_content(name: &str) -> bool {
+    !matches!(
+        name.rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .as_deref(),
+        Some(
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "avif"
+                | "svg"
+                | "ico"
+                | "woff"
+                | "woff2"
+                | "ttf"
+                | "otf"
+                | "eot"
+                | "mp3"
+                | "mp4"
+                | "webm"
+                | "ogg"
+                | "pdf"
+                | "zip"
+                | "gz"
+                | "map"
+                | "css"
+                | "scss"
+        )
+    )
 }
 
 /// The quoted strings in a script that start with `./` or `../`: what it may load by path.

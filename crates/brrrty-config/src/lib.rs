@@ -113,6 +113,17 @@
 // `Problem` is the crate-wide diagnostic type; boxing it would burden every caller.
 #![allow(clippy::result_large_err)]
 
+/// A regex compiled once, the first time it is used: every build reads the scripts several times
+/// before it starts Node, and compiling the patterns was nearly all of what that took.
+macro_rules! pattern {
+    ($re:literal) => {{
+        static RE: std::sync::LazyLock<::regex::Regex> =
+            std::sync::LazyLock::new(|| ::regex::Regex::new($re).expect("valid"));
+        &*RE
+    }};
+}
+pub(crate) use pattern;
+
 mod api;
 mod builtins;
 mod callbacks;
