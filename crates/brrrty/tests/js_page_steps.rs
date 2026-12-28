@@ -93,6 +93,10 @@ fn a_function_that_returns_a_promise_is_still_waited_for() {
 /// Build `pages` under a folder with `data` as its `posts.11tydata.js`: what each page says, and
 /// the trace.
 fn build_pages(data: &str, pages: &[&str]) -> (Vec<String>, String) {
+    build_pages_with(data, pages, &[])
+}
+
+fn build_pages_with(data: &str, pages: &[&str], flags: &[&str]) -> (Vec<String>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |rel: &str, body: &str| {
         let path = t.path().join(rel);
@@ -108,6 +112,7 @@ fn build_pages(data: &str, pages: &[&str]) -> (Vec<String>, String) {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
         .args(["build", "--js-data", "node"])
+        .args(flags)
         .env("XDG_CACHE_HOME", t.path().join(".cache-home"))
         .env("BRRRTY_JS_TRACE", "1")
         .env_remove("BRRRTY_NODE")
@@ -286,4 +291,32 @@ fn a_small_function_sees_a_hidden_member_of_an_object_another_returned() {
         b: (d) => d.a.y ?? 'none',\n} };\n";
     let (said, _) = build_pages(data, &["{{ b }}\n"]);
     assert_eq!(said, ["<p>hidden</p>\n"]);
+}
+
+/// A page's functions that run one after another run together in Node: no other page's come in
+/// between, also where Brrrty could work some of them out.
+#[test]
+fn no_other_page_runs_between_a_pages_functions() {
+    if !has_node() {
+        return;
+    }
+    let data = "const o = { n: 1 };\nmodule.exports = { eleventyComputed: {\n\
+        a: (d) => o,\n\
+        z: (d) => { o.n++; return `${d.a.n}`; },\n\
+        small: (d) => d.summary + '!',\n\
+        b: (d) => d.z ? d.a.n : 'none',\n\
+        last: (d) => { Math.abs(1); return d.b && d.small && d.a.n; },\n} };\n";
+    let pages: Vec<String> = (0..200)
+        .map(|n| {
+            format!(
+                "---\nsummary: s{n}\n---\n{{{{ z }}}} {{{{ b }}}} {{{{ last }}}} {{{{ small }}}}\n"
+            )
+        })
+        .collect();
+    let pages: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let (said, _) = build_pages_with(data, &pages, &["--no-order-check"]);
+    for (n, page) in said.iter().enumerate() {
+        let z = page.trim_start_matches("<p>").split(' ').next().unwrap();
+        assert_eq!(*page, format!("<p>{z} {z} {z} s{n}!</p>\n"));
+    }
 }
