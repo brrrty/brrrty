@@ -1917,6 +1917,7 @@ let itemsListed = false;
 
 function dropSeen(what) {
   againNoDrops = true;
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: a function sets a property on a collection item, and ${what}\n`);
   redo(`a function sets a property on a collection item, and ${what}`);
 }
 
@@ -1932,6 +1933,30 @@ function noteItemListed() {
   if (itemsListed || !followsDrops || itemWrites !== null) return;
   itemsListed = true;
   if (droppedKeys.size > 0) dropSeen("something lists the properties of an item");
+}
+
+// Whether a collection item can be reached from `values`, for what looks past the wrappers. Where
+// that can't be told, it is taken to be so.
+function holdsItem(values) {
+  if (itemsListed || !followsDrops || itemWrites !== null) return false;
+  const seen = new Set();
+  const left = values.filter(isObject);
+  while (left.length !== 0) {
+    let v = left.pop();
+    if (utilTypes.isProxy(v)) v = targetOf.get(v) ?? guardTarget.get(v);
+    if (seen.has(v)) continue;
+    seen.add(v);
+    if (v === undefined || utilTypes.isProxy(v) || utilTypes.isPromise(v) || utilTypes.isMapIterator(v) || utilTypes.isSetIterator(v)) return true;
+    if (isItem(v) || seen.size > 10000) return true;
+    if (ArrayBuffer.isView(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => left.push(...[k, x].filter(isObject)));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => isObject(x) && left.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (isObject(d.value)) left.push(d.value);
+    }
+  }
+  return false;
 }
 
 // What one call sets on items while it runs, and no later.
@@ -3901,7 +3926,7 @@ function unwrapDeep(v, seen) {
 }
 if (typeof nativeStructuredClone === "function") {
   globalThis.structuredClone = function structuredClone(value, ...rest) {
-    if (isObject(value)) noteItemListed();
+    if (holdsItem([value])) noteItemListed();
     try {
       return nativeStructuredClone(unwrapProxy(value), ...rest);
     } catch (e) {
@@ -4478,7 +4503,7 @@ for (const name of ["inspect", "format", "formatWithOptions"]) {
   const standIn = new Proxy(original, {
     apply(t, self, args) {
       // It looks past a wrapper.
-      if (args.some(isObject)) noteItemListed();
+      if (holdsItem(args)) noteItemListed();
       return Reflect.apply(t, self, printed(args));
     },
   });

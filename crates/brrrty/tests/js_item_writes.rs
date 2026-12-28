@@ -71,7 +71,8 @@ fn a_property_nothing_else_reads_is_followed() {
         return;
     }
     let (page, out) = built(
-        "c.addFilter(\"titles\", (l) => l.map((p) => p.data.title).join());",
+        // What it prints holds no item.
+        "c.addFilter(\"titles\", (l) => { util.inspect(new Error(\"x\")); util.inspect({ n: [1] }); return l.map((p) => p.data.title).join(); });",
         &[
             ("a.njk", "{{ collections.post | mark }}"),
             ("y.njk", "{{ collections.post | titles }}"),
@@ -150,6 +151,7 @@ fn a_function_that_looks_at_the_property_is_refused() {
         "(l) => { const o = { ...l[0] }; return String(o.seen); }",
         "(l) => { let s = \"\"; for (const k in l[0]) s += k; return s; }",
         "(l) => util.inspect(l[0], { depth: 0 })",
+        "(l) => util.inspect({ in: new Map([[1, l]]) }, { depth: 9 })",
         "(l) => String(Object.create(l[0]).seen)",
         // The function of its own that counts on what an earlier call left.
         "(l) => { for (const p of l) p.seen = (p.seen || 0) + 1; return l[0].seen; }",
