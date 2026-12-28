@@ -222,8 +222,8 @@ fn trusted_array(src: &str, lits: &[Lit], open: usize, close: usize) -> Option<T
     // names on the way, which mustn't be written to either (`tool.args.push(...)`).
     let mut keys: Vec<String> = Vec::new();
     let mut open = open;
-    let binding = regex::Regex::new(r"\bconst\s+([A-Za-z_$][\w$]*)\s*=$").expect("valid");
-    let property = regex::Regex::new(r"([A-Za-z_$][\w$]*)\s*:$").expect("valid");
+    let binding = crate::pattern!(r"\bconst\s+([A-Za-z_$][\w$]*)\s*=$");
+    let property = crate::pattern!(r"([A-Za-z_$][\w$]*)\s*:$");
     loop {
         let head = src[..open].trim_end();
         if let Some(c) = binding.captures(head) {
@@ -304,7 +304,7 @@ fn run_list_ok(src: &str, lits: &[Lit], list: &str, key: &str, close: usize) -> 
         r"for\s*\(\s*(?:const|let|var)\s+({ident}|\{{[^}}]*\}})\s+of$"
     ))
     .expect("valid");
-    let destructure = regex::Regex::new(r"(?:const|let|var)\s+\[([^\]]*)\]\s*=$").expect("valid");
+    let destructure = crate::pattern!(r"(?:const|let|var)\s+\[([^\]]*)\]\s*=$");
     let mut elements: Vec<String> = Vec::new();
     let mut aliases: Vec<String> = Vec::new();
     // Where the names are bound (loop headers, destructuring patterns): uses there
@@ -690,10 +690,7 @@ fn one_line_short(s: &str) -> String {
 /// no spawn in it can be read: writes `process.env`, changes folder, or runs node
 /// with its own flags (`fork`, `execArgv`).
 fn changes_children(src: &str) -> bool {
-    regex::Regex::new(
-        r"process\.env\s*(\.\s*[\w$]+|\[[^\]]*\])\s*(=[^=]|\+=|\|\|=|\?\?=)|Object\.assign\s*\(\s*process\.env\b|delete\s+process\.env|process\.chdir\s*\(|\bexecArgv\b|\bfork\s*\(",
-    )
-    .expect("valid")
+    crate::pattern!(r"process\.env\s*(\.\s*[\w$]+|\[[^\]]*\])\s*(=[^=]|\+=|\|\|=|\?\?=)|Object\.assign\s*\(\s*process\.env\b|delete\s+process\.env|process\.chdir\s*\(|\bexecArgv\b|\bfork\s*\(")
     .is_match(src)
 }
 
@@ -705,17 +702,9 @@ pub(crate) fn analyze(src: &str) -> JsUse {
     // `cp.exec(`), execa, zx or shelljs by whole word, or a bare process call. A call
     // behind a dot (`re.exec(s)`) is a method of something else, and `executablePath`
     // or `zxcvbn` is no process call.
-    static RUNS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"child_process|\$`|(?:^|[^\w$.])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|execa\w*|zx|shelljs)\b",
-        )
-        .expect("valid")
-    });
-    let runs = RUNS.is_match(src);
-    let spec =
-        regex::Regex::new(r"(\bfrom|\brequire\s*\(|\bimport\s*\(|\bimport)$").expect("valid");
-    let assignment =
-        regex::Regex::new(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=$").expect("valid");
+    let runs = crate::pattern!(r"child_process|\$`|(?:^|[^\w$.])(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|execa\w*|zx|shelljs)\b").is_match(src);
+    let spec = crate::pattern!(r"(\bfrom|\brequire\s*\(|\bimport\s*\(|\bimport)$");
+    let assignment = crate::pattern!(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=$");
     // The options of every call that spawns Brrrty: an 11ty run spawned the same way
     // (the same call, or the same options) sees the same environment.
     let brrrty_calls: Vec<(usize, String)> = lits

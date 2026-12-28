@@ -770,3 +770,143 @@ fn builds_at_once_leave_a_whole_record() {
     s.skips(&["--order-check"]);
     assert!(s.skips(&[]));
 }
+
+/// Pages `q00.md` on that hold `pages`, on a site whose `tagged` filter keeps its result between
+/// pages (#1204).
+fn keeps_a_list(pages: &[&str]) -> Site {
+    let config = "const memo = {};
+const wait = () => new Promise((r) => setTimeout(r, 5));
+const rank = (a, b) => b.data.rank - a.data.rank;
+const title = (a, b) => (a.data.title < b.data.title ? -1 : 1);
+module.exports = (c) => {
+  c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('fresh', (l) => l.filter((p) => p.data.rank > 0));
+  c.addFilter('byRank', (l) => l.sort(rank));
+  c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
+  c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
+  c.addFilter('titles', (l) => l.map((p) => p.data.title).join());
+  c.addShortcode('sortKept', () => { memo.x.sort(rank); return 'sorted'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let s = Site::new(&[
+        ("proj/package.json", "{\"type\":\"commonjs\"}"),
+        (
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
+        ),
+        ("proj/eleventy.config.js", config),
+    ]);
+    for (title, rank) in [("one", 2), ("two", 3), ("three", 1)] {
+        let post =
+            format!("---\ntitle: {title}\nrank: {rank}\ndate: 2024-01-01\ntags: post\n---\nx\n");
+        s.write(&format!("proj/src/p/{title}.md"), &post);
+    }
+    for (i, page) in pages.iter().enumerate() {
+        s.write(&format!("proj/src/q{i:02}.md"), page);
+    }
+    s
+}
+
+/// The build passes, having checked, and the pages of [`keeps_a_list`] show `want`.
+#[track_caller]
+fn checks_and_shows(s: &Site, want: &[&str]) {
+    let skipped = s.skips(&[]);
+    let shown: Vec<String> = (0..want.len())
+        .map(|i| {
+            let page = format!("proj/_site/q{i:02}/index.html");
+            let html = fs::read_to_string(s.dir.path().join(page)).unwrap();
+            html.trim()
+                .trim_start_matches("<p>")
+                .trim_end_matches("</p>")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(shown, want);
+    assert!(!skipped, "a list that is kept and changes needs the check");
+}
+
+const KEPT: &str = "{{ collections.post | tagged('x') | titles }}\n";
+const BY_RANK: &str = "two,one,three";
+const BY_TITLE: &str = "one,three,two";
+
+/// One page is edited to sort a list the config keeps: the pages after it show that order too,
+/// though nobody edited them. Real 11ty 3.1.8: corpus probe `1204u-edited`.
+#[test]
+fn an_edit_that_sorts_a_kept_list_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&[KEPT; 6]);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write(
+        "proj/src/q02.md",
+        "{{ collections.post | tagged('x') | byRank | titles }}\n",
+    );
+    let want = [BY_TITLE, BY_TITLE, BY_RANK, BY_RANK, BY_RANK, BY_RANK];
+    checks_and_shows(&s, &want);
+    checks_and_shows(&s, &want);
+    // Without the sort nothing needs the check any more.
+    s.write("proj/src/q02.md", KEPT);
+    checks_and_shows(&s, &[BY_TITLE; 6]);
+    assert!(s.skips(&[]));
+}
+
+/// A list a filter makes anew for each page may be sorted by the next one: nothing is shared.
+#[test]
+fn an_edit_that_sorts_a_new_list_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let sorted = "{{ collections.post | fresh | byRank | titles }}\n";
+    let s = keeps_a_list(&[KEPT, sorted, KEPT, sorted]);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    s.write("proj/src/q02.md", sorted);
+    assert!(s.skips(&[]));
+    let page = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
+    assert!(page.contains(BY_RANK), "{page}");
+}
+
+/// The same, sorted by a call that is given no list, on a page that has none.
+#[test]
+fn an_edit_that_sorts_a_kept_list_from_a_shortcode_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&[KEPT; 6]);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    // Last, so that no page may be given the list after it.
+    for (edited, want) in [
+        (
+            "proj/src/q05.md",
+            [BY_TITLE, BY_TITLE, BY_TITLE, BY_TITLE, BY_TITLE, "sorted"],
+        ),
+        (
+            "proj/src/q02.md",
+            [BY_TITLE, BY_TITLE, "sorted", BY_RANK, BY_RANK, "sorted"],
+        ),
+    ] {
+        s.write(edited, "{% sortKept %}\n");
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// Filters that sort a kept list and then wait, so that other pages' sorts come in between. Real
+/// 11ty 3.1.8: corpus probe `1204u-async`.
+#[test]
+fn an_edit_of_pages_that_sort_a_kept_list_and_wait_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let slow = |how: &str| format!("{{{{ collections.post | tagged('x') | {how} | titles }}}}\n");
+    let rank = slow("slowRank");
+    let s = keeps_a_list(&[rank.as_str(); 12]);
+    s.skips(&[]);
+    for i in (1..12).step_by(2) {
+        s.write(&format!("proj/src/q{i:02}.md"), &slow("slowTitle"));
+    }
+    checks_and_shows(&s, &[BY_RANK, BY_TITLE].repeat(6));
+}

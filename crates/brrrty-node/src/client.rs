@@ -5,13 +5,14 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
+use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
     JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
@@ -24,7 +25,7 @@ use crate::decode::{Piece, Pieces, decode_with, own_copy, whole};
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, Walk, WalkMemo};
-use crate::wire::{Added, Refs, Table};
+use crate::wire::{Added, Copied, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
 /// protocol. Written to a file Node runs (see [`crate::source_file`]).
@@ -262,6 +263,10 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
+    /// The link of a call ([`brrrty_js::functions::Link`]).
+    pub link: Link,
+    /// It took or gave a list the config keeps (see [`LentLists`]).
+    pub lent: bool,
     /// How it left the lists it reordered, where a replay gives them to it so once a render before
     /// it did the same (see [`left_lists`]). Empty for every other call.
     pub left: Vec<Json>,
@@ -550,6 +555,8 @@ struct Sent {
     /// Which call of its function this is, in one of several renders of a page
     /// ([`brrrty_js::traps::next_call`]).
     nth: Option<usize>,
+    /// See [`Request::link`].
+    link: Link,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -746,6 +753,7 @@ pub struct Worker {
     last_template: Option<(u64, bool)>,
     next_ticket: u64,
     sent_vars: SentVars,
+    lent: LentLists,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
@@ -754,6 +762,8 @@ pub struct Worker {
     walks: Option<String>,
     /// Whether it was started walking.
     started_walking: bool,
+    /// The thread that keeps the compile cache from growing without end (see [`empty_if_large`]).
+    compiled: Option<std::thread::JoinHandle<()>>,
     /// Where the build's own worker notes that this folder's builds walk; `None` for the
     /// replay check's.
     memo: Option<Memo>,
@@ -815,6 +825,115 @@ struct Request<'a> {
     lists: Vec<Option<Arc<Vec<Value>>>>,
     /// Where in `text` the template's variables are (see [`SentVars`]).
     ctx: Option<Ctx>,
+    /// The link of a call.
+    link: Link,
+}
+
+/// The lists the config's filters keep and give again (`lentLists` in the worker, which numbers
+/// them and counts how often each changed). A filter that sorts one in place sorts the site's own
+/// list, as in 11ty. Whether what a page has of it is out of date by then, the worker tells; here
+/// is what the site's code may have kept of Brrrty's copies.
+#[derive(Default)]
+struct LentLists {
+    /// How often each list changed, as far as replies told.
+    changes: HashMap<u64, u64>,
+    /// The links' tokens a list was given under that the next call has yet to take, by the render
+    /// that waits.
+    handed: HashMap<u64, Option<u64>>,
+    /// The lists of which the site's code may have kept a copy.
+    held: HashSet<u64>,
+    /// The site's code may hold a copy that isn't what 11ty has.
+    clash: bool,
+    /// The renders that made a call with a link, so that may have such a list.
+    renders: HashSet<u64>,
+    /// Whether each list is known to be kept and to change ([`brrrty_js::functions::note_list`]).
+    unsteady: HashMap<u64, Arc<AtomicBool>>,
+    /// Calls changed one while another waited with it.
+    mixed: bool,
+}
+
+impl LentLists {
+    /// Those of the links `open` that wait with a list in `unit`.
+    fn waiting(&self, mut open: Vec<u64>, unit: Option<u64>) -> Vec<u64> {
+        open.retain(|token| self.handed.get(token) == Some(&unit));
+        open
+    }
+
+    /// The list has changed `changes` times. Replies are read in any order.
+    fn changed(&mut self, list: u64, changes: u64) {
+        let known = self.changes.entry(list).or_default();
+        if changes > *known {
+            *known = changes;
+            self.clash |= self.held.contains(&list);
+        }
+    }
+
+    fn unsteady(&mut self, list: &Lent) -> &Arc<AtomicBool> {
+        let known = self.unsteady.entry(list.id).or_default();
+        if list.unsteady {
+            known.store(true, Ordering::Relaxed);
+        }
+        known
+    }
+
+    /// Whether what a page has of such a list may follow the order of the pages' calls, as far as
+    /// replies told.
+    fn follows_order(&self) -> bool {
+        self.mixed || self.unsteady.values().any(|u| u.load(Ordering::Relaxed))
+    }
+
+    /// The site's code may have kept a copy.
+    fn kept(&mut self, copy: Copied) {
+        self.held.insert(copy.list);
+        self.clash |= self.changes.get(&copy.list).copied().unwrap_or(0) != copy.changes;
+    }
+}
+
+/// A list one of the config's filters gave, as a reply names it.
+struct Lent {
+    id: u64,
+    /// How often it has changed.
+    changes: u64,
+    /// The config keeps it, and it changes.
+    unsteady: bool,
+}
+
+/// What a reply says of the lists the config's filters keep (`lentCall` in the worker).
+struct LentReply {
+    /// The one the call gave.
+    gave: Option<Lent>,
+    /// It took the one the call before it gave, not a copy.
+    took: bool,
+    /// Those that changed.
+    resorted: Vec<Lent>,
+    /// What the render has of one of them isn't in the order the list is in now.
+    outdated: bool,
+    /// Another call changed one while this one waited with it.
+    mixed: bool,
+}
+
+impl LentReply {
+    fn of(frame: &Frame) -> LentReply {
+        let list = |v: &Json| {
+            Some(Lent {
+                id: v.get(0)?.as_u64()?,
+                changes: v.get(1)?.as_u64()?,
+                unsteady: v.get(2)?.as_u64()? == 1,
+            })
+        };
+        let head = &frame.head;
+        LentReply {
+            gave: head.get("lent").and_then(list),
+            took: head.get("took").is_some(),
+            resorted: head
+                .get("resorted")
+                .and_then(Json::as_array)
+                .map(|l| l.iter().filter_map(list).collect())
+                .unwrap_or_default(),
+            outdated: head.get("outdated").and_then(Json::as_bool) == Some(true),
+            mixed: head.get("mixed").and_then(Json::as_bool) == Some(true),
+        }
+    }
 }
 
 /// A template's variables in a request.
@@ -997,6 +1116,7 @@ impl<'a> Request<'a> {
             on_collection: Vec::new(),
             lists: Vec::new(),
             ctx: None,
+            link: Link::default(),
         }
     }
 }
@@ -1063,7 +1183,10 @@ impl Worker {
     /// worker's `hasBeforeWork`), and loads twice where one already was when it registers the
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
-    /// Only the time depends on this guess: the worker decides by what the config registers.
+    ///
+    /// A small site's worker starts walking too (see [`crate::size`]), unless
+    /// `BRRRTY_JS_EXPORTS=freeze`.
+    /// Only the time depends on these guesses: the worker decides by what the config registers.
     ///
     /// `node` is the program alone, which may not have said yet that it is Node (see
     /// [`crate::ask_node`]): wait for that before the first request.
@@ -1075,7 +1198,12 @@ impl Worker {
         config: &Path,
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
-            .then(|| Walk::because("the config names an event that runs before the build"));
+            .then(|| Walk::because("the config names an event that runs before the build"))
+            .or_else(|| {
+                let asked = std::env::var_os("BRRRTY_JS_EXPORTS").is_some_and(|v| v == "freeze");
+                (!asked && crate::size::small_site(root))
+                    .then(|| Walk::because("the site is small"))
+            });
         Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
 
@@ -1130,6 +1258,27 @@ impl Worker {
         }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
+        }
+        // Keep what V8 compiles, of the worker and of the site's code, for the next build:
+        // compiling is most of what loading them costs. In the user's own cache folder, not Node's
+        // default under the system's temporary one, where another user could make the folder first
+        // and plant code. In the environment, as only that covers the worker's own source too; the
+        // worker takes it out again before any of the site's code runs. The user's own variables
+        // win (Node follows `NODE_DISABLE_COMPILE_CACHE` whatever is set here).
+        cmd.env_remove("BRRRTY_COMPILE_CACHE");
+        let mut compiled = None;
+        if std::env::var_os("NODE_COMPILE_CACHE").is_none_or(|v| v.is_empty())
+            && let Some(folder) = walk_memo::cache_folder(root, "node-compile-cache")
+        {
+            cmd.env("NODE_COMPILE_CACHE", &folder);
+            cmd.env("BRRRTY_COMPILE_CACHE", "1");
+            // Not for the replay check's workers, which start beside the build's own.
+            if replay.is_none() {
+                compiled = std::thread::Builder::new()
+                    .name("brrrty-compile-cache".into())
+                    .spawn(move || empty_if_large(&folder))
+                    .ok();
+            }
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -1228,6 +1377,7 @@ impl Worker {
             last_template: None,
             next_ticket: 0,
             sent_vars: SentVars::default(),
+            lent: LentLists::default(),
             stats: Stats {
                 started: Some(Instant::now()),
                 ..Stats::default()
@@ -1236,6 +1386,7 @@ impl Worker {
             walks: None,
             started_walking,
             memo,
+            compiled,
         })
     }
 
@@ -1554,6 +1705,7 @@ impl Worker {
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
+                    link: req.link,
                 });
             }
         }
@@ -1784,6 +1936,12 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    link: req.link,
+                    lent: frame.as_ref().is_some_and(|f| {
+                        ["lent", "took", "resorted"]
+                            .iter()
+                            .any(|key| f.head.get(key).is_some())
+                    }),
                     left: Vec::new(),
                 }));
                 unchecked |= dropped;
@@ -1812,7 +1970,11 @@ impl Worker {
                 )
             });
             let moved = frame.head.get("reordered").cloned();
+            let lent = LentReply::of(&frame);
             let mut r = self.interpret(frame, &what);
+            if let Some(refused) = self.follow_lent(req.link, &lent, &r) {
+                r = JsResult::Refused(refused);
+            }
             if let Some(moved) = moved
                 && let JsResult::Ok(d) = &mut r
             {
@@ -2083,21 +2245,36 @@ impl Worker {
                         crate::wire::string(&mut text, what);
                     }
                 }
+                let context = brrrty_js::functions::take_context();
+                let link = context.link;
                 text.push_str(",\"args\":[");
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         text.push(',');
                     }
-                    self.table.argument(a, true, &mut text, &mut added)?;
+                    self.table.on_its_own = i == 0 && link.owned.is_some();
+                    let written = self.table.argument(a, true, &mut text, &mut added);
+                    self.table.on_its_own = false;
+                    written?;
                 }
                 text.push(']');
-                let context = brrrty_js::functions::take_context();
-                let link = context.link;
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
+                }
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                let open = self.lent.waiting(brrrty_js::functions::open_links(), unit);
+                if !open.is_empty() {
+                    let _ = write!(text, ",\"open\":{open:?}");
+                }
+                if let Some(unit) = unit
+                    && (self.lent.renders.contains(&unit)
+                        || (link.keep.is_some() || link.owned.is_some())
+                            && self.lent.renders.insert(unit))
+                {
+                    let _ = write!(text, ",\"render\":{unit}");
                 }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
@@ -2161,6 +2338,7 @@ impl Worker {
                     added,
                     lists,
                     ctx,
+                    link,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -2569,6 +2747,58 @@ impl Worker {
         }
     }
 
+    /// Follow the lists the config's filters keep and give again (`lentLists` in the worker)
+    /// through a call's reply. Why the call is refused, where Brrrty's copies of one would show.
+    fn follow_lent(
+        &mut self,
+        link: Link,
+        lent: &LentReply,
+        r: &JsResult<Decoded>,
+    ) -> Option<Refusal> {
+        if lent.took
+            && let Some(token) = link.owned
+        {
+            self.lent.handed.remove(&token);
+        }
+        self.lent.mixed |= lent.mixed;
+        for list in &lent.resorted {
+            self.lent.changed(list.id, list.changes);
+            self.lent.unsteady(list);
+        }
+        if let (Some(list), JsResult::Ok(d)) = (&lent.gave, r)
+            && matches!(d.value, Value::Array(_))
+        {
+            brrrty_js::functions::note_list(self.lent.unsteady(list));
+            if let Some(token) = link.keep {
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                self.lent.handed.insert(token, unit);
+            }
+            let copied = Copied {
+                list: list.id,
+                changes: list.changes,
+            };
+            self.table.note_copied(&d.value, copied);
+        }
+        let name = brrrty_js::functions::calling()
+            .map_or_else(|| "a function".to_string(), |f| format!("`{f}`"));
+        let advice =
+            "return a new list instead (to sort or reorder, do it on a copy: `[...arr].sort(...)`)";
+        if std::mem::take(&mut self.lent.clash) {
+            return Some(Refusal {
+                why: format!(
+                    "{name} is given a list that one function keeps and changes on later pages (it sorts it in place, say) and another function keeps too, so what that one shows follows 11ty's own page order; {advice}"
+                ),
+                impure: true,
+            });
+        }
+        lent.outdated.then(|| Refusal {
+            why: format!(
+                "{name} changes a list the config keeps, which this page was given before: in 11ty what the page has of it changes too, which Brrrty can't follow, so {advice}"
+            ),
+            impure: false,
+        })
+    }
+
     /// What a reply means.
     fn interpret(&mut self, frame: Frame, what: &str) -> JsResult<Decoded> {
         let Frame {
@@ -2602,6 +2832,9 @@ impl Worker {
             let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
             if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
                 brrrty_js::traps::note_held_list(&l);
+                if let Some(copy) = self.table.copied(&Value::Array(l)) {
+                    self.lent.kept(copy);
+                }
             }
         }
         if let Some(why) = reply.get("again") {
@@ -2855,6 +3088,37 @@ impl Worker {
         let mut f = self.fail(&format!(
             "{why}, so the pages are rendered one at a time in 11ty's order"
         ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
+    }
+
+    /// Whether a list that a filter of the config keeps between pages changed. Only the order check
+    /// tells whether a page shows that, so a build that ran it leaves no later one without
+    /// ([`brrrty_js::order_check::decided`]).
+    fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
+        if self.lent.renders.is_empty() {
+            return Ok(false);
+        }
+        if self.lent.follows_order() {
+            return Ok(true);
+        }
+        // A call that was given none may have changed one, and no reply told.
+        let text = op_text("unsteadyLists", |t| {
+            let renders: Vec<u64> = self.lent.renders.iter().copied().collect();
+            let _ = write!(t, ",\"renders\":{}", json!(renders));
+        });
+        // Not `request`, which has the replays make it too.
+        let frame = self.exchange(&text, None, "the lists the config keeps")?;
+        Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+    }
+
+    /// The build left the order check out and needs it: it has to be made again.
+    fn again_with_check(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!("note: the build is made again with the order check: {why}");
+        }
+        let mut f = self.fail(&format!("{why}, so the order check has to run"));
         f.again = true;
         self.failed = Some(f.clone());
         f
@@ -3819,6 +4083,8 @@ impl JsRuntime for Worker {
                 one_way: false,
                 unchecked: false,
                 images: false,
+                link: req.link,
+                lent: false,
                 left: Vec::new(),
                 // After every call made.
                 at: self.next_id + 1,
@@ -3910,6 +4176,18 @@ impl JsRuntime for Worker {
         // each call the numbers it drew the first time.
         if !self.serial && self.drew_seeded {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+        }
+        match self.kept_lists_change() {
+            Ok(false) => {}
+            Ok(true) => {
+                let lacking = brrrty_js::order_check::needed(&self.root);
+                brrrty_js::order_check::decided(&self.root);
+                if lacking {
+                    let why = "a list that a filter of the config keeps between pages changes";
+                    return JsResult::Failed(self.again_with_check(why));
+                }
+            }
+            Err(f) => return JsResult::Failed(f),
         }
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(left.to_vec());
@@ -4152,6 +4430,35 @@ impl Drop for Worker {
         }
         self.stop_group();
         self.finish_stderr();
+        // Done long ago, unless it had something to remove.
+        if let Some(t) = self.compiled.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Node never removes what its compile cache keeps, and a site's own code may import a file under a
+/// new URL each time (`./lib.js?t=<now>`), so past a limit a folder starts again. Each version of
+/// Node has one of its own in `cache`.
+///
+/// Beside the build, as counting the files takes a while: only a cache, so a file may go while Node
+/// looks for it.
+fn empty_if_large(cache: &Path) {
+    const MOST: usize = 20_000;
+    let Ok(versions) = std::fs::read_dir(cache) else {
+        return;
+    };
+    for version in versions.flatten() {
+        // A link isn't Node's doing.
+        if !version.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let files = || std::fs::read_dir(version.path()).into_iter().flatten();
+        if files().count() > MOST {
+            for file in files().flatten() {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 }
 

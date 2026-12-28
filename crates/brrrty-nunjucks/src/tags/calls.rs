@@ -345,7 +345,9 @@ impl Renderer<'_> {
                 self.filter_linked(inner, iargs, ikw.as_deref(), scope, Some(token))
             })
             .map_err(|e| e.locate(Some(span), &scope.tpl.program.name))?;
-            let mut argv = self.eval_args(&args[1..], kwargs, scope)?;
+            let mut argv = brrrty_js::functions::between_links(token, || {
+                self.eval_args(&args[1..], kwargs, scope)
+            })?;
             argv.insert(0, first);
             owned = Some(token);
             argv

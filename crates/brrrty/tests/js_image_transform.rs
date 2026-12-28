@@ -197,7 +197,7 @@ fn build(dir: &Path, walk: bool) -> (Output, String) {
     c.current_dir(dir)
         .arg("build")
         .env("BRRRTY_JS_TRACE", "1")
-        .env_remove("BRRRTY_JS_EXPORTS")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .env_remove("BRRRTY_NODE");
     if walk {
         c.env("BRRRTY_JS_EXPORTS", "walk");

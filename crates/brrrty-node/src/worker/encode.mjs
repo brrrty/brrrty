@@ -225,6 +225,15 @@ const TRAP_KEYS = new Set(["templateContent", "content", "template", "collection
 // none is any call's own to change.
 const sentObjects = new WeakSet();
 
+// The lists only filters of an expression (`a | f | g`) gave, each as a whole result, to a number
+// of its own: the site's code may keep one, and Brrrty's copies of it are where Brrrty knows. One
+// that crosses any other way (in data, in a collection, inside another value) isn't one any more.
+const lentLists = new WeakMap();
+// Those that aren't any more: a page may still have a copy of one from before.
+const crossedLists = new WeakMap();
+// Whether the value being encoded is such a result.
+let lending = false;
+
 // Whether a page can read inside `v` once it has crossed: a plain object, a list or a Map (a
 // Date holds only its time). Any other object crosses as refused, or as its text.
 function crossesOpen(v) {
@@ -440,6 +449,10 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
     }
     if (Array.isArray(v) && proto === Array.prototype) {
+      if ((!lending || stack.length > 0) && lentLists.has(v)) {
+        crossedLists.set(v, lentLists.get(v));
+        lentLists.delete(v);
+      }
       // Templates can read a property set on an array (`list.total`).
       const extra = Object.keys(v).filter((k) => !(String(k >>> 0) === k && (k >>> 0) !== 4294967295));
       if (extra.length) return { $x: `an array with other properties (${extra.join(", ")})` };

@@ -246,10 +246,9 @@ impl Sensitive {
         let text = crate::markers::default_config(root)
             .and_then(|c| read_text(&root.join(c)))
             .unwrap_or_default();
-        let re = regex::Regex::new(
-            r#"process\.env(?:\s*\.\s*([A-Za-z_][\w]*)|\s*\[\s*["'`]([A-Za-z_][\w]*)["'`]\s*\]|\s*\[)"#,
-        )
-        .expect("valid");
+        let re = crate::pattern!(
+            r#"process\.env(?:\s*\.\s*([A-Za-z_][\w]*)|\s*\[\s*["'`]([A-Za-z_][\w]*)["'`]\s*\]|\s*\[)"#
+        );
         let mut out = Sensitive::fixed();
         for c in re.captures_iter(&text) {
             match c.get(1).or_else(|| c.get(2)) {
@@ -448,9 +447,7 @@ fn single_command(cmd: &str) -> bool {
 
 /// Whether a script defines a shell function (`f() { … }`, `function f`).
 fn defines_function(cmd: &str) -> bool {
-    regex::Regex::new(r"(^|[;&|\n(])\s*(function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*\{")
-        .expect("valid")
-        .is_match(cmd)
+    crate::pattern!(r"(^|[;&|\n(])\s*(function\s+[\w-]+|[\w-]+\s*\(\s*\))\s*\{").is_match(cmd)
 }
 
 /// Whether a command is exactly one plain 11ty command `brrrty init` can rewrite:
@@ -972,8 +969,8 @@ fn mentions_word(w: &str) -> bool {
 
 /// `w` with shell redirections (`> log.txt`, `2>&1`, `&>out`, `< in`) left out.
 fn without_redirections(w: Vec<String>) -> Vec<String> {
-    let op = regex::Regex::new(r"^(\d*|&)(>>?|<)(&(\d+|-))?$").expect("valid");
-    let attached = regex::Regex::new(r"^(\d*|&)(>>?|<)\S").expect("valid");
+    let op = crate::pattern!(r"^(\d*|&)(>>?|<)(&(\d+|-))?$");
+    let attached = crate::pattern!(r"^(\d*|&)(>>?|<)\S");
     let mut out = Vec::new();
     let mut it = w.into_iter();
     while let Some(x) = it.next() {
@@ -1083,11 +1080,9 @@ fn split_unquoted(script: &str) -> Vec<&str> {
 fn steps(script: &str) -> Vec<String> {
     // cmd.exe's `set NAME=value &` sets a variable for the commands after it: the
     // same as a `NAME=value` prefix.
-    static SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(^|[\s;&|(])set\s+([A-Za-z_]\w*=(?:"[^"]*"|[^\s&"]*))\s*&([^&]|$)"#)
-            .unwrap()
-    });
-    let script = SET
+    let set =
+        crate::pattern!(r#"(^|[\s;&|(])set\s+([A-Za-z_]\w*=(?:"[^"]*"|[^\s&"]*))\s*&([^&]|$)"#);
+    let script = set
         .replace_all(&without_heredocs(script), "$1$2 $3")
         .into_owned();
     split_unquoted(&script)
@@ -1353,8 +1348,8 @@ fn normalize(p: &Path) -> Option<std::path::PathBuf> {
 /// [`MAX_FILES`] files); a hash of every file read when it does.
 fn uses_api(root: &Path, file: &str) -> Option<String> {
     use std::io::Read as _;
-    let api = regex::Regex::new(r#"@11ty/eleventy["'`/]"#).expect("valid");
-    let local = regex::Regex::new(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#).expect("valid");
+    let api = crate::pattern!(r#"@11ty/eleventy["'`/]"#);
+    let local = crate::pattern!(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#);
     let first = resolve(root, Path::new(""), file)?;
     let mut queue = vec![first];
     let mut seen: Vec<std::path::PathBuf> = Vec::new();
@@ -1468,7 +1463,7 @@ struct Run {
 /// loads (Node's resolution, up to [`MAX_FILES`] files), with a hash of every file read.
 fn js_use(root: &Path, file: &str) -> Option<(crate::eleventy_js::JsUse, String)> {
     use std::io::Read as _;
-    let local = regex::Regex::new(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#).expect("valid");
+    let local = crate::pattern!(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#);
     let first = resolve(root, Path::new(""), file)?;
     let mut queue = vec![first];
     let mut seen: Vec<std::path::PathBuf> = Vec::new();
@@ -2098,6 +2093,33 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         std::fs::create_dir(t.path().join("src")).unwrap();
         t
+    }
+
+    /// Every build reads the scripts several times before it starts Node, so the patterns are
+    /// compiled once: compiling them is nearly all a read costs.
+    #[test]
+    fn reading_the_scripts_again_costs_next_to_nothing() {
+        let t = site();
+        let scripts =
+            json!({"scripts": {"build": "eleventy --quiet > log.txt", "start": "node build.js"}});
+        std::fs::write(t.path().join("package.json"), scripts.to_string()).unwrap();
+        std::fs::write(
+            t.path().join("eleventy.config.js"),
+            "module.exports = () => {};\n",
+        )
+        .unwrap();
+        std::fs::write(t.path().join("build.js"), "require('./lib.js');\n").unwrap();
+        std::fs::write(t.path().join("lib.js"), "module.exports = 1;\n").unwrap();
+        let first = read(t.path());
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            assert_eq!(
+                read(t.path()).map(|c| c.fingerprint()),
+                first.as_ref().map(|c| c.fingerprint())
+            );
+        }
+        let took = start.elapsed();
+        assert!(took.as_millis() < 500, "50 reads took {took:?}");
     }
 
     fn args_of(step: &str) -> Vec<(String, Option<String>)> {

@@ -55,7 +55,7 @@
 //! are replayed before it, in the replay's order, then those made after it.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -702,6 +702,10 @@ enum Step {
     Call(usize),
     /// [`Together::calls`].
     Together(Vec<usize>),
+    /// See [`Calls::unsteady`].
+    Unsteady(String),
+    /// Every call is made ([`Handed::end`]).
+    End,
 }
 
 /// The calls of computed functions that 11ty starts all at once (see the worker's `together`), by
@@ -896,6 +900,10 @@ struct Unit {
     /// Handles of functions made by calls that its requests use before its
     /// own replies made them: another unit must have made them.
     needs: HashSet<u64>,
+    /// Its calls run with none of another's in between, in either replay: it has a list the config
+    /// keeps ([`Record::lent`]). Calls in turn would never run one render's sort of it before
+    /// another's first look at it.
+    whole: bool,
 }
 
 /// Every function handle in `j`: `{"$f": n}` forms, and with `fields`, a
@@ -1036,6 +1044,20 @@ impl Calls {
         split
     }
 
+    /// The request that asks, once `records` are made, whether a list that a filter of the config
+    /// gave a render that shows other pages' content is one the config keeps and changes. 11ty may
+    /// try such a page again after all others, an order no replay runs.
+    fn unsteady(&self, records: &[usize]) -> Option<String> {
+        let renders: BTreeSet<u64> = records
+            .iter()
+            .map(|&i| &self.records[i])
+            .filter(|r| r.lent && brrrty_js::functions::is_beside_content(r.unit))
+            .map(|r| r.unit)
+            .collect();
+        (!renders.is_empty())
+            .then(|| json!({"op": "unsteadyLists", "renders": renders}).to_string())
+    }
+
     fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
         let mut index: HashMap<u64, usize> = HashMap::new();
         let mut units: Vec<Unit> = Vec::new();
@@ -1047,10 +1069,12 @@ impl Calls {
                     page: r.page,
                     records: Vec::new(),
                     needs: HashSet::new(),
+                    whole: false,
                 });
                 units.len() - 1
             });
             units[u].records.push(i);
+            units[u].whole |= r.lent;
         }
         if !with_needs {
             return units;
@@ -1164,10 +1188,13 @@ fn replay(
             let order = order_of(calls, &units, interleave);
             let together = Together::of(calls, &units, &order, orders.start);
             steps.extend(together.steps(sequence(&units, &order, interleave)));
+            steps.extend(calls.unsteady(&phase.records).map(Step::Unsteady));
         }
         if orders.only_start {
             let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
             steps.truncate(end.map_or(0, |end| end + 1));
+        } else {
+            steps.push(Step::End);
         }
         return ahead(w, calls, &steps, early);
     }
@@ -1176,6 +1203,7 @@ fn replay(
         functions: HashMap::new(),
         defined: HashSet::new(),
         changed: calls.lines_sent,
+        handed: Handed::default(),
         other: Vec::new(),
         moved: HashSet::new(),
     };
@@ -1190,6 +1218,13 @@ fn replay(
         if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
             break;
         }
+        if let Some(ask) = calls.unsteady(&phase.records) {
+            steady(&send(w, &ask, None)?)?;
+        }
+    }
+    // A replay of the start alone leaves out calls that take what others gave.
+    if !orders.only_start {
+        st.handed.end()?;
     }
     Ok(st.other)
 }
@@ -1219,8 +1254,14 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
         let mut active: Vec<(usize, usize)> = order.iter().map(|&u| (u, 0)).collect();
         while !active.is_empty() {
             for slot in active.iter_mut() {
-                sequence.push(units[slot.0].records[slot.1]);
-                slot.1 += 1;
+                let unit = &units[slot.0];
+                let to = if unit.whole {
+                    unit.records.len()
+                } else {
+                    slot.1 + 1
+                };
+                sequence.extend_from_slice(&unit.records[slot.1..to]);
+                slot.1 = to;
             }
             active.retain(|(u, at)| *at < units[*u].records.len());
         }
@@ -1267,6 +1308,7 @@ fn ahead(
         w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
         let mut sent = 0;
+        let mut handed = Handed::default();
         // What each kind of call cost this Node, which runs them one after another: the time
         // since the reply before (`BRRRTY_JS_TRACE`).
         let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
@@ -1280,11 +1322,17 @@ fn ahead(
                 while sent < steps.len() && sent - done < AHEAD {
                     let line = match &steps[sent] {
                         &Step::Line(i) => calls.lines[i].text.to_string(),
+                        Step::End => break,
                         Step::Together(order) => {
                             let texts = order
                                 .iter()
                                 .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
                             let (id, line) = w.line_for(&together_text(texts), None);
+                            ids.push_back(id);
+                            line
+                        }
+                        Step::Unsteady(ask) => {
+                            let (id, line) = w.line_for(ask, None);
                             ids.push_back(id);
                             line
                         }
@@ -1315,6 +1363,24 @@ fn ahead(
                 }
                 let r = match step {
                     Step::Line(_) => continue,
+                    Step::End => match std::mem::take(&mut handed).end() {
+                        Ok(()) => continue,
+                        Err(f) => break 'all Err(f),
+                    },
+                    Step::Unsteady(_) => {
+                        let mut wait = w.wait();
+                        let got = match w.next_frame("a request of the replay check", &mut wait) {
+                            Ok(got) => got,
+                            Err(f) => break 'all Err(failed(f)),
+                        };
+                        if ids.pop_front() != Some(got.id) {
+                            break 'all Err(runtime("the replay check got a reply out of order"));
+                        }
+                        match heard(got).and_then(|got| steady(&got)) {
+                            Ok(()) => continue,
+                            Err(e) => break 'all Err(e),
+                        }
+                    }
                     // Named by the first of them; a computed function asks nothing.
                     Step::Together(order) => &calls.records[order[0]],
                     &Step::Call(i) => &calls.records[i],
@@ -1361,23 +1427,25 @@ fn ahead(
                         Err(e) => break 'all Err(e),
                     }
                 }
-                if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
+                let same = if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
                     && i >= planned.from
                 {
                     // One that isn't the very same text is looked at when all are there.
                     if planned.reply(i).is_none_or(|made| *made != *got.body) {
-                        early.push((i, got.body));
+                        early.push((i, got.body.clone()));
                     }
+                    true
                 } else if !r.left.is_empty() {
                     let want = wants.pop_front();
                     if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
                         other.push(r.unit);
                     }
-                } else if !r.unchecked && !same_body(&got.body, &r.body) {
-                    break 'all Err(Failure::Differs(
-                        difference(r, &got.body),
-                        r.handle.map(u64::from),
-                    ));
+                    true
+                } else {
+                    r.unchecked || same_body(&got.body, &r.body)
+                };
+                if let Err(f) = handed.judge(r, &got.body, same) {
+                    break 'all Err(f);
                 }
             }
             Ok(other)
@@ -1408,6 +1476,65 @@ fn ahead(
     out
 }
 
+/// The replies that differ from the first run's only in what the next filter of the expression
+/// was handed (`a | f | g`): `f` gave a list it keeps, which another page's `g` has sorted since.
+/// The template never sees that list. `g` has the site's own in either run, not a copy, so its
+/// result tells whether the order of the pages shows. By the link's token, `f`'s call and reply.
+#[derive(Default)]
+struct Handed(HashMap<u64, (Arc<Record>, Box<str>)>);
+
+impl Handed {
+    /// Whether the replay may go on after a reply. `same`: it is the first run's.
+    fn judge(&mut self, r: &Arc<Record>, got: &str, same: bool) -> Result<(), Failure> {
+        let both = |key: &str| {
+            [&*r.body, got]
+                .iter()
+                .all(|body| parse(body).get(key).is_some_and(|v| !v.is_null()))
+        };
+        if let Some(before) = r.link.owned.and_then(|token| self.0.remove(&token))
+            && !both("took")
+        {
+            return Err(differs(&before.0, &before.1));
+        }
+        if same {
+            return Ok(());
+        }
+        // A function in the list is told apart by where it first appears (`State::same`).
+        match r.link.keep {
+            Some(token) if !r.made && both("lent") => {
+                self.0.insert(token, (r.clone(), got.into()));
+                Ok(())
+            }
+            _ => Err(differs(r, got)),
+        }
+    }
+
+    /// Every call is made: one whose reply no other call took is a difference.
+    fn end(self) -> Result<(), Failure> {
+        match self.0.values().next() {
+            Some((r, got)) => Err(differs(r, got)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The reply to [`Calls::unsteady`].
+fn steady(got: &Frame) -> Result<(), Failure> {
+    let reply = parse(&got.body);
+    match reply["ok"].as_array().map(Vec::as_slice) {
+        Some([]) => Ok(()),
+        Some(_) => Err(Failure::Differs(
+            "a page shows the content of other pages (`templateContent`) and a list that a filter of the config keeps between pages, which the pages' calls sort in place: 11ty may render that page again after every other page, so the list's order follows them".into(),
+            None,
+        )),
+        None => Err(runtime("the replay check got a reply it can't read")),
+    }
+}
+
+fn differs(r: &Record, got: &str) -> Failure {
+    Failure::Differs(difference(r, got), r.handle.map(u64::from))
+}
+
 /// The first run's handles of functions calls made, to the replay's, and
 /// what the replay's worker has been sent.
 struct State<'c> {
@@ -1417,6 +1544,7 @@ struct State<'c> {
     defined: HashSet<u32>,
     /// The lines that change items were sent up to here, by index into [`Calls::lines`].
     changed: usize,
+    handed: Handed,
     /// See [`Handle::finish`].
     other: Vec<u64>,
     /// The lists that renders of this replay have reordered (see [`from_left`]).
@@ -1470,16 +1598,20 @@ fn stepped(
         while !active.is_empty() {
             let mut progressed = false;
             for slot in active.iter_mut() {
-                let (u, at) = *slot;
-                let i = units[u].records[at];
-                if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
-                    continue;
+                let unit = &units[slot.0];
+                while let Some(&i) = unit.records.get(slot.1) {
+                    if !calls.uses(i).iter().all(|h| st.functions.contains_key(h)) {
+                        break;
+                    }
+                    if step(st, w, i)? {
+                        return Ok(true);
+                    }
+                    slot.1 += 1;
+                    progressed = true;
+                    if !unit.whole {
+                        break;
+                    }
                 }
-                if step(st, w, i)? {
-                    return Ok(true);
-                }
-                slot.1 += 1;
-                progressed = true;
             }
             active.retain(|(u, at)| *at < units[*u].records.len());
             if !progressed && !active.is_empty() {
@@ -1620,12 +1752,7 @@ impl State<'_> {
         } else {
             same_body(&got.body, &r.body)
         };
-        if !same {
-            return Err(Failure::Differs(
-                difference(r, &got.body),
-                r.handle.map(u64::from),
-            ));
-        }
+        self.handed.judge(r, &got.body, same)?;
         self.forgotten(w, &got)
     }
 
@@ -1677,6 +1804,10 @@ fn result(body: &str) -> Json {
         o.remove("itemReads");
         o.remove("itemTraps");
         o.remove("itemKeys");
+        // Which list of the site's own a filter gave, and what the next did with it.
+        o.remove("lent");
+        o.remove("took");
+        o.remove("resorted");
         // Told once each, by the build's worker alone.
         o.remove("held");
         // What a render read isn't what it gives: one that remembers a text reads less.
@@ -1862,6 +1993,8 @@ mod difference_tests {
             one_way: false,
             unchecked: false,
             images: false,
+            link: Default::default(),
+            lent: false,
             left: Vec::new(),
             at: 0,
             stood: 0,
