@@ -1,0 +1,295 @@
+//! `worker/with_locals.mjs`: a template function made from text that reads its data through
+//! `with (locals)`, as ejs makes them, is compiled without the `with` where that changes nothing.
+
+use std::process::Command;
+
+const START: &str = r#"
+import vm from "node:vm";
+import { types } from "node:util";
+const source = process.binding("natives")["internal/deps/acorn/acorn/dist/acorn"];
+const m = { exports: {} };
+new Function("exports", "module", source)(m.exports, m);
+const make = withLocalsCompiler(() => m.exports, Function, types.isProxy);
+const PARAMS = "locals, escapeFn, include, rethrow";
+// The text ejs 3.1.10 makes of a template whose code is `body`.
+const text = (body) => `var __line = 1
+  , __lines = "text"
+  , __filename = undefined;
+try {
+  var __output = "";
+  function __append(s) { if (s !== undefined && s !== null) __output += s }
+  with (locals || {}) {
+    ; ${body}
+  }
+  return __output;
+} catch (e) {
+ rethrow(e, __lines, __filename, __line, escapeFn);
+}
+`;
+const rethrow = (e, lines, file, line) => { throw new Error(`${line}: ${e.name}: ${e.message}`); };
+const bare = (data) => Object.assign(Object.create(null), data);
+const call = (fn, data) => {
+  const self = { me: "context" };
+  try { return fn.call(self, data, String, () => "inc", rethrow); } catch (e) { return `threw ${e.message}`; }
+};
+"#;
+
+/// What the module, then `START` and `script`, prints as JSON.
+fn run(script: &str) -> Option<serde_json::Value> {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("run.mjs");
+    let source = include_str!("../src/worker/with_locals.mjs");
+    std::fs::write(&file, format!("{START}\n{source}\n{script}\n")).unwrap();
+    let o = Command::new("node")
+        .arg("--no-deprecation")
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    Some(serde_json::from_slice(&o.stdout).unwrap())
+}
+
+/// The template's code, its data, and whether the `with` can go. Each gives what it gives with it.
+const CASES: &[(&str, &str, bool)] = &[
+    (
+        "for (const i of list) __append(i + title)",
+        "{ list: [1, 2], title: 'x' }",
+        true,
+    ),
+    // Names nothing declares are globals, in and out of a callback.
+    (
+        "g1 = 2; for (g2 of list) g1 += g2; __append(list.findIndex((i) => i === g2) + ':' + g1)",
+        "{ list: [1, 2] }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(typeof nothing + typeof title)",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(nothing)",
+        "{ list: [1] }",
+        true,
+    ),
+    // The data hides what is outside: a global, the template's own names.
+    (
+        "for (const i of list) __append(Math + __line + undefined)",
+        "{ list: [1], Math: 'm', __line: 'l', undefined: 'u' }",
+        true,
+    ),
+    // The code's own names hide the data's.
+    (
+        "for (const title of list) __append(title); { let title = 9; __append(title) } __append([3].map((title) => title)); __append(title)",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "let title = 5; for (const i of list) __append(title)",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    // What is no name of the data.
+    (
+        "for (const i of list) __append(i.title + ({ title: 1 }).title + this.me)",
+        "{ list: [{ title: 2 }], title: 'x' }",
+        true,
+    ),
+    (
+        "var n = 0; for (const i of list) n += i; __append(n)",
+        "{ list: [1, 2] }",
+        true,
+    ),
+    // The data's own functions get the data as `this`.
+    (
+        "for (const i of list) __append(who(i))",
+        "{ list: [1], name: 'n', who() { return this && this.name } }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(who`a`)",
+        "{ list: [1], name: 'n', who() { return this && this.name } }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(who?.(i))",
+        "{ list: [1], name: 'n', who() { return this && this.name } }",
+        false,
+    ),
+    // A write, a declaration and a delete of a name of the data.
+    (
+        "for (const i of list) title += i; __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) n++; __append(n)",
+        "{ list: [1], n: 1 }",
+        false,
+    ),
+    (
+        "for (title of list); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (title in list); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) [title, { a: n = 2, ...rest }] = [i, {}]; __append(title + n)",
+        "{ list: [1], title: 'x', n: 1, rest: 1 }",
+        false,
+    ),
+    (
+        "for (var title of list); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) { function title() {} } __append(typeof title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) delete title; __append(typeof title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    // The data itself, and code that names nothing.
+    (
+        "for (const i of list) locals.later = i; __append(later)",
+        "{ list: [1] }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(eval('title'))",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) arguments[0].later = i; __append(later)",
+        "{ list: [1] }",
+        false,
+    ),
+    (
+        "for (const i of list) with ({ a: 1 }) __append(a + title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(typeof title)",
+        "{ list: [1], title: 'x', [Symbol.unscopables]: { title: true } }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(title)",
+        "{ list: [1], get title() { return 'x' } , let: 1 }",
+        true,
+    ),
+    (
+        "for (const i of list) { __append(let) }",
+        "{ list: [1], let: 1 }",
+        false,
+    ),
+];
+
+#[test]
+fn a_template_gives_the_same_without_its_with() {
+    let cases: Vec<String> = CASES
+        .iter()
+        .map(|(code, data, _)| {
+            format!(
+                "[{}, () => bare({data})]",
+                serde_json::to_string(code).unwrap()
+            )
+        })
+        .collect();
+    let Some(got) = run(&format!(
+        r#"
+const cases = [{}];
+console.log(JSON.stringify(cases.map(([code, data]) => {{
+  const real = new Function(PARAMS, text(code));
+  const made = make([PARAMS, text(code)], real);
+  const want = call(real, data());
+  delete globalThis.g1; delete globalThis.g2;
+  const got = made === null ? want : call(made, data());
+  return [want, got, made !== null && made.without(data()) !== null];
+}})));"#,
+        cases.join(",\n")
+    )) else {
+        return;
+    };
+    for ((code, data, gone), got) in CASES.iter().zip(got.as_array().unwrap()) {
+        assert_eq!(got[0], got[1], "{code} with {data}");
+        assert_eq!(got[2], *gone, "{code} with {data}: {got}");
+    }
+}
+
+/// The data may hold other names on another page, and may be nothing or no plain copy.
+#[test]
+fn each_call_looks_at_its_own_data() {
+    let Some(got) = run(r#"
+const code = "for (const i of [1, 2]) __append(typeof title === 'undefined' ? '-' : title)";
+const real = new Function(PARAMS, text(code));
+const made = make([PARAMS, text(code)], real);
+const locals = [bare({ title: "a" }), bare({}), bare({ title: "b" }), undefined, { title: "plain" }, new Proxy(bare({ title: "p" }), {})];
+console.log(JSON.stringify(locals.map((l) => [call(real, l), call(made, l), made.without(l) !== null])));"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!([
+            ["aa", "aa", true],
+            ["--", "--", true],
+            ["bb", "bb", true],
+            ["--", "--", false],
+            ["plainplain", "plainplain", false],
+            ["pp", "pp", false],
+        ])
+    );
+}
+
+/// Only a function of ejs's shape, and one whose code repeats something: the rest costs a parse and
+/// gains nothing.
+#[test]
+fn other_functions_are_left_alone() {
+    let Some(got) = run(r#"
+const kept = (params, body) => make([params, body], new Function(params, body)) === null;
+console.log(JSON.stringify([
+  kept(PARAMS, text("__append(title)")),
+  kept("locals", text("for (const i of list) __append(i)")),
+  kept(PARAMS, "with (locals) { for (const i of list) i }"),
+  kept(PARAMS, "with (locals || {}) { for (const i of list) i } with (locals || {}) { for (;;) break }"),
+  kept(PARAMS, "const l = locals; with (locals || {}) { for (const i of list) i }"),
+  kept(PARAMS, "return () => { with (locals || {}) { for (const i of list) i } }"),
+  kept(PARAMS, "return 1"),
+  kept("a", "return a"),
+]));"#)
+    else {
+        return;
+    };
+    assert_eq!(got, serde_json::json!(vec![true; 8]));
+}
+
+/// Errors name the same line of the template and of the function's text.
+#[test]
+fn line_numbers_stay() {
+    let Some(got) = run(r#"
+const code = "for (const i of list) {\n __line = 7;\n at.push(new Error('x').stack.split('\\n')[1].match(/:(\\d+:\\d+)\\)$/)[1]);\n nothing.here }";
+const real = new Function(PARAMS, text(code));
+const made = make([PARAMS, text(code)], real);
+const [a, b] = [[], []];
+console.log(JSON.stringify([call(real, bare({ list: [1], at: a })), call(made, bare({ list: [1], at: b })), a[0] === b[0], b.length]));"#)
+    else {
+        return;
+    };
+    let want = "threw 7: ReferenceError: nothing is not defined";
+    assert_eq!(got, serde_json::json!([want, want, true, 1]));
+}
