@@ -100,6 +100,18 @@ fn megabytes(log: &str, before: &str) -> f64 {
     line[start..end].parse().unwrap()
 }
 
+/// How many values were looked at for collection items.
+fn looked_at(log: &str) -> usize {
+    log.lines()
+        .find_map(|l| {
+            let l = l.strip_prefix("note: ")?;
+            l.strip_suffix(" values were looked at for collection items")
+        })
+        .unwrap_or_else(|| panic!("no line about the items: {log}"))
+        .parse()
+        .unwrap()
+}
+
 #[test]
 fn large_computed_data_crosses_once_not_once_per_page() {
     if !has_node() {
@@ -130,17 +142,30 @@ fn the_pages_own_copies_of_a_large_value_are_not_each_searched_for_items() {
     let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
     let log = text(&o);
     assert!(o.status.success(), "{log}");
-    let looked_at: usize = log
-        .lines()
-        .find_map(|l| {
-            let l = l.strip_prefix("note: ")?;
-            l.strip_suffix(" values were looked at for collection items")
-        })
-        .unwrap_or_else(|| panic!("no line about the items: {log}"))
-        .parse()
-        .unwrap();
+    let looked_at = looked_at(&log);
     // One graph has about 200 values. With every page's own it was 11,594.
     assert!(looked_at < 3_000, "{looked_at}\n{log}");
+}
+
+/// Nor are the copies that the data of the pages in a list has.
+#[test]
+fn other_pages_copies_of_a_large_value_are_not_searched_for_items() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "{{ notes[3].metadata.graph.nodes['/n03/'].title }}");
+    fs::write(
+        t.path().join("notes/notes.11tydata.js"),
+        "module.exports = { eleventyComputed: { notes: (data) => (data.collections.note || []).map((item) => ({ url: item.url, metadata: item.data })) } };\n",
+    )
+    .unwrap();
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+    assert_eq!(page, "Note 3");
+    let looked_at = looked_at(&log);
+    assert!(looked_at < 9_000, "{looked_at}\n{log}");
 }
 
 /// A computed list of every note, with its data, is where Node meets each page's data first.
