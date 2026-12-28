@@ -85,7 +85,14 @@ fn the_workers_url_slug_and_slugify_give_what_brrrtys_give() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             dir.path().join("f.11ty.js"),
-            "module.exports = function (d) { return JSON.stringify(d.cases.map(([f, ...a]) => { return this[f](...a); })); };",
+            // Stands in for a Node with a newer Unicode than the tables (U+0558 is a diacritic
+            // from Unicode 18 on): the twins must go by the tables, not by the engine.
+            r#"const replace = RegExp.prototype[Symbol.replace];
+            RegExp.prototype[Symbol.replace] = function (s, by) {
+              if (this.source === "\\p{Diacritic}") s = String(s).replaceAll("\u0558", "");
+              return replace.call(this, s, by);
+            };
+            module.exports = function (d) { return JSON.stringify(d.cases.map(([f, ...a]) => { return this[f](...a); })); };"#,
         )
         .unwrap();
         let mut w = Worker::start(&node, dir.path(), RunMode::Build).expect("starts");

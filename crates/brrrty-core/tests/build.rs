@@ -271,13 +271,10 @@ fn passthrough_copy_is_skipped_for_template_with_warning() {
         .find(|p| p.code == codes::PASSTHROUGH_OVERRIDES_PAGE)
         .unwrap();
     assert!(matches!(p.severity, Severity::Warning));
+    // Named from the project folder, however the folder is reached.
     assert_eq!(
         p.message,
-        format!(
-            "passthrough file {} is not copied: template {} writes the same output path",
-            root.join("robots.txt").display(),
-            "src/robots.md"
-        )
+        "passthrough file robots.txt is not copied: template src/robots.md writes the same output path"
     );
     assert_eq!(
         p.help.as_deref(),
