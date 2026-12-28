@@ -3918,6 +3918,9 @@ fn build_in_pool(
             }
             return report;
         }
+        crate::trace::note(|| {
+            "the build is made again: a page met a language that changes a grammar".into()
+        });
         found.extend(again);
         begun = files.again(opts);
     }

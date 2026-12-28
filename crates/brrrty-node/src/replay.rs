@@ -1024,6 +1024,7 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
+        let phases = self.apart_from_collections(phases);
         let Some(end) = self.contents_end else {
             return phases;
         };
@@ -1042,6 +1043,33 @@ impl Calls {
             }
         }
         split
+    }
+
+    /// `phases` with the config collections' calls in ones of their own, so that no replay order
+    /// takes a render's call to the other side of them: 11ty runs every collection before any page
+    /// renders.
+    fn apart_from_collections(&self, phases: Vec<Phase>) -> Vec<Phase> {
+        let collection = |i: usize| self.records[i].collection;
+        let mut out = Vec::with_capacity(phases.len());
+        for phase in phases {
+            let mut lines = phase.lines;
+            for run in phase
+                .records
+                .chunk_by(|&a, &b| collection(a) == collection(b))
+            {
+                out.push(Phase {
+                    lines: std::mem::take(&mut lines),
+                    records: run.to_vec(),
+                });
+            }
+            if !lines.is_empty() {
+                out.push(Phase {
+                    lines,
+                    records: Vec::new(),
+                });
+            }
+        }
+        out
     }
 
     /// The request that asks, once `records` are made, whether a list that a filter of the config
@@ -1996,6 +2024,7 @@ mod difference_tests {
             images: false,
             link: Default::default(),
             lent: false,
+            collection: false,
             left: Vec::new(),
             at: 0,
             stood: 0,

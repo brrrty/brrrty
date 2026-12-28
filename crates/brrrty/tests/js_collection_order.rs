@@ -23,6 +23,7 @@ fn build(config: &str, page: &str) -> (String, String) {
     );
     write("eleventy.config.js", config);
     write("t.njk", page);
+    write("u.njk", page);
     for n in ["a", "b", "c"] {
         write(&format!("{n}.md"), "---\ntags: x\n---\ntext\n");
     }
@@ -69,34 +70,34 @@ module.exports = function (c) {
 "#,
         "{% for k in collections | getKeys | noAll | alpha %}{{ k }} {% endfor %}{% stat %}\n",
     );
-    assert_eq!(html, "mine x {\"count\":4}\n", "{log}");
+    assert_eq!(html, "mine x {\"count\":5}\n", "{log}");
     assert!(!log.contains("the build is made again"), "{log}");
 }
 
-/// Collections are still tried in the other order among themselves, and a build that is made
+/// Pages' calls are still tried in other orders beside a collection, and a build that is made
 /// again says which function made it so.
 #[test]
-fn collections_that_share_state_are_still_caught_and_named() {
+fn state_between_pages_beside_a_collection_is_still_caught_and_named() {
     if !has_node() {
         return;
     }
-    let (log, _) = build(
+    let (log, html) = build(
         r#"module.exports = function (c) {
   let calls = 0;
-  const count = () => ++calls;
-  c.addCollection("one", async (api) => {
+  c.addShortcode("next", () => ++calls);
+  c.addCollection("mine", async (api) => {
     await require("node:fs/promises").writeFile(__dirname + "/count.BAK.json", "{}");
-    return api.getAllSorted().slice(0, count());
+    return api.getAllSorted();
   });
-  c.addCollection("two", (api) => api.getAllSorted().slice(0, count()));
-  c.addFilter("seen", (x) => x + ":" + calls);
 };
 "#,
-        "{{ 'calls' | seen }}\n",
+        "{% next %}\n",
     );
+    assert_eq!(html, "1\n", "{log}");
     let found = log
         .lines()
         .find(|l| l.contains("the replay check found"))
         .unwrap_or_else(|| panic!("nothing found: {log}"));
     assert!(!found.contains("{fn}"), "{found}");
+    assert!(log.contains("the build is made again"), "{log}");
 }

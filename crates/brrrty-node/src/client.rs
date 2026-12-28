@@ -272,6 +272,8 @@ pub(crate) struct Record {
     pub link: Link,
     /// It took or gave a list the config keeps (see [`LentLists`]).
     pub lent: bool,
+    /// A config collection made it ([`brrrty_js::functions::CollectionGuard`]).
+    pub collection: bool,
     /// How it left the lists it reordered, where a replay gives them to it so once a render before
     /// it did the same (see [`left_lists`]). Empty for every other call.
     pub left: Vec<Json>,
@@ -1962,6 +1964,7 @@ impl Worker {
                             .iter()
                             .any(|key| f.head.get(key).is_some())
                     }),
+                    collection: brrrty_js::functions::in_collection(),
                     left: Vec::new(),
                 }));
                 unchecked |= dropped;
@@ -2872,10 +2875,14 @@ impl Worker {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
             self.sent_back(Walk::asked(why, &reply));
-            let mut f = self.fail(&format!(
+            let again = format!(
                 "the JavaScript worker has to check the data files' values after every call ({})",
                 why.as_str().unwrap_or("")
-            ));
+            );
+            if trace() {
+                eprintln!("note: the build is made again: {again}");
+            }
+            let mut f = self.fail(&again);
             f.again = true;
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
@@ -3109,6 +3116,22 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// What to call the function of `handle` in a message about the replay check.
+    fn function_name(&mut self, handle: Option<u64>) -> String {
+        handle
+            .and_then(|h| {
+                let text = op_text("describe", |t| {
+                    let _ = write!(t, ",\"handle\":{h}");
+                });
+                self.exchange(&text, None, "a function's name").ok()
+            })
+            .and_then(|f| match f.value() {
+                Some(Value::String(s)) => Some(s.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "a function from JavaScript data".to_string())
     }
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
@@ -4145,6 +4168,7 @@ impl JsRuntime for Worker {
                 images: false,
                 link: req.link,
                 lent: false,
+                collection: false,
                 left: Vec::new(),
                 // After every call made.
                 at: self.next_id + 1,
@@ -4397,8 +4421,9 @@ impl JsRuntime for Worker {
                 other.extend(found);
                 JsResult::Ok(other)
             }
-            Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
+            Err(crate::replay::Failure::Differs(why, handle)) if !self.serial => {
                 if trace() {
+                    let why = why.replace("{fn}", &self.function_name(handle));
                     eprintln!("note: the replay check found {why}");
                 }
                 JsResult::Failed(self.again_serially(
@@ -4410,18 +4435,7 @@ impl JsRuntime for Worker {
                 // A refusal ends the serial rendering: the next build tries
                 // the parallel one again.
                 brrrty_js::serial::clear(&self.root);
-                let named = handle
-                    .and_then(|h| {
-                        let text = op_text("describe", |t| {
-                            let _ = write!(t, ",\"handle\":{h}");
-                        });
-                        self.exchange(&text, None, "a function's name").ok()
-                    })
-                    .and_then(|f| match f.value() {
-                        Some(Value::String(s)) => Some(s.to_string()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "a function from JavaScript data".to_string());
+                let named = self.function_name(handle);
                 JsResult::Refused(Refusal {
                     why: why.replace("{fn}", &named),
                     impure: true,
@@ -4433,10 +4447,14 @@ impl JsRuntime for Worker {
                 self.sent_back(walk.clone());
                 // Without the check nothing would have said so.
                 brrrty_js::order_check::decided(&self.root);
-                let mut f = self.fail(&format!(
+                let again = format!(
                     "the JavaScript worker has to check the data files' values after every call ({})",
                     walk.why
-                ));
+                );
+                if trace() {
+                    eprintln!("note: the build is made again: {again}");
+                }
+                let mut f = self.fail(&again);
                 f.again = true;
                 self.failed = Some(f.clone());
                 JsResult::Failed(f)
