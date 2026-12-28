@@ -28,29 +28,34 @@ static SLUG_DATE: LazyLock<Regex> =
 static PATH_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([0-9]{4}-[0-9]{2}-[0-9]{2})").expect("valid regex"));
 
-/// The file name without its template extension: `.11ty.js` (and `.cjs`,
-/// `.mjs`) whole, as 11ty's `removeTemplateExtension` does, else the last
-/// extension.
-fn stem<'a>(path: &'a Path, custom: Option<&str>) -> &'a str {
+/// The file name without its template extension, as 11ty's `removeTemplateExtension`: it
+/// comes off only in the format's own case, so `UP.MD` and `c.11TY.js` stay whole (the engine
+/// is still found in any case). `.11ty.js` (and `.cjs`, `.mjs`) comes off whole, else a custom
+/// extension (`addExtension`) whole, dots and all, else the last extension.
+pub(crate) fn stem<'a>(path: &'a Path, custom: Option<&str>) -> &'a str {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    if let Some(base) = without_js_extension(name) {
+    let ends = |ext: &str| {
+        name.strip_suffix(ext)
+            .and_then(|s| s.strip_suffix('.'))
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(base) = ["11ty.js", "11ty.cjs", "11ty.mjs"]
+        .into_iter()
+        .find_map(ends)
+    {
         return base;
     }
-    // A custom extension (`addExtension`), whole: `a.11ty.jsx` is `a`.
-    if let Some(base) = custom.and_then(|ext| without_extension(name, ext)) {
-        return base;
+    if without_js_extension(name).is_some() {
+        return name;
     }
-    path.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-}
-
-/// `name` without the extension `ext` (any case, its dot too), when it ends with it.
-pub(crate) fn without_extension<'a>(name: &'a str, ext: &str) -> Option<&'a str> {
-    let cut = name.len().checked_sub(ext.len() + 1)?;
-    (cut > 0
-        && name.is_char_boundary(cut)
-        && name.as_bytes()[cut] == b'.'
-        && name[cut + 1..].eq_ignore_ascii_case(ext))
-    .then(|| &name[..cut])
+    // A custom extension: `a.11ty.jsx` is `a`.
+    if let Some(ext) = custom {
+        return ends(ext).unwrap_or(name);
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if !e.bytes().any(|b| b.is_ascii_uppercase()) => ends(e).unwrap_or(name),
+        _ => name,
+    }
 }
 
 /// `name` without `.11ty.js`, `.11ty.cjs` or `.11ty.mjs` (in any case),

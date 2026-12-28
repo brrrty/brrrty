@@ -183,23 +183,9 @@ fn default_permalink(
         })
         .collect();
     // 11ty's `_hasDuplicateFolder`: `posts/posts.md` is the folder's index.
-    // `.11ty.js` comes off whole (11ty's `removeTemplateExtension`).
-    let stem = rel.file_name().map(|n| {
-        let n = n.to_string_lossy();
-        match crate::page::without_js_extension(&n) {
-            Some(base) => base.to_string(),
-            // A custom extension (`addExtension`) comes off whole, dots and all.
-            None if custom.is_some_and(|c| crate::page::without_extension(&n, c).is_some()) => {
-                crate::page::without_extension(&n, custom.unwrap_or_default())
-                    .unwrap_or_default()
-                    .to_string()
-            }
-            None => rel
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        }
-    });
+    let stem = rel
+        .file_name()
+        .map(|_| crate::page::stem(rel, custom).to_string());
     // A custom extension writes `<name>.<outputFileExtension>` next to its source.
     if let (Some(ext), Some(stem)) = (output_ext, &stem) {
         if let Some(n) = subdir {
