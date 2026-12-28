@@ -2,6 +2,7 @@
 //! what is asked of every page is worked out once per shared value, not once per page.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Weak};
 
 use indexmap::IndexMap;
@@ -10,6 +11,27 @@ use crate::Value;
 
 /// A value with at least this many values inside it is worth an entry.
 pub const LARGE: usize = 64;
+
+/// A hasher for addresses: they are spread already.
+#[derive(Default)]
+pub struct PtrHasher(u64);
+
+impl Hasher for PtrHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = (n as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+/// A map by address.
+pub type PtrMap<V> = HashMap<usize, V, BuildHasherDefault<PtrHasher>>;
 
 /// The list or object an answer is about. Weak, so a page's own values are freed as they would be,
 /// while the address can't become another value's as long as the entry is here. A value changed in
@@ -49,7 +71,7 @@ pub fn address(v: &Value) -> Option<usize> {
 
 /// An answer `A` for each list or object it was kept for.
 pub struct ByAddress<A> {
-    known: HashMap<usize, (Looked, A)>,
+    known: PtrMap<(Looked, A)>,
     /// How many entries to have before looking for ones whose value is gone.
     sweep_at: usize,
 }
@@ -57,7 +79,7 @@ pub struct ByAddress<A> {
 impl<A> Default for ByAddress<A> {
     fn default() -> Self {
         ByAddress {
-            known: HashMap::new(),
+            known: PtrMap::default(),
             sweep_at: 0,
         }
     }

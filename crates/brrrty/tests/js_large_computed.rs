@@ -100,6 +100,18 @@ fn megabytes(log: &str, before: &str) -> f64 {
     line[start..end].parse().unwrap()
 }
 
+/// How many values were looked at for collection items.
+fn looked_at(log: &str) -> usize {
+    log.lines()
+        .find_map(|l| {
+            let l = l.strip_prefix("note: ")?;
+            l.strip_suffix(" values were looked at for collection items")
+        })
+        .unwrap_or_else(|| panic!("no line about the items: {log}"))
+        .parse()
+        .unwrap()
+}
+
 #[test]
 fn large_computed_data_crosses_once_not_once_per_page() {
     if !has_node() {
@@ -117,6 +129,44 @@ fn large_computed_data_crosses_once_not_once_per_page() {
     let replies = megabytes(&log, " MB of replies");
     assert!(sent < 0.4, "{sent} MB of definitions\n{log}");
     assert!(replies < 0.4, "{replies} MB of replies\n{log}");
+}
+
+/// Every page has its own copy of such a value. That none holds a collection item is known from the
+/// first: with many pages, looking through each page's own took seconds.
+#[test]
+fn the_pages_own_copies_of_a_large_value_are_not_each_searched_for_items() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "{{ graph.nodes['/n03/'].title }}");
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    let looked_at = looked_at(&log);
+    // One graph has about 200 values. With every page's own it was 11,594.
+    assert!(looked_at < 3_000, "{looked_at}\n{log}");
+}
+
+/// Nor are the copies that the data of the pages in a list has.
+#[test]
+fn other_pages_copies_of_a_large_value_are_not_searched_for_items() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "{{ notes[3].metadata.graph.nodes['/n03/'].title }}");
+    fs::write(
+        t.path().join("notes/notes.11tydata.js"),
+        "module.exports = { eleventyComputed: { notes: (data) => (data.collections.note || []).map((item) => ({ url: item.url, metadata: item.data })) } };\n",
+    )
+    .unwrap();
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+    assert_eq!(page, "Note 3");
+    let looked_at = looked_at(&log);
+    // The lists are looked through, about 6,000 values. With each page's graph it was 16,376.
+    assert!(looked_at < 8_000, "{looked_at}\n{log}");
 }
 
 /// A computed list of every note, with its data, is where Node meets each page's data first.
@@ -447,6 +497,86 @@ fn printing_a_value_reads_only_the_large_values_in_it() {
   });"#,
     );
     assert_eq!(page, "bad: ");
+}
+
+/// The page's data that 11ty hands the Markdown library has the large values too, on every page:
+/// one that nothing looks at there isn't read.
+#[test]
+fn rendering_markdown_reads_only_the_large_values_the_library_looks_at() {
+    if !has_node() {
+        return;
+    }
+    let render = |body: &str| {
+        let t = site(
+            &format!(
+                "  let kept;\n  c.setLibrary(\"md\", {{ render(source, env) {{ {body} }} }});"
+            ),
+            "{{ content | safe }}",
+        );
+        let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+        let log = text(&o);
+        assert!(o.status.success(), "{log}");
+        let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+        (page, log)
+    };
+    let (page, log) = render("return `<p>${env.title}</p>`;");
+    assert_eq!(page, "<p>Note 7</p>");
+    let none = "note: 0 large values of other pages were read";
+    assert!(log.contains(none), "{log}");
+    // However it is looked at, it is there as in 11ty.
+    for look in [
+        "env.graph.nodes['/n03/'].title",
+        "Object.getOwnPropertyDescriptor(env, 'graph').value.nodes['/n03/'].title",
+        "'graph' in env && Object.hasOwn(env, 'graph') && env.graph === env.graph && env.graph.nodes['/n03/'].title",
+        "(({ graph }) => graph.nodes['/n03/'].title)(env)",
+        "util.inspect(env, { depth: 4 }).match(/'\\/n03\\/': \\{\\s*title: '(.*?)'/)[1]",
+        "/Getter/.test(util.inspect(env)) ? 'a getter' : 'Note 3'",
+        // The last page's, once its render is over.
+        "(([last]) => { kept = env; return last ? last.graph.nodes['/n03/'].title : 'Note 3'; })([kept])",
+        "(([last]) => { kept = env; return last && /Getter/.test(util.inspect(last)) ? 'a getter' : 'Note 3'; })([kept])",
+    ] {
+        let (page, log) = render(&format!("return `<p>${{{look}}}</p>`;"));
+        assert_eq!(page, "<p>Note 3</p>", "{look}\n{log}");
+    }
+}
+
+/// A Nunjucks filter that may look at `this.ctx`, by its source, is sent the template's variables.
+/// The large ones among them are read only where it does.
+#[test]
+fn a_filter_that_is_sent_the_variables_reads_only_the_large_values_it_looks_at() {
+    if !has_node() {
+        return;
+    }
+    let filter = |body: &str| {
+        let t = site(
+            &format!("  let kept;\n  c.addFilter(\"tag\", function (s) {{ {body} }});"),
+            "{{ title | tag | safe }}",
+        );
+        let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+        let log = text(&o);
+        assert!(o.status.success(), "{log}");
+        let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+        (page, log)
+    };
+    // The word in a string is enough to be sent them.
+    let (page, log) = filter("return `<a onclick=\"find(this)\">${s}</a>`;");
+    assert_eq!(page, "<a onclick=\"find(this)\">Note 7</a>");
+    let none = "note: 0 large values of other pages were read";
+    assert!(log.contains(none), "{log}");
+    for look in [
+        "this.ctx.graph.nodes['/n03/'].title",
+        "this.getVariables().graph.nodes['/n03/'].title",
+        "Object.getOwnPropertyDescriptor(this.ctx, 'graph').value.nodes['/n03/'].title",
+        "'graph' in this.ctx && this.ctx.graph === this.ctx.graph && this.ctx.graph.nodes['/n03/'].title",
+        "({ ...this.ctx }).graph.nodes['/n03/'].title",
+        "Object.entries(this.ctx).find(([k]) => k === 'graph')[1].nodes['/n03/'].title",
+        "/Getter/.test(util.inspect(this.ctx)) ? 'a getter' : 'Note 3'",
+        // The last page's, once its render is over.
+        "(([last]) => { kept = this.ctx; return last ? last.graph.nodes['/n03/'].title : 'Note 3'; })([kept])",
+    ] {
+        let (page, log) = filter(&format!("return {look};"));
+        assert_eq!(page, "Note 3", "{look}\n{log}");
+    }
 }
 
 /// Each page's own large value is read where a filter is given it. The worker notes the id of every

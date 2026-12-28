@@ -40,32 +40,14 @@
 //!   them.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use brrrty_js::Value;
-use brrrty_js::by_address::{ByAddress, address};
-
-/// A hasher for addresses: they are spread already.
-#[derive(Default)]
-pub(crate) struct PtrHasher(u64);
-
-impl Hasher for PtrHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-    fn write(&mut self, bytes: &[u8]) {
-        for b in bytes {
-            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
-        }
-    }
-    fn write_usize(&mut self, n: usize) {
-        self.0 = (n as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    }
-}
-
-type PtrMap<V> = HashMap<usize, V, BuildHasherDefault<PtrHasher>>;
+use brrrty_js::by_address::{ByAddress, PtrMap, address};
+use brrrty_js::copies::{self, Original};
+use brrrty_js::traps::ByObject;
 
 /// The value, or a value inside it, is an object a function may only be
 /// handed whole by a render (`collections` when Brrrty can't answer every
@@ -141,6 +123,8 @@ thread_local! {
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times [`Writer::held`] wrote the text of a large value.
     static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many values [`same`] compared.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A line sent before the requests that need it.
@@ -266,6 +250,8 @@ struct Held {
     key: u32,
     /// How many ids it takes.
     ids: usize,
+    /// What the last page's was a copy of, if that is known.
+    of: Option<Original>,
 }
 
 /// How long the text of a value is, at least, to be held as text (see [`Writer::held`]).
@@ -653,11 +639,10 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 }
 
 /// Whether what the writer writes for `v` follows from what [`same`] compares, and from nothing
-/// else: no key that is written in a way of its own, and no list or object that something is noted
-/// of by its address. `parts` gets its lists and objects, with their addresses, in the order the
-/// writer numbers them.
-fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
-    use brrrty_js::traps;
+/// else: no key that is written in a way of its own, and no list or object that something is
+/// `noted` of. `parts` gets its lists and objects, with their addresses, in the order the writer
+/// gives them their ids.
+fn plain<'v>(v: &'v Value, noted: &ByObject, parts: &mut Vec<(usize, &'v Value)>) -> bool {
     match v {
         Value::Undefined
         | Value::Null
@@ -668,18 +653,14 @@ fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
         Value::Array(a) => {
             let p = Arc::as_ptr(a) as usize;
             parts.push((p, v));
-            traps::stands_for(p).is_none() && a.iter().all(|x| plain(x, parts))
+            !noted.has(p) && a.iter().all(|x| plain(x, noted, parts))
         }
         Value::Object(o) => {
             let p = Arc::as_ptr(o) as usize;
             parts.push((p, v));
-            traps::stands_for(p).is_none()
-                && traps::links(o).is_none()
-                && traps::withheld_keys(o).is_none()
-                && !traps::is_watched(o)
-                && !traps::is_guarded_object(o)
+            !noted.has(p)
                 && o.iter()
-                    .all(|(k, x)| !k.starts_with('$') && !is_trap(k, x) && plain(x, parts))
+                    .all(|(k, x)| !k.starts_with('$') && !is_trap(k, x) && plain(x, noted, parts))
         }
         Value::Map(_)
         | Value::Url(_)
@@ -691,6 +672,8 @@ fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
 
 /// Whether two [`plain`] values are the same in all that is written of them.
 fn same(a: &Value, b: &Value) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|c| c.set(c.get() + 1));
     match (a, b) {
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -819,12 +802,17 @@ impl Writer<'_> {
     /// writing it.
     fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
         let ids = self.table.flags.len();
-        if let Some(last) = self.table.last_held.get(name)
-            && same(x, &last.value)
+        let of = copies::original(x);
+        if let Some(last) = self.table.last_held.get_mut(name)
+            && ((of.is_some() && of == last.of) || same(x, &last.value))
         {
+            last.of = of;
             let last = last.clone();
             let mut parts = Vec::with_capacity(last.ids);
-            if plain(x, &mut parts) && parts.len() == last.ids && self.number(&parts) {
+            if plain(x, &ByObject::read(), &mut parts)
+                && parts.len() == last.ids
+                && self.number(&parts)
+            {
                 #[cfg(debug_assertions)]
                 check_as_written(x, &parts, &last.text);
                 self.refer_held(ids, last.key, out);
@@ -871,13 +859,14 @@ impl Writer<'_> {
             }
         };
         let (mut parts, written) = (Vec::new(), self.table.flags.len() - ids);
-        if plain(x, &mut parts) && parts.len() == written {
+        if plain(x, &ByObject::read(), &mut parts) && parts.len() == written {
             let last = Held {
                 value: x.clone(),
                 #[cfg(debug_assertions)]
                 text,
                 key,
                 ids: written,
+                of,
             };
             self.table.last_held.insert(name.to_string(), last);
         }
@@ -899,13 +888,15 @@ impl Writer<'_> {
     fn number(&mut self, parts: &[(usize, &Value)]) -> bool {
         let start = self.table.flags.len();
         for (n, (p, _)) in parts.iter().enumerate() {
-            if self.table.ids.contains_key(p) {
-                for (p, _) in &parts[..n] {
-                    self.table.ids.remove(p);
+            match self.table.ids.entry(*p) {
+                Entry::Vacant(free) => free.insert((start + n) as u32),
+                Entry::Occupied(_) => {
+                    for (p, _) in &parts[..n] {
+                        self.table.ids.remove(p);
+                    }
+                    return false;
                 }
-                return false;
-            }
-            self.table.ids.insert(*p, (start + n) as u32);
+            };
         }
         self.numbered.extend(parts.iter().map(|(p, _)| *p));
         let end = start + parts.len();
@@ -1473,6 +1464,33 @@ mod tests {
                 assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
             }
         }
+    }
+
+    /// The reader of Node's replies knows which values are copies of one another.
+    #[test]
+    fn copies_of_one_large_value_are_not_compared_on_every_page() {
+        const PAGES: usize = 20;
+        let first = value(graph());
+        let of = brrrty_js::copies::Original::new();
+        let copy = || {
+            let v = value(graph());
+            brrrty_js::copies::note(&v, of);
+            v
+        };
+        let mut pages = vec![page_with(0, first)];
+        pages.extend((1..PAGES).map(|n| page_with(n, copy())));
+        let mut t = Table::default();
+        COMPARED.with(|c| c.set(0));
+        let lines = sent(&mut t, &Value::Array(Arc::new(pages)));
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), PAGES);
+        // The second page's with the first, which has 163 values in it.
+        assert_eq!(COMPARED.with(|c| c.get()), 163);
+        // One that is a copy of another value is compared.
+        let other = value(graph());
+        brrrty_js::copies::note(&other, brrrty_js::copies::Original::new());
+        let lines = sent(&mut t, &page_with(PAGES, other));
+        assert!(lines[0].contains("{\"$h\":[42,0]}"), "{}", lines[0]);
+        assert_eq!(COMPARED.with(|c| c.get()), 2 * 163);
     }
 
     #[test]
