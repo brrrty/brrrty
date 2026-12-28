@@ -47,9 +47,14 @@ function freshState() {
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
     wrote: false,
+    // It wrote inside a value a computed function gave (see `writeFollower`).
+    wroteInside: false,
     // The lists the call that is running reordered, each with its elements in the order before,
     // or null when a reorder is a write like any other (see `listReorder`).
     reordered: null,
+    // Those it reordered that Brrrty can't follow, each with its elements in the order before and
+    // the sorts it ran, or null when such a reorder is a write like any other (see `standIn`).
+    refusedSorts: null,
     // Each `Date` the data handed out, with its time when first handed out (a map: a filter
     // may read the same few thousand dates on every page).
     touchedDates: new Map(),
@@ -1883,6 +1888,30 @@ function noteWrite() {
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
 
+// The object each computed function gave, by its page (`computedPageOf`) and key. 11ty puts that
+// object itself on the page, so pages whose functions gave one object share it. Brrrty's pages
+// have a copy each, and this is what tells which copies are of one object (see `writeFollower`).
+const computedValues = new Map();
+
+// What names the page whose data is `data`, before its URL is known and after, or null.
+function computedPageOf(data) {
+  const own = (o, k) => {
+    const d = isObject(o) ? ownDescriptor(unwrapProxy(o), k) : undefined;
+    return d && "value" in d ? d.value : undefined;
+  };
+  const input = own(own(data, "page"), "inputPath");
+  if (typeof input !== "string") return null;
+  const at = own(own(data, "pagination"), "pageNumber");
+  return `${input}\0${typeof at === "number" ? at : ""}`;
+}
+
+function noteComputed(data, key, value) {
+  const page = computedPageOf(data);
+  if (page === null) return;
+  if (!computedValues.has(page)) computedValues.set(page, new Map());
+  computedValues.get(page).set(key, value);
+}
+
 // The keys of an item's `data` that 11ty reads again to build, place or collect the page: Brrrty
 // has already used them, so a write to one is refused.
 const REREAD = new Set([
@@ -2364,14 +2393,18 @@ function listReorder(native, t, r, see) {
     Reflect.apply(native, copy, arguments);
     const after = copy.map((x) => unwrapProxy(x));
     if (after.every((x, i) => Object.is(x, t[i]))) return r;
-    const { reordered } = S();
+    const { reordered, refusedSorts } = S();
     const own = ownLists.get(t);
     if (own !== undefined) {
       firstReorder ??= scopesEnded;
       // Too late to tell of it.
       if (own.scope.over) keepsList(own.of);
-    } else if (reordered === null) noteWrite();
-    else if (!reordered.has(t)) reordered.set(t, before);
+    } else if (reordered !== null) {
+      if (!reordered.has(t)) reordered.set(t, before);
+    } else if (refusedSorts !== null) {
+      if (!refusedSorts.has(t)) refusedSorts.set(t, { before, sorts: [] });
+      refusedSorts.get(t).sorts.push((list) => Reflect.apply(native, list, arguments));
+    } else noteWrite();
     for (let i = 0; i < after.length; i++) t[i] = after[i];
     return r;
   };
@@ -2399,6 +2432,62 @@ function reorderOf(reordered, args, result) {
     told = { arg, order: after.map((x) => places.get(x).shift()), same: result === list };
   }
   return told;
+}
+
+// The lists of the site's own that are in 11ty the one Brrrty defined as this: the array a config
+// collection returned, and those of Brrrty's that a refused sort left to the site's code (weakly:
+// most were never kept).
+const siteLists = new WeakMap();
+// The array a config collection returned that had these elements, in this order, if exactly one did.
+let returnedAs = () => null;
+// The callbacks of the config's collections, and the lists the site's other functions gave. Brrrty
+// has a copy of each, so when one is a collection's own, a sort of the copy is one of the collection.
+const collectionCallbacks = new WeakSet();
+const givenLists = new WeakSet();
+// The names of the config collections with such a list that had these elements, in this order.
+let collectionsGivenAs = () => [];
+
+// After a call that is refused for sorting `list` in place: the site's code sees the new order in
+// each list that is the same one in 11ty, and a copy with the order before takes its place in
+// Brrrty's data, so nothing else the worker keeps has to go. Whether that could be done. `copyOf`:
+// the argument that is Brrrty's copy of a list a filter gave, with that list (`own`), or null.
+function standIn(list, { before, sorts }, copyOf) {
+  const id = idOf.get(list);
+  if (id === undefined || objects[id] !== list || Object.isFrozen(list)) return false;
+  let theirs = siteLists.get(list);
+  if (theirs === undefined) {
+    const own = copyOf !== null && copyOf.list === list && sameOrder(copyOf.own, before) ? copyOf.own : returnedAs(before);
+    if (own === null) return false;
+    theirs = { own, given: [] };
+  }
+  const holders = objects.filter((o) => isObject(o) && o !== list && Object.keys(o).some((k) => ownDescriptor(o, k).value === list));
+  if (holders.some((o) => Object.isFrozen(o))) return false;
+  const given = theirs.given.filter((ref) => ref.deref() !== undefined);
+  for (const other of [theirs.own, ...given.map((ref) => ref.deref())]) {
+    if (other === undefined || other === list) continue;
+    const elements = new Map(other.map((x) => [unwrapProxy(x), x]));
+    const sorted = other.map((x) => watch(x));
+    try {
+      for (const sort of sorts) sort(sorted);
+    } catch {
+      return false;
+    }
+    sorted.forEach((x, i) => (other[i] = elements.get(unwrapProxy(x))));
+  }
+  const copy = before.slice();
+  for (const o of holders) {
+    for (const k of Object.keys(o)) if (ownDescriptor(o, k).value === list) o[k] = copy;
+  }
+  objects[id] = copy;
+  idOf.delete(list);
+  idOf.set(copy, id);
+  if (sentObjects.has(list)) sentObjects.add(copy);
+  if (heldLists.has(list)) {
+    heldLists.add(copy);
+    given.push(new WeakRef(list));
+  }
+  siteLists.set(copy, { own: theirs.own, given });
+  return true;
 }
 
 // Whether `value` holds `list` in the plain objects and lists the call made.
@@ -2838,6 +2927,10 @@ const keptResults = new Map();
 // A replay may run the first call of every page before the second of any.
 const KEPT_MAX = REPLAY_ROLE ? 1 << 16 : 1024;
 
+// The lists linked calls gave that aren't kept for the next one, as they went to Brrrty another way
+// too: that call gets Brrrty's copy, and a sort of it is one of the list (see `standIn`).
+const givenFor = new Map();
+
 function takeKept(token) {
   const kept = keptResults.get(token);
   keptResults.delete(token);
@@ -3107,6 +3200,8 @@ function plainGetter(k) {
 // A write to a key with a getter alone throws an error the watcher doesn't count, so the setter
 // says it.
 function plainSetter() {
+  // A config collection callback's write, which Brrrty may follow where writes are trapped.
+  if (itemWrites !== null) redo("a config collection writes over an object in the data of a page");
   noteWrite();
 }
 // The functions a look at a stand-in's properties would find, where the value has none.
@@ -7331,6 +7426,13 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     return { okText: made };
   }
   let moved = null;
+  let refusedSorts = null;
+  let copyOf = null;
+  if (link !== null && link.owned !== null && args.length > 0) {
+    const own = kept?.value ?? givenFor.get(link.owned);
+    givenFor.delete(link.owned);
+    if (ownedObj === null && Array.isArray(own)) copyOf = { list: unwrapProxy(args[0]), own };
+  }
   const lists = link === null ? null : lentCall(link.render, ownedObj !== null && kept.lent !== null ? { value: ownedObj, token: link.owned } : null, link.open, linked, link.free);
   const took = ownedObj !== null && kept.lent !== null ? { took: true } : {};
   const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
@@ -7340,7 +7442,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
-    const failed = callRefusal(fn);
+    const failed = callRefusal(fn, refusedSorts, copyOf);
     if (failed) return { ...failed, ...chained() };
     throw e;
   };
@@ -7361,11 +7463,13 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     let value;
     // A list it reorders while it runs, and no later: other calls run while it waits.
     const reordered = follows ? (S().reordered = new Map()) : null;
+    refusedSorts = follows ? null : (S().refusedSorts = new Map());
     try {
       value = fn.apply(self, handed);
       S().follower?.returns(value);
     } finally {
       S().reordered = null;
+      S().refusedSorts = null;
       if (reordered !== null) {
         const waits = isObject(value) && typeof value.then === "function";
         moved = reorderOf(reordered, args, waits ? null : unwrapProxy(value));
@@ -7401,11 +7505,12 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
-    const failed = callRefusal(fn);
+    const failed = callRefusal(fn, refusedSorts, copyOf);
     if (failed) return { ...failed, ...chained() };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
+    if (Array.isArray(result) && !collectionCallbacks.has(fn)) givenLists.add(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -7461,6 +7566,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (keepIt) {
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
+    } else if (link !== null && link.keep !== null && Array.isArray(result) && !idOf.has(result)) {
+      if (givenFor.size >= KEPT_MAX) givenFor.delete(givenFor.keys().next().value);
+      givenFor.set(link.keep, result);
     }
     if (menu !== null) menu.replies.set(menu.key, text);
     return { okText: text, value: result, moved, ...chained() };
@@ -7516,19 +7624,24 @@ function safeStringText(v) {
   return undefined;
 }
 
-// Why a call that just ran can't be used, if it can't.
-function callRefusal(fn) {
-  const wroteData = takeWrote();
-  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}` };
-  if (wroteData) {
-    // Kept values may be what it changed: Brrrty sends them again.
-    dropPersistent();
-    return {
-      refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
-      dropShared: true,
-    };
-  }
-  return null;
+// Why a call that just ran can't be used, if it can't. `refusedSorts`: the lists it reordered.
+// `copyOf`: see `standIn`.
+function callRefusal(fn, refusedSorts = null, copyOf = null) {
+  let wroteData = takeWrote();
+  const sorted = refusedSorts !== null && refusedSorts.size > 0;
+  const named = sorted ? [...new Set([...refusedSorts.values()].flatMap((how) => collectionsGivenAs(how.before)))] : [];
+  // Kept values may be what it changed: Brrrty sends them again. Not after a sort alone, where the
+  // items a function keeps stay what they were.
+  if (sorted && !wroteData) wroteData = ![...refusedSorts].every(([list, how]) => standIn(list, how, copyOf));
+  const drops = wroteData && (sorted || S().refusedInCall === null);
+  if (drops) dropPersistent();
+  const how = { ...(drops ? { dropShared: true } : {}), ...(sorted ? { sharedWrite: named } : {}) };
+  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}`, ...how };
+  if (!wroteData && !sorted) return null;
+  return {
+    refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
+    ...how,
+  };
 }
 
 const pages = new Map();
@@ -7903,7 +8016,7 @@ async function callReplyLater(r) {
 function callReply(r) {
   const { lent, took, resorted, outdated, mixed } = r;
   const lists = { took, resorted, outdated, mixed };
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, ...lists };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, sharedWrite: r.sharedWrite, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
@@ -8025,9 +8138,10 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     return without({
       refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
       dropShared: r.dropShared,
+      sharedWrite: r.sharedWrite,
     });
   }
-  if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
+  if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared, sharedWrite: r.sharedWrite });
   let writes = null;
   if (follower !== null) {
     const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
@@ -8051,6 +8165,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
     ownPath(p.data, req.set);
     lodashSet(p.data, req.set, r.value);
+    noteComputed(p.data, req.set, r.value);
   }
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
@@ -8286,7 +8401,7 @@ async function handle(req) {
         } catch (e) {
           return { ...failedReply(e), at };
         }
-        if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
+        if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, sharedWrite: r.sharedWrite, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
         checkAfterCall(() => describeFn(fn), fn);
@@ -8950,6 +9065,10 @@ function endRequest(req, run, reply) {
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
     s.itemReadIds.clear();
     s.itemTrapIds.clear();
+  }
+  if (s.wroteInside) {
+    reply.wroteInside = true;
+    s.wroteInside = false;
   }
   if (s.itemKeys.size) {
     reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");

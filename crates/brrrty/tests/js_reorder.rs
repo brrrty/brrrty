@@ -531,6 +531,135 @@ fn a_computed_list_read_through_an_item_is_never_in_the_old_order() {
     }
 }
 
+/// The config keeps the list one collection returned, and one page's filter sorts it.
+const KEEPS: &str = "let kept, trail;
+  c.addCollection(\"kept\", (col) => (kept ??= col.getFilteredByGlob(\"src/p/*.md\")));
+  c.addFilter(\"trail\", (l) => (trail ??= l.filter((p) => p.data.rank > 1)));
+  c.addFilter(\"peek\", () => kept);
+  c.addFilter(\"flip\", (l) => l.reverse());";
+
+/// A refused sort refuses the page that made it and those that show the list. What a filter keeps
+/// between pages holds the same items after it as before (brrrty#637).
+#[test]
+fn a_refused_sort_leaves_the_items_other_filters_keep() {
+    if !has_node() {
+        return;
+    }
+    let trail = "{% for p in collections.post | trail %}{{ p.data.title }},{% endfor %}";
+    let (page, out) = built(
+        KEEPS,
+        &[
+            ("a.njk", trail),
+            ("b.njk", "{{ collections.kept | byRank | titles }}"),
+            ("c.njk", trail),
+            ("d.njk", "{{ collections.kept | flip | byRank | titles }}"),
+            ("e.njk", trail),
+            ("f.njk", "{{ collections.kept | titles }}"),
+        ],
+    );
+    let want = page("a");
+    assert!(want.is_some(), "{out}");
+    for p in ["c", "e"] {
+        assert_eq!(page(p), want, "{p}: {out}");
+    }
+    for p in ["b", "d", "f"] {
+        assert_eq!(page(p), None, "{p}: {out}");
+    }
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+/// The list the config keeps is the one the filter sorted in 11ty, so a filter that gives it shows
+/// the new order: never the old one after the sort.
+#[test]
+fn a_refused_sort_shows_in_the_list_the_config_keeps() {
+    if !has_node() {
+        return;
+    }
+    let peek = "{% for p in 0 | peek %}{{ p.data.title }},{% endfor %}";
+    let sort = "{{ collections.kept | byRank | titles }}";
+    let (page, out) = built(KEEPS, &[("a.njk", sort), ("b.njk", peek)]);
+    if let Some(got) = page("b") {
+        assert_eq!(got, "two,one,three,", "{out}");
+    }
+    // Two sorts in a row, the second of what the first left.
+    let flip = "{{ collections.kept | flip | titles }}";
+    let (page, out) = built(KEEPS, &[("a.njk", sort), ("b.njk", flip), ("c.njk", peek)]);
+    if let Some(got) = page("c") {
+        assert_eq!(got, "three,one,two,", "{out}");
+    }
+}
+
+/// A page has the list one filter keeps, and on another the next filter sorts it. What a third filter
+/// keeps holds the same items after it: only the sorted list may follow the order of the pages, and
+/// the refusal says so (11ty: corpus probe `637-tag-pages`).
+#[test]
+fn a_refused_sort_of_a_list_a_filter_keeps_leaves_the_items_other_filters_keep() {
+    if !has_node() {
+        return;
+    }
+    let config = "const tags = {}, trails = {};
+  c.addFilter(\"tagged\", (l, t) => (tags[t] ??= l.filter((p) => p.data.title.includes(t))));
+  c.addFilter(\"trail\", (l, t) => (trails[t] ??= l.filter((p) => p.data.rank > 1)));
+  c.addFilter(\"first\", (l) => l.slice(0, 1));";
+    let shows = "{% for p in l %}{{ p.data.title }},{% endfor %}";
+    let tagged = format!("{{% set l = collections.post | tagged(\"o\") %}}{shows}");
+    let trail = format!("{{% set l = collections.post | trail(1) %}}{shows}");
+    let head = "---\nlayout: tag.njk\n---\n";
+    let (page, out) = built(
+        config,
+        &[
+            (
+                "_includes/tag.njk",
+                "{% set k = collections.post | tagged(\"o\") | first %}{{ k | titles }}|{{ content | safe }}",
+            ),
+            ("a.njk", &trail),
+            ("b.njk", &format!("{head}{tagged}")),
+            (
+                "c.njk",
+                &format!("{head}{{% set l = collections.post | tagged(\"o\") | byRank %}}{shows}"),
+            ),
+            ("d.njk", &trail),
+            ("e.njk", &tagged),
+        ],
+    );
+    assert!(!out.contains("an item an earlier call"), "{out}");
+    for (p, eleventy) in [
+        ("a", "one,two,"),
+        ("b", "two|one,two,"),
+        ("c", "two|two,one,"),
+        ("d", "one,two,"),
+        ("e", "one,two,"),
+    ] {
+        expect(page(p), eleventy, &out);
+    }
+}
+
+/// The list a filter gives is the collection's own in 11ty, so the next filter's sort of it shows on
+/// the pages that read the collection.
+#[test]
+fn a_sort_of_a_filters_result_that_is_a_collection_shows_in_the_collection() {
+    if !has_node() {
+        return;
+    }
+    let sort = "{{ 0 | peek | byRank | titles }}";
+    let reads = "{{ collections.kept | titles }}";
+    for pages in [
+        vec![("a.njk", sort), ("b.njk", reads)],
+        vec![("a.njk", sort), ("b.njk", sort), ("c.njk", reads)],
+        vec![
+            ("a.njk", "{{ collections.kept | trail | titles }}"),
+            ("b.njk", sort),
+            ("c.njk", reads),
+        ],
+    ] {
+        let (page, out) = built(KEEPS, &pages);
+        let last = pages[pages.len() - 1].0.trim_end_matches(".njk");
+        if let Some(got) = page(last) {
+            assert_eq!(got, "two,one,three", "{pages:?}: {out}");
+        }
+    }
+}
+
 /// A `tt` page is a JavaScript function of its data, compiled by the site's own extension.
 const TT: &str = "c.addTemplateFormats(\"tt\");
   const titles = (l) => l.map((p) => p.data.title).join();";

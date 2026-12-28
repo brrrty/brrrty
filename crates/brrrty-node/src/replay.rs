@@ -1003,7 +1003,8 @@ impl Calls {
     }
 
     /// The calls between two changes of the collection items, in order: each with the lines
-    /// that make the change before them. The layouts' calls are apart from the contents'.
+    /// that make the change before them. A call that changed what computed functions gave
+    /// ([`Record::fence`]) is a phase of its own. The layouts' calls are apart from the contents'.
     fn phases(&self) -> Vec<Phase> {
         let mut phases = vec![Phase::default()];
         let mut starts = vec![0];
@@ -1024,6 +1025,7 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
+        let phases = self.apart_at_fences(phases);
         let Some(end) = self.contents_end else {
             return phases;
         };
@@ -1042,6 +1044,29 @@ impl Calls {
             }
         }
         split
+    }
+
+    /// `phases` with each call that is a fence ([`Record::fence`]) in a phase of its own.
+    fn apart_at_fences(&self, phases: Vec<Phase>) -> Vec<Phase> {
+        let mut out = Vec::with_capacity(phases.len());
+        for Phase { lines, records } in phases {
+            out.push(Phase {
+                lines,
+                records: Vec::new(),
+            });
+            let mut split = false;
+            for i in records {
+                let fence = self.records[i].fence;
+                if fence || split {
+                    out.push(Phase::default());
+                }
+                split = fence;
+                if let Some(phase) = out.last_mut() {
+                    phase.records.push(i);
+                }
+            }
+        }
+        out
     }
 
     /// The request that asks, once `records` are made, whether a list that a filter of the config
@@ -1998,6 +2023,7 @@ mod difference_tests {
             left: Vec::new(),
             at: 0,
             stood: 0,
+            fence: false,
         }
     }
 

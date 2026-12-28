@@ -280,6 +280,9 @@ pub(crate) struct Record {
     pub at: u64,
     /// Which changes of the collection items it came after ([`brrrty_js::traps::stood`]).
     pub stood: usize,
+    /// A config collection callback that wrote inside a value a computed function gave: 11ty
+    /// computes the pages' data before it and renders them after, so a replay does too.
+    pub fence: bool,
 }
 
 /// The transforms' calls that are checked while the build makes them (see [`JsRuntime::plan`]).
@@ -1958,6 +1961,9 @@ impl Worker {
                             .any(|key| f.head.get(key).is_some())
                     }),
                     left: Vec::new(),
+                    fence: frame
+                        .as_ref()
+                        .is_some_and(|f| f.head.get("wroteInside").is_some()),
                 }));
                 unchecked |= dropped;
             }
@@ -1977,7 +1983,15 @@ impl Worker {
                     })
                 }));
             }
-            let frame_dropped = frame.head.get("dropShared").is_some();
+            // `sharedWrite`: it sorted a list in place, which is the list of these collections too.
+            let sorted = frame.head.get("sharedWrite").and_then(Json::as_array);
+            let shared_write = frame.head.get("dropShared").is_some() || sorted.is_some();
+            let mut on_collection = on_collection;
+            for name in sorted.into_iter().flatten().filter_map(Json::as_str) {
+                if !on_collection.iter().any(|n| n == name) {
+                    on_collection.push(name.to_string());
+                }
+            }
             let render = (req.op == "render").then(|| {
                 (
                     frame.head.get("names").cloned(),
@@ -2052,7 +2066,7 @@ impl Worker {
                 }
             }
             if !on_collection.is_empty()
-                && frame_dropped
+                && shared_write
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
@@ -4120,6 +4134,7 @@ impl JsRuntime for Worker {
                 // After every call made.
                 at: self.next_id + 1,
                 stood: brrrty_js::traps::stood(),
+                fence: false,
             })
         });
         match (planned, &mut self.planning) {
