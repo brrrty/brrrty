@@ -824,13 +824,13 @@ fn name_pages_build_where_the_harness_seeds_the_random_numbers() {
     if !has_node() {
         return;
     }
-    let site_with = |filter: &str| {
+    let site_with = |filter: &str, body: &str| {
         let config = config_with(&format!(
             "config.addCollection('all', (api) => api.getFilteredByGlob('**/posts/*.md'));\n  {filter}"
         ));
         site(&[
             ("eleventy.config.js", &config),
-            ("src/tag-pages.njk", &kept(KEPT[1], "", "{{ tag }}")),
+            ("src/tag-pages.njk", &kept(KEPT[1], "", body)),
             ("src/posts/posts.json", r#"{"layout": "post.njk"}"#),
             (
                 "src/_includes/post.njk",
@@ -839,7 +839,10 @@ fn name_pages_build_where_the_harness_seeds_the_random_numbers() {
         ])
     };
     let seeded = [("BRRRTY_JS_RANDOM_SEED", "1")];
-    let t = site_with("config.addFilter('draw', () => (Math.random() < 2 ? 'drawn' : ''));");
+    let t = site_with(
+        "config.addFilter('draw', () => (Math.random() < 2 ? 'drawn' : ''));",
+        "{{ tag }}",
+    );
     // The second build goes by what the first one's order check found.
     for run in 1..=2 {
         let (o, out) = build_with(&t, "build", &seeded);
@@ -855,12 +858,14 @@ fn name_pages_build_where_the_harness_seeds_the_random_numbers() {
             "{run}: {out}"
         );
     }
-    // One that does keep something is refused all the same.
+    // A name page that shows what a function keeps is refused all the same.
     let t = site_with(
-        "let n = 0; config.addFilter('draw', () => (Math.random() < 2 ? String(n++) : ''));",
+        "let n = 0; config.addFilter('count', () => n++); config.addFilter('draw', () => (Math.random() < 2 ? 'drawn' : ''));",
+        "{{ tag }} {{ 'x' | count }}",
     );
     let (o, out) = build_with(&t, "build", &seeded);
     assert_eq!(o.status.code(), Some(1), "{out}");
+    assert_eq!(written(&t, "tags/post/index.html"), None, "{out}");
 }
 
 /// A cache-busting filter: the first time of each URL is kept, a few milliseconds apart.

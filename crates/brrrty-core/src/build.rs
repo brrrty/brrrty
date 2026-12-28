@@ -5159,7 +5159,7 @@ fn build_once(
     // A page is tried in several orders (see `any_order`) only while no
     // function is known to keep state between calls: the extra calls would
     // change what the later pages get.
-    let tries_orders = !brrrty_js::serial::requested(&root);
+    let tries_orders = !brrrty_js::serial::keeps_state(&root);
     // The templates whose pages are in some collection.
     let in_collections: Vec<bool> = entries
         .iter()
