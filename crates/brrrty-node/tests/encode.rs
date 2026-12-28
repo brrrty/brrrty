@@ -377,3 +377,114 @@ fn proxies_and_extra_properties_are_refused() {
         ]
     );
 }
+
+/// `script`, run after the worker's encoding code, and what it prints.
+fn script(script: &str) -> Option<serde_json::Value> {
+    watch::started();
+    let out = Command::new("node")
+        .args([
+            "--input-type=module",
+            "--eval",
+            &format!("{ENCODE_SOURCE}\n{script}"),
+        ])
+        .output();
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+            eprintln!("skipped: no node on PATH ({e})");
+            return None;
+        }
+    };
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(serde_json::from_slice(&out.stdout).expect("JSON"))
+}
+
+/// A large value that is the same on every page is compared with the last page's on each: an entry in
+/// a weak collection for each object in it cost most of that.
+#[test]
+fn comparing_an_unchanged_value_puts_nothing_in_a_weak_collection() {
+    let Some(r) = script(
+        r#"
+        const make = () => ({ nodes: Array.from({ length: 50 }, (_, i) => ({ id: i, out: ["a", { b: 1 }] })) });
+        const wire = encodeValue(make(), () => 0);
+        const next = make();
+        let entries = 0;
+        for (const [proto, name] of [[WeakSet.prototype, "add"], [WeakMap.prototype, "set"]]) {
+          const native = proto[name];
+          proto[name] = function (...args) { entries++; return Reflect.apply(native, this, args); };
+        }
+        const same = encodeValue(next, () => 0, false, false, wire) === wire;
+        const sent = next.nodes.every((n) => sentObjects.has(n) && sentObjects.has(n.out) && sentObjects.has(n.out[1]));
+        console.log(JSON.stringify({ same, sent, entries }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        r,
+        serde_json::json!({ "same": true, "sent": true, "entries": 0 })
+    );
+}
+
+/// What decides whether a value is the last page's: the same object in two places, frozen or not,
+/// one that was compared before, and any difference deep inside.
+#[test]
+fn an_unchanged_value_is_told_from_one_that_only_looks_like_it() {
+    let Some(r) = script(
+        r#"
+        const make = (at) => ({ a: [{ x: 1 }], b: [{ x: 1 }], c: { d: [at ?? 2] } });
+        const wire = encodeValue(make(), () => 0);
+        const as = (v) => {
+          const got = encodeValue(v, () => 0, false, false, wire);
+          return got === wire ? "same" : JSON.stringify(got) === JSON.stringify(encodeValue(v, () => 0)) ? "anew" : "wrong";
+        };
+        const twice = make();
+        const shared = make();
+        shared.b = shared.a;
+        const frozen = make();
+        frozen.b[0] = frozen.a[0] = Object.freeze({ x: 1 });
+        const circular = make();
+        circular.c.d = circular;
+        const getter = make();
+        Object.defineProperty(getter.c, "d", { get: () => [2], enumerable: true });
+        const hidden = make();
+        Object.defineProperty(hidden.a[0], "y", { value: 1, enumerable: false });
+        const copy = { ...make() };
+        const allFrozen = make();
+        Object.freeze(allFrozen.a[0]);
+        Object.freeze(allFrozen);
+        console.log(JSON.stringify({
+          twice: [as(twice), as(twice)],
+          shared: [as(shared), as(shared)],
+          frozen: as(frozen),
+          circular: as(circular),
+          getter: as(getter),
+          hidden: as(hidden),
+          allFrozen: [as(allFrozen), as(allFrozen)],
+          changed: as(make(3)),
+          marks: [sentObjects.has(twice), sentObjects.has({ ...twice }), sentObjects.has([...twice.a]), sentObjects.has("a"), sentObjects.has(undefined), sentObjects.has(copy)],
+        }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        r,
+        serde_json::json!({
+            "twice": ["same", "same"],
+            "shared": ["anew", "anew"],
+            "frozen": "anew",
+            "circular": "anew",
+            "getter": "anew",
+            "hidden": "anew",
+            "allFrozen": ["same", "same"],
+            "changed": "anew",
+            "marks": [true, false, false, false, false, false],
+        })
+    );
+}

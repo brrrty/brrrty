@@ -1716,8 +1716,9 @@ let loadHandles = Infinity;
 let objects = [];
 let nextObject = 0;
 // The id of each list and object among them, so a reply gives one back by
-// id (see `refHook`).
-let idOf = new WeakMap();
+// id (see `refHook`). `objects` keeps them all, so these needn't be weak, which would cost several
+// times as much for every object in a large value.
+let idOf = new Map();
 refHook = (v) => {
   const id = idOf.get(v);
   if (id === undefined || objects[id] === undefined) return -1;
@@ -1725,9 +1726,6 @@ refHook = (v) => {
   const copy = sitesOwn.get(v);
   return copy === undefined || copies(copy, v, new Map()) ? id : -1;
 };
-// The plain objects among them: a computed key set inside one copies it
-// for that page first (see `ownPath`).
-let keptObjects = new WeakSet();
 let defProblem = null;
 
 // An object Brrrty can't answer every question about: `collections` when
@@ -1808,7 +1806,7 @@ function ownPath(data, key) {
   for (let i = 0; i < path.length - 1; i++) {
     if (o === null || typeof o !== "object") return;
     const next = o[path[i]];
-    if (next !== null && typeof next === "object" && !Array.isArray(next) && keptObjects.has(next)) {
+    if (next !== null && typeof next === "object" && !Array.isArray(next) && idOf.has(next)) {
       const copy = Object.create(Object.getPrototypeOf(next));
       Object.defineProperties(copy, ownDescriptors(next));
       o[path[i]] = copy;
@@ -1861,18 +1859,16 @@ const REREAD = new Set([
 const pageSlots = new WeakMap();
 // The lists and plain objects in those values, to the same computed key.
 const writtenBy = new WeakMap();
-// The lists and objects such functions returned: each is in its own page's data in 11ty, so one
-// also written onto a page would show there what later calls add to it.
-const returned = new WeakSet();
 
-// Notes a value one of them returned, and says whether it holds a list or object written onto a
-// page.
+// Notes the lists and objects in a value one of them returned, and says whether one was written
+// onto a page: each is in its own page's data in 11ty, so one also written onto a page would show
+// there what later calls add to it.
 function returnsWritten(value, met = new Set()) {
   const v = unwrapProxy(value);
   if (!isObject(v) || met.has(v) || isItem(v)) return false;
   met.add(v);
   if (writtenBy.has(v)) return true;
-  returned.add(v);
+  sentObjects.addReturned(v);
   return Object.values(v).some((x) => returnsWritten(x, met));
 }
 
@@ -1926,7 +1922,7 @@ function writtenValues(items, by) {
     if (isItem(v)) return true;
     // An object Brrrty sent, or a function returned, is in other data too, where a later change to
     // it wouldn't show.
-    if (idOf.has(v) || returned.has(v)) return false;
+    if (idOf.has(v) || sentObjects.hasReturned(v)) return false;
     if (isDateValue(v)) return true;
     if (inside.has(v) || utilTypes.isProxy(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
     inside.add(v);
@@ -3500,8 +3496,7 @@ function takeWrote() {
 function dropPersistent() {
   for (const o of objects) if (o !== null && typeof o === "object") forgotten.add(o);
   objects = [];
-  idOf = new WeakMap();
-  keptObjects = new WeakSet();
+  idOf = new Map();
   pageObjects.clear();
   pageObjectOf = new WeakMap();
   pageKeys = new WeakMap();
@@ -5596,7 +5591,6 @@ function decodeWire(w, def) {
   if (def) {
     idOf.set(w, nextObject);
     objects[nextObject++] = w;
-    keptObjects.add(w);
   }
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
@@ -5670,10 +5664,7 @@ function fromMarker(w, tag, def) {
     case "$o": {
       const o = {};
       const id = def ? nextObject++ : -1;
-      if (def) {
-        keptObjects.add(o);
-        idOf.set(o, id);
-      }
+      if (def) idOf.set(o, id);
       for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
@@ -5692,7 +5683,6 @@ function changeKept(w, def) {
   if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
   objects[nextObject++] = o;
-  keptObjects.add(o);
   const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
   for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
@@ -5742,7 +5732,6 @@ function placeLatest(o, k, v) {
         if (id === undefined) continue;
         objects[id] = own;
         idOf.set(own, id);
-        if (keptObjects.has(copy)) keptObjects.add(own);
       }
       return;
     }
