@@ -238,7 +238,7 @@ pub(crate) fn write_whole(file: &Path, text: &[u8]) -> bool {
         .is_ok()
 }
 
-/// The file in `folder` that keeps `root`'s entry.
+/// The file in `folder`, one of Brrrty's in the cache folder, that keeps what is known of `root`.
 pub(crate) fn file_of(folder: Option<&Path>, root: &Path) -> Option<PathBuf> {
     let mut h = DefaultHasher::new();
     AsRef::<OsStr>::as_ref(root).hash(&mut h);
