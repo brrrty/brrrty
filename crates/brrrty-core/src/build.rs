@@ -932,9 +932,10 @@ fn load_js_templates(
             let custom = config
                 .custom_extension(Path::new(&file_name.to_lowercase()))
                 .map(|c| c.name.clone());
-            if !is_js && custom.is_none() {
+            // A virtual one is never loaded in Node: the lookup refuses those languages.
+            if layouts.is_virtual(&full) || (!is_js && custom.is_none()) {
                 // Another language's layout names the next by its front matter.
-                names.extend(front_layout(&full, layouts.front_js()));
+                names.extend(layouts.parent_of(&full));
                 continue;
             }
             let shown = crate::options::root_relative(root, &full);
@@ -1004,10 +1005,21 @@ fn names_md_layout(
         names.extend(match js.get(&real) {
             Some(Ok((_, data))) => layout_name(data),
             Some(Err(_)) => None,
-            None => front_layout(&file, layouts.front_js()),
+            None => layouts.parent_of(&file),
         });
     }
     false
+}
+
+/// Whether `rel`, in the input folder, is inside the includes or layouts folder, when that
+/// folder isn't the input folder or one around it.
+fn in_template_folder(input: &Path, config: &crate::options::ConfigOptions, rel: &Path) -> bool {
+    let normalize = crate::options::normalize;
+    let path = normalize(&input.join(rel));
+    [config.includes_dir(), config.layouts_dir()]
+        .iter()
+        .map(|d| normalize(&input.join(d)))
+        .any(|d| !input.starts_with(&d) && path.starts_with(&d))
 }
 
 /// The layout the front matter of `file` names.
@@ -4692,6 +4704,12 @@ fn build_once(
                 )
                 .with_path(input_rel.join(&rel)),
             );
+            continue;
+        }
+        // Any virtual template can be a layout. 11ty writes none from the includes and
+        // layouts folders, in a listed format or not.
+        layouts.add_virtual(&rel, t.content.clone(), t.data.clone());
+        if in_template_folder(&input, &opts.config, &rel) {
             continue;
         }
         if unlisted(&rel, &mut report) {
