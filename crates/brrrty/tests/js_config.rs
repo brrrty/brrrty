@@ -15829,3 +15829,82 @@ fn a_virtual_layout_wins_over_the_file_at_its_path() {
         }
     }
 }
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1339b-both-js` and `probes/review-1339b-jsfm`): a
+/// virtual layout's `---js` front matter is its own, never that of the file it replaces, whose
+/// code doesn't run.
+#[test]
+fn a_virtual_layout_has_its_own_js_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addTemplate('_includes/l.njk', '---js\n{ z: "VIRT" }\n---\n<v>{{ content | safe }}{{ z }}</v>', {});
+  c.addTemplate('_includes/m.njk', '---js\n{ z: 1 }\n---\n<m>{{ content | safe }}{{ z }}</m>', {});
+  c.addTemplate('_includes/n.njk', '<n>{{ content | safe }}{{ z }}</n>', {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/_includes/l.njk",
+            "---js\n{ z: \"DISK\", ran: console.log(\"DISK RAN\") }\n---\n<d>",
+        ),
+        (
+            "src/_includes/n.njk",
+            "---js\n{ z: \"DISK\", layout: \"nope\" }\n---\n<d>",
+        ),
+        ("src/a.md", "---\nlayout: l.njk\n---\nx\n"),
+        ("src/b.md", "---\nlayout: m.njk\n---\nx\n"),
+        ("src/c.md", "---\nlayout: n.njk\n---\nx\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("a/index.html", "<v><p>x</p>\nVIRT</v>"),
+                ("b/index.html", "<m><p>x</p>\n1</m>"),
+                ("c/index.html", "<n><p>x</p>\n</n>"),
+            ]),
+            "{how}: {out}"
+        );
+        assert!(!out.contains("DISK RAN"), "{how}: {out}");
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1339c-yaml-same` and `probes/review-1339c-yaml-alone`):
+/// the config's own YAML parser reads the virtual layout's text, with or without a file there.
+#[test]
+fn a_virtual_layout_is_read_by_the_configs_yaml_parser() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.setFrontMatterParsingOptions({ engines: { yaml: (s) => ({ z: "P:" + s.trim() }) } });
+  c.addTemplate('_includes/l.njk', '---\nz: VIRT\n---\n<v>{{ content | safe }}{{ z }}</v>', {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#;
+    let alone = [
+        (".eleventy.js", config),
+        (
+            "src/src.11tydata.js",
+            "module.exports = { layout: \"l.njk\" };\n",
+        ),
+        ("src/a.md", "x\n"),
+    ];
+    let mut same = alone.to_vec();
+    same.push(("src/_includes/l.njk", "---\nz: DISK\n---\n<d>"));
+    for files in [&same[..], &alone[..]] {
+        for (how, t, out) in build_plain_and_ported(files) {
+            assert_eq!(
+                site_files(t.path()),
+                pages(&[("a/index.html", "<v><p>x</p>\nP:z: VIRT</v>")]),
+                "{how}: {out}"
+            );
+        }
+    }
+}
