@@ -15537,7 +15537,7 @@ fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
         (t.path().join("loaded.txt").exists(), text(&o), t)
     };
     let (loaded, said, t) = build(
-        "export default (c) => {\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+        "export default (c) => {\n  c.addPlugin((c) => c.addFilter(\"twice\", (s) => s + s));\n  return { dir: { input: \"src\" } };\n};\n",
     );
     let page = fs::read_to_string(t.path().join("_site/index.html"));
     assert_eq!(page.unwrap_or_default(), "hello xx", "{said}");
