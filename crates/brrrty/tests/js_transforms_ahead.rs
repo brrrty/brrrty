@@ -50,9 +50,13 @@ fn site(config: &str) -> tempfile::TempDir {
 }
 
 fn build(dir: &Path) -> Output {
+    brrrty(dir, "build")
+}
+
+fn brrrty(dir: &Path, command: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
-        .args(["build"])
+        .args([command])
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
         .output()
@@ -269,4 +273,35 @@ fn transforms_that_follow_the_order_are_found_ahead() {
     });
     assert!(all.contains(AHEAD), "{all}");
     assert!(all.contains("made again, one page at a time"), "{all}");
+}
+
+/// `brrrty doctor` times each function in a call of its own. It calls a transform once a page, as
+/// the build does, and finds nothing the build doesn't: the pages would show a second call.
+#[test]
+fn doctor_calls_each_transform_as_often_as_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&format!(
+        r#"  eleventyConfig.addShortcode("mark", () => "");
+  let n = 0;
+  eleventyConfig.addTransform("count", (content) => content + (++n > {PAGES} ? "TWICE" : ""));
+  eleventyConfig.addTransform("keep", (content) => {{
+    kept.set(content, true);
+    return content;
+  }});"#
+    ));
+    let o = brrrty(t.path(), "doctor");
+    let doctor = text(&o);
+    let built = check(&t, |n| format!("<p>{n}</p>x"));
+    assert!(built.contains(AHEAD), "{built}");
+    for all in [&built, &doctor] {
+        assert!(!all.contains("one page at a time"), "{all}");
+        assert!(!all.contains("TWICE"), "{all}");
+    }
+    assert!(o.status.success(), "{doctor}");
+    for name in ["count", "keep"] {
+        let calls = format!("transform {name}: {PAGES} calls");
+        assert!(doctor.contains(&calls), "{calls}\n{doctor}");
+    }
 }
