@@ -1705,6 +1705,7 @@ function allLoaded() {
 // script: it is in the `require` cache, or `wrap` noted it. False where this Node has no inspector
 // to ask.
 function scriptsLoaded() {
+  const started = rawNow();
   let session;
   try {
     session = new InspectorSession();
@@ -1716,6 +1717,7 @@ function scriptsLoaded() {
     let failed = null;
     session.post("Debugger.enable", (e) => (failed = e));
     session.post("Debugger.disable");
+    if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the inspector listed the loaded scripts in ${Math.round(rawNow() - started)} ms\n`);
     return failed === null;
   } catch {
     return false;

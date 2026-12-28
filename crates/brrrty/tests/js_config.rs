@@ -15552,3 +15552,57 @@ fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
         "{said}"
     );
 }
+
+/// Listing what is loaded takes long once all of 11ty is. Where a package only 11ty uses is in the
+/// `require` cache, the config's functions run without it.
+#[test]
+fn a_node_without_load_hooks_lists_no_scripts_where_the_config_loaded_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "no-hooks.cjs",
+            "delete require('node:module').registerHooks;\n",
+        ),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", r#"{"type":"module"}"#),
+        (
+            "node_modules/@11ty/recursive-copy/package.json",
+            r#"{"name":"@11ty/recursive-copy","version":"4.0.0"}"#,
+        ),
+        (
+            "node_modules/@11ty/recursive-copy/index.js",
+            "module.exports = 1;\n",
+        ),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.1","type":"module","exports":"./src/Eleventy.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/src/Eleventy.js",
+            "import copy from \"@11ty/recursive-copy\";\nexport default class Eleventy {\n\tasync write() {\n\t\treturn copy;\n\t}\n}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import \"@11ty/eleventy\";\nexport default (c) => {\n  c.addPlugin((c) => c.addFilter(\"twice\", (s) => s + s));\n  return { dir: { input: \"src\" } };\n};\n",
+        ),
+        ("src/index.njk", "hello {{ 'x' | twice }}"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    let (config, rest) = said
+        .split_once("the config and its plugins ran")
+        .unwrap_or_else(|| panic!("{said}"));
+    let listed = "the inspector listed";
+    assert!(!config.contains(listed), "{said}");
+    assert!(rest.contains(listed), "for the record: {said}");
+}
