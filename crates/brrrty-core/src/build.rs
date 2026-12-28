@@ -6809,6 +6809,13 @@ fn build_once(
             return report;
         }
     }
+    // Every template has rendered. One that looked at a property a call set on a collection item saw
+    // the item without it (see `itemDrops` in the worker).
+    if let (Some(c), Some(why)) = (&js_calls, traps::item_write_seen()) {
+        c.item_write_seen(&why);
+        report.problems.extend(js_stop(js_calls.as_ref()));
+        return finish(report, strict, start);
+    }
     // Which pages 11ty writes differently on every build.
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
     for (i, _, _, _, d) in ready.iter_mut().flatten() {

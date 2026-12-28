@@ -10449,7 +10449,7 @@ fn a_chained_in_place_sort_survives_another_pages_refused_shared_sort() {
     let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
-  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = true; return c; });
+  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = [1]; return c; });
   eleventyConfig.addNunjucksFilter("byYear", (list, y) => list.filter((b) => new Date(b.dateRead).getUTCFullYear() === y));
   eleventyConfig.addNunjucksFilter("years", (list) => [...new Set(list.map((b) => new Date(b.dateRead).getUTCFullYear()))].sort().reverse());
   return { dir: { input: "src" } };
@@ -10500,7 +10500,7 @@ fn a_safestring_argument_stays_one_after_another_pages_refused_shared_sort() {
     let config = r#"const sortDateByKey = (c, key = "date") => c.sort((a, b) => new Date(b[key]) - new Date(a[key]));
 module.exports = function (eleventyConfig) {
   eleventyConfig.addNunjucksFilter("sortDateByKey", sortDateByKey);
-  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = true; return c; });
+  eleventyConfig.addNunjucksFilter("mark", (c) => { c[0].seen = [1]; return c; });
   eleventyConfig.addNunjucksFilter("pick", (list, s) => (s instanceof String) + ":");
   return { dir: { input: "src" } };
 };

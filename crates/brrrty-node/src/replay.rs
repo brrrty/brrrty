@@ -1810,6 +1810,7 @@ fn result(body: &str) -> Json {
         o.remove("resorted");
         // Told once each, by the build's worker alone.
         o.remove("held");
+        o.remove("itemWrites");
         // What a render read isn't what it gives: one that remembers a text reads less.
         o.remove("names");
     }
