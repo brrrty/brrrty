@@ -2100,6 +2100,33 @@ mod tests {
         t
     }
 
+    /// Every build reads the scripts several times before it starts Node, so the patterns are
+    /// compiled once: compiling them is nearly all a read costs.
+    #[test]
+    fn reading_the_scripts_again_costs_next_to_nothing() {
+        let t = site();
+        let scripts =
+            json!({"scripts": {"build": "eleventy --quiet > log.txt", "start": "node build.js"}});
+        std::fs::write(t.path().join("package.json"), scripts.to_string()).unwrap();
+        std::fs::write(
+            t.path().join("eleventy.config.js"),
+            "module.exports = () => {};\n",
+        )
+        .unwrap();
+        std::fs::write(t.path().join("build.js"), "require('./lib.js');\n").unwrap();
+        std::fs::write(t.path().join("lib.js"), "module.exports = 1;\n").unwrap();
+        let first = read(t.path());
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            assert_eq!(
+                read(t.path()).map(|c| c.fingerprint()),
+                first.as_ref().map(|c| c.fingerprint())
+            );
+        }
+        let took = start.elapsed();
+        assert!(took.as_millis() < 500, "50 reads took {took:?}");
+    }
+
     fn args_of(step: &str) -> Vec<(String, Option<String>)> {
         match classify(step, &serde_json::Map::new()) {
             Step::Eleventy(a) => parse(&a),

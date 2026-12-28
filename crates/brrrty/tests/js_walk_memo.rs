@@ -40,8 +40,15 @@ fn site() -> tempfile::TempDir {
     t
 }
 
-/// Build the site; whether the worker looked ahead of the config.
+/// Build the site as if it were a large one; whether the worker looked ahead of the config.
 fn looks_ahead(dir: &Path, cache: &Path, env: &[(&str, &str)]) -> bool {
+    let mut all = vec![("BRRRTY_JS_EXPORTS", "freeze")];
+    all.extend(env);
+    looks_ahead_as_is(dir, cache, &all)
+}
+
+/// Build the site; whether the worker looked ahead of the config.
+fn looks_ahead_as_is(dir: &Path, cache: &Path, env: &[(&str, &str)]) -> bool {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
         .arg("build")
@@ -171,4 +178,42 @@ fn a_build_sent_back_walks_with_a_cache_folder_it_cant_write() {
         std::panic::resume_unwind(e);
     }
     assert!(writable || kept() == before);
+}
+
+/// Finding out whether the values can be frozen takes longer than a small site's whole build, and
+/// going through them after each call next to nothing.
+#[test]
+fn a_small_site_walks_without_looking_ahead() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    let looks = || looks_ahead_as_is(t.path(), cache.path(), &[]);
+    for build in 1..=3 {
+        assert!(!looks(), "build {build}");
+    }
+    // What is installed isn't the site's size.
+    let package = t.path().join("node_modules/large");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("data.json"), "1".repeat(3_000_000)).unwrap();
+    assert!(!looks(), "with a large package installed");
+}
+
+#[test]
+fn a_site_with_much_data_or_many_pages_looks_ahead() {
+    if !has_node() {
+        return;
+    }
+    let looks = |t: &Path| looks_ahead_as_is(t, tempfile::tempdir().unwrap().path(), &[]);
+    let t = site();
+    fs::create_dir(t.path().join("_data")).unwrap();
+    let data = format!("[\"{}\"]", "a".repeat(3_000_000));
+    fs::write(t.path().join("_data/large.json"), data).unwrap();
+    assert!(looks(t.path()), "much data");
+    let t = site();
+    fs::create_dir(t.path().join("posts")).unwrap();
+    for i in 0..400 {
+        fs::write(t.path().join(format!("posts/{i}.md")), "a\n").unwrap();
+    }
+    assert!(looks(t.path()), "many pages");
 }
