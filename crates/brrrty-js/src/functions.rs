@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::Value;
@@ -262,6 +263,29 @@ pub fn new_link() -> u64 {
     NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+thread_local! {
+    static OPEN_LINKS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, what an expression evaluates between the two calls that `token` links: the arguments
+/// of the second (`a | f | g(x)` calls `f`, then evaluates `x`, then calls `g`).
+pub fn between_links<T>(token: u64, f: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            OPEN_LINKS.with(|o| o.borrow_mut().pop());
+        }
+    }
+    OPEN_LINKS.with(|o| o.borrow_mut().push(token));
+    let _close = Close;
+    f()
+}
+
+/// The links whose first call is made and whose second waits for the call being made.
+pub fn open_links() -> Vec<u64> {
+    OPEN_LINKS.with(|o| o.borrow().clone())
+}
+
 /// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
 pub fn linked<T>(keep: Option<u64>, owned: Option<u64>, f: impl FnOnce() -> T) -> T {
     CONTEXT.with(|c| c.borrow_mut().link = Link { keep, owned });
@@ -414,6 +438,37 @@ pub struct Unit {
     /// page's content or layouts: the order a serial build renders pages in
     /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
     pub page: Option<usize>,
+    /// The lists the config's filters gave it.
+    pub lists: GivenLists,
+}
+
+/// For each list a render was given by the config's filters, whether the config is known to keep it
+/// and to change its order: other pages' calls may tell so later ([`note_list`]).
+#[derive(Clone, Default)]
+pub struct GivenLists(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+
+impl GivenLists {
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_ok_and(|l| l.is_empty())
+    }
+
+    /// Whether one of them is kept and changes, as far as is known by now.
+    pub fn any_unsteady(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|l| l.iter().any(|u| u.load(Ordering::Relaxed)))
+    }
+}
+
+/// Note that the render this thread is in was given a list, with what is known of it.
+pub fn note_list(unsteady: &Arc<AtomicBool>) {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow()
+            && let Ok(mut lists) = u.lists.0.lock()
+        {
+            lists.push(unsteady.clone());
+        }
+    });
 }
 
 impl Unit {
@@ -423,6 +478,7 @@ impl Unit {
             id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             label: label.into(),
             page: None,
+            lists: GivenLists::default(),
         }
     }
 }
@@ -476,6 +532,21 @@ pub fn supersede(unit: u64) {
 /// Whether [`supersede`] was told of `unit`.
 pub fn is_superseded(unit: u64) -> bool {
     SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
+}
+
+static BESIDE_CONTENT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that the render `unit` ([`Unit::id`]) was given lists by the config's filters and shows the
+/// content of other pages, so that 11ty may render its page again after every other.
+pub fn beside_content(unit: u64) {
+    if let Ok(mut s) = BESIDE_CONTENT.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`beside_content`] was told of `unit`.
+pub fn is_beside_content(unit: u64) -> bool {
+    BESIDE_CONTENT.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 /// Make `caller` this thread's caller from now on (none with `None`).

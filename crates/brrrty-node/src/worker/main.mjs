@@ -2801,12 +2801,200 @@ const ownedMembrane = {
 // What a call made that no one else holds, by the token its request gave it (`keep`): the
 // next call of the same expression takes it by the same token (`owned`). Taking it removes it.
 const keptResults = new Map();
-const KEPT_MAX = 1024;
+// A replay may run the first call of every page before the second of any.
+const KEPT_MAX = REPLAY_ROLE ? 1 << 16 : 1024;
 
 function takeKept(token) {
-  const v = keptResults.get(token);
+  const kept = keptResults.get(token);
   keptResults.delete(token);
-  return v === undefined ? null : v;
+  return kept;
+}
+
+function keepResult(token, kept) {
+  if (keptResults.size >= KEPT_MAX) {
+    const [old, { value }] = keptResults.entries().next().value;
+    keptResults.delete(old);
+    // The call it was for gets Brrrty's copy.
+    for (const r of lentLists.get(value)?.renders.values() ?? []) for (const c of r.copies) if (c.token === old) c.token = null;
+  }
+  keptResults.set(token, kept);
+}
+
+// --- The lists the site's filters keep and give again (`lentLists`). ---
+//
+// 11ty renders one page after another, so a page finds such a list as its own calls left it. Here
+// other pages' calls come in between. So the worker notes the order each render left each list in,
+// puts the list back in it when the render's next call gets it, and looks after each call whether
+// what the render has of the list (a variable, a loop, an argument) is in the order it is in now:
+// in 11ty all of those are the list itself.
+//
+// Of each list: `id`; `now`, the order it was last seen in; `version`, how often that changed;
+// `renders`, by render, the `order` it left the list in and the `copies` it was given, each with
+// its order and the token of the call that is to take the list itself instead (or null).
+
+function sameOrder(a, b) {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i] && !Object.is(unwrapProxy(a[i]), unwrapProxy(b[i]))) return false;
+  }
+  return true;
+}
+
+// Whether two lists hold the same values, each as often.
+function sameMembers(a, b) {
+  if (a.length !== b.length) return false;
+  const count = new Map();
+  for (const x of a) count.set(unwrapProxy(x), (count.get(unwrapProxy(x)) ?? 0) + 1);
+  return b.every((x) => {
+    const n = count.get(unwrapProxy(x)) ?? 0;
+    count.set(unwrapProxy(x), n - 1);
+    return n > 0;
+  });
+}
+
+// Notes the order the site's code left `list` in.
+function seeOrder(list, lent) {
+  if (sameOrder(list, lent.now)) return;
+  // A sort put the items themselves where the list had Brrrty's views of them.
+  const views = new Map(lent.now.map((x) => [unwrapProxy(x), x]));
+  for (let i = 0; i < list.length; i++) {
+    const x = unwrapProxy(list[i]);
+    if (views.has(x)) list[i] = views.get(x);
+  }
+  lent.now = list.slice();
+  lent.version++;
+}
+
+// Puts `list` in the order `render` left it in, if other renders only reordered it since.
+function backToOrder(list, lent, render) {
+  const order = lent.renders.get(render)?.order;
+  if (order === undefined || Object.isFrozen(list) || sameOrder(order, lent.now) || !sameMembers(order, lent.now)) return;
+  order.forEach((x, i) => (list[i] = x));
+  lent.now = order;
+  lent.version++;
+}
+
+// By render, the lists it has copies of, or that are known to be kept. Weakly: once nothing of the
+// site's holds a list, nothing can change it.
+const listsOf = new Map();
+
+// What a call of `render` does to such lists: to `taken`, the one handed to it, to those that wait
+// for a later call of the expression under the tokens `open` (`a | f | g(x)`: `f` gave one, `x`
+// runs, then `g` gets it), to the one it gives, and to all others the render has, which any function
+// may change that isn't known to touch nothing (`free`). Null for a call that has to do with none.
+function lentCall(render, taken, open, linked, free) {
+  const others = free ? undefined : listsOf.get(render);
+  if (!linked && open.length === 0 && others === undefined) return null;
+  const lists = new Map();
+  const waiting = new Set(open);
+  const add = (list, other = false) => {
+    if (list === undefined || lists.has(list)) return;
+    const lent = lentLists.get(list) ?? (other ? crossedLists.get(list) : undefined);
+    if (lent === undefined) return;
+    const from = lent.version;
+    seeOrder(list, lent);
+    // Brrrty has copies of one that crossed that it knows nothing of.
+    if (lentLists.has(list)) backToOrder(list, lent, render);
+    lists.set(list, { lent, from, left: lent.version, other });
+  };
+  const own = taken === null ? undefined : lentLists.get(taken.value)?.renders.get(render);
+  if (own !== undefined) own.copies = own.copies.filter((c) => c.token !== taken.token);
+  if (taken !== null) add(taken.value);
+  for (const token of open) if (keptResults.has(token)) add(keptResults.get(token).value);
+  for (const ref of others ?? []) add(ref.deref(), true);
+  let mixed = false;
+  const done = {};
+  // What Brrrty is told of a list.
+  const told = (lent) => [lent.id, lent.version, lent.kept && lent.version > 0 ? 1 : 0];
+  return {
+    // The call waits for something: other calls run from here on.
+    waits() {
+      for (const [list, l] of lists) {
+        seeOrder(list, l.lent);
+        l.left = l.lent.version;
+        l.waited = true;
+        const r = l.lent.renders.get(render);
+        if (r !== undefined) r.order = l.lent.now;
+      }
+    },
+    // The call is over.
+    ended() {
+      for (const [list, l] of lists) {
+        const between = l.waited && l.lent.version !== l.left;
+        // Only others changed it while this call waited, as far as can be seen: the render has it as
+        // it was. (The order check runs the call alone.)
+        if (between && l.other && sameOrder(list, l.lent.now)) {
+          l.from = l.lent.version;
+          continue;
+        }
+        // Another call found the list as this one had it half done, or changed it meanwhile.
+        if (between) mixed = true;
+        seeOrder(list, l.lent);
+        const r = l.lent.renders.get(render);
+        if (r === undefined) continue;
+        // Changed by a function it wasn't given to.
+        if (l.other && r.order !== l.lent.now && !sameOrder(r.order, l.lent.now)) l.lent.kept = true;
+        r.order = l.lent.now;
+      }
+    },
+    // It gives `list`, in the order `render` left it in unless this call changed that.
+    gives(list) {
+      const lent = lentLists.get(list);
+      if (lent === undefined || lists.has(list)) return;
+      const from = lent.version;
+      if (sameOrder(list, lent.now)) backToOrder(list, lent, render);
+      else seeOrder(list, lent);
+      lists.set(list, { lent, from, left: lent.version, other: false });
+    },
+    // It gave `list`, to be taken under `token` (or null).
+    gave(list, id, token) {
+      let lent = lentLists.get(list);
+      if (lent === undefined) {
+        lent = { id, now: list.slice(), version: 0, renders: new Map(), kept: false };
+        lentLists.set(list, lent);
+      } else if (list !== taken?.value) {
+        lent.kept = true;
+      }
+      let r = lent.renders.get(render);
+      if (r === undefined) {
+        lent.renders.set(render, (r = { order: lent.now, copies: [] }));
+        let refs = listsOf.get(render);
+        if (refs === undefined) listsOf.set(render, (refs = new Set()));
+        refs.add(new WeakRef(list));
+      }
+      r.order = lent.now;
+      if (token !== null || !r.copies.some((c) => c.token === null && c.order === lent.now)) r.copies.push({ token, order: lent.now });
+      if (!lists.has(list)) lists.set(list, { lent, from: lent.version, left: lent.version, other: false });
+      done.lent = told(lent);
+    },
+    // What Brrrty is told of it.
+    report() {
+      const resorted = [];
+      let outdated = false;
+      for (const { lent, from } of lists.values()) {
+        if (lent.version !== from) resorted.push(told(lent));
+        const r = lent.renders.get(render);
+        outdated ||= r !== undefined && r.copies.some((c) => !(c.token !== null && waiting.has(c.token)) && !sameOrder(c.order, r.order));
+      }
+      if (resorted.length > 0) done.resorted = resorted;
+      if (outdated) done.outdated = true;
+      // Not in a replay, which runs one call at a time: the replies then differ.
+      if (mixed) done.mixed = true;
+      return done;
+    },
+  };
+}
+
+// Those of `renders` that were given a list the site is known to keep and to change (`kept`, or
+// changed since any of these calls saw it).
+function withUnsteadyLists(renders) {
+  const unsteady = (ref) => {
+    const list = ref.deref();
+    const lent = list && (lentLists.get(list) ?? crossedLists.get(list));
+    return lent !== undefined && ((lent.kept && lent.version > 0) || !sameOrder(list, lent.now));
+  };
+  return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
 }
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
@@ -7041,23 +7229,32 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
   S().refusedInCall = null;
   // What the call before it in the expression made and no one else holds, as this call's input.
-  const ownedObj = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : null;
+  const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : undefined;
+  // One that was lent has gone to Brrrty another way by now, where a change wouldn't show: the call
+  // then gets Brrrty's copy.
+  const ownedObj = kept === undefined || (kept.lent !== null && lentLists.get(kept.value) !== kept.lent) ? null : kept.value;
   const late = lateWrite();
   if (late) return late;
   // A menu made before from the same collection (see `navigationReply`).
-  const menu = page === null && link === null ? navigationReply(fn, args) : null;
+  const linked = link !== null && (link.keep !== null || link.owned !== null);
+  const menu = page === null && !linked ? navigationReply(fn, args) : null;
   const made = menu?.replies.get(menu.key);
   if (made !== undefined) {
     navigationHits++;
     return { okText: made };
   }
   let moved = null;
+  const lists = link === null ? null : lentCall(link.render, ownedObj !== null && kept.lent !== null ? { value: ownedObj, token: link.owned } : null, link.open, linked, link.free);
+  const took = ownedObj !== null && kept.lent !== null ? { took: true } : {};
+  const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
+  const chained = () => (lists === null ? {} : { ...took, ...lists.report(), ...(copyIsOld ? { outdated: true } : {}) });
   const before = S().liveRoot;
   const threw = (e) => {
     setLiveRoot(before);
     S().liveOwn = null;
+    lists?.ended();
     const failed = callRefusal(fn);
-    if (failed) return failed;
+    if (failed) return { ...failed, ...chained() };
     throw e;
   };
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
@@ -7066,8 +7263,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // A frozen value needs no watching, and a stack trace names the call
     // by what `this` is (`Object.name`, not `Proxy.name`).
     const self = isObject(thisArg) && frozenByUs.has(thisArg) ? thisArg : watch(thisArg);
-    const handed = page !== null ? [page.view] : args.map((a, i) => handArgument(fn, a, i));
-    if (ownedObj !== null) handed[0] = ownedView(ownedObj);
+    const handed = page !== null ? [page.view] : args.map((a, i) => (i === 0 && ownedObj !== null ? ownedView(ownedObj) : handArgument(fn, a, i)));
     if (own !== null) {
       own.args = new Map();
       for (let i = 0; i < args.length; i++) {
@@ -7105,6 +7301,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   return gave(given);
 
   async function waitFor(value) {
+    lists?.waits();
     try {
       value = await value;
     } catch (e) {
@@ -7116,24 +7313,36 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   function gave(value) {
     setLiveRoot(before);
     S().liveOwn = null;
+    lists?.ended();
     const failed = callRefusal(fn);
-    if (failed) return failed;
+    if (failed) return { ...failed, ...chained() };
     // The list itself, in its new order: Brrrty makes it.
-    if (moved?.same) return { okText: "null", moved };
+    if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
     // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
     // the reply's own encoding covers it.
+    // A list a filter gave before, in no other way, is still the site's own (see `lentLists`).
+    const lend =
+      linked &&
+      Array.isArray(result) &&
+      !Object.isFrozen(result) &&
+      !idOf.has(result) &&
+      !args.includes(result) &&
+      !frozenByUs.has(result) &&
+      (lentLists.has(result) || !sentObjects.has(result));
     const keepIt =
       link !== null &&
       link.keep !== null &&
       result !== null &&
       typeof result === "object" &&
       (Array.isArray(result) || isPlainObject11ty(result)) &&
-      (result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
+      (lend || result === ownedObj || (!sentObjects.has(result) && !idOf.has(result) && !args.includes(result) && !frozenByUs.has(result)));
     let text;
+    if (lend) lists.gives(result);
+    lending = lend;
     try {
       // `keep`: a Nunjucks filter's `new SafeString(text)` crosses as its text, marked safe.
       // `text`: Liquid writes `String(value)`, so it is just its text. `refuse`: the caller can't
@@ -7155,15 +7364,19 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
               ? computedText(fn, result)
               : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
     } catch (e) {
-      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}` };
+      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
+    } finally {
+      lending = false;
     }
+    // Numbered by the first call that gave it, so that a replay's number is the same.
+    if (lend) lists.gave(result, link.keep !== null ? link.keep * 2 : link.owned * 2 + 1, link.keep);
     if (keepIt) {
-      if (keptResults.size >= KEPT_MAX) keptResults.delete(keptResults.keys().next().value);
-      keptResults.set(link.keep, result);
+      const of = lend ? lentLists.get(result) : null;
+      keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
     if (menu !== null) menu.replies.set(menu.key, text);
-    return { okText: text, value: result, moved };
+    return { okText: text, value: result, moved, ...chained() };
   }
 }
 
@@ -7583,9 +7796,15 @@ function callFunction(req) {
     const key = pageKeyOf(fromWire(req.own));
     if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
   }
-  const link = typeof req.keep === "number" || typeof req.owned === "number" ? { keep: req.keep ?? null, owned: req.owned ?? null } : null;
+  const free = touchesNoState(fn, args);
+  // `open`: only in the arguments of a call that waits with a list, which this one may change.
+  // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
+  const link =
+    typeof req.keep === "number" || typeof req.owned === "number" || Array.isArray(req.open) || typeof req.render === "number"
+      ? { keep: req.keep ?? null, owned: req.owned ?? null, open: req.open ?? [], render: req.render ?? null, free }
+      : null;
   // A link keeps the result for a later call, which a replay must find too.
-  S().stateFree = link === null && touchesNoState(fn, args);
+  S().stateFree = (link === null || (link.keep === null && link.owned === null)) && free;
   const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
   return utilTypes.isPromise(r) ? callReplyLater(r) : callReply(r);
 }
@@ -7595,8 +7814,10 @@ async function callReplyLater(r) {
 }
 
 function callReply(r) {
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared };
-  return r.moved ? { okText: r.okText, reordered: r.moved } : { okText: r.okText };
+  const { lent, took, resorted, outdated, mixed } = r;
+  const lists = { took, resorted, outdated, mixed };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, ...lists };
+  return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
 // --- The request loop. ---
@@ -8128,6 +8349,8 @@ async function handle(req) {
       return pageCall(req);
     case "together":
       return together(req);
+    case "unsteadyLists":
+      return { ok: withUnsteadyLists(req.renders) };
     case "pageSet": {
       const p = getPage(req.page);
       if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };

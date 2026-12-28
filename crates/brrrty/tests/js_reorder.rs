@@ -1441,3 +1441,519 @@ fn a_list_the_garbage_collector_left_is_not_one_a_custom_engine_keeps() {
     let (page, out) = built_with(&config, &[("a.tt", "keeps"), ("b.tt", "rev")], &[leaves]);
     assert_eq!(page("b"), None, "{out}");
 }
+
+/// A filter that keeps its result between pages, and filters that sort in place (brrrty#1204).
+const MEMO: &str = "const memo = {}; let saved;
+  c.addFilter(\"tagged\", (l, kind) => (memo[kind] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter(\"byTitle\", (l) => l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1)));
+  c.addFilter(\"flip\", (l) => l.reverse());
+  c.addFilter(\"save\", (l) => { saved = l; return \"s\"; });
+  c.addFilter(\"saved\", () => saved.map((p) => p.data.title).join());";
+
+const BY_RANK: &str = "two,one,three";
+const BY_TITLE: &str = "one,three,two";
+
+/// Real 11ty 3.1.8 on this shape: corpus probe `memo-sorted-by-next-filter`.
+#[test]
+fn a_filters_kept_result_is_sorted_by_the_next_filter_on_each_page() {
+    if !has_node() {
+        return;
+    }
+    let shown = |sort: &str| {
+        format!(
+            "{{% for p in collections.post | tagged(\"x\") | {sort} %}}{{{{ p.data.title }}}},{{% endfor %}}"
+        )
+    };
+    let (rank, title) = (shown("byRank"), shown("byTitle"));
+    let (page, out) = built(
+        MEMO,
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    assert_eq!(page("a"), Some(format!("{BY_RANK},")), "{out}");
+    assert_eq!(page("b"), Some(format!("{BY_TITLE},")), "{out}");
+    assert_eq!(page("c"), Some(format!("{BY_RANK},")), "{out}");
+}
+
+/// Another page's sort never comes between two filters of one expression.
+#[test]
+fn a_filter_after_the_sort_of_a_kept_result_gets_that_order() {
+    if !has_node() {
+        return;
+    }
+    let rank = "{{ collections.post | tagged(\"x\") | byRank | titles }}";
+    let title = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("a.njk", rank),
+            ("b.njk", title),
+            ("c.njk", rank),
+            ("d.njk", title),
+        ],
+    );
+    for (p, want) in [
+        ("a", BY_RANK),
+        ("b", BY_TITLE),
+        ("c", BY_RANK),
+        ("d", BY_TITLE),
+    ] {
+        assert_eq!(page(p).as_deref(), Some(want), "{p}: {out}");
+    }
+}
+
+/// Reversing the kept list on each page: what a page shows follows the pages before it. The order
+/// check sees it, so the pages are built one after another, as 11ty does (corpus probe
+/// `1204-flip`), and refused where 11ty's order isn't known: a page and its layout.
+#[test]
+fn a_chain_whose_result_follows_the_page_order_is_built_in_that_order_or_refused() {
+    if !has_node() {
+        return;
+    }
+    let flip = "{{ collections.post | tagged(\"x\") | flip | titles }}";
+    let (page, out) = built(MEMO, &[("a.njk", flip), ("b.njk", flip), ("c.njk", flip)]);
+    for (p, want) in [
+        ("a", "two,three,one"),
+        ("b", "one,three,two"),
+        ("c", "two,three,one"),
+    ] {
+        assert_eq!(page(p).as_deref(), Some(want), "{p}: {out}");
+    }
+
+    let content = format!("---\nlayout: l.njk\n---\n{flip}");
+    let layout = format!("{flip};{{{{ content }}}}");
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("_includes/l.njk", &layout),
+            ("a.njk", &content),
+            ("b.njk", &content),
+        ],
+    );
+    assert_eq!(page("a"), None, "{out}");
+    assert_eq!(page("b"), None, "{out}");
+    assert!(out.contains("js-data-impure"), "{out}");
+}
+
+/// One page shows the kept list as it is, a later one sorts it.
+#[test]
+fn a_kept_result_shown_before_another_page_sorts_it_is_never_in_the_new_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        MEMO,
+        &[
+            ("a.njk", "{{ collections.post | tagged(\"x\") | titles }}"),
+            (
+                "b.njk",
+                "{{ collections.post | tagged(\"x\") | byRank | titles }}",
+            ),
+        ],
+    );
+    expect(page("a"), "one,three,two", &out);
+    expect(page("b"), BY_RANK, &out);
+}
+
+/// A variable that holds the kept list shows its new order in 11ty: never the old one here.
+#[test]
+fn a_variable_with_a_kept_result_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        MEMO,
+        &[
+            (
+                "a.njk",
+                "{% set x = collections.post | tagged(\"x\") | byRank %}{{ collections.post | tagged(\"x\") | byTitle | titles }};{{ x | titles }}",
+            ),
+            ("b.njk", "{{ collections.post | titles | length }}"),
+        ],
+    );
+    expect(page("a"), &format!("{BY_TITLE};{BY_TITLE}"), &out);
+    assert!(page("b").is_some(), "{out}");
+}
+
+/// The config keeps the list a page's variable holds, and another page sorts it.
+#[test]
+fn a_kept_result_another_filter_saved_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    for give in ["{{ x | save }}", "{% set o = { l: x } %}{{ o | saveIn }}"] {
+        let first = format!("{{% set x = collections.post | tagged(\"x\") | byRank %}}{give}");
+        let (page, out) = built(
+            &format!("{MEMO}\n  c.addFilter(\"saveIn\", (o) => {{ saved = o.l; return \"s\"; }});"),
+            &[
+                ("a.njk", &first),
+                (
+                    "b.njk",
+                    "{{ collections.post | tagged(\"x\") | byTitle | titles }}",
+                ),
+                ("c.njk", "{{ '' | saved }}"),
+            ],
+        );
+        expect(page("c"), BY_TITLE, &out);
+    }
+}
+
+/// [`MEMO`], and filters for the arguments of a filter that is given the kept list.
+const BY_ARGUMENT: &str = "
+  c.addFilter(\"withText\", (l, s) => l.map((p) => p.data.title).join() + \"/\" + s);
+  c.addFilter(\"sortMemo\", (s, how) => {
+    if (how === \"rank\") by(memo.x); else memo.x.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return how;
+  });";
+
+/// The next filter's own arguments run between the two, in 11ty too: what they do to the kept list
+/// is what the filter gets. Real 11ty 3.1.8: corpus probes `1204x-argside` and `1204x-argside2`.
+#[test]
+fn a_kept_result_the_next_filters_arguments_sort_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let by = |how: &str| {
+        format!("{{{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"{how}\")) }}}}")
+    };
+    let (rank, title) = (by("rank"), by("title"));
+    let (page, out) = built(&config, &[("a.njk", &rank)]);
+    let by_rank = format!("{BY_RANK}/rank");
+    assert_eq!(page("a").as_ref(), Some(&by_rank), "{out}");
+
+    let (page, out) = built(
+        &config,
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    assert_eq!(page("a").as_ref(), Some(&by_rank), "{out}");
+    assert_eq!(page("b"), Some(format!("{BY_TITLE}/title")), "{out}");
+    assert_eq!(page("c").as_ref(), Some(&by_rank), "{out}");
+}
+
+/// The same where other pages sort the list as the next filter does, which may run in between.
+#[test]
+fn a_kept_result_sorted_by_arguments_and_by_other_pages_is_in_its_own_pages_order() {
+    if !has_node() {
+        return;
+    }
+    let rank = "{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"rank\")) }}";
+    let title = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+    let names: Vec<String> = (0..12).map(|i| format!("q{i:02}")).collect();
+    let paths: Vec<String> = names.iter().map(|n| format!("{n}.njk")).collect();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), if i % 2 == 0 { rank } else { title }))
+        .collect();
+    let (page, out) = built(&format!("{MEMO}{BY_ARGUMENT}"), &files);
+    for (i, n) in names.iter().enumerate() {
+        let want = if i % 2 == 0 {
+            format!("{BY_RANK}/rank")
+        } else {
+            BY_TITLE.to_string()
+        };
+        assert_eq!(page(n), Some(want), "{n}: {out}");
+    }
+}
+
+/// The argument is itself an expression that sorts the same kept list.
+#[test]
+fn a_kept_result_sorted_by_an_expression_in_the_next_filters_arguments_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let nested = |sort: &str| {
+        format!(
+            "{{{{ collections.post | tagged(\"x\") | withText(collections.post | tagged(\"x\") | {sort} | titles) }}}}"
+        )
+    };
+    let (rank, title) = (nested("byRank"), nested("byTitle"));
+    let (page, out) = built(
+        &format!("{MEMO}{BY_ARGUMENT}"),
+        &[("a.njk", &rank), ("b.njk", &title), ("c.njk", &rank)],
+    );
+    for (p, want) in [("a", BY_RANK), ("b", BY_TITLE), ("c", BY_RANK)] {
+        assert_eq!(page(p), Some(format!("{want}/{want}")), "{p}: {out}");
+    }
+}
+
+/// Twelve pages: `page` in turn with `others`, which sort the same kept list another way, so that
+/// in any build some of those run between two calls of a page.
+fn among(config: &str, page: &str, others: &str) -> (Vec<Option<String>>, String) {
+    let paths: Vec<String> = (0..12).map(|i| format!("q{i:02}.njk")).collect();
+    let files: Vec<(&str, &str)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), if i % 2 == 0 { page } else { others }))
+        .collect();
+    let (read, out) = built(config, &files);
+    let pages = (0..12)
+        .step_by(2)
+        .map(|i| read(&format!("q{i:02}")))
+        .collect();
+    (pages, out)
+}
+
+const TITLE_CHAIN: &str = "{{ collections.post | tagged(\"x\") | byTitle | titles }}";
+
+/// What a page has of the kept list is in the order the page leaves it in, or the page is refused,
+/// whatever other pages do in between. Real 11ty 3.1.8: corpus probes `1204zz-var-many`,
+/// `1204zz-var-many2`, `1204zz-var-loop`, `1204zz-var-arg` and `1204zz-arg-loop`.
+#[test]
+fn a_pages_copy_of_a_kept_result_is_never_in_the_old_order_among_pages_that_sort_it() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let set = "{% set x = collections.post | tagged(\"x\") | byRank %}";
+    let show = format!("{set}{TITLE_CHAIN};{{{{ x | titles }}}}");
+    let in_loop =
+        format!("{set}{TITLE_CHAIN};{{% for p in x %}}{{{{ p.data.title }}}},{{% endfor %}}");
+    let by_argument = format!(
+        "{set}{{{{ collections.post | tagged(\"x\") | withText(\"\" | sortMemo(\"title\")) }}}};{{{{ x | titles }}}}"
+    );
+    let inside = format!(
+        "{{% for p in collections.post | tagged(\"x\") | byRank %}}{{{{ p.data.title }}}}:{TITLE_CHAIN},{{% endfor %}}"
+    );
+    let twice = format!("{BY_TITLE};{BY_TITLE}");
+    for (page, others, want) in [
+        (&show, TITLE_CHAIN, twice.clone()),
+        (&show, show.as_str(), twice.clone()),
+        (&in_loop, TITLE_CHAIN, format!("{twice},")),
+        (
+            &by_argument,
+            TITLE_CHAIN,
+            format!("{BY_TITLE}/title;{BY_TITLE}"),
+        ),
+        (
+            &inside,
+            TITLE_CHAIN,
+            format!("two:{BY_TITLE},three:{BY_TITLE},two:{BY_TITLE},"),
+        ),
+    ] {
+        let (pages, out) = among(&config, page, others);
+        for got in pages {
+            expect(got, &want, &out);
+        }
+    }
+}
+
+/// A filter given the kept list twice sorts the one and shows the other: the same list in 11ty
+/// (corpus probe `1204z-arglist-sort`).
+#[test]
+fn a_kept_result_given_twice_to_one_filter_is_never_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{MEMO}
+  c.addFilter(\"sortBoth\", (l, m) => {{
+    l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return m.map((p) => p.data.title).join();
+  }});"
+    );
+    let page = "{{ collections.post | tagged(\"x\") | sortBoth(collections.post | tagged(\"x\") | byRank) }}";
+    let (pages, out) = among(&config, page, &TITLE_CHAIN.repeat(4));
+    for got in pages {
+        expect(got, BY_TITLE, &out);
+    }
+}
+
+/// A page that reads the content of one that sorts the list renders after it in 11ty, and finds
+/// that order (corpus probe `1204z-content2`). The calls of `idle` give the other page the time to
+/// render while this one has the list.
+#[test]
+fn a_kept_result_beside_the_content_of_a_page_that_sorts_it_is_in_that_order() {
+    if !has_node() {
+        return;
+    }
+    let idle = "(\"\" | idle) ~ ".repeat(40);
+    let page = format!(
+        "{{{{ collections.post | tagged(\"x\") | withText({idle}collections.other[0].templateContent) }}}}"
+    );
+    let other = "---\ntags: other\n---\n{{ collections.post | tagged(\"x\") | byRank | titles }}";
+    let (read, out) = built(
+        &format!("{MEMO}{BY_ARGUMENT}\n  c.addFilter(\"idle\", (s) => s);"),
+        &[("b.njk", &page), ("o.njk", other)],
+    );
+    expect(read("b"), &format!("{BY_RANK}/{BY_RANK}"), &out);
+    expect(read("o"), BY_RANK, &out);
+}
+
+/// The same where one more page sorts the list: 11ty tries the page again after every other one,
+/// not only after the one it reads (corpus probe `1204zz-content3`).
+#[test]
+fn a_kept_result_beside_the_content_of_a_later_page_is_in_the_order_all_pages_leave_it_in() {
+    if !has_node() {
+        return;
+    }
+    let page =
+        "{{ collections.post | tagged(\"x\") | withText(collections.other[0].templateContent) }}";
+    // The page asks for the content before it is there, and tries again before the last page sorts.
+    let idle = |n: usize| "{{ \"\" | idle }}".repeat(n);
+    let other = format!(
+        "---\ntags: other\n---\n{}{{{{ collections.post | tagged(\"x\") | byRank | titles }}}}",
+        idle(20)
+    );
+    let late = format!("{}{TITLE_CHAIN}", idle(100));
+    for _ in 0..5 {
+        let (read, out) = built(
+            &format!("{MEMO}{BY_ARGUMENT}\n  c.addFilter(\"idle\", (s) => s);"),
+            &[("b.njk", page), ("o.njk", &other), ("z.njk", &late)],
+        );
+        expect(read("b"), &format!("{BY_TITLE}/{BY_RANK}"), &out);
+    }
+}
+
+/// [`MEMO`], and calls outside a filter chain that sort the kept list: a shortcode, one that waits
+/// first, and a filter on something else.
+fn with_sorts() -> String {
+    format!(
+        "{MEMO}
+  const sortMemo = (how) => {{
+    if (how === \"rank\") by(memo.x); else memo.x.sort((a, b) => (a.data.title < b.data.title ? -1 : 1));
+    return \"\";
+  }};
+  c.addShortcode(\"sortit\", sortMemo);
+  c.addShortcode(\"sortlater\", async (how) => {{ await null; return sortMemo(how); }});
+  c.addFilter(\"sortMemo\", (s, how) => sortMemo(how) + s);
+  let calls = 0;
+  c.addShortcode(\"note\", (s) => {{ calls++; return s; }});
+  c.addAsyncShortcode(\"noteLater\", async (s) => {{ await null; calls++; return s; }});"
+    )
+}
+
+/// A call outside the chain changes what the page has of the kept list as well. Real 11ty 3.1.8:
+/// corpus probes `1204q-k-short`, `1204q-k-short2`, `1204q-d-filter-sort` and `1204q-d-short-loop`.
+#[test]
+fn a_pages_copy_of_a_kept_result_is_never_in_the_order_before_a_call_outside_the_chain() {
+    if !has_node() {
+        return;
+    }
+    let config = with_sorts();
+    let set = "{% set x = collections.post | tagged(\"x\") | byRank %}";
+    let shortcode = format!("{set}{{% sortit \"title\" %}}{{{{ x | titles }}}}");
+    let later = format!("{set}{{% sortlater \"title\" %}}{{{{ x | titles }}}}");
+    let filter = format!("{set}{{{{ \"\" | sortMemo(\"title\") }}}}{{{{ x | titles }}}}");
+    let in_loop = "{% for p in collections.post | tagged(\"x\") | byRank %}{{ p.data.title }},{% sortit \"title\" %}{% endfor %}";
+    for (page, others, want) in [
+        (shortcode.as_str(), TITLE_CHAIN, BY_TITLE),
+        (&shortcode, &shortcode, BY_TITLE),
+        (&later, TITLE_CHAIN, BY_TITLE),
+        (&filter, TITLE_CHAIN, BY_TITLE),
+        (in_loop, TITLE_CHAIN, "two,three,two,"),
+    ] {
+        let (pages, out) = among(&config, page, others);
+        for got in pages {
+            expect(got, want, &out);
+        }
+    }
+}
+
+/// A call that leaves the kept list alone refuses nothing, whatever it keeps itself.
+#[test]
+fn a_page_with_a_kept_result_and_calls_that_leave_it_alone_is_built() {
+    if !has_node() {
+        return;
+    }
+    let config = with_sorts();
+    for note in ["note", "noteLater"] {
+        let page = format!(
+            "{{% set x = collections.post | tagged(\"x\") | byRank %}}{{% {note} \"n\" %}}{{{{ x | titles }}}}"
+        );
+        let (pages, out) = among(&config, &page, TITLE_CHAIN);
+        for got in pages {
+            assert_eq!(got, Some(format!("n{BY_RANK}")), "{note}: {out}");
+        }
+    }
+}
+
+/// A page that reads the content of a later one is tried again in 11ty, after its first calls ran
+/// (corpus probe `1204q-c-memosort2`): where it has a kept list too, it is refused.
+#[test]
+fn a_page_with_a_kept_result_that_reads_the_content_of_a_later_page_is_never_wrong() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{MEMO}{BY_ARGUMENT}");
+    let page = "{{ collections.post | tagged(\"x\") | byRank | titles }};{{ collections.other[0].templateContent }}";
+    let other = "---\ntags: other\n---\n{{ collections.post | tagged(\"x\") | titles }}";
+    for _ in 0..3 {
+        let (read, out) = built(
+            &config,
+            &[("b.njk", page), ("n.njk", "n"), ("o.njk", other)],
+        );
+        expect(read("b"), &format!("{BY_RANK};{BY_RANK}"), &out);
+        expect(read("o"), BY_RANK, &out);
+        // Only the pages this is about.
+        assert_eq!(read("n").as_deref(), Some("n"), "{out}");
+    }
+}
+
+/// With no kept list, a page that reads the content of a later one is checked as before (corpus
+/// probe `1204q-d-first-noidle`): its first calls run before the other page's.
+#[test]
+fn what_a_page_does_before_it_reads_the_content_of_a_later_page_comes_first() {
+    if !has_node() {
+        return;
+    }
+    let (read, out) = built(
+        "let first; c.addFilter(\"first1\", (s) => (first ??= s));",
+        &[
+            (
+                "b.njk",
+                "{{ \"b\" | first1 }};{{ collections.other[0].templateContent }}",
+            ),
+            ("o.njk", "---\ntags: other\n---\n{{ \"o\" | first1 }}"),
+        ],
+    );
+    expect(read("b"), "b;b", &out);
+    expect(read("o"), "b", &out);
+}
+
+/// Lists no filter keeps go through a chain beside another page's content, as in a feed.
+#[test]
+fn a_new_list_beside_the_content_of_another_page_is_built() {
+    if !has_node() {
+        return;
+    }
+    let config = "let n = 0;
+  c.addFilter(\"copy\", (l) => { n++; return l.slice(); });
+  c.addFilter(\"byTitle\", (l) => l.sort((a, b) => (a.data.title < b.data.title ? -1 : 1)));";
+    let page = "{% for p in collections.post | copy | byTitle | byRank %}{{ p.data.title }},{% endfor %}{{ collections.other[0].templateContent }}";
+    let (read, out) = built(
+        config,
+        &[
+            ("b.njk", page),
+            ("c.njk", page),
+            ("o.njk", "---\ntags: other\n---\no"),
+        ],
+    );
+    for p in ["b", "c"] {
+        assert_eq!(read(p), Some(format!("{BY_RANK},o")), "{out}");
+    }
+}
+
+/// The same where the page after it sorts the kept list with a shortcode, and has no list itself:
+/// 11ty tries the first page again after that (corpus probe `1204r-content-zshort`).
+#[test]
+fn a_kept_result_beside_the_content_of_a_page_is_never_in_the_order_before_a_shortcode_sorts_it() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{}{BY_ARGUMENT}\n  c.addShortcode(\"sortsafe\", () => {{ if (memo.x) by(memo.x); return \"\"; }});",
+        with_sorts().replace("c.addFilter(\"sortMemo\"", "c.addFilter(\"sortMemo1\"")
+    );
+    let page =
+        "{{ collections.post | tagged(\"x\") | withText(collections.other[0].templateContent) }}";
+    let (read, out) = built(
+        &config,
+        &[
+            ("b.njk", page),
+            ("o.njk", "---\ntags: other\n---\no"),
+            ("z.njk", "{% sortsafe %}z"),
+        ],
+    );
+    expect(read("b"), &format!("{BY_RANK}/o"), &out);
+}
