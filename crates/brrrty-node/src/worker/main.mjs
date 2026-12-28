@@ -4605,7 +4605,8 @@ const WALK_SHARE = 0.2;
 const WALK_BUDGET = 500;
 const LONG_WALK_SHARE = 0.02;
 const FIRST_CALLS = 10;
-// How many calls each function has had, up to `FIRST_CALLS`, by itself (or what kind of call it is).
+// How many calls each function has had, up to `FIRST_CALLS`, by the function itself, the template, or
+// the custom extension's name.
 const callsOf = new Map();
 const UNWALKED_NAMED = 20;
 let walkMs = 0;
@@ -4659,7 +4660,8 @@ function walkIsDue(since, early) {
 
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
-// `key` tells the function from the others.
+// `key` is what `callsOf` counts it by. Never one that other functions share: they would use up its
+// first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
   if (quickRecords === null || exportChange !== null) return;
@@ -4686,9 +4688,16 @@ function checkAfterCall(labelOf, key) {
     uncompared = { calls: [], more: false };
     compareMs += rawNow() - now;
   }
-  const had = callsOf.get(key) ?? 0;
-  if (had < FIRST_CALLS) callsOf.set(key, had + 1);
+  const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
+  if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
   if (!complete && !walkIsDue(now - callsSince, had < FIRST_CALLS)) return;
+  walkData(complete);
+}
+
+// Looks for a change to what the data files gave, by the calls since the last walk, and says in
+// `exportChange` what it finds. After a call, and at the end of the build for the calls no walk
+// came after. Unless `complete`, a property with a symbol key or one that isn't listed isn't seen.
+function walkData(complete) {
   const started = rawNow();
   walkedCount++;
   const since = unwalked;
@@ -4696,7 +4705,8 @@ function checkAfterCall(labelOf, key) {
   for (const [v, rec] of quickRecords) {
     const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
-      exportChange = `${whoChanged(since, "a function from the data")} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
+      const who = since.calls.length ? whoChanged(since, "a function from the data") : "a function from the data";
+      exportChange = `${who} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
       return;
     }
   }
@@ -7917,8 +7927,10 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
+      // What that walk can't see.
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
         if (!sameList(recheckRecord(v), loadRecords.get(v))) {
@@ -8451,21 +8463,20 @@ function endRequest(req, run, reply) {
   frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
-  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
-    checkAfterCall(() =>
-      typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
-      handles[req.handle] ?? req.op,
-    );
+  // `together` isn't here: only a replay is sent it, and a replay doesn't look at the data.
+  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+    const fn = typeof req.handle === "number" ? handles[req.handle] : undefined;
+    checkAfterCall(() => (typeof fn === "function" ? describeFn(fn) : "a function from the data"), fn);
   }
   if (calling && req.op === "chain") {
     const fn = handles[req.handles[reply.at ?? 0]];
     checkAfterCall(() => describeFn(fn), fn);
   }
   if (calling && req.op === "renderString") {
-    checkAfterCall(() => "a custom extension's compile", req.op);
+    checkAfterCall(() => "a custom extension's compile", req.ext);
   }
   if (calling && req.op === "render") {
-    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"), templates[req.template] ?? req.op);
+    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"), templates[req.template]);
   }
   // What the request left running writes to the base state from here on.
   if (overlapped) {
