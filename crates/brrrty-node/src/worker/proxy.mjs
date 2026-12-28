@@ -153,10 +153,12 @@ class ComputedDataProxy {
     return data;
   }
 
-  async findVarsUsed(fn, data = {}) {
+  // The list, or a promise of it where `fn` returns a promise.
+  findVarsUsed(fn, data = {}) {
     const keyRef = new Set();
     const proxyData = this.getProxyData(data, keyRef);
-    await fn(proxyData);
-    return Array.from(keyRef);
+    const result = fn(proxyData);
+    const list = () => Array.from(keyRef);
+    return typeof result?.then === "function" ? Promise.resolve(result).then(list) : list();
   }
 }
