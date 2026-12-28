@@ -129,6 +129,12 @@ fn options_for(
         }))),
         ..BuildOptions::default()
     };
+    if js_config == Some(JsData::Node) {
+        use brrrty_core::options::normalize;
+        let input = normalize(&opts.input);
+        let data = normalize(&input.join(opts.config.data_dir()));
+        brrrty_node::note_output(root, &normalize(&opts.output), &[input, data]);
+    }
     Ok((opts, watch))
 }
 

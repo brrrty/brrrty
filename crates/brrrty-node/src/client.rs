@@ -1066,7 +1066,7 @@ impl Worker {
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
     ///
-    /// A small site's worker starts walking too (see [`small_site`]), unless
+    /// A small site's worker starts walking too (see [`crate::size`]), unless
     /// `BRRRTY_JS_EXPORTS=freeze`.
     /// Only the time depends on these guesses: the worker decides by what the config registers.
     ///
@@ -1083,7 +1083,8 @@ impl Worker {
             .then(|| Walk::because("the config names an event that runs before the build"))
             .or_else(|| {
                 let asked = std::env::var_os("BRRRTY_JS_EXPORTS").is_some_and(|v| v == "freeze");
-                (!asked && small_site(root)).then(|| Walk::because("the site is small"))
+                (!asked && crate::size::small_site(root))
+                    .then(|| Walk::because("the site is small"))
             });
         Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
@@ -4254,98 +4255,6 @@ fn config_names_before_event(config: &Path) -> bool {
         }
     }
     false
-}
-
-/// Up to how many files a small site has that may be pages or data, and how many bytes in them.
-///
-/// Frozen lists are read faster, and a menu made on every page is remembered, which counts by pages
-/// times pages: on a site made of that alone, freezing wins from about 150 pages on.
-const SMALL_FILES: usize = 100;
-const SMALL_BYTES: u64 = 2 << 20;
-/// How many files and folders of any kind are looked at to tell.
-const SMALL_SEEN: usize = 5000;
-
-/// Whether the project in `root` is so small that freezing the data files' values can't pay: finding
-/// out whether they can be frozen means a thread, the inspector and a look through each file the
-/// config loads (0.1 to 0.6 s), while going through the values after a call takes as long as they are
-/// large, and a fifth of the calls' time at most.
-///
-/// Stops at the limit, so a large project isn't read through to learn that it is one.
-fn small_site(root: &Path) -> bool {
-    let (mut files, mut bytes, mut seen) = (0, 0, 0);
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > SMALL_SEEN {
-                return false;
-            }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            // Links aren't followed, so this ends. What is behind one is as good as unknown.
-            let Ok(kind) = entry.file_type() else {
-                return false;
-            };
-            if kind.is_symlink() {
-                if entry.path().is_dir() && name != "node_modules" {
-                    return false;
-                }
-                continue;
-            }
-            if kind.is_dir() {
-                if !name.starts_with('.') && name != "node_modules" && name != "_site" {
-                    folders.push(entry.path());
-                }
-                continue;
-            }
-            if crate::walk_memo::LOCKFILES.contains(&&*name) || !may_be_content(&name) {
-                continue;
-            }
-            files += 1;
-            bytes += entry.metadata().map_or(0, |m| m.len());
-            if files > SMALL_FILES || bytes > SMALL_BYTES {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Whether a file of this name is likely a page or data, not an image or a font.
-fn may_be_content(name: &str) -> bool {
-    !matches!(
-        name.rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .as_deref(),
-        Some(
-            "png"
-                | "jpg"
-                | "jpeg"
-                | "gif"
-                | "webp"
-                | "avif"
-                | "svg"
-                | "ico"
-                | "woff"
-                | "woff2"
-                | "ttf"
-                | "otf"
-                | "eot"
-                | "mp3"
-                | "mp4"
-                | "webm"
-                | "ogg"
-                | "pdf"
-                | "zip"
-                | "gz"
-                | "map"
-                | "css"
-                | "scss"
-        )
-    )
 }
 
 /// The quoted strings in a script that start with `./` or `../`: what it may load by path.

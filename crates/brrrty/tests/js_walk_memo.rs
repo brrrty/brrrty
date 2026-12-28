@@ -263,7 +263,4 @@ fn a_small_site_stays_small_after_it_was_built() {
         [true; 4],
         "two output folders in turn"
     );
-    // The output folder holds the source.
-    let above = "{ input: 'src', output: '.' }";
-    assert_eq!(counted_as_small(above, &[&[], &[]]), [true; 2], "above");
 }

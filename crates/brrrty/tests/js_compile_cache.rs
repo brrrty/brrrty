@@ -115,10 +115,12 @@ fn the_workers_own_compiled_code_is_kept_for_the_next_build() {
     assert!(from_cache(), "the second build compiled it again");
 }
 
-/// The files in the user's `cache` folder that aren't the order check's record.
+/// The files in the user's `cache` folder that aren't Brrrty's own notes: the order check's record
+/// and the output folders.
 fn compiled(cache: &Path) -> usize {
-    let record = cache.join("brrrty").join("order-check");
-    files(cache) - if record.exists() { files(&record) } else { 0 }
+    let notes = ["order-check", "output-folders"].map(|n| cache.join("brrrty").join(n));
+    let notes = notes.iter().filter(|n| n.exists()).map(|n| files(n));
+    files(cache) - notes.sum::<usize>()
 }
 
 #[test]

@@ -213,26 +213,33 @@ impl Walks {
         })
     }
 
-    /// Keep it for the next build; whether it could be. Whole or not at all: another build may
-    /// be reading.
+    /// Keep it for the next build; whether it could be.
     fn save(&self) -> bool {
-        let Some((file, folder)) = self.file.as_ref().and_then(|f| Some((f, f.parent()?))) else {
+        let Some(file) = &self.file else {
             return false;
         };
         let text = format!("{:x}\n{}\n{}\n{}", self.key, self.left, self.last, self.why);
-        // Only time depends on it: a cache folder that can't be written costs that.
-        std::fs::create_dir_all(folder)
-            .and_then(|()| {
-                let mut new = tempfile::NamedTempFile::new_in(folder)?;
-                std::io::Write::write_all(&mut new, text.as_bytes())?;
-                new.persist(file).map_err(|e| e.error)
-            })
-            .is_ok()
+        write_whole(file, text.as_bytes())
     }
 }
 
+/// Write `text` to `file` in the cache folder; whether it could be. Whole or not at all: another
+/// build may be reading. Only time depends on it: a cache folder that can't be written costs that.
+pub(crate) fn write_whole(file: &Path, text: &[u8]) -> bool {
+    let Some(folder) = file.parent() else {
+        return false;
+    };
+    std::fs::create_dir_all(folder)
+        .and_then(|()| {
+            let mut new = tempfile::NamedTempFile::new_in(folder)?;
+            std::io::Write::write_all(&mut new, text)?;
+            new.persist(file).map_err(|e| e.error)
+        })
+        .is_ok()
+}
+
 /// The file in `folder` that keeps `root`'s entry.
-fn file_of(folder: Option<&Path>, root: &Path) -> Option<PathBuf> {
+pub(crate) fn file_of(folder: Option<&Path>, root: &Path) -> Option<PathBuf> {
     let mut h = DefaultHasher::new();
     AsRef::<OsStr>::as_ref(root).hash(&mut h);
     Some(folder?.join(format!("{:016x}", h.finish())))
