@@ -152,13 +152,13 @@ function replacedMethod(name, method) {
 }
 
 // The same where the answer can wait, so an ES module 11ty is imported, which works where
-// `require()` of one doesn't. Without load hooks the worker can't see whether the site's code
-// imported it, so then this may load it.
+// `require()` of one doesn't. Without load hooks the inspector says whether the site's code imported
+// it; where that can't be asked, this may load it.
 async function replacedMethodEvenUnseen(name, method) {
   const file = eleventyFile(name);
   if (!file) return;
   if (!siteEleventy().esm) return replacedMethod(name, method);
-  if (loadHooks && !eleventyFileSeen(file)) return;
+  if (!eleventyFileSeen(file) && (loadHooks || (scriptsLoaded() && !loadedModules.has(file)))) return;
   try {
     return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
   } catch {}

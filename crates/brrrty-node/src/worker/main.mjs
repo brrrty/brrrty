@@ -1701,9 +1701,9 @@ function allLoaded() {
 }
 
 // Before Node 22.15 no hook sees a module load, but V8 knows every script it still holds, and Node
-// keeps each module: the inspector lists them, once the pages' calls are over, so nothing runs
-// slower for it. JSON is no script: it is in the `require` cache, or `wrap` noted it. False where
-// this Node has no inspector to ask.
+// keeps each module: the inspector lists them when asked, so nothing runs slower for it. JSON is no
+// script: it is in the `require` cache, or `wrap` noted it. False where this Node has no inspector
+// to ask.
 function scriptsLoaded() {
   let session;
   try {
