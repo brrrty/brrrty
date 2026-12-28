@@ -287,3 +287,27 @@ fn a_transform_that_writes_a_file_runs_in_the_builds_own_node() {
     assert!(edit.contains(SKIPPED), "{edit}");
     assert_eq!(s.read("saved.txt"), "saved", "{edit}");
 }
+
+/// A config that writes a file of its own each time it loads writes the same again: that changes
+/// nothing, also in the folder where libraries keep their caches.
+#[test]
+fn a_config_that_writes_what_is_there_already_holds_nothing_back() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(&format!(
+        r#"  fs.mkdirSync(".cache", {{ recursive: true }});
+  fs.writeFileSync(".cache/icon.svg", "<svg/>");
+{FILTERS}  eleventyConfig.addTransform("keep", (content) => {{
+    kept.set(content, true);
+    return content;
+  }});"#
+    ));
+    for text in ["x", "edited"] {
+        s.page(3, text);
+        s.settle();
+        let all = s.check(|n| format!("<p>{n}</p><p>x</p>"));
+        assert_eq!(all.contains(SKIPPED), text == "edited", "{all}");
+        assert!(all.contains(APART), "{all}");
+    }
+}
