@@ -15452,3 +15452,51 @@ fn html_base_plugin_with_an_empty_base_href_and_rss_is_refused() {
     assert!(s.contains("baseHref"), "{s}");
     assert!(!t.path().join("_site/index.html").exists(), "{s}");
 }
+
+/// `eleventy.after` handlers are given `results` as 11ty makes them: plain objects of their own,
+/// which a handler may sort or change for the handlers after it, and with the `content` the build
+/// wrote, whatever a handler does to the files first.
+#[test]
+fn after_handlers_get_results_they_can_change_with_the_content_the_build_wrote() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                r#"const fs = require("node:fs"), util = require("node:util");
+module.exports = (c) => {
+  c.on("afterBuild", ({ results }) => {
+    for (const r of results) fs.writeFileSync(r.outputPath, "changed");
+    results.sort((a, b) => (a.url < b.url ? 1 : -1));
+  });
+  c.on("eleventy.after", ({ results }) => {
+    results[0].content += "!";
+    results.push({ url: "/mine/" });
+    fs.writeFileSync("seen.txt", JSON.stringify(results));
+    fs.writeFileSync("proxies.txt", String([results, ...results].some((r) => util.types.isProxy(r))));
+  });
+  return { dir: { input: "src" } };
+};
+"#,
+            ),
+            ("src/a.md", "\u{e9} \u{1f600} \"a\"\n"),
+            ("src/b.html", "\u{feff}<p>b</p>\r\n"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(
+        read("seen.txt"),
+        [
+            r#"[{"inputPath":"./src/b.html","outputPath":"./_site/b/index.html","url":"/b/","content":"<p>b</p>\r\n!"},"#,
+            r#"{"inputPath":"./src/a.md","outputPath":"./_site/a/index.html","url":"/a/","content":"<p>é 😀 &quot;a&quot;</p>\n"},"#,
+            r#"{"url":"/mine/"}]"#,
+        ]
+        .concat()
+    );
+    assert_eq!(read("proxies.txt"), "false");
+    assert_eq!(read("_site/a/index.html"), "changed");
+}

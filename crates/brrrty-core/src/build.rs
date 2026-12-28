@@ -7175,7 +7175,7 @@ fn build_once(
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
         if !report.has_errors() {
-            let results = event_results(&report, &out, &root, &shared.output_shown);
+            let results = event_results(&report.pages, &out, &root, &shared.output_shown);
             if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
@@ -7216,11 +7216,13 @@ fn build_once(
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its
-/// `inputPath`, `outputPath` and `url` as 11ty names them, and its `content`, read back from the
-/// file in `out`. `outputPath` is under the output folder as named (`output_shown`, like
-/// `page.outputPath`), not as `out` resolves it: a symlink may be on the way there.
+/// `inputPath`, `outputPath` and `url` as 11ty names them, and `file`, the page's file in `out`,
+/// which the worker reads its `content` from before any handler runs (`pagesWritten`): sending
+/// the text of every page takes far longer. `outputPath` is under the output folder as named
+/// (`output_shown`, like `page.outputPath`), not as `out` resolves it: a symlink may be on the
+/// way there.
 fn event_results(
-    report: &BuildReport,
+    pages: &[WrittenPage],
     out: &Path,
     root: &Path,
     output_shown: &str,
@@ -7234,14 +7236,9 @@ fn event_results(
             format!("./{}", p.display())
         }
     };
-    report
-        .pages
+    pages
         .iter()
         .map(|page| {
-            let file = out.join(&page.output);
-            let content = fs::read(&file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
             let mut o = indexmap::IndexMap::new();
             o.insert(
                 "inputPath".to_string(),
@@ -7256,10 +7253,17 @@ fn event_results(
                 ),
             );
             o.insert("url".to_string(), Value::String(page.url.as_str().into()));
-            o.insert(
-                "content".to_string(),
-                Value::String(content.as_str().into()),
-            );
+            let file = out.join(&page.output);
+            let file = std::path::absolute(&file).unwrap_or(file);
+            // A path that isn't Unicode can't be sent: the text is.
+            let (key, text) = match file.to_str() {
+                Some(file) => ("file", file.to_string()),
+                None => {
+                    let read = fs::read(&file).unwrap_or_default();
+                    ("content", String::from_utf8_lossy(&read).into_owned())
+                }
+            };
+            o.insert(key.to_string(), Value::String(text.as_str().into()));
             Value::Object(Arc::new(o))
         })
         .collect()
@@ -8561,5 +8565,31 @@ mod tests {
         for bad in ["../x.html", "a/../../x.html", "/etc/passwd", "", "."] {
             assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
         }
+    }
+
+    /// The worker reads the pages itself: sending them took a second for 7,000 pages, whether or
+    /// not a handler looks at them (brrrty#1175).
+    #[test]
+    fn after_handlers_are_sent_where_the_pages_are_not_the_pages() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a.html"), "the page's text").unwrap();
+        let page = WrittenPage {
+            source: PathBuf::from("src/a.md"),
+            url: "/a.html".to_string(),
+            output: PathBuf::from("a.html"),
+            hash: 0,
+            random: false,
+            random_path: false,
+        };
+        let sent = event_results(&[page], t.path(), Path::new("/site"), "./_site/");
+        let [brrrty_js::Value::Object(o)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert!(!format!("{o:?}").contains("the page's text"), "{o:?}");
+        let file = t.path().join("a.html").display().to_string();
+        assert_eq!(
+            o.get("file"),
+            Some(&brrrty_js::Value::String(file.as_str().into()))
+        );
     }
 }
