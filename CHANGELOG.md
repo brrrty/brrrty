@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.202 - 2026-12-28
+
+- A filter that keeps its result between pages, followed in the same expression by a filter that sorts that result in place, no longer stops the build. Some pages with such a list are still refused, among them one that also shows another page's `templateContent`. A site with such a list is checked on every build, also after only content changed (#1204, #1266).
+- `eleventy.after` handlers now get `results` as plain objects, as in 11ty. Before, a handler that sorted or changed them stopped the build. Handing the pages to the handlers is also faster: one test site with 13,866 files is now level with 11ty's build time (#1175, #1296).
+- Small sites start faster. On 58 small test sites built without the order check, the median build time went from 1.03 to 0.82 times 11ty's (#1273, #1291).
+- The order check now runs a site's transforms while the build's own transforms run, where it can, which makes some builds faster. One test site went from 79.6 s to 70.6 s, in one build of each (#1211, #1285).
+- A build after only content changed no longer runs the order check just because a plugin wrote into the config's output folder, or the config wrote a file in `.cache` again as it was (#1211, #1294).
+- Sites whose computed data puts the same large value on every page, such as a graph of the whole site or a file tree, do less work for each page. This also holds for Markdown rendered in Node and for Nunjucks filters that are sent the variables. On the one such site measured, the total time changed little (#1211, #1294, #1298, #1300).
+- A function in the config is again called only once for equal large lists or objects that are built anew on every page. On a 2,000-page test site with one list, that is 8 calls instead of 2,000 (#1195, #1301).
+
 ## 0.2.201 - 2026-12-27
 
 - `.ejs` templates with a loop or a callback can now run without ejs's `with`, which makes them much faster in Brrrty. One test site went from 1.65 to about 1.0 times 11ty's build time. One difference: an uncaught error about a property of the data now names it as `locals.title`, where 11ty says `title`, also on a page whose template catches and prints the message (#1175, #1289).
