@@ -263,16 +263,16 @@ function pureClose(tokens, open) {
 }
 
 // The names in a parameter list `tokens[open..close]` that is only names, commas, a rest `...` and,
-// with `patterns`, patterns (see `patternNames`): no defaults, which could name something outside.
+// with `reads`, patterns (see `patternNames`): no defaults, which could name something outside.
 // Null otherwise.
-function pureParams(tokens, open, close, patterns = false) {
+function pureParams(tokens, open, close, reads = undefined) {
   const names = [];
   for (let k = open + 1; k < close; k++) {
     const t = tokens[k];
     if (t.t === "id" && !PURE_KEYWORDS.has(t.v)) names.push(t.v);
     else if (t.t === "p" && (t.v === "," || t.v === "...")) continue;
-    else if (patterns && isPattern(t)) {
-      const inside = patternNames(tokens, k);
+    else if (reads && isPattern(t)) {
+      const inside = patternNames(tokens, k, reads);
       if (inside === null) return null;
       names.push(...inside);
       k = pureClose(tokens, k);
@@ -284,9 +284,9 @@ function pureParams(tokens, open, close, patterns = false) {
 const isPattern = (t) => t !== undefined && t.t === "p" && (t.v === "{" || t.v === "[");
 
 // The names that the pattern at `open` gives a value, as in `{ a, b: c, d: [e] }`, or null when it has
-// a default, a computed or quoted key, or reads a member that may run the site's code or reach a
-// built-in's shared objects.
-function patternNames(tokens, open) {
+// a default, a computed or quoted key, or a key that `reads`, which is asked about each, says no to: a
+// key reads a member, as a name after a dot does.
+function patternNames(tokens, open, reads) {
   const close = pureClose(tokens, open);
   if (close < 0) return null;
   const is = (k, v) => tokens[k].t === "p" && tokens[k].v === v;
@@ -302,11 +302,11 @@ function patternNames(tokens, open) {
     const rest = is(k, "...");
     if (rest) k++;
     else if (keyed) {
-      if (tokens[k].t !== "id" || BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v)) return null;
+      if (tokens[k].t !== "id" || !reads(k)) return null;
       if (is(k + 1, ":")) k += 2;
     }
     if (!rest && isPattern(tokens[k])) {
-      const inside = patternNames(tokens, k);
+      const inside = patternNames(tokens, k, reads);
       if (inside === null) return null;
       names.push(...inside);
       k = pureClose(tokens, k) + 1;
@@ -453,8 +453,17 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
     const seen = seenAt(name, at);
     return seen.length > 0 && seen.every((d) => d.kind === kind) && !isAmbiguous(name) && !reassigned.has(name);
   };
+  // Every member it reads by name, after a dot or as a pattern's key, goes through here. `members`
+  // holds where each is, for the checks at the end.
+  const members = [];
+  const readsMember = (k) => {
+    if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v)) return false;
+    if (member !== undefined && !member(tokens, k, isMade)) return false;
+    members.push(k);
+    return true;
+  };
   // (`member`: it is given pages, and what a pattern takes out of one isn't followed.)
-  const patterns = member === undefined;
+  const patterns = member === undefined ? readsMember : undefined;
   // Where the `=` or `of` after a declared pattern is.
   const afterPattern = new Set();
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
@@ -526,7 +535,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
       }
     } else if (t.t === "id" && (t.v === "const" || t.v === "let" || t.v === "var")) {
       const next = tokens[k + 1];
-      const parts = patterns && isPattern(next) ? patternNames(tokens, k + 1) : null;
+      const parts = patterns && isPattern(next) ? patternNames(tokens, k + 1, patterns) : null;
       if (parts === null && (!next || next.t !== "id" || PURE_KEYWORDS.has(next.v))) return false;
       const to = blockEnd(tokens, k);
       if (to < 0) return false;
@@ -687,8 +696,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
     if (t.t !== "id") continue;
     if (BANNED_NAMES.has(t.v)) return false;
     if (isMember(tokens, k)) {
-      if (isPatched(t.v)) return false;
-      if (member !== undefined && !member(tokens, k, isMade)) return false;
+      if (!readsMember(k)) return false;
       continue;
     }
     // A key of an object made here (`{ url: page.url }`) reads nothing. (`case a, b:` does.)
@@ -754,10 +762,9 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
   }
   // An object made here could have its own `map`, which would get the built-in to do as it likes.
   if (passesBuiltIn && writesMember) return false;
-  const members = tokens.map((t, k) => (t.t === "id" && isMember(tokens, k) ? k : -1)).filter((k) => k >= 0);
   if (usesIntl) {
+    if (readsAnyKey || decls.some((d) => d.name === "Date")) return false;
     // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
-    if (afterPattern.size > 0 || readsAnyKey || decls.some((d) => d.name === "Date")) return false;
     if (!members.every((k) => !FORMATS_A_DATE.has(tokens[k].v) || givenDate(k))) return false;
   }
   const zoneHeld = process.env.TZ === startTimeZone;
