@@ -152,13 +152,13 @@ function replacedMethod(name, method) {
 }
 
 // The same where the answer can wait, so an ES module 11ty is imported, which works where
-// `require()` of one doesn't. Without load hooks the worker can't see whether the site's code
-// imported it, so then this may load it.
+// `require()` of one doesn't. Without load hooks the inspector says whether the site's code imported
+// it; where that can't be asked, this may load it.
 async function replacedMethodEvenUnseen(name, method) {
   const file = eleventyFile(name);
   if (!file) return;
   if (!siteEleventy().esm) return replacedMethod(name, method);
-  if (loadHooks && !eleventyFileSeen(file)) return;
+  if (!eleventyFileSeen(file) && (loadHooks || (!eleventyLikely() && scriptsLoaded() && !loadedModules.has(file)))) return;
   try {
     return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
   } catch {}
@@ -182,14 +182,23 @@ function replacedOn(Class, file, method) {
   return typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn)) ? fn : undefined;
 }
 
+// Whether a package that 11ty 3 always loads, and nothing else uses, is in the `require` cache. Then
+// 11ty is loaded, and importing it costs nothing, where the inspector would list all its scripts. If
+// something else did load it, 11ty is loaded for nothing: that takes time and changes no answer.
+function eleventyLikely() {
+  return Object.keys(requireHere.cache).some((file) => /[\\/]node_modules[\\/]@11ty[\\/]recursive-copy[\\/]/.test(file));
+}
+
 // Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
-// the worker can't tell, so it says yes.
+// that is in the `require` cache for an 11ty that is CommonJS, and the inspector says it of an ES
+// module; where that can't be asked, yes.
 function eleventyLoaded() {
-  if (!loadHooks) return true;
   const found = siteEleventy();
   if (!found) return false;
-  for (const file of reads) if (file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
-  return false;
+  const inIt = (file) => file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file);
+  if (loadHooks) return [...reads].some(inIt);
+  if (Object.keys(requireHere.cache).some(inIt) || (found.esm && eleventyLikely())) return true;
+  return found.esm && (!scriptsLoaded() || [...loadedModules].some(inIt));
 }
 
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
@@ -229,10 +238,12 @@ function nativePlugin(fn) {
   }
   // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
   // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
-  const own = eleventyPackageExports();
-  if (own.render.has(fn)) return "render";
+  // Without load hooks, asking whether an 11ty 3 is loaded takes about 10 ms, so not for a plugin
+  // whose source rules it out.
+  const asks = loadHooks || !siteEleventy()?.esm || src.includes("tagNameFile");
+  if (asks && eleventyPackageExports().render.has(fn)) return "render";
   // Likewise 11ty 2.x's i18n plugin (`EleventyPlugin`, no `eleventyPackage`), by its body.
-  if (i18nOf2x(fn) && src.includes("__locale_page_resolved")) return "i18n";
+  if (src.includes("__locale_page_resolved") && i18nOf2x(fn)) return "i18n";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package

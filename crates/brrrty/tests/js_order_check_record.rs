@@ -5,18 +5,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Whether what the site loads can be told: it needs the module load hooks.
+/// Whether this Node can say what the site's code loaded: with its module load hooks, or before
+/// 22.15 with the inspector.
 fn has_node() -> bool {
     let has = Command::new("node")
         .args([
             "-p",
-            "typeof require('node:module').registerHooks === 'function'",
+            "typeof require('node:module').registerHooks === 'function' || typeof require('node:inspector').Session === 'function'",
         ])
         .output()
         .is_ok_and(|o| o.stdout.starts_with(b"true"));
     if !has {
-        assert!(std::env::var_os("CI").is_none(), "CI needs Node 22.15");
-        eprintln!("skipped: no Node with module hooks on PATH");
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no Node with module hooks or an inspector on PATH");
     }
     has
 }
@@ -134,6 +135,29 @@ impl Site {
         text.contains(SKIPPED)
     }
 
+    /// The `NODE_OPTIONS` that make Node one without module load hooks, as before 22.15.
+    fn no_load_hooks(&self) -> String {
+        self.write(
+            "no-hooks.cjs",
+            "delete require('node:module').registerHooks;\n",
+        );
+        let preload = self.dir.path().join("no-hooks.cjs");
+        format!(
+            "--require \"{}\"",
+            preload.display().to_string().replace('\\', "/")
+        )
+    }
+
+    /// A folder for temporary files of this site's own, with nothing in it.
+    fn empty_temp(&self) -> PathBuf {
+        let tmp = self.dir.path().join("tmp");
+        if tmp.exists() {
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+        fs::create_dir(&tmp).unwrap();
+        tmp
+    }
+
     fn records(&self) -> Vec<PathBuf> {
         fs::read_dir(self.dir.path().join("cache/brrrty/order-check"))
             .into_iter()
@@ -160,6 +184,11 @@ impl Site {
         out.sort();
         out
     }
+}
+
+/// Run with `tmp` as the folder for temporary files.
+fn in_temp<'a>(c: &'a mut Command, tmp: &Path) -> &'a mut Command {
+    c.env("TMPDIR", tmp).env("TMP", tmp).env("TEMP", tmp)
 }
 
 #[test]
@@ -251,6 +280,107 @@ fn any_other_change_runs_the_check() {
     assert!(s.skips(&[]));
     fs::remove_file(s.dir.path().join("proj/src/_data/new.js")).unwrap();
     assert!(!s.skips(&[]), "a data file removed");
+}
+
+/// A site whose config is an ES module that loads from everywhere a file can come from.
+const MODULES: &[(&str, &str)] = &[
+    (
+        "proj/brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    ),
+    (
+        "proj/eleventy.config.mjs",
+        "import { createRequire } from 'node:module';\nimport linked from '../shared/linked.mjs';\nimport names from './lib/names.json' with { type: 'json' };\nimport pkg from 'pkg';\nconst require = createRequire(import.meta.url);\nconst common = require('../shared/common.cjs');\nconst dropped = require('./lib/dropped.json');\ndelete require.cache[require.resolve('./lib/dropped.json')];\nconst late = await import('../shared/late.mjs?v=1');\nawait import('../shared/throws.mjs').catch(() => {});\nexport default (c) => {\n  c.addFilter('shout', (s) => s + names.mark + dropped.mark + linked + common + pkg + late.default);\n  return { dir: { input: 'src' } };\n};\n",
+    ),
+    ("proj/lib/names.json", "{ \"mark\": \"!\" }\n"),
+    ("proj/lib/dropped.json", "{ \"mark\": \"!\" }\n"),
+    ("shared/linked.mjs", "export default 'a';\n"),
+    ("shared/common.cjs", "module.exports = 'b';\n"),
+    ("shared/late.mjs", "export default 'c';\n"),
+    ("shared/throws.mjs", "throw new Error('no');\n"),
+    (
+        "proj/node_modules/pkg/package.json",
+        "{ \"name\": \"pkg\", \"version\": \"1.0.0\", \"type\": \"module\", \"exports\": \"./index.js\" }\n",
+    ),
+    ("proj/node_modules/pkg/index.js", "export default 'd';\n"),
+    ("proj/src/_data/site.json", "{ \"title\": \"one\" }\n"),
+    ("proj/src/post.md", "{{ site.title | shout }}\n"),
+];
+
+/// Before 22.15 Node has no hooks to see each file load with. What it loaded is known all the same.
+#[test]
+fn a_node_without_load_hooks_keeps_a_record_too() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(MODULES);
+    let options = s.no_load_hooks();
+    // A folder for temporary files that no other build has put anything in.
+    let tmp = s.empty_temp();
+    let skips = || {
+        let mut c = s.command(&["build"]);
+        let (ok, text) = s.run(in_temp(&mut c, &tmp).env("NODE_OPTIONS", &options));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    assert!(!skips(), "the first build checks");
+    assert!(skips(), "nothing changed");
+    for (rel, body) in [
+        ("proj/src/post.md", "{{ 'edited' | shout }}\n"),
+        ("proj/src/added.md", "added\n"),
+        ("proj/src/_data/site.json", "{ \"title\": \"two\" }\n"),
+    ] {
+        s.write(rel, body);
+        assert!(skips(), "{rel}");
+    }
+    for (rel, body) in [
+        ("proj/lib/names.json", "{ \"mark\": \"?\" }\n"),
+        ("proj/lib/dropped.json", "{ \"mark\": \"?\" }\n"),
+        ("shared/linked.mjs", "export default 'e';\n"),
+        ("shared/common.cjs", "module.exports = 'f';\n"),
+        ("shared/late.mjs", "export default 'g';\n"),
+        ("shared/throws.mjs", "export default 'h';\n"),
+        (
+            "proj/node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"version\": \"1.0.1\", \"type\": \"module\", \"exports\": \"./index.js\" }\n",
+        ),
+    ] {
+        s.write(rel, body);
+        assert!(!skips(), "{rel}");
+        assert!(skips(), "after {rel}");
+    }
+}
+
+/// Brrrty's own files in the folder for temporary files are not the site's: a CI runner that keeps
+/// only the cache folder, or a restart, empties it between builds.
+#[test]
+fn an_emptied_temp_folder_ends_no_record() {
+    if !has_node() {
+        return;
+    }
+    for hooks in [true, false] {
+        let s = Site::new(MODULES);
+        let options = if hooks {
+            String::new()
+        } else {
+            s.no_load_hooks()
+        };
+        let tmp = s.empty_temp();
+        let skips = || {
+            let mut c = s.command(&["build"]);
+            let (ok, text) = s.run(in_temp(&mut c, &tmp).env("NODE_OPTIONS", &options));
+            assert!(ok, "{text}");
+            text.contains(SKIPPED)
+        };
+        assert!(!skips(), "the first build checks, load hooks: {hooks}");
+        assert!(skips(), "nothing changed, load hooks: {hooks}");
+        assert!(
+            fs::read_dir(&tmp).unwrap().next().is_some(),
+            "the worker's script is in this folder"
+        );
+        s.empty_temp();
+        assert!(skips(), "after emptying it, load hooks: {hooks}");
+    }
 }
 
 /// The contents count, not the times.
@@ -664,11 +794,10 @@ fn a_cache_file_written_again_as_it_was_ends_nothing() {
     }
     let s = Site::new(SITE);
     // What the site reads in the folder for temporary files doesn't count, and the site is in it.
-    let tmp = s.dir.path().join("tmp");
-    fs::create_dir(&tmp).unwrap();
+    let tmp = s.empty_temp();
     let skips = || {
         let mut c = s.command(&["build"]);
-        let (ok, text) = s.run(c.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp));
+        let (ok, text) = s.run(in_temp(&mut c, &tmp));
         assert!(ok, "{text}");
         text.contains(SKIPPED)
     };

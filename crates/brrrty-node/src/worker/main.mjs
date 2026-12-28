@@ -596,14 +596,29 @@ function note(p) {
   }
 }
 
+const loadHooks = typeof nodeModule.registerHooks === "function";
+// The files loaded as modules, for the record of the order check: a change to one of them is a change
+// to the site's code, whatever its extension. This script is Brrrty's own, in the folder for
+// temporary files, which may be emptied between builds: however a file gets here, that one doesn't.
+const ownScript = fileURLToPath(import.meta.url);
+class SiteFiles extends Set {
+  add(file) {
+    return file === ownScript ? this : super.add(file);
+  }
+}
+const loadedModules = new SiteFiles();
 const readFileRaw = fs.readFileSync;
 const statRaw = fs.statSync;
 
 function wrap(obj, name) {
   const original = obj[name];
   if (typeof original !== "function") return;
+  // `require` reads JSON with this one, and the site may take it out of the cache again. Without the
+  // load hooks that can't be told from a read of the site's own, so each counts as loaded.
+  const loads = name === "readFileSync" && obj === fs && !loadHooks;
   const wrapped = function (p, ...rest) {
     note(p);
+    if (loads && typeof p === "string" && p.endsWith(".json")) loadedModules.add(path.resolve(root, p));
     return original.call(this, p, ...rest);
   };
   Object.defineProperty(wrapped, "name", { value: original.name });
@@ -622,7 +637,6 @@ for (const name of ["readFile", "readdir", "stat", "lstat", "opendir", "access",
 nodeModule.syncBuiltinESMExports();
 
 const requireHere = createRequire(path.join(root, "brrrty-worker.js"));
-const loadHooks = typeof nodeModule.registerHooks === "function";
 
 // --- Whether every function that can run is in strict mode. ---
 //
@@ -1693,11 +1707,35 @@ const VOUCHED_ADDONS = [
   /[\\/]node_modules[\\/]lightningcss(?:-[^\\/]+)?[\\/](?:.*[\\/])?lightningcss\.[^\\/]*\.node$/,
 ];
 
-// The files loaded as modules, for the record of the order check: a change to one of them is a change
-// to the site's code, whatever its extension.
-const loadedModules = new Set();
 function allLoaded() {
+  if (!loadHooks && !scriptsLoaded()) return null;
   return [...new Set([...loadedModules, ...Object.keys(requireHere.cache)])].filter((f) => path.isAbsolute(f)).sort();
+}
+
+// Before Node 22.15 no hook sees a module load, but V8 knows every script it still holds, and Node
+// keeps each module: the inspector lists them when asked, so nothing runs slower for it. JSON is no
+// script: it is in the `require` cache, or `wrap` noted it. False where this Node has no inspector
+// to ask.
+function scriptsLoaded() {
+  const started = rawNow();
+  let session;
+  try {
+    session = new InspectorSession();
+    session.connect();
+    session.on("Debugger.scriptParsed", ({ params: { url } }) => {
+      if (url.startsWith("file:")) loadedModules.add(fileURLToPath(url.split("?")[0]));
+      else if (path.isAbsolute(url)) loadedModules.add(url);
+    });
+    let failed = null;
+    session.post("Debugger.enable", (e) => (failed = e));
+    session.post("Debugger.disable");
+    if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the inspector listed the loaded scripts in ${Math.round(rawNow() - started)} ms\n`);
+    return failed === null;
+  } catch {
+    return false;
+  } finally {
+    session?.disconnect();
+  }
 }
 
 function allReads() {
@@ -8558,7 +8596,7 @@ async function handle(req) {
     case "reads":
       return { ok: allReads() };
     case "loaded":
-      return { ok: loadHooks ? allLoaded() : null };
+      return { ok: allLoaded() };
     case "info":
       return { ok: { loadHooks } };
     default:
