@@ -683,7 +683,8 @@ fn a_config_collection_that_is_given_the_name_pages_is_refused() {
         return;
     }
     for body in [
-        "return api.getAll();",
+        // The first time, without the name pages, it gives one result in every order.
+        "return api.getAll().map((p) => p.url).sort();",
         "return api.getAllSorted();",
         "return api.getSortedByDate();",
         "return api.getFilteredByGlob('src/*.njk');",
@@ -736,7 +737,7 @@ fn a_rhai_collection_that_is_given_the_name_pages_is_refused() {
             (
                 "brrrty.config.rhai",
                 &format!(
-                    "config.set_input_dir(\"src\");\nconfig.set_js_data(\"node\");\nconfig.add_collection(\"all\", |api| api.{call});\n"
+                    "config.set_js_data(\"node\");\nconfig.add_collection(\"all\", |api| api.{call});\n#{{ dir: #{{ input: \"src\" }} }}\n"
                 ),
             ),
             ("src/tag-pages.njk", &pages),
@@ -764,26 +765,55 @@ fn a_rhai_collection_that_is_given_the_name_pages_is_refused() {
 }
 
 #[test]
-fn a_config_collection_that_shows_how_often_the_name_template_ran_is_refused() {
+fn a_name_template_whose_before_keeps_state_is_refused_with_a_config_collection() {
     if !has_node() {
         return;
     }
-    // Brrrty makes the name pages in several orders, 11ty in one.
+    // Brrrty makes the name pages in several orders, 11ty in one: the callback would show it.
     let config = config_all("return [globalThis.ran || 0];");
     let t = site(&[
         ("eleventy.config.js", &config),
         (
-            "src/tag-pages.11ty.js",
-            "module.exports = { data: { pagination: { data: 'collections', size: 1, alias: 'tag', filter: ['all'], addAllPagesToCollections: true, before: (names) => { globalThis.ran = (globalThis.ran || 0) + 1; return names; } }, permalink: (d) => `/tags/${d.tag}/` }, render: (d) => d.tag };",
+            "src/tag-pages.njk",
+            "---js\n{ pagination: { data: 'collections', size: 1, alias: 'tag', filter: ['all'], addAllPagesToCollections: true, before: (names) => { globalThis.ran = (globalThis.ran || 0) + 1; return names; } }, permalink: '/tags/{{ tag }}/' }\n---\n{{ tag }}",
         ),
         ("src/count.njk", "{{ collections.all | first }}"),
     ]);
-    let (_, out) = build(&t);
-    let count = written(&t, "count/index.html");
-    assert!(
-        count.is_none() || count.as_deref() == Some("1"),
-        "{count:?}: {out}"
+    let (o, out) = build(&t);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("src/tag-pages.njk"), "{out}");
+    assert_eq!(written(&t, "count/index.html"), None, "{out}");
+}
+
+#[test]
+fn a_name_page_has_what_a_later_collection_writes_onto_the_items_it_paginates() {
+    if !has_node() {
+        return;
+    }
+    // Written the second time only, when the name pages are made.
+    let config = config_all(
+        "const posts = api.getFilteredByGlob('**/posts/*.md'); globalThis.runs = (globalThis.runs || 0) + 1; if (globalThis.runs > 1) posts.forEach((p, i) => { p.data.prevPost = posts[i - 1]; }); return posts;",
     );
+    for add_all in KEPT {
+        for more in ["", "eleventyExcludeFromCollections: true, "] {
+            let t = site(&[
+                ("eleventy.config.js", &config),
+                (
+                    "src/tag-pages.njk",
+                    &format!(
+                        "---js\n{{ {more}pagination: {{ data: 'collections', size: 1, alias: 'post', {add_all}before: (names, d) => [...d.collections.post] }}, permalink: '/by/{{{{ post.fileSlug }}}}/' }}\n---\n{{{{ post.data.prevPost.url }}}}|{{{{ pagination.items[0].data.prevPost.url }}}}"
+                    ),
+                ),
+            ]);
+            let (o, out) = build(&t);
+            assert!(o.status.success(), "{add_all}{more}{out}");
+            assert_eq!(
+                written(&t, "by/b/index.html").as_deref(),
+                Some("/posts/a/|/posts/a/"),
+                "{add_all}{more}{out}"
+            );
+        }
+    }
 }
 
 /// A cache-busting filter: the first time of each URL is kept, a few milliseconds apart.
