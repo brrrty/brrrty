@@ -3,6 +3,7 @@
 pub mod by_address;
 pub mod clock;
 mod collate;
+pub mod copies;
 mod eleventy;
 mod eleventy_tables;
 pub mod functions;

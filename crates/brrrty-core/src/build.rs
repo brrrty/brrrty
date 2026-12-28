@@ -5955,6 +5955,12 @@ fn build_once(
     }
 
     crate::trace::phase("collections and data ready");
+    crate::trace::note(|| {
+        format!(
+            "{} values were looked at for collection items",
+            remade.looked_at()
+        )
+    });
     if let Some(c) = &js_calls {
         c.data_done();
     }

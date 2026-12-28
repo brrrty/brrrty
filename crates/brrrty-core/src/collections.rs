@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
-use crate::item_links::{OldItem, Remade};
+use crate::item_links::{OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
@@ -676,17 +676,17 @@ pub(crate) fn swap_items(
     swaps: &HashMap<usize, Value>,
     seen: &mut SwapMemo,
 ) -> Option<Value> {
-    #[cfg(test)]
-    SWAP_VISITS.with(|c| c.set(c.get() + 1));
+    seen.visits += 1;
     let (key, arc_keepalive) = match value {
         Value::Object(o) => (Arc::as_ptr(o) as usize, true),
         Value::Array(l) => (Arc::as_ptr(l) as usize, true),
         _ => (0, false),
     };
-    if arc_keepalive && let Some(done) = seen.0.get(&key) {
+    if arc_keepalive && let Some(done) = seen.done.get(&key) {
         return done.1.clone();
     }
     let result = match value {
+        _ if holds_none(value) => None,
         Value::Object(o) => {
             if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
                 Some(new.clone())
@@ -716,7 +716,7 @@ pub(crate) fn swap_items(
         _ => None,
     };
     if arc_keepalive {
-        seen.0.insert(key, (value.clone(), result.clone()));
+        seen.done.insert(key, (value.clone(), result.clone()));
     }
     result
 }
@@ -726,11 +726,10 @@ pub(crate) fn swap_items(
 /// is walked once. Each entry holds its input, so the address can't be
 /// reused by another value while the memo lives.
 #[derive(Default)]
-pub(crate) struct SwapMemo(HashMap<usize, (Value, Option<Value>)>);
-
-#[cfg(test)]
-thread_local! {
-    static SWAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+pub(crate) struct SwapMemo {
+    done: HashMap<usize, (Value, Option<Value>)>,
+    /// How many values it looked at.
+    pub visits: usize,
 }
 
 /// The keys in JavaScript order, one level only: the values are shared, not
@@ -1670,12 +1669,11 @@ mod tests {
             .collect();
         let shared = Value::Array(Arc::new(leaves));
         let swaps: HashMap<usize, Value> = HashMap::new();
-        SWAP_VISITS.with(|c| c.set(0));
         let mut seen = SwapMemo::default();
         for _ in 0..100 {
             assert!(swap_items(&shared, &swaps, &mut seen).is_none());
         }
-        let visits = SWAP_VISITS.with(|c| c.get());
+        let visits = seen.visits;
         assert!(
             visits < 5_000,
             "walked the shared tree per page: {visits} visits"
