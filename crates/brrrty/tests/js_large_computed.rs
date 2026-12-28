@@ -473,6 +473,47 @@ fn printing_a_value_reads_only_the_large_values_in_it() {
     assert_eq!(page, "bad: ");
 }
 
+/// The page's data that 11ty hands the Markdown library has the large values too, on every page:
+/// one that nothing looks at there isn't read.
+#[test]
+fn rendering_markdown_reads_only_the_large_values_the_library_looks_at() {
+    if !has_node() {
+        return;
+    }
+    let render = |body: &str| {
+        let t = site(
+            &format!(
+                "  let kept;\n  c.setLibrary(\"md\", {{ render(source, env) {{ {body} }} }});"
+            ),
+            "{{ content | safe }}",
+        );
+        let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+        let log = text(&o);
+        assert!(o.status.success(), "{log}");
+        let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+        (page, log)
+    };
+    let (page, log) = render("return `<p>${env.title}</p>`;");
+    assert_eq!(page, "<p>Note 7</p>");
+    let none = "note: 0 large values of other pages were read";
+    assert!(log.contains(none), "{log}");
+    // However it is looked at, it is there as in 11ty.
+    for look in [
+        "env.graph.nodes['/n03/'].title",
+        "Object.getOwnPropertyDescriptor(env, 'graph').value.nodes['/n03/'].title",
+        "'graph' in env && Object.hasOwn(env, 'graph') && env.graph === env.graph && env.graph.nodes['/n03/'].title",
+        "(({ graph }) => graph.nodes['/n03/'].title)(env)",
+        "util.inspect(env, { depth: 4 }).match(/'\\/n03\\/': \\{\\s*title: '(.*?)'/)[1]",
+        "/Getter/.test(util.inspect(env)) ? 'a getter' : 'Note 3'",
+        // The last page's, once its render is over.
+        "(([last]) => { kept = env; return last ? last.graph.nodes['/n03/'].title : 'Note 3'; })([kept])",
+        "(([last]) => { kept = env; return last && /Getter/.test(util.inspect(last)) ? 'a getter' : 'Note 3'; })([kept])",
+    ] {
+        let (page, log) = render(&format!("return `<p>${{{look}}}</p>`;"));
+        assert_eq!(page, "<p>Note 3</p>", "{look}\n{log}");
+    }
+}
+
 /// Each page's own large value is read where a filter is given it. The worker notes the id of every
 /// list and object in it: an entry in a weak collection for each cost most of the reading.
 #[test]
