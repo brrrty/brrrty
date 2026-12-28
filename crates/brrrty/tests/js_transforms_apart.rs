@@ -209,6 +209,28 @@ fn a_transform_that_uses_what_the_pages_left_stays() {
     }
 }
 
+/// Another function whose results follow the order of the calls has the pages rendered one at a time
+/// at once, whatever the transforms do.
+#[test]
+fn only_a_transform_has_the_build_made_again_in_one_node() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(
+        r#"  let first = null;
+  eleventyConfig.addFilter("mark", (n) => { first ??= n; return `${n}` + (first === n ? "!" : ""); });
+  eleventyConfig.addFilter("seen", () => "");
+  eleventyConfig.addTransform("keep", (content) => {
+    kept.set(content, true);
+    return content;
+  });"#,
+    );
+    let all = s.build();
+    assert!(all.contains("made again, one page at a time"), "{all}");
+    assert!(all.contains(APART), "{all}");
+    assert!(!all.contains(ONE_NODE), "{all}");
+}
+
 /// What the transforms collect is there for a handler that runs after the build.
 #[test]
 fn transforms_stay_where_a_handler_runs_after_them() {
