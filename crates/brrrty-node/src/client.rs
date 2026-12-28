@@ -3224,7 +3224,7 @@ impl Worker {
 
     /// Have `many` more Nodes load the site, to run transforms.
     fn start_apart(&mut self, many: usize) {
-        if many == 0 || self.run_mode_serves() || self.seeded {
+        if many == 0 || self.run_mode_serves() {
             return;
         }
         let loads = self.loads();

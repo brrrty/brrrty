@@ -232,6 +232,31 @@ fn transforms_stay_where_a_handler_runs_after_them() {
     }
 }
 
+/// Random numbers follow the order of the calls where they are seeded: a transform that draws one
+/// does so in the build's own Node.
+#[test]
+fn a_transform_that_draws_a_random_number_does_so_in_the_builds_own_node() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(&format!(
+        r#"{FILTERS}  eleventyConfig.addTransform("draw", (content) => {{
+    kept.set(content, true);
+    if (!content.includes("<p>50<") || !fs.existsSync("src/_data/draw.json")) return content;
+    ran("draw");
+    return content.trim() + (Math.random() < 1 ? "" : "?");
+  }});"#
+    ));
+    let want = |n: usize| format!("<p>{n}</p><p>x</p>");
+    assert!(s.check(want).contains(APART));
+    write(s.dir.path(), "proj/src/_data/draw.json", "{}");
+    s.settle();
+    let edit = s.check(want);
+    assert!(edit.contains(SKIPPED), "{edit}");
+    let own = nodes(&edit, "filter");
+    assert!(nodes(&edit, "draw").is_superset(&own), "{edit}");
+}
+
 /// What a page's new text has a transform do, no check has seen: here it uses what the page's own
 /// filter left, and would go on without it.
 #[test]
