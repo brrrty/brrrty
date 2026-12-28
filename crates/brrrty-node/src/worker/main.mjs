@@ -2411,13 +2411,14 @@ let collectionsGivenAs = () => [];
 
 // After a call that is refused for sorting `list` in place: the site's code sees the new order in
 // each list that is the same one in 11ty, and a copy with the order before takes its place in
-// Brrrty's data, so nothing else the worker keeps has to go. Whether that could be done.
-function standIn(list, { before, sorts }) {
+// Brrrty's data, so nothing else the worker keeps has to go. Whether that could be done. `copyOf`:
+// the argument that is Brrrty's copy of a list a filter gave, with that list (`own`), or null.
+function standIn(list, { before, sorts }, copyOf) {
   const id = idOf.get(list);
   if (id === undefined || objects[id] !== list || Object.isFrozen(list)) return false;
   let theirs = siteLists.get(list);
   if (theirs === undefined) {
-    const own = returnedAs(before);
+    const own = copyOf !== null && copyOf.list === list && sameOrder(copyOf.own, before) ? copyOf.own : returnedAs(before);
     if (own === null) return false;
     theirs = { own, given: [] };
   }
@@ -2887,6 +2888,10 @@ const ownedMembrane = {
 const keptResults = new Map();
 // A replay may run the first call of every page before the second of any.
 const KEPT_MAX = REPLAY_ROLE ? 1 << 16 : 1024;
+
+// The lists linked calls gave that aren't kept for the next one, as they went to Brrrty another way
+// too: that call gets Brrrty's copy, and a sort of it is one of the list (see `standIn`).
+const givenFor = new Map();
 
 function takeKept(token) {
   const kept = keptResults.get(token);
@@ -7384,6 +7389,12 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
   let moved = null;
   let refusedSorts = null;
+  let copyOf = null;
+  if (link !== null && link.owned !== null && args.length > 0) {
+    const own = kept?.value ?? givenFor.get(link.owned);
+    givenFor.delete(link.owned);
+    if (ownedObj === null && Array.isArray(own)) copyOf = { list: unwrapProxy(args[0]), own };
+  }
   const lists = link === null ? null : lentCall(link.render, ownedObj !== null && kept.lent !== null ? { value: ownedObj, token: link.owned } : null, link.open, linked, link.free);
   const took = ownedObj !== null && kept.lent !== null ? { took: true } : {};
   const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
@@ -7393,7 +7404,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
-    const failed = callRefusal(fn, refusedSorts);
+    const failed = callRefusal(fn, refusedSorts, copyOf);
     if (failed) return { ...failed, ...chained() };
     throw e;
   };
@@ -7456,7 +7467,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
-    const failed = callRefusal(fn, refusedSorts);
+    const failed = callRefusal(fn, refusedSorts, copyOf);
     if (failed) return { ...failed, ...chained() };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
@@ -7517,6 +7528,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (keepIt) {
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
+    } else if (link !== null && link.keep !== null && Array.isArray(result) && !idOf.has(result)) {
+      if (givenFor.size >= KEPT_MAX) givenFor.delete(givenFor.keys().next().value);
+      givenFor.set(link.keep, result);
     }
     if (menu !== null) menu.replies.set(menu.key, text);
     return { okText: text, value: result, moved, ...chained() };
@@ -7573,13 +7587,14 @@ function safeStringText(v) {
 }
 
 // Why a call that just ran can't be used, if it can't. `refusedSorts`: the lists it reordered.
-function callRefusal(fn, refusedSorts = null) {
+// `copyOf`: see `standIn`.
+function callRefusal(fn, refusedSorts = null, copyOf = null) {
   let wroteData = takeWrote();
   const sorted = refusedSorts !== null && refusedSorts.size > 0;
   const named = sorted ? [...new Set([...refusedSorts.values()].flatMap((how) => collectionsGivenAs(how.before)))] : [];
   // Kept values may be what it changed: Brrrty sends them again. Not after a sort alone, where the
   // items a function keeps stay what they were.
-  if (sorted && !wroteData) wroteData = ![...refusedSorts].every(([list, how]) => standIn(list, how));
+  if (sorted && !wroteData) wroteData = ![...refusedSorts].every(([list, how]) => standIn(list, how, copyOf));
   const drops = wroteData && (sorted || S().refusedInCall === null);
   if (drops) dropPersistent();
   const how = { ...(drops ? { dropShared: true } : {}), ...(sorted ? { sharedWrite: named } : {}) };
