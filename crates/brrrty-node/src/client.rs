@@ -704,6 +704,9 @@ pub struct Worker {
     lines_sent: usize,
     /// The last request sent by then.
     contents_end: Option<u64>,
+    /// The files loaded when the pages' calls had ended ([`JsRuntime::loaded`]), asked for while the
+    /// order check ran.
+    listed: Option<Option<Vec<PathBuf>>>,
     /// [`Record`]s without a reply, of the calls told of so far ([`JsRuntime::plan`]), or why one
     /// can't be.
     planning: Result<Vec<Record>, String>,
@@ -1355,6 +1358,7 @@ impl Worker {
             replayed: 0,
             lines_sent: 0,
             contents_end: None,
+            listed: None,
             planning: Ok(Vec::new()),
             ahead: None,
             ends_free: HashSet::new(),
@@ -1402,6 +1406,14 @@ impl Worker {
             };
             walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), walk);
         }
+    }
+
+    /// Have the files loaded listed while the replays run in Nodes of their own: before Node 22.15 it
+    /// takes a while, and this Node has nothing else to do. What it loads after the pages' calls gave
+    /// no page anything.
+    fn list_loaded(&mut self) {
+        self.listed = None;
+        self.listed = Some(self.loaded());
     }
 
     /// Note whether this build froze the data files' values or had to walk them, for the
@@ -4304,6 +4316,7 @@ impl JsRuntime for Worker {
         let (a, b) = if self.serial {
             drop(a);
             b.run(calls);
+            self.list_loaded();
             (Ok(Vec::new()), b.finish())
         } else {
             a.run(calls.clone());
@@ -4311,6 +4324,7 @@ impl JsRuntime for Worker {
             if self.replayed == 0 {
                 self.start_others(&calls);
             }
+            self.list_loaded();
             let mut a = a.finish();
             for r in self.starters.drain(..) {
                 // They make none of the renders `left` is about.
@@ -4417,6 +4431,9 @@ impl JsRuntime for Worker {
     }
 
     fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        if let Some(listed) = self.listed.take() {
+            return listed;
+        }
         let text = op_text("loaded", |_| {});
         match self.request(Request::new("loaded", text), "the list of files loaded") {
             JsResult::Ok(d) => {

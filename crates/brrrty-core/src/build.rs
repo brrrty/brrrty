@@ -6848,7 +6848,11 @@ fn build_once(
         report.problems.extend(stop);
         return finish(report, strict, start);
     }
-    report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
+    // For the record of the order check, which a build with the check turned off doesn't keep. Before
+    // Node 22.15 the list takes a while to make.
+    if opts.js.order_check {
+        report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
+    }
     if let Some(c) = &js_calls {
         for p in c.reads(js_hooks) {
             if p.is_relative() {
