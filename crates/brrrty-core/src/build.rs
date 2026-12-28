@@ -5247,10 +5247,6 @@ fn build_once(
                                 "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         };
-                        if !in_collections[i] {
-                            made[i] = Some(pages);
-                            return Ok(Vec::new());
-                        }
                         // The config's own collections never hold them: a function that asks
                         // for these pages is refused (see `collections::build`).
                         let tags = publishes[i].iter();
