@@ -879,6 +879,28 @@ function readsOfCtx(fn) {
   return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
 }
 
+// Whether all `fn` does is look up the template's variable that its one parameter names:
+// `function (p) { return this.ctx[p]; }`, or with `this.getVariables()[p]`. Its result is then
+// that variable, which Brrrty has, so the call can be remembered by it.
+function looksUpVariable(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null) return false;
+  let k = tokens[0]?.v === "function" ? 1 : 0;
+  // A function's own name, or a method's.
+  if (tokens[k]?.t === "id") k++;
+  const p = tokens[k + 1];
+  if (p?.t !== "id" || PURE_KEYWORDS.has(p.v) || NEVER.includes(p.v)) return false;
+  const rest = tokens.slice(k);
+  const is = (words) => {
+    const text = rest.map((t) => t.v).join(" ");
+    return text === words || text === words.replace(/ \}$/, " ; }");
+  };
+  // A line break after `return` ends it.
+  const back = rest[rest.findIndex((t) => t.v === "return") + 1];
+  return !back?.nl && ["ctx", "getVariables ( )"].some((from) => is(`( ${p.v} ) { return this . ${from} [ ${p.v} ] }`));
+}
+
 // The methods that change what they are called on, and those that give a list no one else has.
 const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
 const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);

@@ -8608,6 +8608,7 @@ async function handle(req) {
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
       if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
+      if (req.transform !== true && looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };

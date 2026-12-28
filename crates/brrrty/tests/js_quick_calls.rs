@@ -213,7 +213,8 @@ fn a_templates_variables_are_written_once_while_they_stay_the_same() {
         return;
     }
     let more = r#"
-  c.addFilter("v", function (name) { return this.getVariables()[name]; });
+  // Not only a lookup, which would be remembered.
+  c.addFilter("v", function (name) { const all = this.getVariables(); return all[name]; });
 "#;
     let body = "{% for i in range(0, 100) %}{{ 'title' | v }}{% endfor %}{% set title = 'set' %}{% for i in range(0, 100) %}{{ 'title' | v }}{% endfor %}";
     let pages: Vec<(String, String)> = (0..5)
