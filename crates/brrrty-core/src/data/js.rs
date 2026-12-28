@@ -1988,7 +1988,8 @@ impl JsPage<'_> {
         self.run_steps(&steps)
     }
 
-    fn run_steps(
+    /// [`JsPage::run`] for calls with values Brrrty has set between them.
+    pub fn run_steps(
         &mut self,
         calls: &[PageStep<'_>],
     ) -> Result<Vec<Value>, (Option<usize>, Problem)> {

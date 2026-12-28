@@ -33,6 +33,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::runtime::PageStep;
 use brrrty_js::traps::FollowWrites;
 use indexmap::IndexMap;
 
@@ -689,44 +690,56 @@ impl Plan {
                 && matches!(step.value, Value::Function(_))
                 && let Some(p) = page.as_mut()
             {
-                if let Some(value) = plain[order[at]]
-                    .as_ref()
-                    .and_then(|b| b.run(&data, locator.traps, None))
-                    .filter(super::plain::crosses)
-                {
-                    self.set(&mut data, &step.path, value.clone(), shown)?;
-                    p.set(&key, &value);
-                    at += 1;
-                    continue;
-                }
-                // This function and the ones right after it, in one round
-                // trip: each runs on the page's data in the runtime, and
-                // its result is set there for the next.
-                let mut run: Vec<(usize, String, brrrty_js::FnHandle)> = Vec::new();
+                // This function and the ones right after it, in one round trip: each runs on the
+                // page's data in the runtime, and its result is set there for the next. What
+                // Brrrty works out by itself is set between them, so that no other page's
+                // functions run there in the meantime. Where no function before it goes to
+                // Node, it needs no trip.
+                let mut run: Vec<(usize, String, brrrty_js::FnHandle, Option<Value>)> = Vec::new();
                 while let Some(&i) = order.get(at) {
                     let next = &self.leaves[i];
-                    if !run.is_empty() && plain[i].is_some() {
-                        break;
-                    }
                     let (Value::Function(f), None) = (&next.value, next.page) else {
                         break;
                     };
-                    run.push((i, next.path.join("."), *f));
+                    let key = next.path.join(".");
+                    let value = plain[i]
+                        .as_ref()
+                        .and_then(|b| b.run(&data, locator.traps, None))
+                        .filter(super::plain::crosses);
+                    match &value {
+                        Some(value) => self.set(&mut data, &next.path, value.clone(), shown)?,
+                        None => data.wait_for(&next.path),
+                    }
                     at += 1;
+                    match value {
+                        Some(value) if run.is_empty() => p.set(&key, &value),
+                        value => run.push((i, key, *f, value)),
+                    }
                 }
-                let calls: Vec<(brrrty_js::FnHandle, Option<&str>)> = run
+                if run.is_empty() {
+                    continue;
+                }
+                let steps: Vec<PageStep<'_>> = run
                     .iter()
-                    .map(|(_, key, f)| (*f, Some(key.as_str())))
+                    .map(|(_, key, f, value)| match value {
+                        Some(value) => PageStep::Set(key, value),
+                        None => PageStep::Call(*f, Some(key)),
+                    })
                     .collect();
-                let values = p.opened()?.run(&calls).map_err(|(which, e)| match which {
-                    Some(n) => Problem {
-                        message: format!("{} (computing `{}`)", e.message, run[n].1),
-                        ..e
-                    },
-                    None => e,
-                })?;
-                for ((i, _, _), value) in run.iter().zip(values) {
-                    self.set(&mut data, &self.leaves[*i].path, value, shown)?;
+                let values = p
+                    .opened()?
+                    .run_steps(&steps)
+                    .map_err(|(which, e)| match which {
+                        Some(n) => Problem {
+                            message: format!("{} (computing `{}`)", e.message, run[n].1),
+                            ..e
+                        },
+                        None => e,
+                    })?;
+                for ((i, _, _, known), value) in run.iter().zip(values) {
+                    if known.is_none() {
+                        self.set(&mut data, &self.leaves[*i].path, value, shown)?;
+                    }
                 }
                 continue;
             }

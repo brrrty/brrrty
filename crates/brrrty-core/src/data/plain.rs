@@ -24,6 +24,8 @@ pub(crate) struct PageData {
     data: super::Data,
     /// The dotted paths of the objects and lists set since the page's own data.
     set_whole: HashSet<String>,
+    /// The dotted paths of the values Node is still to give.
+    awaited: HashSet<String>,
 }
 
 impl PageData {
@@ -32,15 +34,23 @@ impl PageData {
         PageData {
             data,
             set_whole: HashSet::new(),
+            awaited: HashSet::new(),
         }
     }
 
     /// `lodash.set`, or why Brrrty can't.
     pub(crate) fn set(&mut self, path: &[String], value: Value) -> Result<(), String> {
+        let dotted = path.join(".");
+        self.awaited.remove(&dotted);
         if !plain(&value) {
-            self.set_whole.insert(path.join("."));
+            self.set_whole.insert(dotted);
         }
         super::computed::set_path(&mut self.data, path, value)
+    }
+
+    /// Node will be asked for the value at `path`: until it is set, [`Body::run`] doesn't read it.
+    pub(crate) fn wait_for(&mut self, path: &[String]) {
+        self.awaited.insert(path.join("."));
     }
 
     pub(crate) fn into_data(self) -> super::Data {
@@ -444,6 +454,9 @@ impl<'a> Run<'a> {
                 _ => return Err(Stop::Unknown),
             },
         };
+        if self.data.awaited.contains(&path) {
+            return Err(Stop::Unknown);
+        }
         let v = found.unwrap_or(Value::Undefined);
         if !matches!(v, Value::Object(_) | Value::Array(_))
             && let Some(reads) = self.reads.as_mut()
