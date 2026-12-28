@@ -104,11 +104,16 @@ export default {
   ratio(coll, tags) {
     plain ??= JSON.parse(JSON.stringify(coll));
     const own = [...tags];
-    // The best of a few, so a pause on a busy machine doesn't count.
+    const wrapped = () => related(coll, "/p1/", own);
+    const copied = () => related(plain, "/p1/", own);
+    // As many calls of each before any is timed, so neither is measured before it is optimised.
+    for (let k = 0; k < 50; k++) { wrapped(); copied(); }
+    // The best of many, so a pause on a busy machine doesn't count. Each sample of the plain
+    // copy is ten calls, so that it is not too short to time.
     let a = Infinity, b = Infinity;
-    for (let n = 0; n < 8; n++) {
-      a = Math.min(a, time(() => related(coll, "/p1/", own)));
-      b = Math.min(b, time(() => { for (let k = 0; k < 10; k++) related(plain, "/p1/", own); }) / 10);
+    for (let n = 0; n < 30; n++) {
+      a = Math.min(a, time(wrapped));
+      b = Math.min(b, time(() => { for (let k = 0; k < 10; k++) copied(); }) / 10);
     }
     return a / b;
   },

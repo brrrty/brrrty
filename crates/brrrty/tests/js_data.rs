@@ -2676,6 +2676,160 @@ fn walks(out: &str) -> (u64, u64) {
     (n[0], n[1])
 }
 
+/// In a build that takes long, the walks take a smaller share of the time than in a short one: a
+/// site whose pages keep Node busy for a minute paid a tenth of it for them (#909). `f` takes 5 ms,
+/// and a walk of this data about as long. The first calls of a function are still followed by a
+/// walk, however late in the build they come.
+#[test]
+fn the_walks_take_a_smaller_share_of_a_long_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 900) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let (ms, since) = walk_ms(&out);
+    assert!(since >= 4500, "the calls took {since} ms");
+    assert!(ms * 100 <= since * 12, "{ms} ms of walks in {since} ms");
+}
+
+/// A function that a long build comes to late, when the walks have had their time, is looked at as
+/// closely as an early one: `add`'s change is found though the next call takes it back (#909).
+#[test]
+fn a_change_late_in_a_long_build_is_found_though_it_is_undone() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; }, add() { rows.push(1); return ''; }, count() { return rows.length; }, take() { rows.pop(); return ''; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+}
+
+/// A change that no walk came after until the end of the build gets the error a walk after the call
+/// gives: which function, and what to do instead (#909).
+#[test]
+fn a_change_found_at_the_end_of_the_build_names_the_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nlet n = 0;\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); if (++n === 700) rows.push(1); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    // The message is wrapped to the terminal's width.
+    let flat = out.replace('│', " ");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("changes the data src/_data/d.js gives (an `all.sort()`, a `list.push()`"),
+        "{out}"
+    );
+    assert!(
+        flat.contains("the function `f` (src/_data/d.js:4:"),
+        "{out}"
+    );
+}
+
+/// The first calls of a custom extension's `compile` are looked at as closely when another
+/// extension's came before: `late` changes the data and takes it back, after `soon` had its first
+/// calls and the walks their time (#909).
+#[test]
+fn a_late_extensions_compile_is_walked_after_though_another_extension_had_calls() {
+    if !has_node() {
+        return;
+    }
+    // `late` waits for `soon`'s calls: 11ty's order says nothing about which come first here.
+    let config = r#"const { rows } = require("./src/_data/d.js");
+const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+let soon = 0;
+module.exports = (c) => {
+  c.addTemplateFormats(["soon", "late"]);
+  c.addExtension("soon", { compile: (s) => () => { if (s.startsWith("soon")) { wait(); soon++; } return s; } });
+  c.addExtension("late", {
+    compile: (s) => async () => {
+      for (let i = 0; s === "late add" && soon < 700 && i < 2000; i++) await new Promise((r) => setTimeout(r, 5));
+      if (s === "late add") rows.push(1);
+      if (s === "late take") rows.pop();
+      return s;
+    },
+  });
+};
+"#;
+    let soon: String = (0..350).map(|i| format!("  k{i}: soon {i}\n")).collect();
+    let soon = format!("---\ndate: 2020-01-01\neleventyComputed:\n{soon}---\nx");
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows };\n",
+        ),
+        ("src/a.soon", &soon),
+        (
+            "src/b.late",
+            "---\ndate: 2021-01-01\neleventyComputed:\n  k1: late add\n  k2: late take\n---\nx",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+}
+
+/// How long the walks took, and the time since the first call, in milliseconds, from the trace.
+fn walk_ms(out: &str) -> (u64, u64) {
+    let line = out
+        .lines()
+        .find(|l| l.contains("the walks took"))
+        .unwrap_or_else(|| panic!("no walk time in the trace:\n{out}"));
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    (n[0], n[1])
+}
+
 /// Walking a long list costs little more than comparing its items: listing
 /// its keys, a string for each index, cost many times that (#909). Each call
 /// here takes 5 ms, so the walks' share of the time is 1 ms a call: enough

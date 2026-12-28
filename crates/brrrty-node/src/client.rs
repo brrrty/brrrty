@@ -49,6 +49,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/images.mjs"),
     "\n",
+    include_str!("worker/with_locals.mjs"),
+    "\n",
     include_str!("worker/main.mjs"),
 );
 
