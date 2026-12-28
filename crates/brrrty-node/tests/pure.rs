@@ -328,6 +328,23 @@ const CASES: &[(&str, bool)] = &[
         false,
     ),
     ("(v) => ({ map: (f) => f.n }).map(String) + v", false),
+    // a member read by a pattern's key counts as one read after a dot
+    (
+        "() => [new Intl.DateTimeFormat(\"en\")].map(({ format }) => format())",
+        false,
+    ),
+    (
+        "(u) => u + [new Intl.DateTimeFormat(\"en\", { second: \"numeric\" })].map(({ format: now }) => now())",
+        false,
+    ),
+    (
+        "(u) => u + [[new Intl.DateTimeFormat(\"en\")]].map(function ([{ formatToParts: now }]) { return now()[0].value; })",
+        false,
+    ),
+    (
+        "(v) => { const { lang } = v; return new Intl.DateTimeFormat(lang).format(new Date(v)); }",
+        true,
+    ),
 ];
 
 /// The date filter of brrrty#533's shape: dates built from its argument, and formatted.
@@ -371,13 +388,20 @@ console.log(JSON.stringify([
   ask((d) => { const f = d.setDate; return f.call(d, 1); }),
   ask((d, k) => { const f = d[k]; return f.call(d, 1); }),
   ask((d, k) => { const f = d[k]; return f(1); }),
+  ask((d) => { const { setFullYear: s } = d; [2000].map(s, d); return 1; }),
+  ask(({ setFullYear: s }) => s),
+  ask((d) => [d].map(({ setDate }) => [1].map(setDate, d))),
+  ask((d) => { const { call: c } = d.getTime; return c; }),
+  ask((d) => { const { length } = d.toISOString(); return length; }),
 ]));"#)
     else {
         return;
     };
     assert_eq!(
         got,
-        serde_json::json!([true, true, false, false, false, false])
+        serde_json::json!([
+            true, true, false, false, false, false, false, false, false, false, true
+        ])
     );
 }
 
