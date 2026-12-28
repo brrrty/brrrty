@@ -4,7 +4,7 @@
 //! Content is Markdown, plain data files and files that are copied as they are. Everything else
 //! in the project is compared by what it holds, and so is what the site's code loaded from
 //! elsewhere. A file that is in none of these kinds counts as code: at worst a check runs that
-//! wasn't needed.
+//! wasn't needed. So does a lockfile, `package.json` or `.env*` file, even one that is copied.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
@@ -542,7 +542,14 @@ impl Rules {
             name.strip_suffix(ext)
                 .is_some_and(|stem| stem.len() > 1 && stem.ends_with('.'))
         };
-        if self.loaded.contains(file) || self.templates.iter().any(|d| file.starts_with(d)) {
+        // Copied or not, these say what the site's code gets.
+        let settles = name == "package.json"
+            || name.starts_with(".env")
+            || LOCKFILES.contains(&name.as_str());
+        if settles
+            || self.loaded.contains(file)
+            || self.templates.iter().any(|d| file.starts_with(d))
+        {
             return false;
         }
         if ends("md") {

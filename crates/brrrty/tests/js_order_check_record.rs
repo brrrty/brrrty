@@ -282,6 +282,34 @@ fn any_other_change_runs_the_check() {
     assert!(!s.skips(&[]), "a data file removed");
 }
 
+/// A lockfile, `package.json` or `.env` that is copied too is no more content than one that isn't.
+#[test]
+fn a_copied_lockfile_package_json_or_env_runs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let mut files = SITE.to_vec();
+    for (rel, body) in &mut files {
+        if *rel == "proj/eleventy.config.js" {
+            *body = "module.exports = (c) => {\n  c.addFilter('shout', (s) => s);\n  c.addPassthroughCopy('.env*');\n  c.addPassthroughCopy('**/*.json');\n  c.addPassthroughCopy('yarn.lock');\n  return { dir: { input: 'src' } };\n};\n";
+        }
+    }
+    files.extend([("proj/.env.local", "B=1\n"), ("proj/yarn.lock", "# 1\n")]);
+    let s = Site::new(&files);
+    assert!(!s.skips(&[]), "the first build checks");
+    for (rel, body) in [
+        ("proj/.env", "A=2\n"),
+        ("proj/.env.local", "B=2\n"),
+        ("proj/package.json", "{ \"name\": \"other\" }\n"),
+        ("proj/package-lock.json", "{ \"a\": 1 }\n"),
+        ("proj/yarn.lock", "# 2\n"),
+    ] {
+        assert!(s.skips(&[]), "before {rel}");
+        s.write(rel, body);
+        assert!(!s.skips(&[]), "{rel}");
+    }
+}
+
 /// A site whose config is an ES module that loads from everywhere a file can come from.
 const MODULES: &[(&str, &str)] = &[
     (
