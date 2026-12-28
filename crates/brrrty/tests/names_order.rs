@@ -816,6 +816,53 @@ fn a_name_page_has_what_a_later_collection_writes_onto_the_items_it_paginates() 
     }
 }
 
+/// The corpus harness seeds `Math.random`, and then pages are rendered one at a time so that each
+/// draws the number it does in 11ty. No function keeps anything between calls there, so pages are
+/// tried in several orders as in any other build.
+#[test]
+fn name_pages_build_where_the_harness_seeds_the_random_numbers() {
+    if !has_node() {
+        return;
+    }
+    let site_with = |filter: &str| {
+        let config = config_with(&format!(
+            "config.addCollection('all', (api) => api.getFilteredByGlob('**/posts/*.md'));\n  {filter}"
+        ));
+        site(&[
+            ("eleventy.config.js", &config),
+            ("src/tag-pages.njk", &kept(KEPT[1], "", "{{ tag }}")),
+            ("src/posts/posts.json", r#"{"layout": "post.njk"}"#),
+            (
+                "src/_includes/post.njk",
+                "{{ collections.all.length }} {{ 'x' | draw }}",
+            ),
+        ])
+    };
+    let seeded = [("BRRRTY_JS_RANDOM_SEED", "1")];
+    let t = site_with("config.addFilter('draw', () => (Math.random() < 2 ? 'drawn' : ''));");
+    // The second build goes by what the first one's order check found.
+    for run in 1..=2 {
+        let (o, out) = build_with(&t, "build", &seeded);
+        assert!(o.status.success(), "{run}: {out}");
+        assert_eq!(
+            written(&t, "posts/a/index.html").as_deref(),
+            Some("2 drawn"),
+            "{run}: {out}"
+        );
+        assert_eq!(
+            written(&t, "tags/post/index.html").as_deref(),
+            Some("post"),
+            "{run}: {out}"
+        );
+    }
+    // One that does keep something is refused all the same.
+    let t = site_with(
+        "let n = 0; config.addFilter('draw', () => (Math.random() < 2 ? String(n++) : ''));",
+    );
+    let (o, out) = build_with(&t, "build", &seeded);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+}
+
 /// A cache-busting filter: the first time of each URL is kept, a few milliseconds apart.
 const BUST: &str = r#"module.exports = function (c) {
   const seen = {};
