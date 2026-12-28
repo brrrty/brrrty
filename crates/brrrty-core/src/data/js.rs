@@ -749,6 +749,36 @@ fn content_key(a: &Value, looks: &ByAddress<Look>, ids: &mut ContentIds) -> Opti
     }
 }
 
+/// The variable that a [`Purity::LooksUp`] function gives when called with `this` and `args`.
+/// `None` when the call may do something else: it isn't a Nunjucks filter's with the variables
+/// at hand, or reading that name there refuses or finds more than the variables.
+fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
+    let This::Nunjucks(n) = this else {
+        return None;
+    };
+    let vars = n.vars.filter(|_| n.filter)?;
+    let Some(Value::String(name)) = args.first() else {
+        return None;
+    };
+    // `collections` is followed by what reads it, and these an object has without being set.
+    let other = matches!(
+        &**name,
+        "collections" | "constructor" | "toString" | "toLocaleString" | "valueOf"
+    ) || matches!(
+        &**name,
+        "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable"
+    ) || name.starts_with("__");
+    if other || vars.withheld.iter().any(|(n, _)| **n == **name) {
+        return None;
+    }
+    Some(
+        vars.values
+            .get(&**name)
+            .cloned()
+            .unwrap_or(Value::Undefined),
+    )
+}
+
 /// Whether a result is plain data (text, numbers, booleans, null, and arrays and objects of those):
 /// `looks` keeps what its large parts hold.
 fn plain_result(d: &Decoded, looks: &mut ByAddress<Look>) -> bool {
@@ -1549,7 +1579,7 @@ impl Caller for JsCalls {
         } else {
             Purity::Unknown
         };
-        let (key, dates) = self.pure_call(f, purity, args, settle);
+        let (key, dates) = self.pure_call(f, purity, this, args, settle);
         // The answer follows these arguments alone.
         let pure = key.is_some();
         if let Some(key) = &key
@@ -1656,7 +1686,12 @@ impl Caller for JsCalls {
         }
         if !reordered && let Some(key) = key {
             let mut pure = lock(&self.pure);
-            if plain_result(&d, &mut pure.looks) {
+            // A variable that isn't set is looked up as `undefined`, and that is the answer.
+            let unset =
+                purity == Purity::LooksUp && d.is_exact() && matches!(d.value, Value::Undefined);
+            // Looking a variable up may meet a trap, which each call has to say.
+            let trapped = purity == Purity::LooksUp && before != traps::recorded();
+            if !trapped && (unset || plain_result(&d, &mut pure.looks)) {
                 pure.results.insert(key, d.clone());
             }
         }
@@ -1876,17 +1911,29 @@ impl JsCalls {
         &self,
         f: FnHandle,
         purity: Purity,
+        this: This<'_>,
         args: &[Value],
         settle: Settle,
     ) -> (Option<PureCall>, usize) {
         if purity == Purity::Unknown {
             return (None, 0);
         }
+        // What it looks up is as much an argument as the name it is given.
+        let with_variable;
+        let args = if purity == Purity::LooksUp {
+            let Some(variable) = looked_up(this, args) else {
+                return (None, 0);
+            };
+            with_variable = [args, &[variable]].concat();
+            &with_variable
+        } else {
+            args
+        };
         let mut pure = lock(&self.pure);
         let found = look_through(args, &mut pure.looks);
         let dates_ok = match purity {
             Purity::Unknown => false,
-            Purity::Proven => found.dates == 0,
+            Purity::Proven | Purity::LooksUp => found.dates == 0,
             // Two `Date`s of the same time may be one object or two, which the key doesn't say.
             Purity::ProvenDates => found.dates < 2,
             Purity::Declared => true,

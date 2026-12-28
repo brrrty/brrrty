@@ -349,6 +349,9 @@ pub enum Purity {
     ProvenDates,
     /// The site says so (`{ brrrtyPure: true }`), for any argument.
     Declared,
+    /// Its text only looks up the template's variable named by its argument, as
+    /// `this.getVariables()[name]`: it follows the arguments and what that variable holds.
+    LooksUp,
 }
 
 pub trait JsRuntime: Send {

@@ -1174,3 +1174,42 @@ console.log(JSON.stringify([out, settled, sortsAll((api) => api.getAll().sort((a
     assert_eq!(settled, [t, f, t, f, t, f, f, f, f, t, t, t, f]);
     assert_eq!(patched, None, "a patched `sort`");
 }
+
+#[test]
+fn a_function_that_only_looks_up_a_variable_is_known_by_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let cases = [
+        ("(function (p) { return this.ctx[p]; })", true),
+        ("(function v(p) { return this.getVariables()[p] })", true),
+        ("({ v(p) {\n // why\n return this.ctx[p];\n } }).v", true),
+        ("(function (p) { return\n this.ctx[p]; })", false),
+        ("(function (p, q) { return this.ctx[p]; })", false),
+        ("(function (p) { return this.ctx[q]; })", false),
+        ("(function (p = 'a') { return this.ctx[p]; })", false),
+        ("(function (p) { return this.ctx[p].x; })", false),
+        ("(function (p) { return this.ctx[p] || n++; })", false),
+        ("(function (p) { n++; return this.ctx[p]; })", false),
+        ("(function (p) { return this.page[p]; })", false),
+        ("(async function (p) { return this.ctx[p]; })", false),
+        ("(function* (p) { return this.ctx[p]; })", false),
+        ("(function (p) { return this.ctx[p]; }).bind({})", false),
+    ];
+    let sources: Vec<&str> = cases.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconsole.log(JSON.stringify({}.map((s) => looksUpVariable((0, eval)(s)))));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&sources).unwrap()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in cases.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
