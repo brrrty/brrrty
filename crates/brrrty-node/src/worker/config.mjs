@@ -183,13 +183,15 @@ function replacedOn(Class, file, method) {
 }
 
 // Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
-// the worker can't tell, so it says yes.
+// that is in the `require` cache for an 11ty that is CommonJS, and the inspector says it of an ES
+// module; where that can't be asked, yes.
 function eleventyLoaded() {
-  if (!loadHooks) return true;
   const found = siteEleventy();
   if (!found) return false;
-  for (const file of reads) if (file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
-  return false;
+  const inIt = (file) => file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file);
+  if (loadHooks) return [...reads].some(inIt);
+  if (Object.keys(requireHere.cache).some(inIt)) return true;
+  return found.esm && (!scriptsLoaded() || [...loadedModules].some(inIt));
 }
 
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
@@ -229,10 +231,12 @@ function nativePlugin(fn) {
   }
   // 11ty 2.x gives its plugins no `eleventyPackage`: the render plugin is the `@11ty/eleventy`
   // package's own `EleventyRenderPlugin` (3.x also `RenderPlugin`) export.
-  const own = eleventyPackageExports();
-  if (own.render.has(fn)) return "render";
+  // Without load hooks, asking whether an 11ty 3 is loaded takes about 10 ms, so not for a plugin
+  // whose source rules it out.
+  const asks = loadHooks || !siteEleventy()?.esm || src.includes("tagNameFile");
+  if (asks && eleventyPackageExports().render.has(fn)) return "render";
   // Likewise 11ty 2.x's i18n plugin (`EleventyPlugin`, no `eleventyPackage`), by its body.
-  if (i18nOf2x(fn) && src.includes("__locale_page_resolved")) return "i18n";
+  if (src.includes("__locale_page_resolved") && i18nOf2x(fn)) return "i18n";
   // The posthtml plugin's name is a module-level const, so match what its body has.
   if (fn.name === "IdAttributePlugin" && src.includes("[id],h1,h2,h3,h4,h5,h6") && src.includes("checkDuplicates")) return "idattribute";
   // Not by function name or event name: 11ty 4.x (Build Awesome) renamed both. The package
