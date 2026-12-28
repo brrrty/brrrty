@@ -2947,16 +2947,22 @@ module.exports = (c) => {
   return {};
 };
 "#;
-    let (_t, o) = build_with(
-        &with_stub(&[
-            ("eleventy.config.js", cfg),
-            // There before the build: a file the first run made would be away for the second.
-            (".seen", "0"),
-            ("_data/d.js", "module.exports = { x: 1 };\n"),
-            ("index.njk", "{{ d.x }}{{ 'x' | a }}{{ 'x' | b }}"),
-        ]),
-        &["--no-order-check"],
-    );
+    let t = site(&with_stub(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", cfg),
+        // There before the build: a file the first run made would be away for the second.
+        (".seen", "0"),
+        ("_data/d.js", "module.exports = { x: 1 };\n"),
+        ("index.njk", "{{ d.x }}{{ 'x' | a }}{{ 'x' | b }}"),
+    ]));
+    // A small site's build walks from the start, so nothing sends it back.
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
+        .output()
+        .expect("run brrrty");
     let s = text(&o);
     assert!(!o.status.success(), "{s}");
     assert!(s.contains("different numbers"), "{s}");
@@ -4762,6 +4768,7 @@ fn a_config_time_polyfill_does_not_send_a_frozen_build_back() {
         .args(["build", "--js-config=node", "--js-data=node"])
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty");
     let out = text(&o);

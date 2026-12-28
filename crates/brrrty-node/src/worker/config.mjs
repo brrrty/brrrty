@@ -2700,6 +2700,7 @@ async function loadConfig(file, cli) {
     throw new Error(`The config ${relFile(file)} must export a function, as 11ty's does`);
   }
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config's files loaded in ${Math.round(rawNow() - started)} ms\n`);
+  const ran = rawNow();
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);
@@ -2717,5 +2718,7 @@ async function loadConfig(file, cli) {
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
   await rec.runInitEvents(returned);
-  return await rec.done(returned);
+  const reply = await rec.done(returned);
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
+  return reply;
 }

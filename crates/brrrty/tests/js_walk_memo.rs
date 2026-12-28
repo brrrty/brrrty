@@ -40,8 +40,15 @@ fn site() -> tempfile::TempDir {
     t
 }
 
-/// Build the site; whether the worker looked ahead of the config.
+/// Build the site as if it were a large one; whether the worker looked ahead of the config.
 fn looks_ahead(dir: &Path, cache: &Path, env: &[(&str, &str)]) -> bool {
+    let mut all = vec![("BRRRTY_JS_EXPORTS", "freeze")];
+    all.extend(env);
+    looks_ahead_as_is(dir, cache, &all)
+}
+
+/// Build the site; whether the worker looked ahead of the config.
+fn looks_ahead_as_is(dir: &Path, cache: &Path, env: &[(&str, &str)]) -> bool {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
         .arg("build")
@@ -171,4 +178,89 @@ fn a_build_sent_back_walks_with_a_cache_folder_it_cant_write() {
         std::panic::resume_unwind(e);
     }
     assert!(writable || kept() == before);
+}
+
+/// Finding out whether the values can be frozen takes longer than a small site's whole build, and
+/// going through them after each call next to nothing.
+#[test]
+fn a_small_site_walks_without_looking_ahead() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    let looks = || looks_ahead_as_is(t.path(), cache.path(), &[]);
+    for build in 1..=3 {
+        assert!(!looks(), "build {build}");
+    }
+    // What is installed isn't the site's size.
+    let package = t.path().join("node_modules/large");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("data.json"), "1".repeat(3_000_000)).unwrap();
+    assert!(!looks(), "with a large package installed");
+}
+
+#[test]
+fn a_site_with_much_data_or_many_pages_looks_ahead() {
+    if !has_node() {
+        return;
+    }
+    let looks = |t: &Path| looks_ahead_as_is(t, tempfile::tempdir().unwrap().path(), &[]);
+    let t = site();
+    fs::create_dir(t.path().join("_data")).unwrap();
+    let data = format!("[\"{}\"]", "a".repeat(3_000_000));
+    fs::write(t.path().join("_data/large.json"), data).unwrap();
+    assert!(looks(t.path()), "much data");
+    let t = site();
+    fs::create_dir(t.path().join("posts")).unwrap();
+    for i in 0..400 {
+        fs::write(t.path().join(format!("posts/{i}.md")), "a\n").unwrap();
+    }
+    assert!(looks(t.path()), "many pages");
+}
+
+/// Builds a small site and says whether each build counted it as small. Its 60 pages are written
+/// to a folder that isn't `_site`, so with them the project has more than 100 files.
+fn counted_as_small(dirs: &str, builds: &[&[&str]]) -> Vec<bool> {
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    fs::remove_file(t.path().join("index.njk")).unwrap();
+    let config = CONFIG.replace("\n};\n", &format!("\n  return {{ dir: {dirs} }};\n}};\n"));
+    fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+    fs::create_dir(t.path().join("src")).unwrap();
+    for i in 0..60 {
+        fs::write(t.path().join(format!("src/{i}.njk")), "{{ 'a' | shout }}\n").unwrap();
+    }
+    let build = |args: &&[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .args(*args)
+            .env("XDG_CACHE_HOME", cache.path())
+            .env("BRRRTY_JS_TRACE", "1")
+            .env_remove("BRRRTY_NODE")
+            .env_remove("BRRRTY_JS_EXPORTS")
+            .output()
+            .expect("run brrrty");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{err}");
+        err.contains("the site is small")
+    };
+    builds.iter().map(build).collect()
+}
+
+/// What Brrrty wrote is no part of a site's size, whatever the output folder is called.
+#[test]
+fn a_small_site_stays_small_after_it_was_built() {
+    if !has_node() {
+        return;
+    }
+    let dist = "{ input: 'src', output: 'dist' }";
+    assert_eq!(counted_as_small(dist, &[&[], &[], &[]]), [true; 3], "dist");
+    let nested = "{ input: 'src', output: 'out/www' }";
+    assert_eq!(counted_as_small(nested, &[&[], &[]]), [true; 2], "nested");
+    let to = &["--output", "public"][..];
+    assert_eq!(
+        counted_as_small(dist, &[&[], to, &[], to]),
+        [true; 4],
+        "two output folders in turn"
+    );
 }

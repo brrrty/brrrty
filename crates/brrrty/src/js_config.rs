@@ -120,7 +120,9 @@ pub fn apply(
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
         let check = order_check && !brrrty_js::order_check::skipped(root);
+        brrrty_core::trace::phase("Node being started");
         let started = brrrty_node::Worker::start_for_config(&program, root, run_mode, check, &file);
+        brrrty_core::trace::phase("Node started");
         // None of the site's code has run.
         let discard = |started: Result<brrrty_node::Worker, _>| {
             if let Ok(worker) = started {
@@ -138,6 +140,7 @@ pub fn apply(
             }
             Ok(_) => {}
         }
+        brrrty_core::trace::phase("Node's version known");
         let mut worker = started.map_err(|e| {
             vec![problem(
                 format!(

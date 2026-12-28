@@ -50,6 +50,7 @@ fn brrrty(dir: &Path, command: &str) -> Output {
         .arg(command)
         .env("BRRRTY_JS_TRACE", "1")
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty")
 }

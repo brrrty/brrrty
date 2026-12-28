@@ -57,6 +57,7 @@ fn options_for(
     let started = std::time::SystemTime::now();
     brrrty_js::order_check::begin(root);
     let site = brrrty_config::load(root)?;
+    brrrty_core::trace::phase("Brrrty's config read");
     let mut dir = site.as_ref().map(|s| s.dir.clone()).unwrap_or_default();
     let mut config = site.map(|s| s.build_options()).unwrap_or_default();
     // `--js-config` over `config.set_js_config`: run the 11ty config in Node first.
@@ -87,6 +88,7 @@ fn options_for(
             .map(|p| p.to_string_lossy().into_owned()),
     );
     if js_config == Some(JsData::Node) {
+        brrrty_core::trace::phase("project looked at");
         crate::js_config::apply(
             root,
             brrrty_node::ask_node(std::env::var_os("BRRRTY_NODE").as_deref()),
@@ -127,6 +129,12 @@ fn options_for(
         }))),
         ..BuildOptions::default()
     };
+    if js_config == Some(JsData::Node) {
+        use brrrty_core::options::normalize;
+        let input = normalize(&opts.input);
+        let data = normalize(&input.join(opts.config.data_dir()));
+        brrrty_node::note_output(root, &normalize(&opts.output), &[input, data]);
+    }
     Ok((opts, watch))
 }
 
