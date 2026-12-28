@@ -42,7 +42,7 @@ pub struct Watch {
     started: SystemTime,
     /// The project's files when it started.
     before: BTreeSet<PathBuf>,
-    /// What those held that the build may write again (see [`may_be_made`]).
+    /// What those held that the build may write again (see [`may_be_made`] and [`cached`]).
     held: Hashes,
     kept: Option<Record>,
     holds: bool,
@@ -82,7 +82,9 @@ impl Watch {
         } else {
             let output = flags.output.as_deref().unwrap_or(Path::new("_site"));
             let made = before.iter().filter(|f| !f.starts_with(output));
-            hashes(&root, &made.filter(|f| may_be_made(f)).cloned().collect())
+            let mut made: BTreeSet<_> = made.filter(|f| may_be_made(f)).cloned().collect();
+            made.extend(cached(&root));
+            hashes(&root, &made)
         };
         Some(Watch {
             root,
@@ -350,6 +352,21 @@ fn may_be_made(file: &Path) -> bool {
     let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase());
     !ext.is_some_and(|e| NOT.contains(&&*e))
 }
+
+/// The small files in the project's `.cache`, by their whole paths, as [`place`] gives them: the
+/// site's code may write one again in each build, and read it. The first [`MAX_CACHED`] of them,
+/// since one that isn't known here only costs a check.
+fn cached(root: &Path) -> Vec<PathBuf> {
+    let mut files = BTreeSet::new();
+    list(root, PathBuf::from(".cache"), &mut Vec::new(), &mut files);
+    (files.iter().map(|f| root.join(f)))
+        .filter(|f| may_be_made(f) && f.metadata().is_ok_and(|m| m.len() <= MAX_CACHED_SIZE))
+        .take(MAX_CACHED)
+        .collect()
+}
+
+const MAX_CACHED: usize = 1000;
+const MAX_CACHED_SIZE: u64 = 256 * 1024;
 
 /// Every file in the project, relative to it, links followed.
 fn files_in(root: &Path) -> BTreeSet<PathBuf> {
