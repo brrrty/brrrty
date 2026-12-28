@@ -540,6 +540,45 @@ fn rendering_markdown_reads_only_the_large_values_the_library_looks_at() {
     }
 }
 
+/// A Nunjucks filter that may look at `this.ctx`, by its source, is sent the template's variables.
+/// The large ones among them are read only where it does.
+#[test]
+fn a_filter_that_is_sent_the_variables_reads_only_the_large_values_it_looks_at() {
+    if !has_node() {
+        return;
+    }
+    let filter = |body: &str| {
+        let t = site(
+            &format!("  let kept;\n  c.addFilter(\"tag\", function (s) {{ {body} }});"),
+            "{{ title | tag | safe }}",
+        );
+        let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+        let log = text(&o);
+        assert!(o.status.success(), "{log}");
+        let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
+        (page, log)
+    };
+    // The word in a string is enough to be sent them.
+    let (page, log) = filter("return `<a onclick=\"find(this)\">${s}</a>`;");
+    assert_eq!(page, "<a onclick=\"find(this)\">Note 7</a>");
+    let none = "note: 0 large values of other pages were read";
+    assert!(log.contains(none), "{log}");
+    for look in [
+        "this.ctx.graph.nodes['/n03/'].title",
+        "this.getVariables().graph.nodes['/n03/'].title",
+        "Object.getOwnPropertyDescriptor(this.ctx, 'graph').value.nodes['/n03/'].title",
+        "'graph' in this.ctx && this.ctx.graph === this.ctx.graph && this.ctx.graph.nodes['/n03/'].title",
+        "({ ...this.ctx }).graph.nodes['/n03/'].title",
+        "Object.entries(this.ctx).find(([k]) => k === 'graph')[1].nodes['/n03/'].title",
+        "/Getter/.test(util.inspect(this.ctx)) ? 'a getter' : 'Note 3'",
+        // The last page's, once its render is over.
+        "(([last]) => { kept = this.ctx; return last ? last.graph.nodes['/n03/'].title : 'Note 3'; })([kept])",
+    ] {
+        let (page, log) = filter(&format!("return {look};"));
+        assert_eq!(page, "Note 3", "{look}\n{log}");
+    }
+}
+
 /// Each page's own large value is read where a filter is given it. The worker notes the id of every
 /// list and object in it: an entry in a weak collection for each cost most of the reading.
 #[test]
