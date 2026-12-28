@@ -15500,3 +15500,55 @@ module.exports = (c) => {
     assert_eq!(read("proxies.txt"), "false");
     assert_eq!(read("_site/a/index.html"), "changed");
 }
+
+/// Before Node 22.15 no hook sees whether the site's code loaded 11ty. Brrrty finds out without
+/// loading it itself, and a `write` replaced from an ES module is still found.
+#[test]
+fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
+    if !has_node() {
+        return;
+    }
+    let build = |config: &str| {
+        let t = site(&[
+            (
+                "no-hooks.cjs",
+                "delete require('node:module').registerHooks;\n",
+            ),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.1","type":"module","exports":"./src/Eleventy.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "import fs from \"node:fs\";\nfs.writeFileSync(\"loaded.txt\", \"\");\nexport default class Eleventy {\n\tasync write() {\n\t\treturn 1;\n\t}\n}\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/index.njk", "hello {{ 'x' | twice }}"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .env_remove("BRRRTY_NODE")
+            .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+            .output()
+            .expect("run brrrty");
+        (t.path().join("loaded.txt").exists(), text(&o), t)
+    };
+    let (loaded, said, t) = build(
+        "export default (c) => {\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    let page = fs::read_to_string(t.path().join("_site/index.html"));
+    assert_eq!(page.unwrap_or_default(), "hello xx", "{said}");
+    assert!(!loaded, "11ty was loaded: {said}");
+
+    let (loaded, said, _t) = build(
+        "import Eleventy from \"@11ty/eleventy\";\nexport default (c) => {\n  Eleventy.prototype.write = async function () {\n    return 2;\n  };\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    assert!(loaded, "{said}");
+    assert!(
+        said.contains("a plugin that wraps Eleventy's `write` from an ES module"),
+        "{said}"
+    );
+}
