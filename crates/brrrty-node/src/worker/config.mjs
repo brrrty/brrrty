@@ -2386,12 +2386,28 @@ function configRecorder() {
     buildDone(new Proxy([], { get: refused, has: refused, getOwnPropertyDescriptor: refused, ownKeys: (t) => refused(t, "its keys") }));
     await wrapperDone;
   };
+  // The `results` of the after events. Brrrty names each page's file rather than send its text, which
+  // is read here before any handler runs, as one may change the file. Like 11ty's, they are plain
+  // objects that a handler may sort or change: nothing is rendered after them.
+  const pagesWritten = (sent) =>
+    unwrapProxy(sent).map((page) => {
+      const { file, ...result } = unwrapProxy(page);
+      if (file === undefined) return result;
+      let content = "";
+      try {
+        content = readFileRaw(file, "utf8");
+      } catch {
+        // Gone already: a tool the site started removed it.
+      }
+      return { ...result, content };
+    });
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
+    if (given.results !== undefined) given.results = pagesWritten(given.results);
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).

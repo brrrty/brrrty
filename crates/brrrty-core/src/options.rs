@@ -966,7 +966,8 @@ impl std::fmt::Debug for JsPreprocessors {
 pub struct JsEvents {
     /// `run(events, results, started)`: emit those events in order (`beforeBuild` then `eleventy.before`,
     /// or `afterBuild` then `eleventy.after`) with 11ty's arguments; `results` is what the
-    /// after events get. `Err` is why a handler failed: 11ty stops the build there.
+    /// after events get, with each page's `file` for its `content`. `Err` is why a handler
+    /// failed: 11ty stops the build there.
     pub run: EventsFn,
 }
 
