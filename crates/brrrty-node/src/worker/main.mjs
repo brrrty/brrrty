@@ -4599,6 +4599,14 @@ let comparedCount = 0;
 // wait for the next one (or for the walk at the end of the build, which
 // stops the build the same way), and are all named if it finds a change.
 const WALK_SHARE = 0.2;
+// Once the walks have taken this long (ms), their share is `LONG_WALK_SHARE`: by then a build has
+// seen most of what its functions do. The first calls of each function are walked after all the
+// same, within `WALK_SHARE`, so one that comes late in the build is looked at as closely.
+const WALK_BUDGET = 500;
+const LONG_WALK_SHARE = 0.02;
+const FIRST_CALLS = 10;
+// How many calls each function has had, up to `FIRST_CALLS`, by itself (or what kind of call it is).
+const callsOf = new Map();
 const UNWALKED_NAMED = 20;
 let walkMs = 0;
 let callsSince = 0;
@@ -4642,9 +4650,17 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
+// its function.
+function walkIsDue(since, early) {
+  if (walkMs > WALK_SHARE * since) return false;
+  return early || walkMs <= Math.max(WALK_BUDGET, LONG_WALK_SHARE * since);
+}
+
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
-function checkAfterCall(labelOf) {
+// `key` tells the function from the others.
+function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
@@ -4670,7 +4686,9 @@ function checkAfterCall(labelOf) {
     uncompared = { calls: [], more: false };
     compareMs += rawNow() - now;
   }
-  if (!complete && walkMs > WALK_SHARE * (now - callsSince)) return;
+  const had = callsOf.get(key) ?? 0;
+  if (had < FIRST_CALLS) callsOf.set(key, had + 1);
+  if (!complete && !walkIsDue(now - callsSince, had < FIRST_CALLS)) return;
   const started = rawNow();
   walkedCount++;
   const since = unwalked;
@@ -7761,7 +7779,7 @@ async function handle(req) {
         if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
-        checkAfterCall(() => describeFn(fn));
+        checkAfterCall(() => describeFn(fn), fn);
         given[0] = r.value;
         given.length = Math.min(given.length, 2);
       }
@@ -8436,14 +8454,18 @@ function endRequest(req, run, reply) {
   if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
     checkAfterCall(() =>
       typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
+      handles[req.handle] ?? req.op,
     );
   }
-  if (calling && req.op === "chain") checkAfterCall(() => describeFn(handles[req.handles[reply.at ?? 0]]));
+  if (calling && req.op === "chain") {
+    const fn = handles[req.handles[reply.at ?? 0]];
+    checkAfterCall(() => describeFn(fn), fn);
+  }
   if (calling && req.op === "renderString") {
-    checkAfterCall(() => "a custom extension's compile");
+    checkAfterCall(() => "a custom extension's compile", req.op);
   }
   if (calling && req.op === "render") {
-    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
+    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"), templates[req.template] ?? req.op);
   }
   // What the request left running writes to the base state from here on.
   if (overlapped) {

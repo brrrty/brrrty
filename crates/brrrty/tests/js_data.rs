@@ -2704,6 +2704,33 @@ fn the_walks_take_a_smaller_share_of_a_long_build() {
     assert!(ms * 100 <= since * 12, "{ms} ms of walks in {since} ms");
 }
 
+/// A function that a long build comes to late, when the walks have had their time, is looked at as
+/// closely as an early one: `add`'s change is found though the next call takes it back (#909).
+#[test]
+fn a_change_late_in_a_long_build_is_found_though_it_is_undone() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; }, add() { rows.push(1); return ''; }, count() { return rows.length; }, take() { rows.pop(); return ''; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+}
+
 /// How long the walks took, and the time since the first call, in milliseconds, from the trace.
 fn walk_ms(out: &str) -> (u64, u64) {
     let line = out
