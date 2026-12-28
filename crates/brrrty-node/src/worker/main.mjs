@@ -57,6 +57,8 @@ function freshState() {
     liveOwn: null,
     // What the running call sets on collection items (see `itemDrops`).
     drops: null,
+    // For a computed function that reads the collections, whether it waited.
+    computed: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -2381,12 +2383,21 @@ async function together(req) {
   };
   const states = [];
   const before = activeKinds();
+  const start = (c) => {
+    const s = freshState();
+    s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
+    states.push(s);
+    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+  };
+  // The pages start at once, but each page's own keys run one after another, as a later one may
+  // read an earlier one.
+  const last = new Map();
   const replies = await Promise.all(
     calls.map((c) => {
-      const s = freshState();
-      s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
-      states.push(s);
-      return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+      const earlier = last.get(c.call.page);
+      const reply = earlier === undefined ? start(c) : earlier.then(() => start(c));
+      last.set(c.call.page, reply);
+      return reply;
     }),
   );
   // What they left running writes to the base state from here on (see `handleRequest`).
@@ -7511,6 +7522,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = fn.apply(self, handed);
       S().follower?.returns(value);
+      // Only ever set: a filter the function calls after a wait comes through here too.
+      if (S().computed && stillWaits(value)) S().computed.waits = true;
     } finally {
       S().drops = outer;
       drops?.end();
@@ -8146,8 +8159,11 @@ function pageCall(req, follower = null) {
   };
   const state = S();
   state.follower = follower;
+  const computed = req.at === undefined ? null : { waits: false };
+  state.computed = computed;
   const done = () => {
     state.follower = null;
+    state.computed = null;
     if (adds) follower.close();
   };
   const threw = (e) => {
@@ -8157,7 +8173,8 @@ function pageCall(req, follower = null) {
   };
   const then = (r) => {
     done();
-    return pageCalled(req, p, fn, adds, follower, without, r);
+    const reply = pageCalled(req, p, fn, adds, follower, without, r);
+    return computed?.waits ? { ...reply, waits: true } : reply;
   };
   let r;
   try {

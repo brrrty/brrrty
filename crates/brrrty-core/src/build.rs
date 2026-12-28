@@ -5695,6 +5695,7 @@ fn build_once(
                 let before = brrrty_js::traps::swap_reads(Default::default());
                 // A function is handed the data whole, and what it reads of it isn't seen.
                 let unseen = p.deferred.iter().any(AfterCollections::is_function);
+                brrrty_js::traps::swap_computed_page(Some(i));
                 let ran = run_deferred(
                     &mut p.data,
                     &p.deferred,
@@ -5703,13 +5704,14 @@ fn build_once(
                     &p.source.shown,
                     match follow {
                         false => FollowWrites::No,
-                        true if order_unknown.is_some() => FollowWrites::Add(i),
+                        true if order_unknown.is_some() => FollowWrites::Add,
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
                     &mut writes,
                     &mut p.hidden,
                 );
+                brrrty_js::traps::swap_computed_page(None);
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
                     .as_ref()
@@ -5799,17 +5801,27 @@ fn build_once(
         if checked && wrote && needs_check(&root, rerun) {
             return finish(report, strict, start);
         }
+        // 11ty starts every page's function at once, so what one that waits finds afterwards is
+        // what all of them left: the order check starts them so too, in each order 11ty may.
+        if !lost
+            && let Some(c) = js_calls
+                .as_ref()
+                .filter(|c| !added.is_empty() || c.computed_waited())
+        {
+            let pages: Vec<usize> = (0..prepared.len())
+                .filter(|&i| !prepared[i].deferred.is_empty())
+                .collect();
+            match (&add_orders, &order_unknown) {
+                (Some(orders), Some(_)) => c.starts(orders.page_orders(&pages, &page_entry)),
+                // Known: these calls were made in it.
+                _ => c.starts(vec![pages]),
+            }
+        }
         // The keys of pages whose value changes from build to build.
         let mut in_any_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         if let (Some(orders), Some(why)) = (&add_orders, &order_unknown)
             && !lost
         {
-            if let Some(c) = js_calls.as_ref().filter(|_| !added.is_empty()) {
-                let pages: Vec<usize> = (0..prepared.len())
-                    .filter(|&i| !prepared[i].deferred.is_empty())
-                    .collect();
-                c.starts(orders.page_orders(&pages, &page_entry));
-            }
             let (known, unknown) =
                 put_together(added, |a, b| match (page_entry[a], page_entry[b]) {
                     (x, y) if x == y => Some(a < b),

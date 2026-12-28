@@ -17,6 +17,15 @@ const ONE: &[&str] = &["src/src.11tydata.js"];
 /// Builds the posts, each showing the `a` that `body` computes, and gives what each shows in the
 /// order of [`POSTS`], or what the build printed when it failed. `None` without Node.
 fn build(data_files: &[&str], body: &str) -> Option<Result<[String; 4], String>> {
+    build_after(data_files, "", body)
+}
+
+/// [`build`] with `before` in the config, ahead of the function.
+fn build_after(
+    data_files: &[&str],
+    before: &str,
+    body: &str,
+) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -26,6 +35,7 @@ fn build(data_files: &[&str], body: &str) -> Option<Result<[String; 4], String>>
     let config = format!(
         "module.exports = (c) => {{
   let last;
+  {before}
   c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
     if (!data.collections.all.length) return \"\";
     {body}
@@ -124,6 +134,41 @@ fn a_function_that_waits_and_keeps_nothing_is_built() {
     for data_files in [TWO, ONE] {
         if let Some(built) = build(data_files, body) {
             assert_eq!(built, Ok(["a1", "a2", "b1", "b2"].map(String::from)));
+        }
+    }
+}
+
+/// The build that runs the pages one at a time, after the first found the difference, has to try
+/// every order too: whichever folder's page is named, it comes last in one of them only.
+#[test]
+fn a_difference_that_only_one_order_shows_is_refused() {
+    for last in ["a2", "b2"] {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    last = s;
+    await null;
+    return last === \"{last}\" && s !== last ? \"x\" : s;"
+        );
+        if let Some(built) = build(TWO, &body) {
+            let err = built.expect_err("the build is refused");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+        }
+    }
+}
+
+/// A page's later key reads its earlier one: 11ty starts the pages at once, not a page's keys.
+#[test]
+fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {
+    let before = "c.addGlobalData(\"eleventyComputed.first\", () => async (data) => {
+    if (!data.collections.all.length) return \"\";
+    await null;
+    return data.page.fileSlug;
+  });";
+    let body = "await null;
+    return data.first + \"!\";";
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build_after(data_files, before, body) {
+            assert_eq!(built, Ok(["a1!", "a2!", "b1!", "b2!"].map(String::from)));
         }
     }
 }

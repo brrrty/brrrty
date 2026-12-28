@@ -71,7 +71,7 @@ use crate::wire::{DynamicDef, Line};
 
 /// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
 /// In a string, the quotes would be escaped.
-pub(crate) const ADDS: &str = r#","writes":"add","at":"#;
+pub(crate) const AT: &str = r#","at":"#;
 
 /// With more orders than this to start them in, they aren't checked, and the check fails.
 const MOST_STARTS: usize = 32;
@@ -265,7 +265,10 @@ impl Handle {
         if many > MOST_STARTS {
             return Vec::new();
         }
-        let next = Arc::new(AtomicUsize::new(2));
+        // A serial build runs one of the two, and only to find what 11ty's orders of starting give:
+        // the rest of its calls stay as they are.
+        let first = if calls.serial { 1 } else { 2 };
+        let next = Arc::new(AtomicUsize::new(first));
         let starter = |_| {
             let (boot, loads, calls) = (boot.clone(), loads.clone(), calls.clone());
             let next = next.clone();
@@ -284,7 +287,7 @@ impl Handle {
                     }
                     let _ = tx.send(Msg::Run(calls.clone()));
                     let orders = Orders {
-                        reverse: true,
+                        reverse: !calls.serial,
                         start,
                         only_start: true,
                     };
@@ -297,7 +300,7 @@ impl Handle {
                 }
             })
         };
-        (0..many.saturating_sub(2).min(STARTERS))
+        (0..many.saturating_sub(first).min(STARTERS))
             .map(starter)
             .collect()
     }
@@ -733,7 +736,7 @@ struct Together {
 }
 
 impl Together {
-    /// Those of `units`, which run in `order`, when one of them wrote.
+    /// Those of `units`, which run in `order`, when one of them wrote or waited.
     fn of(calls: &Calls, units: &[Unit], order: &[usize], start: usize) -> Together {
         let mut out = Together {
             before: Vec::new(),
@@ -754,7 +757,13 @@ impl Together {
             let (adds, before): (Vec<usize>, _) = records[..=last]
                 .iter()
                 .partition(|&&i| calls.adds(i).is_some());
-            out.before.extend(before);
+            // Where the pages share a unit, one closes before the next opens: they all stay open
+            // until the calls are made.
+            (out.before).extend(
+                before
+                    .into_iter()
+                    .filter(|&i| calls.records[i].op != "pageClose"),
+            );
             out.calls.extend(adds);
         }
         let place = |&i: &usize| calls.adds(i).and_then(|page| place.get(&page));
@@ -995,7 +1004,7 @@ impl Calls {
     /// ([`Together`]).
     fn adds(&self, i: usize) -> Option<usize> {
         let r = &self.records[i];
-        let (_, page) = r.text.split_once(ADDS).filter(|_| r.op == "pageCall")?;
+        let (_, page) = r.text.split_once(AT).filter(|_| r.op == "pageCall")?;
         let end = page.find(|c: char| !c.is_ascii_digit());
         page[..end.unwrap_or(page.len())].parse().ok()
     }
@@ -1197,7 +1206,7 @@ fn replay(
         && (starts.is_empty() || starts.len() > MOST_STARTS)
     {
         return Err(Failure::Differs(
-            "computed functions write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
+            "computed functions wait, or write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
             None,
         ));
     }
@@ -1849,6 +1858,8 @@ fn result(body: &str) -> Json {
         o.remove("itemReads");
         o.remove("itemTraps");
         o.remove("itemKeys");
+        // What a call kept from an earlier one may spare it the wait; what it gives is compared.
+        o.remove("waits");
         // Which list of the site's own a filter gave, and what the next did with it.
         o.remove("lent");
         o.remove("took");

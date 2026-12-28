@@ -736,6 +736,8 @@ pub struct Worker {
     starters: Vec<crate::replay::Handle>,
     /// See [`JsRuntime::starts`].
     starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// See [`JsRuntime::computed_waited`].
+    computed_waited: bool,
     /// How to start one more replay, and what it is told of the loads.
     boot: Option<crate::replay::Boot>,
     loaded: Option<Arc<crate::replay::Loads>>,
@@ -1378,6 +1380,7 @@ impl Worker {
             replays,
             starters: Vec::new(),
             starts: None,
+            computed_waited: false,
             boot,
             loaded: None,
             replays_started: false,
@@ -2887,6 +2890,9 @@ impl Worker {
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
         }
+        if reply.get("waits").is_some() {
+            self.computed_waited = true;
+        }
         if reply.get("dropShared").is_some() {
             // The worker forgot them; ids go on rising, so none is reused.
             self.table.forget();
@@ -3314,9 +3320,10 @@ fn call_request(
             FollowWrites::No => {}
             FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
             FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
-            FollowWrites::Add(page) => {
-                let _ = write!(t, "{}{page}", crate::replay::ADDS);
-            }
+            FollowWrites::Add => t.push_str(",\"writes\":\"add\""),
+        }
+        if let Some(page) = brrrty_js::traps::computed_page() {
+            let _ = write!(t, "{}{page}", crate::replay::AT);
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -4076,6 +4083,10 @@ impl JsRuntime for Worker {
         note_early(early, "pages");
     }
 
+    fn computed_waited(&self) -> bool {
+        self.computed_waited
+    }
+
     fn starts(&mut self, orders: Vec<Vec<usize>>) {
         if trace() {
             eprintln!(
@@ -4372,9 +4383,16 @@ impl JsRuntime for Worker {
         // reverse of it would only find what 11ty's own order hides.
         let (a, b) = if self.serial {
             drop(a);
-            b.run(calls);
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
             self.list_loaded();
-            (Ok(Vec::new()), b.finish())
+            let mut a = Ok(Vec::new());
+            for r in self.starters.drain(..) {
+                a = a.and_then(|a| r.finish().map(|_| a));
+            }
+            (a, b.finish())
         } else {
             a.run(calls.clone());
             b.run(calls.clone());
