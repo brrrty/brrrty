@@ -158,7 +158,7 @@ async function replacedMethodEvenUnseen(name, method) {
   const file = eleventyFile(name);
   if (!file) return;
   if (!siteEleventy().esm) return replacedMethod(name, method);
-  if (!eleventyFileSeen(file) && (loadHooks || (scriptsLoaded() && !loadedModules.has(file)))) return;
+  if (!eleventyFileSeen(file) && (loadHooks || (!eleventyLikely() && scriptsLoaded() && !loadedModules.has(file)))) return;
   try {
     return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
   } catch {}
@@ -182,6 +182,13 @@ function replacedOn(Class, file, method) {
   return typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn)) ? fn : undefined;
 }
 
+// Whether a package that 11ty 3 always loads, and nothing else uses, is in the `require` cache. Then
+// 11ty is loaded, and importing it costs nothing, where the inspector would list all its scripts. If
+// something else did load it, 11ty is loaded for nothing: that takes time and changes no answer.
+function eleventyLikely() {
+  return Object.keys(requireHere.cache).some((file) => /[\\/]node_modules[\\/]@11ty[\\/]recursive-copy[\\/]/.test(file));
+}
+
 // Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
 // that is in the `require` cache for an 11ty that is CommonJS, and the inspector says it of an ES
 // module; where that can't be asked, yes.
@@ -190,7 +197,7 @@ function eleventyLoaded() {
   if (!found) return false;
   const inIt = (file) => file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file);
   if (loadHooks) return [...reads].some(inIt);
-  if (Object.keys(requireHere.cache).some(inIt)) return true;
+  if (Object.keys(requireHere.cache).some(inIt) || (found.esm && eleventyLikely())) return true;
   return found.esm && (!scriptsLoaded() || [...loadedModules].some(inIt));
 }
 
