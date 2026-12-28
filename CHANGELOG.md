@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.203 - 2026-12-28
+
+- A function in the config that reads a `const` from around it holding a text, a number or the like, such as a path prefix, or that takes its argument apart (`({ slug }) =>`), can now be called once per set of arguments instead of on every use. One test site went from 3.04 to 2.36 times 11ty's build time, another from 1.60 to 1.40, both without the order check (#1272, #1311).
+- Before Node 22.15, a build after only content changed can now leave out the order check too, and 11ty is no longer loaded just to see what the site changed in it. One test site on Node 20 went from 2.06 to about 1.0 times 11ty's time after a content edit; a first build is still about twice 11ty's (#1212, #1292, #1307).
+- Small computed functions that only read, test, compare and join plain values of the page's data are now worked out without Node, which makes loading templates faster. One test site with 2,985 files went from about 12% of its build time spent there to about 3% (#1186, #1299).
+- A template that makes one page per name in `collections`, and keeps those pages in the collections, now builds when the config adds collections. A config collection function that is given those pages is still refused. What a config collection writes onto items also reaches the pages such a template makes, where before it could be silently missing (#1218, #1308).
+- Before 11ty 3, a computed value set over a key that the page's data already has, on a paginated page, is now empty in Nunjucks, as 11ty 2.x writes it. Before, Brrrty showed the value (#1202, #1306).
+
 ## 0.2.202 - 2026-12-28
 
 - A filter that keeps its result between pages, followed in the same expression by a filter that sorts that result in place, no longer stops the build. Some pages with such a list are still refused, among them one that also shows another page's `templateContent`. A site with such a list is checked on every build, also after only content changed (#1204, #1266).
