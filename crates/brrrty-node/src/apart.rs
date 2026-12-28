@@ -30,6 +30,10 @@ const MOST: usize = 3;
 /// The transforms are worth another Node when they take this long: `BRRRTY_JS_APART_MS`, for the
 /// tests, or as long as a few Nodes take to start.
 pub(crate) fn worth(took: Duration) -> bool {
+    took >= least()
+}
+
+fn least() -> Duration {
     static LEAST: std::sync::LazyLock<Duration> = std::sync::LazyLock::new(|| {
         std::env::var("BRRRTY_JS_APART_MS")
             .ok()
@@ -37,7 +41,7 @@ pub(crate) fn worth(took: Duration) -> bool {
             .map(Duration::from_millis)
             .unwrap_or(Duration::from_millis(1500))
     });
-    took >= *LEAST
+    *LEAST
 }
 
 /// How many Nodes there is room for beside the build's own.
@@ -96,6 +100,15 @@ impl Apart {
         Apart {
             helpers: helpers.collect(),
             calls: 0,
+        }
+    }
+
+    /// The tests' sites would be done before the Nodes are there.
+    pub fn wait_in_tests(&self) {
+        if least().is_zero() {
+            for h in &self.helpers {
+                let _ = h.loaded.recv_timeout(PATIENCE);
+            }
         }
     }
 

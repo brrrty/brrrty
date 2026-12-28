@@ -7,11 +7,11 @@
 //! a build that comes to one of those runs again with the check ([`needed`]), and one that ran it
 //! says so ([`decided`]), so that no later build leaves it out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Build {
     /// It leaves the check out.
     skips: bool,
@@ -21,8 +21,9 @@ struct Build {
     decided: bool,
     /// It failed without the check, and is made again with it.
     failed: bool,
-    /// The transforms gave the same in a Node of their own, with none of the pages' other calls.
-    apart: bool,
+    /// The transforms gave the same in a Node of their own, with none of the pages' other calls, for
+    /// what they were given then.
+    apart: Option<Arc<HashSet<u64>>>,
     /// They don't, or something else speaks against it: they run in one Node with the rest.
     one_node: bool,
 }
@@ -44,7 +45,7 @@ pub fn begin(root: &Path) {
 
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `apart`: [`ran_apart`] held for it.
-pub fn skip(root: &Path, serial: bool, apart: bool) {
+pub fn skip(root: &Path, serial: bool, apart: Option<Arc<HashSet<u64>>>) {
     let key = key(root);
     if serial {
         crate::serial::request(root);
@@ -85,15 +86,18 @@ pub fn needed(root: &Path) -> bool {
     true
 }
 
-/// The check held with the transforms run in a Node of their own.
-pub fn ran_apart(root: &Path) {
-    builds().entry(key(root)).or_default().apart = true;
+/// The check held with the transforms run in a Node of their own. `given`: what they were given, as
+/// numbers of the runtime's.
+pub fn ran_apart(root: &Path, given: HashSet<u64>) {
+    builds().entry(key(root)).or_default().apart = Some(Arc::new(given));
 }
 
-/// Whether the transforms may run in other Nodes: [`ran_apart`], for this build or the one whose
-/// check it goes by, and nothing spoke against it since.
-pub fn runs_apart(root: &Path) -> bool {
-    (builds().get(&key(root))).is_some_and(|b| b.apart && !b.one_node)
+/// Given what the transforms may run in other Nodes: [`ran_apart`], for this build or the one whose
+/// check it goes by, unless something spoke against it since.
+pub fn runs_apart(root: &Path) -> Option<Arc<HashSet<u64>>> {
+    let builds = builds();
+    let build = builds.get(&key(root)).filter(|b| !b.one_node)?;
+    build.apart.clone()
 }
 
 /// The build is made again with the transforms in one Node with the rest.
@@ -139,7 +143,7 @@ mod tests {
     fn a_build_that_needs_the_check_starts_over() {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
-        skip(root, true, false);
+        skip(root, true, None);
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
@@ -149,10 +153,10 @@ mod tests {
         assert!(was_decided(root));
         begin(root);
         assert!(!was_decided(root) && !failed(root) && !failed_without(root));
-        skip(root, false, true);
-        assert!(runs_apart(root));
+        skip(root, false, Some(Arc::new(HashSet::from([1]))));
+        assert!(runs_apart(root).is_some_and(|given| given.contains(&1)));
         keep_in_one_node(root);
-        assert!(!runs_apart(root));
+        assert!(runs_apart(root).is_none());
         assert!(failed(root) && !skipped(root) && failed_without(root) && in_one_node(root));
         begin(root);
         assert!(!failed_without(root) && !in_one_node(root));

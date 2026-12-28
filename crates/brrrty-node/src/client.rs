@@ -801,6 +801,10 @@ pub struct Worker {
     /// When the first transforms were sent, and the requests of those before any were planned.
     transforms_began: Option<Instant>,
     first_transforms: Vec<u64>,
+    /// What the transforms were given ([`given`]): so far, in a build with the check, and else
+    /// what the last check held for.
+    given: HashSet<u64>,
+    held_for: Arc<HashSet<u64>>,
     /// No more go there.
     apart_left: bool,
     /// The replays have been sent how this worker loaded the data.
@@ -1470,6 +1474,8 @@ impl Worker {
             apart_files: Default::default(),
             transforms_began: None,
             first_transforms: Vec::new(),
+            given: HashSet::new(),
+            held_for: Default::default(),
             apart_left: false,
             replays_started: false,
             order_check,
@@ -3938,8 +3944,16 @@ impl JsRuntime for Worker {
         let unit = brrrty_js::functions::unit();
         let apart = (self.apart.as_ref()).filter(|a| !self.apart_left && a.ready());
         let planned = |a: &Ahead| unit.as_ref().is_some_and(|u| a.calls.contains_key(&u.id));
+        // Without the check only what it has seen goes elsewhere: a page's new text may have a
+        // transform use what only this Node has.
+        let given = (self.order_check || apart.is_some()).then(|| given(&op));
+        let known = given.is_some_and(|g| self.order_check || self.held_for.contains(&g));
+        if self.order_check {
+            self.given.extend(given);
+        }
         // With the check, those that the replays run too: nothing else tells what they are worth.
         let here = apart.is_none()
+            || !known
             || self.dropped
             || !self.table.dynamic.is_empty()
             || self.order_check && !self.ahead.as_ref().is_some_and(planned);
@@ -4218,8 +4232,15 @@ impl JsRuntime for Worker {
         {
             self.start_replays();
         }
-        if !self.order_check && !self.serial && brrrty_js::order_check::runs_apart(&self.root) {
+        if !self.order_check
+            && !self.serial
+            && let Some(held_for) = brrrty_js::order_check::runs_apart(&self.root)
+        {
+            self.held_for = held_for;
             self.start_apart(crate::apart::room());
+            if let Some(apart) = &self.apart {
+                apart.wait_in_tests();
+            }
         }
         JsResult::Ok(())
     }
@@ -4667,7 +4688,7 @@ impl JsRuntime for Worker {
         match found {
             Ok(found) => {
                 if ran_apart && unsure.is_none() && !self.apart_left {
-                    brrrty_js::order_check::ran_apart(&self.root);
+                    brrrty_js::order_check::ran_apart(&self.root, std::mem::take(&mut self.given));
                 }
                 other.extend(found);
                 JsResult::Ok(other)
@@ -5288,6 +5309,31 @@ fn read_frames_to(
             return;
         }
     }
+}
+
+/// What a page's transforms are given, and which they are, as a number that is the same in every
+/// build.
+fn given(op: &Op<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let (fns, this, args) = match op {
+        Op::Call { f, this, args, .. } => (std::slice::from_ref(f), this, args),
+        Op::Chain { fns, this, args } => (*fns, this, args),
+        _ => return 0,
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in fns {
+        f.0.hash(&mut h);
+    }
+    if let This::Value(v) = this {
+        encode(v).to_string().hash(&mut h);
+    }
+    for a in args.iter() {
+        match a {
+            Value::String(s) => s.hash(&mut h),
+            other => encode(other).to_string().hash(&mut h),
+        }
+    }
+    h.finish()
 }
 
 /// The worker's answer to `exportsFinal`: whether the images were held, and

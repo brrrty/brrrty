@@ -7,10 +7,11 @@
 //! wasn't needed.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use brrrty_core::options::normalize;
@@ -102,7 +103,7 @@ impl Watch {
     /// Leave the check out of this build if nothing but content changed.
     pub fn skip_check(&self) {
         if let Some(r) = self.kept.as_ref().filter(|_| self.holds) {
-            order_check::skip(&self.root, r.serial, r.apart);
+            order_check::skip(&self.root, r.serial, r.apart.clone());
         }
     }
 
@@ -130,10 +131,10 @@ impl Watch {
             {
                 remove(&self.file);
             } else if let Some(r) =
-                (self.kept).filter(|r| r.apart && order_check::in_one_node(&self.root))
+                (self.kept).filter(|r| r.apart.is_some() && order_check::in_one_node(&self.root))
             {
                 // The next build needn't find that out again.
-                if (Record { apart: false, ..r }).save(&self.file).is_none() {
+                if (Record { apart: None, ..r }).save(&self.file).is_none() {
                     remove(&self.file);
                 }
             } else if let Ok(f) = std::fs::File::options().append(true).open(&self.file) {
@@ -650,8 +651,9 @@ struct Record {
     /// A file that changed while the build ran. The record is then only there for the next build to
     /// compare with.
     unsettled: Option<String>,
-    /// The transforms gave the same in a Node of their own ([`order_check::ran_apart`]).
-    apart: bool,
+    /// The transforms gave the same in a Node of their own ([`order_check::ran_apart`]),
+    /// given these.
+    apart: Option<Arc<HashSet<u64>>>,
     /// A build that skipped the check failed, and passed when it was made again with it.
     needs_check: bool,
     rules: Rules,
@@ -717,7 +719,14 @@ impl Record {
                 u if u.is_null() => None,
                 u => Some(u.as_str()?.to_string()),
             },
-            apart: v.get("apart")?.as_bool()?,
+            apart: match v.get("apart")? {
+                a if a.is_null() => None,
+                a => Some(Arc::new(
+                    (a.as_array()?.iter())
+                        .map(Value::as_u64)
+                        .collect::<Option<_>>()?,
+                )),
+            },
             needs_check: v.get("needs_check")?.as_bool()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
@@ -747,7 +756,7 @@ impl Record {
             "node": self.node,
             "serial": self.serial,
             "unsettled": self.unsettled,
-            "apart": self.apart,
+            "apart": self.apart.as_ref().map(|a| a.iter().collect::<Vec<_>>()),
             "needs_check": self.needs_check,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
