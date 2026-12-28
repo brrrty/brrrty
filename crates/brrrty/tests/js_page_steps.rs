@@ -89,3 +89,151 @@ fn a_function_that_returns_a_promise_is_still_waited_for() {
            loud: (d) => d.label.toUpperCase() }",
     );
 }
+
+/// Build `pages` under a folder with `data` as its `posts.11tydata.js`: what each page says, and
+/// the trace.
+fn build_pages(data: &str, pages: &[&str]) -> (Vec<String>, String) {
+    let t = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let path = t.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write("eleventy.config.js", "module.exports = () => {};\n");
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("posts/posts.11tydata.js", data);
+    for (n, page) in pages.iter().enumerate() {
+        write(&format!("posts/p{n}.md"), page);
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--js-data", "node"])
+        .env("XDG_CACHE_HOME", t.path().join(".cache-home"))
+        .env("BRRRTY_JS_TRACE", "1")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.success(), "{err}");
+    let said = |n: usize| {
+        fs::read_to_string(t.path().join(format!("_site/posts/p{n}/index.html"))).unwrap()
+    };
+    ((0..pages.len()).map(said).collect(), err)
+}
+
+/// 11ty awaits each computed function, so what one leaves queued has run before the next.
+#[test]
+fn what_a_function_leaves_queued_runs_before_the_next_one() {
+    if !has_node() {
+        return;
+    }
+    let data = "let n = 0;\nmodule.exports = { eleventyComputed: {\n\
+        label: (d) => { Promise.resolve().then(() => null).then(() => n++); return d.summary; },\n\
+        loud: (d) => `${d.label} ${n}`,\n} };\n";
+    let page = |n| format!("---\nsummary: page {n}\n---\n{{{{ label }}}} / {{{{ loud }}}}\n");
+    let pages = [page(0), page(1), page(2)];
+    let (said, _) = build_pages(data, &pages.each_ref().map(String::as_str));
+    // Each function runs twice for a page: once to find what it reads.
+    let want = [2, 4, 6].map(|n| format!("<p>page {0} / page {0} {n}</p>\n", n / 2 - 1));
+    assert_eq!(said, want);
+}
+
+/// Functions that only pick and join the page's own plain values need no Node.
+#[test]
+fn plain_functions_take_no_step_in_node() {
+    if !has_node() {
+        return;
+    }
+    let data = "module.exports = { eleventyComputed: {\n\
+        eleventyExcludeFromCollections: (data) => data.deleted || data.draft,\n\
+        label: (data) => data.short ? 'short' : data.summary,\n\
+        kind: (item) => item && item['in-reply-to'] ? 'reply' : (item && item.photo ? 'photo' : 'note'),\n\
+        loud: function (d) { const c = d['watch-of']; if (!c) return ''; if (c.content?.html) return c.content.html; return `${d.label}: ${c.url} ${c.year}`; },\n\
+        permalink: (data) => { if (data.draft) return false\n return (data.link || data.page.filePathStem.replace('/posts/', '/posts/')) + '/' },\n\
+        } };\n";
+    let body = "{{ label }} / {{ kind }} / {{ loud }}\n";
+    let front = [
+        "summary: one",
+        "summary: two\nin-reply-to: x\nwatch-of:\n  url: u\n  year: 1999",
+        "summary: three\nphoto: [a]\nwatch-of:\n  content:\n    html: H",
+        "summary: four\nshort: true\nwatch-of:\n  url: u",
+    ];
+    let pages = front.map(|f| format!("---\n{f}\n---\n{body}"));
+    let (said, err) = build_pages(data, &pages.each_ref().map(String::as_str));
+    let want = [
+        "one / note / ",
+        "two / reply / two: u 1999",
+        "three / photo / H",
+        "short / note / short: u undefined",
+    ];
+    let trimmed = |s: &String| s.trim().replace("<p>", "").replace("</p>", "");
+    let said: Vec<String> = said.iter().map(trimmed).collect();
+    assert_eq!(said, want.map(|w| w.trim().to_string()));
+    assert!(!err.contains("steps of pages with computed data"), "{err}");
+}
+
+/// The same values whether Brrrty works a function out or Node runs it: `Math` isn't in what
+/// Brrrty follows, so each `slow` twin goes to Node.
+#[test]
+fn a_function_gives_the_same_with_and_without_node() {
+    if !has_node() {
+        return;
+    }
+    let bodies = [
+        "d.missing",
+        "d.none ?? 'none'",
+        "d.zero || 'zero'",
+        "d.zero && 'zero'",
+        "!d.list",
+        "d.half + 'x'",
+        "`${d.half} ${d.none} ${d.missing} ${d.yes}`",
+        "d.deep.er?.name.x",
+        "d.name === 'a$b' ? d.deep.name : d.name",
+        "d.none == undefined",
+        "d.zero !== false",
+        "d.name.replace('$', '-')",
+        "d.name.startsWith('a')",
+        "Boolean(d.empty)",
+        "d.day ? 'day' : 'no day'",
+        "d.day",
+        "d.list",
+        "d.deep",
+        "d.page.fileSlug",
+        "d.second",
+        "d.name.length",
+    ];
+    let keys: Vec<String> = bodies
+        .iter()
+        .enumerate()
+        .flat_map(|(n, b)| {
+            [
+                format!("fast{n}: (d) => {b}"),
+                format!("slow{n}: (d) => {{ Math.abs(1); return {b}; }}"),
+            ]
+        })
+        .collect();
+    // One that needs another, which comes after it.
+    let data = format!(
+        "module.exports = {{ eleventyComputed: {{ first: (d) => d.second + '!', {}, second: (d) => d.name }} }};\n",
+        keys.join(", ")
+    );
+    let show: String = (0..bodies.len())
+        .map(|n| format!("{n} [{{{{ fast{n} | json }}}}] = [{{{{ slow{n} | json }}}}]\n"))
+        .collect();
+    let front = "name: a$b\nnone: null\nzero: 0\nhalf: 0.5\nyes: true\nempty: ''\nlist: [1, 2]\n\
+        day: 2024-01-02\ndeep:\n  name: deep name";
+    let (said, _) = build_pages(
+        &data,
+        &[&format!("---\n{front}\n---\n{{{{ first }}}}\n{show}")],
+    );
+    assert!(said[0].contains("a$b!"), "{}", said[0]);
+    let mut seen = 0;
+    for line in said[0].lines().filter(|l| l.contains(" = ")) {
+        let line = line.trim_start_matches("<p>").trim_end_matches("</p>");
+        let (n, both) = line.split_once(' ').unwrap();
+        let (fast, slow) = both.split_once(" = ").unwrap();
+        assert_eq!(fast, slow, "{n}: {}", said[0]);
+        seen += 1;
+    }
+    assert_eq!(seen, bodies.len(), "{}", said[0]);
+}
