@@ -1024,7 +1024,7 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
-        let phases = self.apart_from_collections(phases);
+        let phases = self.renders_after_collections(phases);
         let Some(end) = self.contents_end else {
             return phases;
         };
@@ -1045,27 +1045,29 @@ impl Calls {
         split
     }
 
-    /// `phases` with the config collections' calls in ones of their own, so that no replay order
-    /// takes a render's call to the other side of them: 11ty runs every collection before any page
-    /// renders.
-    fn apart_from_collections(&self, phases: Vec<Phase>) -> Vec<Phase> {
-        let collection = |i: usize| self.records[i].collection;
+    /// `phases` with the pages' renders that follow a config collection's call in ones of their
+    /// own, so that no replay order takes a render's call ahead of it: 11ty runs every collection
+    /// before any page renders. The other calls are still tried on both sides of it, as Brrrty
+    /// doesn't make all of them where 11ty does.
+    fn renders_after_collections(&self, phases: Vec<Phase>) -> Vec<Phase> {
         let mut out = Vec::with_capacity(phases.len());
-        for phase in phases {
-            let mut lines = phase.lines;
-            for run in phase
-                .records
-                .chunk_by(|&a, &b| collection(a) == collection(b))
-            {
-                out.push(Phase {
-                    lines: std::mem::take(&mut lines),
-                    records: run.to_vec(),
-                });
+        for mut phase in phases {
+            let records = &mut phase.records;
+            let last = records.iter().rposition(|&i| self.records[i].collection);
+            let mut renders = Vec::new();
+            if let Some(last) = last {
+                let after = records.split_off(last + 1);
+                let (pages, others): (Vec<_>, Vec<_>) = after
+                    .into_iter()
+                    .partition(|&i| self.records[i].page.is_some());
+                records.extend(others);
+                renders = pages;
             }
-            if !lines.is_empty() {
+            out.push(phase);
+            if !renders.is_empty() {
                 out.push(Phase {
-                    lines,
-                    records: Vec::new(),
+                    lines: Vec::new(),
+                    records: renders,
                 });
             }
         }
