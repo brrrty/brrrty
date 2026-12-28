@@ -4333,7 +4333,7 @@ function forPrinting(v, seen = new Map()) {
 }
 // What to print for `args`: it goes by an object's properties, not by reading them.
 function printed(args) {
-  if (heldIn.size !== 0) openFor(args);
+  if (heldIn.length !== 0) openFor(args);
   return plainReads ? args.map((x) => forPrinting(x)) : args;
 }
 for (const name of ["inspect", "format", "formatWithOptions"]) {
@@ -4371,8 +4371,20 @@ function printValues(target) {
 }
 nodeModule.syncBuiltinESMExports();
 
-// The objects with a value held as text (see `Held`), for `openAll`.
-let heldIn = new Set();
+// The objects with a value held as text (see `Held`), for `openAll`. Weak: some are for one call.
+let heldIn = [];
+let lastHeldIn = null;
+// How many there may be before the ones that are gone are looked for.
+let heldInMax = 1024;
+function noteHeldIn(o) {
+  if (lastHeldIn?.deref() === o) return;
+  lastHeldIn = new OwnWeakRef(o);
+  heldIn.push(lastHeldIn);
+  if (heldIn.length > heldInMax) {
+    heldIn = heldIn.filter((ref) => ref.deref() !== undefined);
+    heldInMax = Math.max(1024, heldIn.length * 2);
+  }
+}
 
 const BUILTIN_PROTOS = [
   Object.prototype, Array.prototype, String.prototype, Number.prototype, Boolean.prototype,
@@ -5456,8 +5468,14 @@ function forget(v) {
 }
 
 function placeHeld(o, k, h) {
+  placeUnread(o, k, () => openHeld(h));
+}
+
+// Put at `k` of `o` what `read` gives, asked for when something first looks at it.
+function placeUnread(o, k, read) {
+  noteHeldIn(o);
   const get = () => {
-    const v = openHeld(h);
+    const v = read();
     const d = ownDescriptor(o, k);
     if (d !== undefined && d.get === get && d.configurable) {
       defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
@@ -5475,6 +5493,40 @@ function placeHeld(o, k, h) {
   });
 }
 
+// An argument for one of the worker's own functions, which looks at what is in it with `copyHeld`:
+// the page's data 11ty hands a Markdown library, most of which it doesn't read. The values in it
+// that are held as text stay so until something looks at them.
+function argumentUnopened(w) {
+  if (!isObject(w) || Array.isArray(w)) return fromWire(w);
+  const keys = Object.keys(w);
+  const marked = keys.length !== 0 && keys[0].charCodeAt(0) === 36;
+  if (marked && (keys[0] !== "$o" || w.$c)) return fromWire(w);
+  const o = {};
+  for (const [k, x] of marked ? w.$o : Object.entries(w)) place(o, k, unopened(x) ?? decodeWire(x, false));
+  return o;
+}
+
+// The value `x` refers to in its wire form, where that is one still held as text.
+function unopened(x) {
+  if (!isObject(x) || typeof x.$R !== "number" || objects[x.$R] !== undefined) return undefined;
+  const h = heldWith(x.$R);
+  return h !== undefined && h.id === x.$R && h.value === undefined ? h : undefined;
+}
+
+// A new object with what `Object.assign` would copy from `from`, an argument of a call. What is
+// held as text in it is held there too.
+function copyHeld(from) {
+  const to = {};
+  // Listing the keys of what the call was handed looks at each (`membrane`).
+  const raw = targetOf.get(from) ?? from;
+  for (const k of Object.keys(raw)) {
+    const d = reflectOwnDescriptor(raw, k);
+    if (d === undefined || d.get === undefined || !heldGetters.has(d.get)) place(to, k, from[k]);
+    else placeUnread(to, k, () => from[k]);
+  }
+  return to;
+}
+
 // The descriptor of `k`, a value held as text opened first.
 function openDescriptor(o, k) {
   const d = reflectOwnDescriptor(o, k);
@@ -5486,7 +5538,15 @@ function openDescriptor(o, k) {
 // The object with the id `id`, which may be in a value still held as text.
 function objectAt(id) {
   const o = objects[id];
-  if (o !== undefined || heldRanges.length === 0) return o;
+  if (o !== undefined) return o;
+  const h = heldWith(id);
+  if (h === undefined || h.value !== undefined) return undefined;
+  openHeld(h);
+  return objects[id];
+}
+
+// The value held as text whose ids `id` is one of.
+function heldWith(id) {
   let [from, to] = [0, heldRanges.length];
   while (from < to) {
     const mid = (from + to) >> 1;
@@ -5494,9 +5554,7 @@ function objectAt(id) {
     else to = mid;
   }
   const h = heldRanges[from - 1];
-  if (h === undefined || id >= h.id + h.n || h.value !== undefined) return undefined;
-  openHeld(h);
-  return objects[id];
+  return h === undefined || id >= h.id + h.n ? undefined : h;
 }
 
 // The values held as text that printing `args` may show, opened: `util.inspect` shows a property's
@@ -5543,10 +5601,12 @@ function openFor(args) {
 // Every value still held as text, opened.
 function openAll() {
   for (const h of heldRanges) openHeld(h);
-  for (const o of heldIn) {
+  for (const ref of heldIn) {
+    const o = ref.deref();
+    if (o === undefined) continue;
     for (const k of Object.keys(o)) openDescriptor(o, k);
   }
-  heldIn = new Set();
+  heldIn = [];
 }
 
 // Put what `decodeWire` gave at `k` of the list or object `o`: a trap as a key that refuses.
@@ -5559,7 +5619,6 @@ function place(o, k, v) {
     if (Array.isArray(o)) trappedLists.add(o);
   } else if (v instanceof Held) {
     placeHeld(o, k, v);
-    heldIn.add(o);
   } else if (hasOwn.call(o, k)) {
     o[k] = v;
   } else {
@@ -7762,7 +7821,7 @@ function callFunction(req) {
         : req.guard !== undefined
         ? guardedThis(fromWire(req.this), set)
         : fromWire(req.this);
-  const args = (req.args || []).map((a) => fromWire(a));
+  const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
   if (Array.isArray(req.safe) && req.safe.length > 0) {
     // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
     // it with the site's own `nunjucks`, which 11ty depends on.

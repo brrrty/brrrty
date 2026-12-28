@@ -644,7 +644,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     const have = new Set(dataKeys);
     const unread = new Set();
     const written = new Set();
-    const base = Object.assign({}, values);
+    const base = copyHeld(values);
     const miss = (target, key) => {
       if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
     };
@@ -660,6 +660,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
         miss(target, key);
         return key in target;
       },
+      getOwnPropertyDescriptor: (target, key) => openDescriptor(target, key),
       set: (target, key, value, receiver) => {
         wrote(key);
         return Reflect.set(target, key, value, receiver);
@@ -696,6 +697,8 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     return html;
   };
   run.library = ready;
+  // See `argumentUnopened`.
+  run.brrrtyOpensHeld = true;
   return run;
 }
 
