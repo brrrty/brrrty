@@ -69,8 +69,9 @@ use serde_json::{Value as Json, json};
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
 use crate::wire::{DynamicDef, Line};
 
-/// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
-/// In a string, the quotes would be escaped.
+/// Precedes the page's number in the request of a call that 11ty starts at once with the other
+/// pages' (see [`brrrty_js::traps::computed_page`]). A string can't hold it: its quotes would be
+/// escaped there.
 pub(crate) const AT: &str = r#","at":"#;
 
 /// With more orders than this to start them in, they aren't checked, and the check fails.
