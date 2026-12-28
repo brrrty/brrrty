@@ -7175,7 +7175,7 @@ fn build_once(
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
         if !report.has_errors() {
-            let results = event_results(&report, &out, &root, &shared.output_shown);
+            let results = event_results(&report.pages, &out, &root, &shared.output_shown);
             if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
@@ -7220,7 +7220,7 @@ fn build_once(
 /// file in `out`. `outputPath` is under the output folder as named (`output_shown`, like
 /// `page.outputPath`), not as `out` resolves it: a symlink may be on the way there.
 fn event_results(
-    report: &BuildReport,
+    pages: &[WrittenPage],
     out: &Path,
     root: &Path,
     output_shown: &str,
@@ -7234,8 +7234,7 @@ fn event_results(
             format!("./{}", p.display())
         }
     };
-    report
-        .pages
+    pages
         .iter()
         .map(|page| {
             let file = out.join(&page.output);
@@ -8561,5 +8560,31 @@ mod tests {
         for bad in ["../x.html", "a/../../x.html", "/etc/passwd", "", "."] {
             assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
         }
+    }
+
+    /// The worker reads the pages itself: sending them took a second for 7,000 pages, whether or
+    /// not a handler looks at them (brrrty#1175).
+    #[test]
+    fn after_handlers_are_sent_where_the_pages_are_not_the_pages() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a.html"), "the page's text").unwrap();
+        let page = WrittenPage {
+            source: PathBuf::from("src/a.md"),
+            url: "/a.html".to_string(),
+            output: PathBuf::from("a.html"),
+            hash: 0,
+            random: false,
+            random_path: false,
+        };
+        let sent = event_results(&[page], t.path(), Path::new("/site"), "./_site/");
+        let [brrrty_js::Value::Object(o)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert!(!format!("{o:?}").contains("the page's text"), "{o:?}");
+        let file = t.path().join("a.html").display().to_string();
+        assert_eq!(
+            o.get("file"),
+            Some(&brrrty_js::Value::String(file.as_str().into()))
+        );
     }
 }
