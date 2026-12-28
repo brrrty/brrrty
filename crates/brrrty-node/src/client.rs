@@ -3082,7 +3082,7 @@ impl Worker {
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
     /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
-    /// what follows that order.
+    /// what follows that order, `kind` whether a function keeps something between calls.
     fn again_serially(&mut self, why: &str, kind: brrrty_js::serial::Why) -> RuntimeFailure {
         if trace() {
             eprintln!("note: the build is made again, one page at a time: {why}");
