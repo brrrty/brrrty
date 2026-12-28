@@ -15589,20 +15589,26 @@ fn a_node_without_load_hooks_lists_no_scripts_where_the_config_loaded_11ty() {
         ),
         ("src/index.njk", "hello {{ 'x' | twice }}"),
     ]);
-    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
-        .current_dir(t.path())
-        .args(["build", "--no-order-check"])
-        .env_remove("BRRRTY_NODE")
-        .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
-        .env("BRRRTY_JS_TRACE", "1")
-        .output()
-        .expect("run brrrty");
-    let said = text(&o);
-    assert!(o.status.success(), "{said}");
+    let build = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .args(args)
+            .env_remove("BRRRTY_NODE")
+            .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        assert!(o.status.success(), "{}", text(&o));
+        text(&o)
+    };
+    let listed = "the inspector listed";
+    let said = build(&[]);
     let (config, rest) = said
         .split_once("the config and its plugins ran")
         .unwrap_or_else(|| panic!("{said}"));
-    let listed = "the inspector listed";
     assert!(!config.contains(listed), "{said}");
     assert!(rest.contains(listed), "for the record: {said}");
+    let said = build(&["--no-order-check"]);
+    assert!(!said.contains(listed), "no record is kept: {said}");
 }
