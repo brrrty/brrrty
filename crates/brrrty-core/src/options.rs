@@ -838,12 +838,27 @@ pub struct JsConfigTransform {
     pub name: String,
     pub stage: TransformStage,
     pub run: TransformFn,
+    /// Tells the runtime of a `run` that will come with the same content, page and `buffer`. It
+    /// calls nothing.
+    pub plan: PlanTransformFn,
 }
 
 /// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
-/// content as a Buffer (a page's render that resolved to one, for the page's first transform).
-pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &TransformPage<'_>, bool) -> Result<String, String> + Send + Sync>;
+/// content as a Buffer (a page's render that resolved to one, for the page's first transform). The
+/// call waits for its turn, when it has one.
+pub type TransformFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &TransformPage<'_>,
+            bool,
+            Option<brrrty_js::functions::Turn>,
+        ) -> Result<String, String>
+        + Send
+        + Sync,
+>;
+
+/// See [`JsConfigTransform::plan`].
+pub type PlanTransformFn = std::sync::Arc<dyn Fn(&str, &TransformPage<'_>, bool) + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -32,6 +32,13 @@
 //! layout's call before a content's, and neither do the replays. So the calls
 //! made up to there can be replayed while the build renders the layouts.
 //!
+//! And once every layout has rendered, what each page's transforms will be asked is known, though
+//! not what they give: the build says so ([`Planned`]), and the replays run them, and the layouts'
+//! calls, while the build's own transforms run. A replay may then come to a call before the build
+//! does, so meanwhile it leaves every file as it is (`leaveFiles` in the worker). Anything that
+//! keeps such a replay from being sure ([`Failure::Unsure`]), a difference too, has the check made
+//! again from the start, by replays that begin when the build's calls have ended.
+//!
 //! Where computed functions may write onto other pages' data and the order of
 //! the pages isn't known, 11ty's way of calling them matters too: it starts
 //! every page's at once, and each goes on while the others wait. The build
@@ -142,9 +149,33 @@ pub(crate) struct Calls {
     /// The orders 11ty may start the calls of [`Together`] in, by the numbers of their pages, when
     /// one of them wrote (see [`brrrty_js::runtime::JsRuntime::starts`]).
     pub starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// The last of `records` aren't made yet.
+    pub planned: Option<Arc<Planned>>,
 }
 
+/// Calls that are replayed while the build makes them.
+pub(crate) struct Planned {
+    /// Where they begin in [`Calls::records`].
+    pub from: usize,
+    /// What the build's calls gave, as they give it.
+    pub replies: Mutex<Vec<Option<Arc<str>>>>,
+}
+
+impl Planned {
+    /// The reply to the call that is number `i` of [`Calls::records`], when it is one of these and
+    /// was made.
+    fn reply(&self, i: usize) -> Option<Arc<str>> {
+        let replies = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+        replies.get(i.checked_sub(self.from)?)?.clone()
+    }
+}
+
+/// What a replay got for calls the build hadn't made yet, by their number in [`Calls::records`].
+type Early = Vec<(usize, Arc<str>)>;
+
 pub(crate) enum Failure {
+    /// A replay of [`Planned`] calls can't tell, and why: the check is made again.
+    Unsure(String),
     /// A reply differed: why, for the build's problem, and the first run's
     /// handle of the function called, when it was a call, to name it.
     Differs(String, Option<u64>),
@@ -211,6 +242,19 @@ impl Handle {
         Handle::spawn(tx, move |live, cancelled| {
             work(&boot, orders, rx, live, cancelled)
         })
+    }
+
+    /// The two that replay the whole build.
+    pub fn pair(boot: &Boot) -> [Handle; 2] {
+        let whole = |reverse, start| Orders {
+            reverse,
+            start,
+            only_start: false,
+        };
+        [
+            Handle::start(boot.clone(), whole(true, 1)),
+            Handle::start(boot.clone(), whole(false, 0)),
+        ]
     }
 
     /// Start the replays for the orders in [`Calls::starts`] that the two of the whole build don't
@@ -452,6 +496,8 @@ fn work_with(
         }
         Ok(())
     });
+    // Of the planned calls: what they are, and what this replay got before the build did.
+    let mut waiting: Option<(Arc<Calls>, Early)> = None;
     loop {
         match rx.recv() {
             Ok(Msg::Line(line)) => {
@@ -463,9 +509,19 @@ fn work_with(
             }
             Ok(Msg::Loads(_)) => {}
             Ok(Msg::Run(calls)) => {
-                let done = early
-                    .and_then(|()| hide(w, &calls.missed))
-                    .and_then(|()| replay(w, &calls, orders));
+                early?;
+                if calls.planned.is_some() && !orders.only_start {
+                    let got = planned(w, &calls, orders).map_err(unsure)?;
+                    waiting = Some((calls, got));
+                    early = Ok(());
+                    continue;
+                }
+                if let Some((calls, got)) = waiting.take() {
+                    // The build has made them all.
+                    compare_early(&calls, got)?;
+                }
+                let done = hide(w, &calls.missed)
+                    .and_then(|()| replay(w, &calls, orders, &mut Vec::new()));
                 if !calls.more || orders.only_start {
                     return done;
                 }
@@ -476,6 +532,45 @@ fn work_with(
             Err(_) => return Ok(Vec::new()),
         }
     }
+}
+
+fn unsure(f: Failure) -> Failure {
+    Failure::Unsure(match f {
+        Failure::Unsure(why) | Failure::Differs(why, _) => why,
+        Failure::Runtime(f) => f.message,
+        Failure::Again(walk) => walk.why,
+    })
+}
+
+/// Replay `calls`, the last of which the build is yet to make.
+fn planned(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Early, Failure> {
+    let leave = |w: &mut Worker, on: bool| {
+        let text = json!({"op": "leaveFiles", "on": on}).to_string();
+        let got = send(w, &text, None)?;
+        match got.head.get("why").and_then(Json::as_str) {
+            Some(why) => Err(Failure::Unsure(format!(
+                "the site's code may change files ({why})"
+            ))),
+            None => Ok(()),
+        }
+    };
+    let mut got = Vec::new();
+    leave(w, true)?;
+    hide(w, &calls.missed)?;
+    replay(w, calls, orders, &mut got)?;
+    leave(w, false)?;
+    Ok(got)
+}
+
+/// Compare what a replay got for planned calls with what they gave the build since.
+fn compare_early(calls: &Calls, got: Early) -> Result<(), Failure> {
+    for (i, got) in got {
+        let made = calls.planned.as_ref().and_then(|p| p.reply(i));
+        if made.is_none_or(|made| !same_body(&got, &made)) {
+            return Err(Failure::Unsure(difference(&calls.records[i], &got)));
+        }
+    }
+    Ok(())
 }
 
 /// Load the data again with the template and directory data files and
@@ -847,6 +942,21 @@ impl Calls {
         self.records[self.feeds[i]?].clock.as_deref()
     }
 
+    /// The planned calls in the order the build should make them in, by their place among them: the
+    /// reverse of the one the replay in the reverse order takes.
+    pub(crate) fn against(&self) -> Vec<usize> {
+        let Some(from) = self.planned.as_ref().map(|p| p.from) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for phase in self.phases().iter().rev() {
+            let units = self.units(&phase.records, false);
+            let sequence = sequence(&units, &order_of(self, &units, true), true);
+            out.extend(sequence.iter().rev().filter_map(|i| i.checked_sub(from)));
+        }
+        out
+    }
+
     /// Whether, of the calls still to replay, no request or reply names a
     /// function a call made, and none changed a kept value: every request
     /// can be sent again as it is, ahead of the replies.
@@ -1006,7 +1116,13 @@ pub(crate) fn feeds(records: &[Arc<Record>]) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Failure> {
+/// `early` takes what it got for the planned calls the build hasn't made yet.
+fn replay(
+    w: &mut Worker,
+    calls: &Calls,
+    orders: Orders,
+    early: &mut Early,
+) -> Result<Vec<u64>, Failure> {
     let interleave = orders.reverse;
     if let Some(starts) = &calls.starts
         && (starts.is_empty() || starts.len() > MOST_STARTS)
@@ -1053,7 +1169,7 @@ fn replay(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Vec<u64>, Fai
             let end = steps.iter().rposition(|s| matches!(s, Step::Together(_)));
             steps.truncate(end.map_or(0, |end| end + 1));
         }
-        return ahead(w, calls, &steps);
+        return ahead(w, calls, &steps, early);
     }
     let mut st = State {
         calls,
@@ -1121,8 +1237,13 @@ const AHEAD: usize = 512;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
-/// [`Handle::finish`]'s.
-fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Failure> {
+/// [`Handle::finish`]'s, and `early` is [`replay`]'s.
+fn ahead(
+    w: &mut Worker,
+    calls: &Calls,
+    steps: &[Step],
+    early: &mut Early,
+) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -1240,7 +1361,14 @@ fn ahead(w: &mut Worker, calls: &Calls, steps: &[Step]) -> Result<Vec<u64>, Fail
                         Err(e) => break 'all Err(e),
                     }
                 }
-                if !r.left.is_empty() {
+                if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
+                    && i >= planned.from
+                {
+                    // One that isn't the very same text is looked at when all are there.
+                    if planned.reply(i).is_none_or(|made| *made != *got.body) {
+                        early.push((i, got.body));
+                    }
+                } else if !r.left.is_empty() {
                     let want = wants.pop_front();
                     if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
                         other.push(r.unit);
