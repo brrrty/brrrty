@@ -179,6 +179,7 @@ impl<'a> Layouts<'a> {
         }
         match front.get("layout") {
             Some(Value::String(s)) if !s.is_empty() => Some(s.to_string()),
+            // value-wildcard-ok: only a string names a layout; `chain` reports any other value
             _ => None,
         }
     }
