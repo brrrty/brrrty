@@ -654,6 +654,54 @@ fn what_is_made_in_the_configs_own_output_folder_ends_nothing() {
     }
 }
 
+/// A file in the project's `.cache` that the site's code makes in each build, and a filter reads:
+/// one that holds the same when the build ends as when it began is no change, on the first build
+/// too.
+#[test]
+fn a_cache_file_written_again_as_it_was_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    // What the site reads in the folder for temporary files doesn't count, and the site is in it.
+    let tmp = s.dir.path().join("tmp");
+    fs::create_dir(&tmp).unwrap();
+    let skips = || {
+        let mut c = s.command(&["build"]);
+        let (ok, text) = s.run(c.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    let config = |write: &str| {
+        format!(
+            "const fs = require('fs');\n{write}\nmodule.exports = (c) => {{\n  c.addFilter('shout', (s) => s + fs.readFileSync('.cache/icon.svg'));\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
+        )
+    };
+    s.write("proj/.cache/icon.svg", "<svg/>");
+    s.write(
+        "proj/eleventy.config.js",
+        &config("fs.writeFileSync('.cache/icon.svg', '<svg/>');"),
+    );
+    assert!(!skips(), "the first build checks");
+    settle();
+    assert!(skips());
+    // One that comes out different each time is a change.
+    s.write(
+        "proj/eleventy.config.js",
+        &config("fs.writeFileSync('.cache/icon.svg', String(Math.random()));"),
+    );
+    for _ in 0..3 {
+        assert!(!skips());
+        settle();
+    }
+    // So is an edit of it.
+    s.write("proj/eleventy.config.js", &config(""));
+    assert!(!skips());
+    assert!(skips());
+    s.write("proj/.cache/icon.svg", "<svg></svg>");
+    assert!(!skips(), "the file changed");
+}
+
 /// What the site's code loads from that folder counts, and so does a template there that is one of
 /// the site's pages.
 #[test]
