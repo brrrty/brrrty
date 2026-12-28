@@ -2,9 +2,11 @@
 //! then the input folder, and its Nunjucks roots, `_includes` then the
 //! project folder.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use brrrty_liquid::{LoadError, Loader};
 
@@ -34,7 +36,13 @@ pub(crate) struct FsLoader {
     nunjucks: bool,
     /// Where each text it loads is noted.
     texts: Texts,
+    /// Nunjucks: the path and text of each name it found. Its `Environment` keeps a template once
+    /// loaded, so a build reads a file once, however many pages include it. `None` for Liquid,
+    /// whose files 11ty reads each time.
+    kept: Option<Arc<RwLock<Kept>>>,
 }
+
+type Kept = HashMap<String, (String, String)>;
 
 /// `path` with `.` and `..` resolved, as Node's `path.resolve` does for an
 /// absolute path; `None` when it isn't absolute.
@@ -99,6 +107,7 @@ impl FsLoader {
             ],
             nunjucks: false,
             texts: None,
+            kept: None,
         }
     }
 
@@ -118,6 +127,7 @@ impl FsLoader {
             ],
             nunjucks: true,
             texts: None,
+            kept: Some(Arc::default()),
         }
     }
 
@@ -153,6 +163,30 @@ impl FsLoader {
 
 impl Loader for FsLoader {
     fn load(&self, name: &str) -> Result<(String, String), LoadError> {
+        let Some(kept) = &self.kept else {
+            return self.read(name);
+        };
+        if let Some(found) = kept
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+        {
+            return Ok(found.clone());
+        }
+        let found = self.read(name)?;
+        // Another page may have loaded it meanwhile: all of them get the first.
+        Ok(kept
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name.to_string())
+            .or_insert(found)
+            .clone())
+    }
+}
+
+impl FsLoader {
+    /// Look for `name` in the folders and read it.
+    fn read(&self, name: &str) -> Result<(String, String), LoadError> {
         // Each root with the path the name has in it.
         let candidates: Vec<(&Root, PathBuf)> = if self.nunjucks && Path::new(name).is_absolute() {
             let path = lexical_absolute(Path::new(name)).unwrap_or_default();
@@ -274,6 +308,25 @@ mod tests {
             l.shown(Path::new(&path)),
             Some(PathBuf::from("src/_includes/a.liquid"))
         );
+    }
+
+    #[test]
+    fn nunjucks_keeps_what_it_loaded_for_the_build() {
+        let (t, liquid) = setup();
+        let includes = liquid.roots[0].real.clone();
+        let root = t.path().canonicalize().unwrap();
+        let njk = FsLoader::nunjucks(includes.clone(), PathBuf::from("src/_includes"), root);
+        assert!(njk.load("late.liquid").is_err());
+        for l in [&njk, &liquid] {
+            assert_eq!(l.load("a.liquid").unwrap().1, "A");
+        }
+        fs::write(includes.join("a.liquid"), "B").unwrap();
+        fs::write(includes.join("late.liquid"), "L").unwrap();
+        // Nunjucks's `Environment` has a cache of its templates; 11ty's LiquidJS has none.
+        assert_eq!(njk.load("a.liquid").unwrap().1, "A", "read again");
+        assert_eq!(liquid.load("a.liquid").unwrap().1, "B");
+        // It keeps nothing of a name it did not find.
+        assert_eq!(njk.load("late.liquid").unwrap().1, "L");
     }
 
     #[test]

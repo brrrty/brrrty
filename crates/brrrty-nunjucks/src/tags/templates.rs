@@ -72,7 +72,7 @@ impl Renderer<'_> {
         };
         let program = self
             .engine
-            .compile_program(&resolved, Some(&path), &source)
+            .compile_loaded(&resolved, &path, source)
             .map_err(|e| RenderErr::Located(Box::new(e)))?;
         self.cache.insert(resolved, program.clone());
         Ok(Some(program))
@@ -212,7 +212,72 @@ fn resolve(from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::{Engine, EngineOptions};
+
+    /// One template, `a.njk`, at a path and with a text a test can change.
+    struct One(Mutex<(String, String)>);
+
+    impl One {
+        fn new(source: &str) -> One {
+            One(Mutex::new(("/i/a.njk".to_string(), source.to_string())))
+        }
+    }
+
+    impl brrrty_js::Loader for One {
+        fn load(&self, _: &str) -> Result<(String, String), LoadError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// What `a.njk` is in a render of its own.
+    fn program(engine: &Engine, loader: &One) -> Arc<Program> {
+        let name = Val::from(brrrty_js::Value::String("a.njk".into()));
+        match Renderer::new(engine, loader).get_template(&name, None, false) {
+            Ok(Some(p)) => p,
+            _ => panic!("a.njk does not compile"),
+        }
+    }
+
+    fn shout() -> crate::FilterFn {
+        Arc::new(|_, _, _| Ok(brrrty_js::Value::String("!".into())))
+    }
+
+    #[test]
+    fn an_included_template_is_compiled_once_for_all_renders() {
+        let engine = Engine::new(EngineOptions::default());
+        let loader = One::new("{{ x }}");
+        let first = program(&engine, &loader);
+        assert!(
+            Arc::ptr_eq(&first, &program(&engine, &loader)),
+            "a second render compiled a.njk again"
+        );
+    }
+
+    #[test]
+    fn an_included_template_that_changed_is_compiled_again() {
+        let engine = Engine::new(EngineOptions::default());
+        let loader = One::new("{{ x }}");
+        let first = program(&engine, &loader);
+        loader.0.lock().unwrap().1 = "{{ y }}".to_string();
+        let edited = program(&engine, &loader);
+        assert!(!Arc::ptr_eq(&first, &edited), "the old text was used");
+        loader.0.lock().unwrap().0 = "/other/a.njk".to_string();
+        let moved = program(&engine, &loader);
+        assert_eq!(moved.path.as_deref(), Some("/other/a.njk"));
+    }
+
+    #[test]
+    fn a_new_tag_compiles_an_included_template_again() {
+        let mut engine = Engine::new(EngineOptions::default());
+        let loader = One::new("{% shout %}{% raw %}{% shout %}{% endraw %}");
+        engine.register_shortcode("shout", false, shout());
+        let first = program(&engine, &loader);
+        engine.register_shortcode("other", false, shout());
+        assert!(!Arc::ptr_eq(&first, &program(&engine, &loader)));
+    }
 
     #[test]
     fn resolve_is_path_resolve() {

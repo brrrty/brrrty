@@ -2,7 +2,7 @@
 //! entry points.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use brrrty_js::{Loader, Tz, Value};
 
@@ -75,6 +75,14 @@ pub struct Engine {
     pub(crate) step_limit: usize,
     /// See [`Engine::set_escape_backslash`].
     pub(crate) escape_backslash: bool,
+    /// The templates others include, import or extend, by the name they were loaded under.
+    loaded: RwLock<HashMap<String, Loaded>>,
+}
+
+/// A compiled template and the text it was compiled from.
+struct Loaded {
+    source: String,
+    program: Arc<Program>,
 }
 
 /// The most a render may write: 512 MiB.
@@ -93,6 +101,7 @@ impl Engine {
             item_limit: crate::render::MAX_ITEMS,
             step_limit: crate::render::MAX_STEPS,
             escape_backslash: true,
+            loaded: RwLock::default(),
         }
     }
 
@@ -152,6 +161,7 @@ impl Engine {
 
     /// Turns on 11ty's `setAsync` tag.
     pub fn enable_set_async(&mut self) {
+        self.forget_loaded();
         let end: &'static [&'static str] = &["endsetAsync"];
         self.shortcodes.insert(
             "setAsync".to_string(),
@@ -164,6 +174,7 @@ impl Engine {
     }
 
     fn add_shortcode(&mut self, name: &str, paired: bool, raw: bool, f: FilterFn) {
+        self.forget_loaded();
         let end = paired.then(|| {
             let end: &'static str = Box::leak(format!("end{name}").into_boxed_str());
             &*Box::leak(vec![end].into_boxed_slice())
@@ -272,6 +283,45 @@ impl Engine {
         let t = crate::parse_with(name, source, &self.shortcodes, self.options.lex)?;
         let program = crate::compile::compile(name, path, &t.nodes).map_err(|e| e.named(name))?;
         Ok(Arc::new(program))
+    }
+
+    /// [`Engine::compile_program`] for a template that others load by `name`: kept for the
+    /// renders after this one, for as long as the loader finds the same text at the same path.
+    pub(crate) fn compile_loaded(
+        &self,
+        name: &str,
+        path: &str,
+        source: String,
+    ) -> Result<Arc<Program>, NunjucksError> {
+        {
+            let loaded = self.loaded.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(l) = loaded.get(name)
+                && l.program.path.as_deref() == Some(path)
+                && l.source == source
+            {
+                return Ok(l.program.clone());
+            }
+        }
+        let program = self.compile_program(name, Some(path), &source)?;
+        self.loaded
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                name.to_string(),
+                Loaded {
+                    source,
+                    program: program.clone(),
+                },
+            );
+        Ok(program)
+    }
+
+    /// The tags changed, and with them what a text compiles to.
+    fn forget_loaded(&mut self) {
+        self.loaded
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// Renders `t` with `data` as its context. Templates it includes,
