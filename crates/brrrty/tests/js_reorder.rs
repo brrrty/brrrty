@@ -1957,3 +1957,89 @@ fn a_kept_result_beside_the_content_of_a_page_is_never_in_the_order_before_a_sho
     );
     expect(read("b"), &format!("{BY_RANK}/o"), &out);
 }
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/sort-1223-css` and `probes/sort-1223-plain`): a template of a
+/// format a plugin registers doesn't stop a filter's in-place sort from being followed
+/// (brrrty#1223). The config is read by Node as it is, and ported by `brrrty init`.
+#[test]
+fn a_filters_sort_is_followed_beside_a_template_of_a_custom_format() {
+    if !has_node() {
+        return;
+    }
+    const PLUGIN: &str = r#"module.exports = (c) => {
+  c.addTemplateFormats("css");
+  c.addExtension("css", { outputFileExtension: "css", compile: async (t) => async () => t });
+};
+"#;
+    const CONFIG: &str = r#"module.exports = function (c) {
+  c.addPlugin(require("css-plugin"), {});
+  c.addFilter("sortByDate", (v) => v.sort((a, b) => new Date(b.date) - new Date(a.date)));
+  return { templateFormats: ["md", "njk"], markdownTemplateEngine: "njk", dir: { input: "src" } };
+};
+"#;
+    const LISTS: &str = "{% for p in collections.posts %}{{ p.url }} {% endfor %}\n";
+    const OLD: &str = "/posts/p1/ /posts/p2/ /posts/p3/";
+    const NEW: &str = "/posts/p3/ /posts/p2/ /posts/p1/";
+    for init in [false, true] {
+        for css in [false, true] {
+            let what = format!("init: {init}, css: {css}");
+            let t = tempfile::tempdir().unwrap();
+            let write = |path: &str, text: &str| {
+                let path = t.path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            };
+            let run = |args: &[&str]| {
+                let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+                    .args(args)
+                    .current_dir(t.path())
+                    .output()
+                    .unwrap();
+                let out = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                );
+                assert!(o.status.success(), "{what}: {out}");
+            };
+            write("package.json", "{\"type\":\"commonjs\"}");
+            write("node_modules/css-plugin/index.js", PLUGIN);
+            write(".eleventy.js", CONFIG);
+            write(
+                "src/index.njk",
+                "{% set l = collections.posts | sortByDate %}{% for p in l %}{{ p.url }} {% endfor %}\n",
+            );
+            write("src/tagged.njk", LISTS);
+            for n in 1..=3 {
+                write(
+                    &format!("src/posts/p{n}.md"),
+                    &format!("---\ntags: posts\ndate: 2020-01-0{n}\n---\n{LISTS}"),
+                );
+            }
+            if css {
+                write("src/css/x.css", "a{}\n");
+            }
+            if init {
+                run(&["init", "-y"]);
+            } else {
+                write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+            }
+            run(&["build"]);
+            let page = |path: &str| fs::read_to_string(t.path().join("_site").join(path)).ok();
+            for path in ["index.html", "tagged/index.html"] {
+                let text = page(path);
+                assert_eq!(text, Some(format!("{NEW} \n")), "{what}: {path}");
+            }
+            for n in 1..=3 {
+                let path = format!("posts/p{n}/index.html");
+                assert_eq!(
+                    page(&path),
+                    Some(format!("<p>{OLD}</p>\n")),
+                    "{what}: {path}"
+                );
+            }
+            let sheet = css.then(|| "a{}\n".to_string());
+            assert_eq!(page("css/x.css"), sheet, "{what}");
+        }
+    }
+}
