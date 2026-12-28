@@ -1971,9 +1971,15 @@ impl Worker {
                     })
                 }));
             }
-            // `sharedWrite`: it sorted a list in place, and the worker forgot nothing for it.
-            let shared_write =
-                frame.head.get("dropShared").is_some() || frame.head.get("sharedWrite").is_some();
+            // `sharedWrite`: it sorted a list in place, which is the list of these collections too.
+            let sorted = frame.head.get("sharedWrite").and_then(Json::as_array);
+            let shared_write = frame.head.get("dropShared").is_some() || sorted.is_some();
+            let mut on_collection = on_collection;
+            for name in sorted.into_iter().flatten().filter_map(Json::as_str) {
+                if !on_collection.iter().any(|n| n == name) {
+                    on_collection.push(name.to_string());
+                }
+            }
             let render = (req.op == "render").then(|| {
                 (
                     frame.head.get("names").cloned(),

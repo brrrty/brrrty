@@ -2402,6 +2402,11 @@ function reorderOf(reordered, args, result) {
 const siteLists = new WeakMap();
 // The array a config collection returned that had these elements, in this order, if exactly one did.
 let returnedAs = () => null;
+// The lists the site's functions gave. Brrrty has a copy of each, so when one is a collection's own,
+// a sort of the copy is one of the collection.
+const givenLists = new WeakSet();
+// The names of the config collections with such a list that had these elements, in this order.
+let collectionsGivenAs = () => [];
 
 // After a call that is refused for sorting `list` in place: the site's code sees the new order in
 // each list that is the same one in 11ty, and a copy with the order before takes its place in
@@ -7455,6 +7460,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
+    if (Array.isArray(result)) givenLists.add(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -7569,12 +7575,13 @@ function safeStringText(v) {
 function callRefusal(fn, refusedSorts = null) {
   let wroteData = takeWrote();
   const sorted = refusedSorts !== null && refusedSorts.size > 0;
+  const named = sorted ? [...new Set([...refusedSorts.values()].flatMap((how) => collectionsGivenAs(how.before)))] : [];
   // Kept values may be what it changed: Brrrty sends them again. Not after a sort alone, where the
   // items a function keeps stay what they were.
   if (sorted && !wroteData) wroteData = ![...refusedSorts].every(([list, how]) => standIn(list, how));
   const drops = wroteData && (sorted || S().refusedInCall === null);
   if (drops) dropPersistent();
-  const how = drops ? { dropShared: true } : sorted ? { sharedWrite: true } : {};
+  const how = { ...(drops ? { dropShared: true } : {}), ...(sorted ? { sharedWrite: named } : {}) };
   if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}`, ...how };
   if (!wroteData && !sorted) return null;
   return {
