@@ -598,8 +598,15 @@ function note(p) {
 
 const loadHooks = typeof nodeModule.registerHooks === "function";
 // The files loaded as modules, for the record of the order check: a change to one of them is a change
-// to the site's code, whatever its extension.
-const loadedModules = new Set();
+// to the site's code, whatever its extension. This script is Brrrty's own, in the folder for
+// temporary files, which may be emptied between builds: however a file gets here, that one doesn't.
+const ownScript = fileURLToPath(import.meta.url);
+class SiteFiles extends Set {
+  add(file) {
+    return file === ownScript ? this : super.add(file);
+  }
+}
+const loadedModules = new SiteFiles();
 const readFileRaw = fs.readFileSync;
 const statRaw = fs.statSync;
 
