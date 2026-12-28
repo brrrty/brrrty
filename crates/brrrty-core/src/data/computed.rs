@@ -28,6 +28,7 @@
 //!   reading a computed key sees the key's original value, and a computed
 //!   `permalink` reading `page.url` is a cycle.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
@@ -95,6 +96,36 @@ pub(crate) struct Applied {
     pub permalink: Permalink,
     /// The functions that read `collections`, to run once they are built.
     pub deferred: Vec<AfterCollections>,
+    /// Keys set here that Nunjucks doesn't see (see [`hides`]).
+    pub hidden: Vec<String>,
+}
+
+/// Whether setting a top-level key that holds `old` to `value` hides it from Nunjucks. 11ty 2.x
+/// gives a paginated page its data as a proxy of the page's own values over the template's,
+/// without a `set` trap: a key only the template's data has is made non-enumerable by being set,
+/// so Nunjucks, which copies the data, doesn't get it. Liquid and `data.key` in JavaScript still
+/// do. lodash doesn't set a value equal to the one there (probed on 1.0.2, 2.0.0, 2.0.1 and
+/// 3.0.0).
+fn hides(old: Option<&Value>, value: &Value) -> bool {
+    match (old, value) {
+        (None, _) => false,
+        (Some(Value::Undefined), Value::Undefined) | (Some(Value::Null), Value::Null) => false,
+        (Some(Value::Bool(a)), Value::Bool(b)) => a != b,
+        (Some(Value::Number(a)), Value::Number(b)) => a != b,
+        (Some(Value::String(a)), Value::String(b)) => a != b,
+        _ => true,
+    }
+}
+
+/// `data` as Nunjucks gets it: without the keys in `hidden`.
+pub(crate) fn without_hidden<'a>(data: &'a Data, hidden: &[String]) -> Cow<'a, Data> {
+    let mut seen = Cow::Borrowed(data);
+    for key in hidden {
+        if seen.contains_key(key) {
+            seen.to_mut().shift_remove(key);
+        }
+    }
+    seen
 }
 
 /// A computed function that reads `collections`: 11ty runs it after the
@@ -104,6 +135,8 @@ pub(crate) struct AfterCollections {
     path: Vec<String>,
     key: String,
     what: Late,
+    /// The template's data has the key this sets, on a page where that can hide it.
+    clashes: bool,
 }
 
 /// What a deferred entry is.
@@ -184,6 +217,7 @@ fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
 /// with the collections in it, and set each result. Gives back what the
 /// renders read as undefined, for the caller's `missing_data_problem` check, and puts what the
 /// functions wrote onto pages in `writes` (see [`FollowWrites`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
@@ -192,6 +226,7 @@ pub(crate) fn run_deferred(
     shown: &Path,
     follow: FollowWrites,
     writes: &mut Option<Vec<PageWrite>>,
+    hidden: &mut Vec<String>,
 ) -> Result<BTreeSet<String>, Problem> {
     let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
@@ -212,30 +247,41 @@ pub(crate) fn run_deferred(
     let mut at = 0;
     while at < deferred.len() {
         let d = &deferred[at];
-        let set = |data: &mut Data, d: &AfterCollections, value: Value| {
-            set_path(data, &d.path, value).map_err(|why| {
-                unsupported(
-                    format!("computed key `{}` can't be set: {why}", d.key),
-                    format!(
-                        "Compute the whole `{}` value instead, or set it in front matter.",
-                        d.path[0]
-                    ),
-                )
-                .with_path(shown)
-            })
-        };
+        let set =
+            |data: &mut Data, hidden: &mut Vec<String>, d: &AfterCollections, value: Value| {
+                if d.clashes && hides(data.get(d.root()), &value) {
+                    hidden.push(d.key.clone());
+                }
+                set_path(data, &d.path, value).map_err(|why| {
+                    unsupported(
+                        format!("computed key `{}` can't be set: {why}", d.key),
+                        format!(
+                            "Compute the whole `{}` value instead, or set it in front matter.",
+                            d.path[0]
+                        ),
+                    )
+                    .with_path(shown)
+                })
+            };
         if let Late::Template(plan, value) = &d.what {
             let out = plan.render(
                 value,
                 &d.key,
                 langs,
                 shown,
-                data,
+                &without_hidden(
+                    data,
+                    if plan.engine.lang == Some(Lang::Nunjucks) && plan.extension.is_none() {
+                        hidden
+                    } else {
+                        &[]
+                    },
+                ),
                 None,
                 &mut undefined,
                 traps,
             )?;
-            set(data, d, out.clone())?;
+            set(data, hidden, d, out.clone())?;
             if let Some(p) = page.as_mut() {
                 p.set(&d.key, &out);
             }
@@ -277,7 +323,7 @@ pub(crate) fn run_deferred(
             None => e,
         })?;
         for (d, value) in deferred[from..at].iter().zip(values) {
-            set(data, d, take_writes(value, writes))?;
+            set(data, hidden, d, take_writes(value, writes))?;
         }
     }
     if let Some(p) = page {
@@ -480,6 +526,7 @@ impl Plan {
                 path: leaf.path.clone(),
                 key: names[i].clone(),
                 what,
+                clashes: false,
             });
         }
         let now = order.into_iter().filter(|i| !later.contains(i)).collect();
@@ -549,8 +596,16 @@ impl Plan {
         base: &IndexMap<String, Value>,
         undefined: &mut BTreeSet<String>,
         locator: &Locator<'_>,
+        fallback: Option<&Data>,
     ) -> Result<Applied, Problem> {
         let mut data = base.clone();
+        let mut hidden: Vec<String> = Vec::new();
+        // The template's value of the top-level key an entry sets, where setting it can hide it.
+        let under = |path: &[String]| match path {
+            [key] => fallback.and_then(|f| f.get(key)),
+            _ => None,
+        };
+        let nunjucks = self.engine.lang == Some(Lang::Nunjucks) && self.extension.is_none();
         let calls = if self.has_functions() {
             Some(super::js_calls().ok_or_else(|| {
                 Problem::error(
@@ -654,7 +709,10 @@ impl Plan {
                     },
                     None => e,
                 })?;
-                for ((i, _, _), value) in run.iter().zip(values) {
+                for ((i, key, _), value) in run.iter().zip(values) {
+                    if hides(under(&self.leaves[*i].path), &value) {
+                        hidden.push(key.clone());
+                    }
                     self.set(&mut data, &self.leaves[*i].path, value, shown)?;
                 }
                 continue;
@@ -663,8 +721,21 @@ impl Plan {
             let value = if let Some(entry) = step.page {
                 // 11ty writes the file `page.outputPath` names, so that
                 // run decides where the page goes.
+                // The permalink is placed by reading `data.permalink`, which still works.
+                let seen = match locator.data_engine.lang {
+                    Some(Lang::Nunjucks) => {
+                        let mut seen = without_hidden(&data, &hidden);
+                        if let Some(v) = data.get("permalink")
+                            && !seen.contains_key("permalink")
+                        {
+                            seen.to_mut().insert("permalink".into(), v.clone());
+                        }
+                        seen
+                    }
+                    _ => Cow::Borrowed(&data),
+                };
                 let found = locator.locate_placed(
-                    &data,
+                    &seen,
                     undefined,
                     page.as_mut(),
                     self.permalink_computed_by_code
@@ -683,7 +754,7 @@ impl Plan {
                     &key,
                     langs,
                     shown,
-                    &data,
+                    &without_hidden(&data, if nunjucks { &hidden } else { &[] }),
                     locator.collections,
                     undefined,
                     locator.traps,
@@ -698,6 +769,9 @@ impl Plan {
                 if let Some(p) = page.as_mut() {
                     p.set(&format!("eleventyComputed.{key}"), &value);
                 }
+            }
+            if step.page.is_none() && hides(under(&step.path), &value) {
+                hidden.push(key.clone());
             }
             self.set(&mut data, &step.path, value.clone(), shown)?;
             if let Some(p) = page.as_mut() {
@@ -728,7 +802,14 @@ impl Plan {
         Ok(Applied {
             data,
             permalink,
-            deferred,
+            deferred: deferred
+                .into_iter()
+                .map(|d| AfterCollections {
+                    clashes: under(&d.path).is_some(),
+                    ..d
+                })
+                .collect(),
+            hidden,
         })
     }
 

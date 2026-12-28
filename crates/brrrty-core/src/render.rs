@@ -3,6 +3,7 @@
 //! runs them. `.md` and `.html` run the config's `markdownTemplateEngine`
 //! and `htmlTemplateEngine` (Liquid by default).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use brrrty_liquid::{ErrorKind, LiquidError};
 use brrrty_markdown::MarkdownRenderer;
 use indexmap::IndexMap;
 
+use crate::data::without_hidden;
 use crate::layout::{Kind, LayoutFile};
 use crate::options::{FormatEngine, TemplateEngines};
 use crate::plugins::rss::feed::FeedError;
@@ -558,6 +560,8 @@ pub(crate) struct Job<'a> {
     pub body_line: usize,
     pub engines: Engines,
     pub data: &'a IndexMap<String, Value>,
+    /// Keys of `data` its Nunjucks templates don't see (see [`without_hidden`]).
+    pub hidden: &'a [String],
     pub layouts: &'a [Arc<LayoutFile>],
     /// A feed's template, which Brrrty renders itself.
     pub feed: Option<&'a crate::plugins::rss::FeedTemplate>,
@@ -784,7 +788,11 @@ impl Pipeline<'_> {
                 .langs
                 .compile(lang, &name, job.real, job.body)
                 .map_err(|e| self.problem(&e, job))?;
-            let data = Value::Object(Arc::new(job.data.clone()));
+            let hidden = match lang {
+                Lang::Nunjucks => job.hidden,
+                _ => &[],
+            };
+            let data = Value::Object(Arc::new(without_hidden(job.data, hidden).into_owned()));
             let r = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
             check_writes(&r.writes, job, job.shown)?;
             reversed.set(r.reversed);
@@ -984,7 +992,17 @@ impl Pipeline<'_> {
             let mut wrote = Writes::default();
             let reading = Reading::start();
             let mut template = |t: &Compiled, undefined: &mut BTreeSet<String>| {
-                let r = self.render(t, &layout_data, undefined, job, mode)?;
+                let seen = match (t, &layout_data) {
+                    (Compiled::Nunjucks(_) | Compiled::JsNunjucks(_), Value::Object(o))
+                        if !job.hidden.is_empty() =>
+                    {
+                        Cow::Owned(Value::Object(Arc::new(
+                            without_hidden(o, job.hidden).into_owned(),
+                        )))
+                    }
+                    _ => Cow::Borrowed(&layout_data),
+                };
+                let r = self.render(t, &seen, undefined, job, mode)?;
                 if shares_data {
                     check_writes(&r.writes, job, &layout.shown)?;
                     wrote = r.writes;
