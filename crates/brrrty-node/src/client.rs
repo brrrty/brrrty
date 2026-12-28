@@ -3086,12 +3086,12 @@ impl Worker {
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
     /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
-    /// what follows that order.
-    fn again_serially(&mut self, why: &str) -> RuntimeFailure {
+    /// what follows that order, `kind` whether a function keeps something between calls.
+    fn again_serially(&mut self, why: &str, kind: brrrty_js::serial::Why) -> RuntimeFailure {
         if trace() {
             eprintln!("note: the build is made again, one page at a time: {why}");
         }
-        brrrty_js::serial::request(&self.root);
+        brrrty_js::serial::request(&self.root, kind);
         let mut f = self.fail(&format!(
             "{why}, so the pages are rendered one at a time in 11ty's order"
         ));
@@ -4194,7 +4194,10 @@ impl JsRuntime for Worker {
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.
         if !self.serial && self.drew_seeded {
-            return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+            return JsResult::Failed(self.again_serially(
+                "seeded random numbers were drawn",
+                brrrty_js::serial::Why::SeededDraws,
+            ));
         }
         match self.kept_lists_change() {
             Ok(false) => {}
@@ -4355,11 +4358,10 @@ impl JsRuntime for Worker {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
                 }
-                JsResult::Failed(
-                    self.again_serially(
-                        "a function's result depends on the order of the pages' calls",
-                    ),
-                )
+                JsResult::Failed(self.again_serially(
+                    "a function's result depends on the order of the pages' calls",
+                    brrrty_js::serial::Why::State,
+                ))
             }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries
