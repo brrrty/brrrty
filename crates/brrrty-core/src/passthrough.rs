@@ -716,7 +716,7 @@ fn copy_file(
                     codes::PASSTHROUGH_OVERRIDES_PAGE,
                     format!(
                         "passthrough file {} is not copied: template {} writes the same output path",
-                        source.display(),
+                        root_relative(root, source).display(),
                         page.display()
                     ),
                 )
