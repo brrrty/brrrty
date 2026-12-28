@@ -8362,6 +8362,7 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
     }
     case "isPure":
+      if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
@@ -8565,8 +8566,7 @@ function runNext() {
     // Left undefined: handleRequest says so.
   }
   if (isQuick(req)) {
-    quickCall(req);
-    realNextTick(runNext);
+    quickCall(req, () => realNextTick(runNext));
     return;
   }
   // It may wait on something, and what is held with it.
@@ -8622,36 +8622,62 @@ function isQuick(req) {
   );
 }
 
+// Calls `then` once every promise step ready to run has, and those they lead to: a tick set from a
+// promise step comes after all of them, where one set from a tick would come before.
+function drained(then) {
+  Promise.resolve().then(() => realNextTick(then));
+}
+
 // `handleRequest` for such a request, without a wait where the function gives nothing to wait for:
-// most calls take less time than the promises around them did.
-function quickCall(req) {
+// most calls take less time than the promises around them did. `next` starts the next line.
+//
+// 11ty doesn't wait for a filter, but awaits each function of a page's data: what one leaves ready
+// to run has run before its reply is looked at, and before the next.
+function quickCall(req, next) {
+  if (!PAGE_STEPS.has(req.op)) {
+    quickly(() => startQuick(req)?.());
+    next();
+    return;
+  }
+  pageSteps.atOnce++;
+  let end;
+  quickly(() => (end = startQuick(req)));
+  drained(() => {
+    quickly(() => end?.());
+    next();
+  });
+}
+
+function quickly(run) {
   quick = true;
   try {
-    if (req.t !== undefined && req.t === staleTicket) {
-      frame("r", req.id, { stale: true }, null);
-      return;
-    }
-    if (PAGE_STEPS.has(req.op)) pageSteps.atOnce++;
-    const run = beginRequest(req, true);
-    let reply;
-    try {
-      reply = requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => quickReply(req));
-    } catch (e) {
-      reply = threwReply(req, e);
-    }
-    if (utilTypes.isPromise(reply)) {
-      quick = false;
-      armHeld();
-      fly(orderKeys(req), endLater(req, run, reply));
-    } else {
-      endRequest(req, run, reply);
-    }
+    run();
   } catch (e) {
     process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`);
   } finally {
     quick = false;
     flush();
   }
+}
+
+// Runs the request. What ends it, or nothing when it ends by itself later.
+function startQuick(req) {
+  if (req.t !== undefined && req.t === staleTicket) {
+    frame("r", req.id, { stale: true }, null);
+    return undefined;
+  }
+  const run = beginRequest(req, true);
+  let reply;
+  try {
+    reply = requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => quickReply(req));
+  } catch (e) {
+    reply = threwReply(req, e);
+  }
+  if (!utilTypes.isPromise(reply)) return () => endRequest(req, run, reply);
+  quick = false;
+  armHeld();
+  fly(orderKeys(req), endLater(req, run, reply));
+  return undefined;
 }
 
 async function endLater(req, run, reply) {

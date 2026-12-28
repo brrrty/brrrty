@@ -46,6 +46,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/pure.mjs"),
     "\n",
+    include_str!("worker/plain.mjs"),
+    "\n",
     include_str!("worker/navigation.mjs"),
     "\n",
     include_str!("worker/images.mjs"),
@@ -3598,6 +3600,17 @@ impl JsRuntime for Worker {
 
     fn reads_of_ctx(&mut self, f: FnHandle) -> Option<Vec<String>> {
         self.names_read(f, "ofCtx")
+    }
+
+    fn plain_tree(&mut self, f: FnHandle) -> Option<Value> {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"tree\":true", f.0);
+        });
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "a function's text")
+        else {
+            return None;
+        };
+        matches!(d.value, Value::Array(_)).then_some(d.value)
     }
 
     fn purity(&mut self, f: FnHandle) -> Purity {

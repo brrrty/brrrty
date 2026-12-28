@@ -20,7 +20,7 @@
 "crates/brrrty-core/src/build.rs" = 21
 "crates/brrrty-core/src/collections.rs" = 11
 "crates/brrrty-core/src/data/cascade.rs" = 2
-"crates/brrrty-core/src/data/computed.rs" = 7
+"crates/brrrty-core/src/data/computed.rs" = 6
 "crates/brrrty-core/src/data/dir.rs" = 2
 "crates/brrrty-core/src/data/global.rs" = 3
 "crates/brrrty-core/src/data/js.rs" = 4

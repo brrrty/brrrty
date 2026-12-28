@@ -286,6 +286,46 @@ pub(crate) fn run_deferred(
     Ok(undefined)
 }
 
+/// A page's data in Node, sent only once a function has to run there.
+struct NodePage<'a> {
+    calls: &'a super::JsCalls,
+    base: &'a Data,
+    locator: &'a Locator<'a>,
+    /// The computed keys.
+    keys: Vec<String>,
+    shown: &'a Path,
+    open: Option<super::JsPage<'a>>,
+    /// What was set before it was sent.
+    set: Vec<(String, Value)>,
+}
+
+impl<'a> NodePage<'a> {
+    fn opened(&mut self) -> Result<&mut super::JsPage<'a>, Problem> {
+        if self.open.is_none() {
+            let (mut p, _) = self.calls.page_with_vars(
+                &Value::Object(Arc::new(self.base.clone())),
+                self.locator.traps,
+                &self.keys,
+                &[],
+                self.shown,
+            )?;
+            for (key, value) in self.set.drain(..) {
+                p.set(&key, &value);
+            }
+            self.open = Some(p);
+        }
+        Ok(self.open.as_mut().expect("just made"))
+    }
+
+    /// Set a dotted key of the page's data, wherever it is.
+    fn set(&mut self, key: &str, value: &Value) {
+        match self.open.as_mut() {
+            Some(p) => p.set(key, value),
+            None => self.set.push((key.to_string(), value.clone())),
+        }
+    }
+}
+
 /// Roots that decide where a page goes or which collections it is in: a
 /// value computed after the collections can't change them.
 const FIRST_PASS_ROOTS: &[&str] = &[
@@ -562,9 +602,19 @@ impl Plan {
         } else {
             None
         };
-        let mut page = None;
+        let mut page = calls.as_deref().map(|calls| NodePage {
+            calls,
+            base,
+            locator,
+            keys: self.leaves.iter().map(|l| l.path.join(".")).collect(),
+            shown,
+            open: None,
+            set: Vec::new(),
+        });
+        // The functions Brrrty works out by itself, by entry.
+        let mut plain: Vec<Option<Arc<super::plain::Body>>> = vec![None; self.leaves.len()];
         let deferred;
-        let order = match &calls {
+        let order = match page.as_mut() {
             None => {
                 let order = self.order.clone().unwrap_or_default();
                 let reads: Vec<Vec<String>> = self.reads.iter().flatten().cloned().collect();
@@ -572,53 +622,61 @@ impl Plan {
                 deferred = later;
                 now
             }
-            Some(calls) => {
-                let keys: Vec<String> = self.leaves.iter().map(|l| l.path.join(".")).collect();
-                // The page's data and what each function reads of it, in
-                // one round trip.
-                let functions: Vec<brrrty_js::FnHandle> = self
-                    .leaves
-                    .iter()
-                    .zip(&self.reads)
-                    .filter_map(|(leaf, read)| match (read, &leaf.value) {
-                        (None, Value::Function(f)) => Some(*f),
-                        _ => None,
-                    })
-                    .collect();
-                let (p, found) = calls.page_with_vars(
-                    &Value::Object(Arc::new(base.clone())),
-                    locator.traps,
-                    &keys,
-                    &functions,
-                    shown,
-                )?;
+            Some(page) => {
                 for leaf in &self.leaves {
                     if lodash_get(&data, &leaf.path).is_none() {
                         self.set(&mut data, &leaf.path, Value::String("".into()), shown)?;
                     }
                 }
-                let mut found = found.into_iter();
-                let mut reads = Vec::with_capacity(self.leaves.len());
-                for (leaf, read) in self.leaves.iter().zip(&self.reads) {
-                    reads.push(match (read, &leaf.value) {
-                        (Some(r), _) => r.clone(),
-                        (None, Value::Function(_)) => found.next().unwrap_or_default(),
-                        (None, _) => Vec::new(),
-                    });
+                // What each entry reads. For the functions Brrrty can't follow, the page's data
+                // and what each reads of it come in one round trip.
+                let mut reads: Vec<Vec<String>> = Vec::with_capacity(self.leaves.len());
+                let mut asked: Vec<(usize, brrrty_js::FnHandle)> = Vec::new();
+                for (i, (leaf, read)) in self.leaves.iter().zip(&self.reads).enumerate() {
+                    let mut found = read.clone().unwrap_or_default();
+                    if let (None, Value::Function(f)) = (read, &leaf.value) {
+                        // The items of a collection a page paginates are more than plain data.
+                        let body = page
+                            .calls
+                            .plain_body(*f)
+                            .filter(|_| locator.collections.is_none());
+                        let ran = body
+                            .as_ref()
+                            .and_then(|b| b.run(&data, locator.traps, Some(&mut found)));
+                        if ran.is_some() {
+                            plain[i] = body;
+                        } else {
+                            asked.push((i, *f));
+                        }
+                    }
+                    reads.push(found);
+                }
+                if !asked.is_empty() {
+                    let functions: Vec<_> = asked.iter().map(|(_, f)| *f).collect();
+                    let (p, found) = page.calls.page_with_vars(
+                        &Value::Object(Arc::new(base.clone())),
+                        locator.traps,
+                        &page.keys,
+                        &functions,
+                        shown,
+                    )?;
+                    page.open = Some(p);
+                    for ((i, _), found) in asked.into_iter().zip(found) {
+                        reads[i] = found;
+                    }
                 }
                 let order = self.order_by(&reads).map_err(|e| e.with_path(shown))?;
                 let (now, later) = self.split_deferred(order, &reads, shown)?;
                 deferred = later;
                 // Handing Node the collections is not free: only for a function that reads them now.
                 let reads_now = |i: &usize| reads[*i].iter().any(|r| r == "collections");
-                let p = if locator.collections.is_some() && now.iter().any(reads_now) {
+                if locator.collections.is_some() && now.iter().any(reads_now) {
                     let data = scope_with(base, locator.collections);
-                    let (p, _) = calls.page_with_vars(&data, locator.traps, &keys, &[], shown)?;
-                    p
-                } else {
-                    p
-                };
-                page = Some(p);
+                    let (p, _) =
+                        page.calls
+                            .page_with_vars(&data, locator.traps, &page.keys, &[], shown)?;
+                    page.open = Some(p);
+                }
                 now
             }
         };
@@ -631,12 +689,25 @@ impl Plan {
                 && matches!(step.value, Value::Function(_))
                 && let Some(p) = page.as_mut()
             {
+                if let Some(value) = plain[order[at]]
+                    .as_ref()
+                    .and_then(|b| b.run(&data, locator.traps, None))
+                    .filter(super::plain::crosses)
+                {
+                    self.set(&mut data, &step.path, value.clone(), shown)?;
+                    p.set(&key, &value);
+                    at += 1;
+                    continue;
+                }
                 // This function and the ones right after it, in one round
                 // trip: each runs on the page's data in the runtime, and
                 // its result is set there for the next.
                 let mut run: Vec<(usize, String, brrrty_js::FnHandle)> = Vec::new();
                 while let Some(&i) = order.get(at) {
                     let next = &self.leaves[i];
+                    if !run.is_empty() && plain[i].is_some() {
+                        break;
+                    }
                     let (Value::Function(f), None) = (&next.value, next.page) else {
                         break;
                     };
@@ -647,7 +718,7 @@ impl Plan {
                     .iter()
                     .map(|(_, key, f)| (*f, Some(key.as_str())))
                     .collect();
-                let values = p.run(&calls).map_err(|(which, e)| match which {
+                let values = p.opened()?.run(&calls).map_err(|(which, e)| match which {
                     Some(n) => Problem {
                         message: format!("{} (computing `{}`)", e.message, run[n].1),
                         ..e
@@ -663,10 +734,23 @@ impl Plan {
             let value = if let Some(entry) = step.page {
                 // 11ty writes the file `page.outputPath` names, so that
                 // run decides where the page goes.
+                // A permalink that is a function runs in Node, on the page's data there.
+                let own = |v: Option<&Value>| matches!(v, Some(Value::Function(_)));
+                let in_node = locator.hook.is_some()
+                    || own(data.get("permalink"))
+                    || matches!(data.get("eleventyComputed"), Some(Value::Object(c)) if own(c.get("permalink")))
+                        && matches!(
+                            data.get("permalink"),
+                            None | Some(Value::Null | Value::Undefined)
+                        );
                 let found = locator.locate_placed(
                     &data,
                     undefined,
-                    page.as_mut(),
+                    match page.as_mut() {
+                        Some(p) if in_node => Some(p.opened()?),
+                        Some(p) => p.open.as_mut(),
+                        None => None,
+                    },
                     self.permalink_computed_by_code
                         .then(|| base.get("permalink")),
                 )?;
@@ -704,7 +788,7 @@ impl Plan {
                 p.set(&key, &value);
             }
         }
-        if let Some(p) = page {
+        if let Some(p) = page.and_then(|p| p.open) {
             p.finish()?;
         }
         // The data is a JavaScript object: index-like keys come first. The

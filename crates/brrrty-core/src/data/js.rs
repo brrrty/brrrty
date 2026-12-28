@@ -534,6 +534,8 @@ struct PureMemo {
     /// Which of a template's variables each function asked about reads (see
     /// [`JsRuntime::reads_of_ctx`]).
     of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
+    /// The computed functions asked about that Brrrty can work out by itself.
+    plain: HashMap<FnHandle, Option<Arc<super::plain::Body>>>,
     /// What calls gave while pages were tried with several `collections`
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
@@ -1811,6 +1813,20 @@ impl JsCalls {
         let reads = lock(&self.runtime).as_mut().and_then(|r| r.reads_of_ctx(f));
         lock(&self.pure).of_ctx.insert(f, reads.clone());
         reads
+    }
+
+    /// The computed function `f`, when Brrrty can work it out by itself (see [`super::plain`]).
+    /// Asked once per function.
+    pub(crate) fn plain_body(&self, f: FnHandle) -> Option<Arc<super::plain::Body>> {
+        if let Some(known) = lock(&self.pure).plain.get(&f) {
+            return known.clone();
+        }
+        let tree = lock(&self.runtime).as_mut().and_then(|r| r.plain_tree(f));
+        let body = tree
+            .and_then(|t| super::plain::Body::from_tree(&t))
+            .map(Arc::new);
+        lock(&self.pure).plain.insert(f, body.clone());
+        body
     }
 
     /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
