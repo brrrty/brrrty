@@ -7871,9 +7871,79 @@ function callReply(r) {
 
 // --- The request loop. ---
 
+// The steps of a page with computed data. None waits where the site's function gives nothing to
+// wait for, so that `quickCall` answers them in one turn.
+function pageOpen(req) {
+  const data = fromWire(req.data);
+  for (const [k, why] of req.traps || []) trapKey(data, k, why);
+  // The computed names the template's data doesn't have: on a
+  // paginated page their values are the values themselves.
+  const same = [];
+  for (const key of req.defaults || []) {
+    const top = key.split(".")[0];
+    if (!hasOwn.call(data, top)) same.push(top);
+  }
+  for (const key of req.defaults || []) {
+    if (lodashGet(data, key, UNDEFINED_VALUE) === UNDEFINED_VALUE) {
+      if (throughList(data, key)) return { refused: `computed key \`${key}\` would be set inside a list, which Brrrty doesn't do` };
+      ownPath(data, key);
+      lodashSet(data, key, "");
+    }
+  }
+  // Brrrty numbers the pages, so a replay's are the first run's.
+  pages.set(req.page, { data, view: rootView(data, (req.defaults || []).length ? same : null) });
+  return { ok: null };
+}
+
+function pageSet(req) {
+  const p = getPage(req.page);
+  if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
+  ownPath(p.data, req.key);
+  lodashSet(p.data, req.key, fromWire(req.value));
+  return { ok: null };
+}
+
+function pageFunction(req) {
+  return req.op === "pageVars" ? pageVars(req) : pageCall(req);
+}
+
+function pageVars(req) {
+  const p = getPage(req.page);
+  const fn = getHandle(req.handle);
+  const proxy = new ComputedDataProxy(req.keys);
+  const thisArg = filtersThis(true);
+  S().refusedInCall = null;
+  const threw = (e) => {
+    const failed = callRefusal(fn);
+    if (failed) return failed;
+    throw e;
+  };
+  const read = (vars) => callRefusal(fn) || { ok: vars.map((v) => toWellFormed(String(v))) };
+  let vars;
+  try {
+    vars = proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
+  } catch (e) {
+    return threw(e);
+  }
+  return utilTypes.isPromise(vars) ? vars.then(read, threw) : read(vars);
+}
+
+function quickReply(req) {
+  switch (req.op) {
+    case "call":
+      return callFunction(req);
+    case "pageOpen":
+      return pageOpen(req);
+    case "pageSet":
+      return pageSet(req);
+    default:
+      return pageFunction(req);
+  }
+}
+
 // One call of a page's function. `follower`: what follows its writes, when that isn't for the request
 // to say (see `together`).
-async function pageCall(req, follower = null) {
+function pageCall(req, follower = null) {
   const p = getPage(req.page);
   const handle = getHandle(req.handle);
   // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
@@ -7887,17 +7957,32 @@ async function pageCall(req, follower = null) {
     dropPersistent();
     return { ...reply, dropShared: true };
   };
-  S().follower = follower;
-  let r;
-  try {
-    r = await runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
-  } catch (e) {
+  const state = S();
+  state.follower = follower;
+  const done = () => {
+    state.follower = null;
+    if (adds) follower.close();
+  };
+  const threw = (e) => {
+    done();
     if (e instanceof Stale) throw e;
     return without(failedReply(e));
-  } finally {
-    S().follower = null;
-    if (adds) follower.close();
+  };
+  const then = (r) => {
+    done();
+    return pageCalled(req, p, fn, adds, follower, without, r);
+  };
+  let r;
+  try {
+    r = runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+  } catch (e) {
+    return threw(e);
   }
+  return utilTypes.isPromise(r) ? r.then(then, threw) : then(r);
+}
+
+// What `pageCall` replies, given what the function gave.
+function pageCalled(req, p, fn, adds, follower, without, r) {
   if (follower?.outOfOrder) {
     return without({
       refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
@@ -8275,6 +8360,7 @@ async function handle(req) {
         process.stderr.write(`note: ${looks} garbage collections to look for lists that ${scopesEnded} renders left\n`);
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
+        if (pageSteps.atOnce + pageSteps.waited > 0) process.stderr.write(`note: ${pageSteps.atOnce} steps of pages with computed data were answered at once, ${pageSteps.waited} waited\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
@@ -8336,6 +8422,7 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
     }
     case "isPure":
+      if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
@@ -8355,58 +8442,17 @@ async function handle(req) {
       S().clockFeed = (req.values || []).slice();
       return { ok: null };
     }
-    case "pageOpen": {
-      const data = fromWire(req.data);
-      for (const [k, why] of req.traps || []) trapKey(data, k, why);
-      // The computed names the template's data doesn't have: on a
-      // paginated page their values are the values themselves.
-      const same = [];
-      for (const key of req.defaults || []) {
-        const top = key.split(".")[0];
-        if (!hasOwn.call(data, top)) same.push(top);
-      }
-      for (const key of req.defaults || []) {
-        if (lodashGet(data, key, UNDEFINED_VALUE) === UNDEFINED_VALUE) {
-          if (throughList(data, key)) return { refused: `computed key \`${key}\` would be set inside a list, which Brrrty doesn't do` };
-          ownPath(data, key);
-          lodashSet(data, key, "");
-        }
-      }
-      // Brrrty numbers the pages, so a replay's are the first run's.
-      pages.set(req.page, { data, view: rootView(data, (req.defaults || []).length ? same : null) });
-      return { ok: null };
-    }
-    case "pageVars": {
-      const p = getPage(req.page);
-      const fn = getHandle(req.handle);
-      const proxy = new ComputedDataProxy(req.keys);
-      const thisArg = filtersThis(true);
-      S().refusedInCall = null;
-      let vars;
-      try {
-        vars = await proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
-      } catch (e) {
-        const failed = callRefusal(fn);
-        if (failed) return failed;
-        throw e;
-      }
-      const failed = callRefusal(fn);
-      if (failed) return failed;
-      return { ok: vars.map((v) => toWellFormed(String(v))) };
-    }
+    case "pageOpen":
+      return pageOpen(req);
+    case "pageVars":
     case "pageCall":
-      return pageCall(req);
+      return pageFunction(req);
     case "together":
       return together(req);
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
-    case "pageSet": {
-      const p = getPage(req.page);
-      if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
-      ownPath(p.data, req.key);
-      lodashSet(p.data, req.key, fromWire(req.value));
-      return { ok: null };
-    }
+    case "pageSet":
+      return pageSet(req);
     case "templateSetup": {
       filterNames = (req.filters || []).map(String);
       templateSetupDone = true;
@@ -8538,6 +8584,9 @@ const LIGHT = new Set(["def", "held", "link", "content"]);
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
 const flying = new Set();
+// The steps of pages answered in the turn they were read, and those that ran beside other requests,
+// behind a chain of promises (`BRRRTY_JS_TRACE`).
+const pageSteps = { atOnce: 0, waited: 0 };
 // The last overlapped request of each ticket.
 const tickets = new Map();
 
@@ -8577,8 +8626,7 @@ function runNext() {
     // Left undefined: handleRequest says so.
   }
   if (isQuick(req)) {
-    quickCall(req);
-    realNextTick(runNext);
+    quickCall(req, () => realNextTick(runNext));
     return;
   }
   // It may wait on something, and what is held with it.
@@ -8609,6 +8657,7 @@ function fly(keys, p) {
 async function runLine(req) {
   const op = req !== null && typeof req === "object" ? req.op : undefined;
   if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
+    if (PAGE_STEPS.has(op)) pageSteps.waited++;
     const keys = orderKeys(req);
     fly(keys, handleRequest(req, Promise.all(keys.map((k) => tickets.get(k)))));
     flush();
@@ -8622,43 +8671,73 @@ async function runLine(req) {
   }
 }
 
-// A page's call of a filter or shortcode, with nothing of its ticket before it to wait for.
+// A page's call of a filter or shortcode, or a step of a page with computed data, with nothing of
+// its ticket or its page before it to wait for.
+const QUICK = new Set(["call", "pageCall", "pageVars", "pageOpen", "pageSet"]);
 function isQuick(req) {
   return (
     !SERIAL && clockPhase === "calls" && again === null && ownTimers !== Infinity && defProblem === null &&
-    req !== null && typeof req === "object" && req.op === "call" && req.page === undefined && !tickets.has(req.t ?? null)
+    req !== null && typeof req === "object" && QUICK.has(req.op) && !tickets.has(req.t ?? null) &&
+    (req.page === undefined || (!tickets.has(`page ${req.page}`) && (req.t === undefined || req.t !== brokenTicket) && !lookIsDue()))
   );
 }
 
-// `handleRequest` for such a call, without a wait where the function gives nothing to wait for:
-// most calls take less time than the promises around them did.
-function quickCall(req) {
+// Calls `then` once every promise step ready to run has, and those they lead to: a tick set from a
+// promise step comes after all of them, where one set from a tick would come before.
+function drained(then) {
+  Promise.resolve().then(() => realNextTick(then));
+}
+
+// `handleRequest` for such a request, without a wait where the function gives nothing to wait for:
+// most calls take less time than the promises around them did. `next` starts the next line.
+//
+// 11ty doesn't wait for a filter, but awaits each function of a page's data: what one leaves ready
+// to run has run before its reply is looked at, and before the next.
+function quickCall(req, next) {
+  if (!PAGE_STEPS.has(req.op)) {
+    quickly(() => startQuick(req)?.());
+    next();
+    return;
+  }
+  pageSteps.atOnce++;
+  let end;
+  quickly(() => (end = startQuick(req)));
+  drained(() => {
+    quickly(() => end?.());
+    next();
+  });
+}
+
+function quickly(run) {
   quick = true;
   try {
-    if (req.t !== undefined && req.t === staleTicket) {
-      frame("r", req.id, { stale: true }, null);
-      return;
-    }
-    const run = beginRequest(req, true);
-    let reply;
-    try {
-      reply = requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => callFunction(req));
-    } catch (e) {
-      reply = threwReply(req, e);
-    }
-    if (utilTypes.isPromise(reply)) {
-      quick = false;
-      armHeld();
-      fly(orderKeys(req), endLater(req, run, reply));
-    } else {
-      endRequest(req, run, reply);
-    }
+    run();
   } catch (e) {
     process.stderr.write(`brrrty worker: ${(e && e.stack) || e}\n`);
   } finally {
     quick = false;
     flush();
   }
+}
+
+// Runs the request. What ends it, or nothing when it ends by itself later.
+function startQuick(req) {
+  if (req.t !== undefined && req.t === staleTicket) {
+    frame("r", req.id, { stale: true }, null);
+    return undefined;
+  }
+  const run = beginRequest(req, true);
+  let reply;
+  try {
+    reply = requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => quickReply(req));
+  } catch (e) {
+    reply = threwReply(req, e);
+  }
+  if (!utilTypes.isPromise(reply)) return () => endRequest(req, run, reply);
+  quick = false;
+  armHeld();
+  fly(orderKeys(req), endLater(req, run, reply));
+  return undefined;
 }
 
 async function endLater(req, run, reply) {
