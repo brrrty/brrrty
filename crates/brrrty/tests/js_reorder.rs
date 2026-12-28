@@ -589,6 +589,51 @@ fn a_refused_sort_shows_in_the_list_the_config_keeps() {
     }
 }
 
+/// A page has the list one filter keeps, and on another the next filter sorts it. What a third filter
+/// keeps holds the same items after it: only the sorted list may follow the order of the pages, and
+/// the refusal says so (11ty: corpus probe `637-tag-pages`).
+#[test]
+fn a_refused_sort_of_a_list_a_filter_keeps_leaves_the_items_other_filters_keep() {
+    if !has_node() {
+        return;
+    }
+    let config = "const tags = {}, trails = {};
+  c.addFilter(\"tagged\", (l, t) => (tags[t] ??= l.filter((p) => p.data.title.includes(t))));
+  c.addFilter(\"trail\", (l, t) => (trails[t] ??= l.filter((p) => p.data.rank > 1)));
+  c.addFilter(\"first\", (l) => l.slice(0, 1));";
+    let shows = "{% for p in l %}{{ p.data.title }},{% endfor %}";
+    let tagged = format!("{{% set l = collections.post | tagged(\"o\") %}}{shows}");
+    let trail = format!("{{% set l = collections.post | trail(1) %}}{shows}");
+    let head = "---\nlayout: tag.njk\n---\n";
+    let (page, out) = built(
+        config,
+        &[
+            (
+                "_includes/tag.njk",
+                "{% set k = collections.post | tagged(\"o\") | first %}{{ k | titles }}|{{ content | safe }}",
+            ),
+            ("a.njk", &trail),
+            ("b.njk", &format!("{head}{tagged}")),
+            (
+                "c.njk",
+                &format!("{head}{{% set l = collections.post | tagged(\"o\") | byRank %}}{shows}"),
+            ),
+            ("d.njk", &trail),
+            ("e.njk", &tagged),
+        ],
+    );
+    assert!(!out.contains("an item an earlier call"), "{out}");
+    for (p, eleventy) in [
+        ("a", "one,two,"),
+        ("b", "two|one,two,"),
+        ("c", "two|two,one,"),
+        ("d", "one,two,"),
+        ("e", "one,two,"),
+    ] {
+        expect(page(p), eleventy, &out);
+    }
+}
+
 /// The list a filter gives is the collection's own in 11ty, so the next filter's sort of it shows on
 /// the pages that read the collection.
 #[test]
