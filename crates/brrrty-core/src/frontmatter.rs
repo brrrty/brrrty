@@ -12,13 +12,15 @@ use crate::problem::{Problem, codes};
 pub type Data = IndexMap<String, Value>;
 
 /// Evaluated `---js` front matter by canonical file path: the data, or why it didn't evaluate.
+/// Each is kept with the front matter it came from and is only found for that same text: a
+/// virtual template and a file can share a path.
 /// Built before the pages load (the runtime is one session) and read by the page threads.
 #[derive(Debug, Default, Clone)]
 pub struct FrontJs {
     /// The config sets `engines.yaml`: no page or layout may read YAML front matter natively.
     yaml_engine: bool,
     delimiters: FrontMatterDelimiters,
-    files: std::collections::HashMap<std::path::PathBuf, Result<Data, Problem>>,
+    files: std::collections::HashMap<std::path::PathBuf, (String, Result<Data, Problem>)>,
 }
 
 impl FrontJs {
@@ -30,14 +32,28 @@ impl FrontJs {
         }
     }
 
-    pub fn insert(&mut self, file: std::path::PathBuf, data: Result<Data, Problem>) {
-        self.files.insert(file, data);
+    /// Keep the `data` evaluated from the front matter of `source`, the text of `file`.
+    pub fn insert(&mut self, file: &std::path::Path, source: &str, data: Result<Data, Problem>) {
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        let body = next_line(source).map_or("", |(_, r)| block_to_delimiter(r, &self.delimiters).1);
+        let matter = matter_before(source, body).to_string();
+        self.files.insert(Self::key(file), (matter, data));
     }
 
-    fn get(&self, file: &std::path::Path) -> Option<&Result<Data, Problem>> {
-        self.files
-            .get(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
+    /// The data evaluated from `matter`, the front matter of `file` with its fences.
+    fn get(&self, file: &std::path::Path, matter: &str) -> Option<&Result<Data, Problem>> {
+        let (from, data) = self.files.get(&Self::key(file))?;
+        (from == matter).then_some(data)
     }
+
+    fn key(file: &std::path::Path) -> std::path::PathBuf {
+        file.canonicalize().unwrap_or_else(|_| file.to_path_buf())
+    }
+}
+
+/// The front matter of `source`, fences included: all of it before `body`, its end.
+fn matter_before<'a>(source: &'a str, body: &str) -> &'a str {
+    &source[..source.len() - body.len()]
 }
 
 fn engine_unread(first: &str) -> Problem {
@@ -190,7 +206,7 @@ fn split<'a>(
             let (_, body) = block_to_delimiter(rest, d);
             return match scripts {
                 Scripts::Skip(_) => Ok((Data::new(), body)),
-                Scripts::Table(t, file) => match t.get(file) {
+                Scripts::Table(t, file) => match t.get(file, matter_before(source, body)) {
                     Some(Ok(data)) => Ok((data.clone(), body)),
                     Some(Err(p)) => Err(p.clone()),
                     None => Err(unsupported(lang, first)),
@@ -222,7 +238,7 @@ fn split<'a>(
     let (yaml, body) = block_to_delimiter(rest, d);
     // The config's own YAML parser reads this file's block, never Brrrty's.
     match scripts {
-        Scripts::Table(t, file) => match t.get(file) {
+        Scripts::Table(t, file) => match t.get(file, matter_before(source, body)) {
             Some(done) => return done.clone().map(|data| (data, body)),
             None if t.yaml_engine => return Err(engine_unread(first)),
             None => {}
@@ -1070,6 +1086,21 @@ mod tests {
         // A few merges are normal.
         let (m, _) = split_front_matter("---\nb: &b {x: 1}\nc:\n  <<: *b\n---\n").unwrap();
         assert_eq!(m.len(), 2);
+    }
+
+    #[test]
+    fn evaluated_data_is_found_only_for_the_text_it_came_from() {
+        let file = std::path::Path::new("/nonexistent/l.njk");
+        for (opener, yaml_engine) in [("---js", false), ("---", true)] {
+            let disk = format!("\u{feff}{opener}\nz: 1\n---\ndisk");
+            let mut table = FrontJs::new(yaml_engine, Default::default());
+            let data = Data::from_iter([("z".to_string(), Value::Bool(true))]);
+            table.insert(file, &disk, Ok(data.clone()));
+            let (found, body) = split_front_matter_js(&disk, &table, file).unwrap();
+            assert_eq!((found, body), (data, "disk"));
+            let other = format!("{opener}\nz: 2\n---\ndisk");
+            assert!(split_front_matter_js(&other, &table, file).is_err());
+        }
     }
 
     #[test]

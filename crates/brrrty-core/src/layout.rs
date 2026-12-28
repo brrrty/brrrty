@@ -110,6 +110,9 @@ pub(crate) struct Layouts<'a> {
     /// The names of the custom extensions (`addExtension`): a layout of one runs in Node, as a
     /// JavaScript layout does.
     custom: Vec<String>,
+    /// The config's virtual templates (`addTemplate`), by normalized full path: a layout
+    /// lookup finds one as it finds a file, and before a file at the same path.
+    virtuals: HashMap<PathBuf, (String, Data)>,
 }
 
 /// JavaScript layouts loaded in Node, by canonical path: each instance's id
@@ -148,7 +151,46 @@ impl<'a> Layouts<'a> {
             js: None,
             front_js: Default::default(),
             custom: Vec::new(),
+            virtuals: HashMap::new(),
         }
+    }
+
+    /// Add a virtual template at `rel` (relative to the input folder) that layouts can be
+    /// looked up in.
+    pub fn add_virtual(&mut self, rel: &Path, content: String, data: Data) {
+        self.virtuals.insert(self.full(rel), (content, data));
+    }
+
+    /// Whether `file`, as [`Layouts::find_file`] gave it, is a virtual template.
+    pub fn is_virtual(&self, file: &Path) -> bool {
+        self.virtuals.contains_key(file)
+    }
+
+    /// The text of `file`, as [`Layouts::files`] gave it, when it is a virtual template.
+    pub fn virtual_text(&self, file: &Path) -> Option<&str> {
+        self.virtuals.get(file).map(|(text, _)| text.as_str())
+    }
+
+    /// The `layout` the front matter and data of `file` name.
+    pub fn parent_of(&self, file: &Path) -> Option<String> {
+        let (text, data) = match self.virtuals.get(file) {
+            Some((text, data)) => (text.clone(), Some(data)),
+            None => (fs::read_to_string(file).ok()?, None),
+        };
+        let (mut front, _) =
+            crate::frontmatter::split_front_matter_js(&text, &self.front_js, file).ok()?;
+        if let Some(data) = data {
+            front.extend(data.clone());
+        }
+        match front.get("layout") {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.to_string()),
+            // value-wildcard-ok: only a string names a layout; `chain` reports any other value
+            _ => None,
+        }
+    }
+
+    fn full(&self, rel: &Path) -> PathBuf {
+        crate::options::normalize(&self.input.join(rel))
     }
 
     /// Keep the custom extensions (`addExtension`) the config added.
@@ -213,14 +255,21 @@ impl<'a> Layouts<'a> {
         }
         candidates
             .into_iter()
-            .map(|c| self.input.join(c))
-            .find(|c| c.exists())
-            .filter(|c| c.is_file())
+            .map(|c| self.full(&c))
+            .find(|c| self.is_virtual(c) || c.exists())
+            .filter(|c| self.is_virtual(c) || c.is_file())
     }
 
-    /// Every file in the layouts folder, in path order.
+    /// Every file and virtual template in the layouts folder, in path order, without the files
+    /// a virtual template replaces.
     pub fn files(&self) -> Vec<PathBuf> {
-        let mut out = Vec::new();
+        let dir = self.full(&self.dir);
+        let mut out: Vec<PathBuf> = self
+            .virtuals
+            .keys()
+            .filter(|p| p.starts_with(&dir))
+            .cloned()
+            .collect();
         let mut stack = vec![self.input.join(&self.dir)];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -229,7 +278,12 @@ impl<'a> Layouts<'a> {
             for e in entries.flatten() {
                 match e.file_type() {
                     Ok(t) if t.is_dir() => stack.push(e.path()),
-                    Ok(_) => out.push(e.path()),
+                    Ok(_) => {
+                        let path = e.path();
+                        if !self.is_virtual(&crate::options::normalize(&path)) {
+                            out.push(path);
+                        }
+                    }
                     Err(_) => {}
                 }
             }
@@ -403,7 +457,8 @@ impl<'a> Layouts<'a> {
         let Some(found) = candidates.into_iter().find(|c| {
             tried.push(self.input_shown.join(c).display().to_string());
             // 11ty's check counts folders too.
-            self.input.join(c).exists()
+            let full = self.full(c);
+            self.is_virtual(&full) || full.exists()
         }) else {
             return Err(Failure::Missing { tried });
         };
@@ -415,21 +470,26 @@ impl<'a> Layouts<'a> {
                     .with_help(help),
             )
         };
-        let full = self.input.join(&found);
-        if full.is_dir() {
+        let full = self.full(&found);
+        let virt = self.virtuals.get(&full);
+        if virt.is_none() && full.is_dir() {
             return Err(file(
                 codes::LAYOUT_INVALID,
                 format!("layout {} is a folder", shown.display()),
                 "name a layout file, like `layout: name` for _includes/name.liquid",
             ));
         }
-        let real = full.canonicalize().map_err(|e| {
-            file(
-                codes::LAYOUT_INVALID,
-                format!("cannot read layout: {e}"),
-                "check the file's permissions",
-            )
-        })?;
+        // A virtual template is no file: its path stands for itself.
+        let real = match virt {
+            Some(_) => full.clone(),
+            None => full.canonicalize().map_err(|e| {
+                file(
+                    codes::LAYOUT_INVALID,
+                    format!("cannot read layout: {e}"),
+                    "check the file's permissions",
+                )
+            })?,
+        };
         if !real.starts_with(self.boundary()) {
             return Err(file(
                 codes::LAYOUT_INVALID,
@@ -441,6 +501,20 @@ impl<'a> Layouts<'a> {
             ));
         }
         let lower = found.to_string_lossy().to_lowercase();
+        let in_node = [".11ty.js", ".11ty.cjs", ".11ty.mjs", ".webc"]
+            .iter()
+            .any(|x| lower.ends_with(x))
+            || self.is_custom(&lower);
+        if virt.is_some() && in_node {
+            return Err(file(
+                codes::LAYOUT_UNSUPPORTED,
+                format!(
+                    "layout {} is a virtual template (`addTemplate`) in a language Brrrty only runs from a file",
+                    shown.display()
+                ),
+                "Write it as .liquid, .njk, .md or .html, or make it a file.",
+            ));
+        }
         let language = if lower.ends_with(".liquid") {
             Language::Template(Some(Lang::Liquid))
         } else if lower.ends_with(".njk") {
@@ -505,23 +579,26 @@ impl<'a> Layouts<'a> {
                 "rename it to end in .liquid, .njk, .md or .html",
             ));
         };
-        let text = fs::read(&real)
-            .map_err(|e| {
-                file(
-                    codes::TEMPLATE_UNREADABLE,
-                    format!("cannot read layout: {e}"),
-                    "check the file's permissions",
-                )
-            })
-            .and_then(|b| {
-                String::from_utf8(b).map_err(|_| {
+        let text = match virt {
+            Some((content, _)) => content.clone(),
+            None => fs::read(&real)
+                .map_err(|e| {
                     file(
-                        codes::TEMPLATE_NOT_UTF8,
-                        "layout is not valid UTF-8".to_string(),
-                        "save the file as UTF-8",
+                        codes::TEMPLATE_UNREADABLE,
+                        format!("cannot read layout: {e}"),
+                        "check the file's permissions",
                     )
                 })
-            })?;
+                .and_then(|b| {
+                    String::from_utf8(b).map_err(|_| {
+                        file(
+                            codes::TEMPLATE_NOT_UTF8,
+                            "layout is not valid UTF-8".to_string(),
+                            "save the file as UTF-8",
+                        )
+                    })
+                })?,
+        };
         let (mut data, body) = split_front_matter_js(&text, &self.front_js, &real)
             .map_err(|p| Failure::File(p.with_path(&shown)))?;
         let body_line = body_line(&text, body);
@@ -533,6 +610,10 @@ impl<'a> Layouts<'a> {
             .map_err(|p| Failure::File(p.with_path(&shown)))?
             .flatten();
         let body = excerpted.as_deref().unwrap_or(body);
+        if let Some((_, over)) = virt {
+            // `Object.assign(frontMatterData, virtualTemplateData)`.
+            data.extend(over.clone());
+        }
         // A layout that doesn't parse still has its data: it only refuses
         // writing its pages.
         let compile = |lang: Lang| {
