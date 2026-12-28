@@ -92,13 +92,18 @@ pub trait Caller: Send + Sync {
     /// Call each of `fns` in turn, awaiting it, with `this` and `args`: the first is handed
     /// `args[0]` and each one after it the text the one before gave, as 11ty runs a page's
     /// transforms (only the first gets what `args` holds after 11ty's two). `Err` is the first that didn't give text, by its place in `fns`, and why;
-    /// the ones after it don't run.
+    /// the ones after it don't run. With `turn`, the first call goes out when that comes.
     fn call_chain(
         &self,
         fns: &[FnHandle],
         this: This<'_>,
         args: &[Value],
+        turn: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)>;
+
+    /// Tell the runtime that [`Caller::call_chain`] will be asked for this
+    /// ([`crate::runtime::JsRuntime::plan`]). Nothing is called.
+    fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]);
 }
 
 /// Why [`Caller::call_chain`] stopped at a function.
@@ -109,7 +114,7 @@ pub enum ChainStop {
     Failed(String),
 }
 
-/// The order in which calls planned ahead ([`Ahead::Plan`]) are sent: each waits for those before it.
+/// The order in which calls planned ahead ([`Caller::plan_chain`]) are sent: each waits for those before it.
 #[derive(Default)]
 pub struct Turns {
     /// The next to go, and those after it that need no turn any more.
@@ -158,33 +163,6 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.pass();
     }
-}
-
-/// How [`Caller::call_chain`] goes for the chain this thread calls next.
-pub enum Ahead {
-    /// It isn't made, only handed to the runtime as one that will be
-    /// ([`crate::runtime::JsRuntime::plan`]). The caller gets an error.
-    Plan,
-    /// It is made when its turn comes.
-    Turn(Turn),
-}
-
-thread_local! {
-    static AHEAD: RefCell<Option<Ahead>> = const { RefCell::new(None) };
-}
-
-/// Run `f`, whose first chain of calls goes as `ahead` says.
-pub fn ahead<T>(ahead: Ahead, f: impl FnOnce() -> T) -> T {
-    AHEAD.with(|a| *a.borrow_mut() = Some(ahead));
-    let out = f();
-    let unused = AHEAD.with(|a| a.borrow_mut().take());
-    drop(unused);
-    out
-}
-
-/// What [`ahead`] says, for the chain that asks.
-pub fn take_ahead() -> Option<Ahead> {
-    AHEAD.with(|a| a.borrow_mut().take())
 }
 
 /// Wait for the turn, make the call go out with `send`, and let the next one go.

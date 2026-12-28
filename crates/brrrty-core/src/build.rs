@@ -49,7 +49,7 @@ use crate::render::{
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
-use brrrty_js::functions::{Ahead, Turn, Turns, UnitGuard};
+use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
@@ -6642,15 +6642,23 @@ fn build_once(
                     let _ = rests[i].set((unit, buffer));
                     return Ok(html);
                 }
-                last_transforms(&opts.config, bundles.as_deref(), html, &on, false, buffer)
+                last_transforms(
+                    &opts.config,
+                    bundles.as_deref(),
+                    html,
+                    &on,
+                    false,
+                    buffer,
+                    None,
+                )
             })
             .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })
         .collect();
     let ready = if apart {
-        // The page after its last transforms, called as `how` says.
-        let last = |r, how: Option<Ahead>| {
+        // The page after its last transforms, called when it is their turn.
+        let last = |r, turn: Option<Turn>| {
             let (i, dest, html, shown, drawn): (usize, PathBuf, String, &Path, LayoutDrawn) = r;
             let Some((unit, buffer)) = rests[i].get() else {
                 return Ok((i, dest, html, shown, drawn));
@@ -6663,12 +6671,15 @@ fn build_once(
                 page: &page,
                 output_path: p.transform_path(&page),
             };
-            let run =
-                |html| last_transforms(&opts.config, bundles.as_deref(), html, &on, false, *buffer);
-            let html = match how {
-                Some(how) => brrrty_js::functions::ahead(how, || run(html)),
-                None => run(html),
-            }
+            let html = last_transforms(
+                &opts.config,
+                bundles.as_deref(),
+                html,
+                &on,
+                false,
+                *buffer,
+                turn,
+            )
             .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown, drawn))
         };
@@ -6685,8 +6696,7 @@ fn build_once(
             };
             let stage = last_stage(&opts.config);
             if let Some(t) = stage.and_then(|s| transforms_at(&opts.config, s).next()) {
-                let planned = || run_transform(t, html, &on, &mut buffer.clone());
-                let _ = brrrty_js::functions::ahead(Ahead::Plan, planned);
+                (t.plan)(html, &on, *buffer);
             }
         };
         let unit =
@@ -7887,7 +7897,7 @@ pub(crate) fn run_transforms(
         base,
         buffer,
     )?;
-    last_transforms(config, bundles, html, on, base.is_some(), buffer)
+    last_transforms(config, bundles, html, on, base.is_some(), buffer, None)
 }
 
 /// Call `t` on `html`. `buffer`: the content is a Buffer 11ty hands the first transform as it is;
@@ -7897,8 +7907,9 @@ fn run_transform(
     html: &str,
     on: &TransformPage<'_>,
     buffer: &mut bool,
+    turn: Option<Turn>,
 ) -> Result<String, TransformFail> {
-    (t.run)(html, on, std::mem::take(buffer)).map_err(|why| {
+    (t.run)(html, on, std::mem::take(buffer), turn).map_err(|why| {
         TransformFail::new(
             codes::JS_DATA_FUNCTION,
             why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
@@ -7931,7 +7942,7 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     calls: Option<&crate::data::JsCalls>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
     plan: impl Fn(&R),
-    last: impl Fn(R, Option<Ahead>) -> Result<R, E> + Sync,
+    last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
     let (mut first, mut rest) = (ready, Vec::new());
     if first.len() > FIRST {
@@ -7973,7 +7984,7 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
             std::iter::from_fn(|| {
                 let (place, at, r) = lock(&queue).next()?;
                 // Held to its end: one that makes no call still lets the next go.
-                let turn = (place != usize::MAX).then(|| Ahead::Turn(Turn::new(&turns, place)));
+                let turn = (place != usize::MAX).then(|| Turn::new(&turns, place));
                 Some((at, r.and_then(|r| last(r, turn))))
             })
         })
@@ -8005,8 +8016,9 @@ fn first_transforms(
     mut buffer: bool,
 ) -> Result<(String, bool), TransformFail> {
     use crate::options::TransformStage;
-    let mut run_js =
-        |t: &crate::options::JsConfigTransform, html: &str| run_transform(t, html, on, &mut buffer);
+    let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
+        run_transform(t, html, on, &mut buffer, None)
+    };
     let page_string = |key: &str| match on.page.get(key) {
         Value::String(u) => u.to_string(),
         _ => String::new(),
@@ -8160,7 +8172,7 @@ fn finish_delayed(
     }
 }
 
-/// What is left of [`run_transforms`] after [`first_transforms`].
+/// What is left of [`run_transforms`] after [`first_transforms`]. The first call waits for `turn`.
 fn last_transforms(
     config: &crate::options::ConfigOptions,
     bundles: Option<&crate::plugins::bundle::Bundles>,
@@ -8168,12 +8180,13 @@ fn last_transforms(
     on: &TransformPage<'_>,
     entry: bool,
     mut buffer: bool,
+    mut turn: Option<Turn>,
 ) -> Result<String, TransformFail> {
     use crate::options::TransformStage;
     let _adding = bundles.map(|_| crate::plugins::bundle::adding_to(on.page.get("url")));
     let last = last_stage(config);
     for t in last.into_iter().flat_map(|s| transforms_at(config, s)) {
-        html = run_transform(t, &html, on, &mut buffer)?;
+        html = run_transform(t, &html, on, &mut buffer, turn.take())?;
     }
     if last == Some(TransformStage::Plugin) {
         return Ok(html);
