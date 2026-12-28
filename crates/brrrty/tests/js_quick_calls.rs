@@ -384,3 +384,73 @@ module.exports = (c) => {
     assert!(calls <= 10, "{calls} calls");
     assert_eq!(html, "/x/latest/ sm:a md:b ".repeat(400));
 }
+
+/// Filters that only look up one of the template's variables give the same while it holds the
+/// same, so Node isn't asked again.
+const LOOKUPS: &str = r#"
+  c.addFilter("v", function (s) { return this.getVariables()[s]; });
+  c.addFilter("w", function (name) {
+    // A name with a dash in it.
+    return this.ctx[name];
+  });
+"#;
+
+#[test]
+fn a_filter_that_looks_up_a_variable_is_called_once_per_page_and_name() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 20) %}{{ 'title' | v }}{{ 'a-b' | w }}{% endfor %}";
+    let pages: Vec<(String, String)> = (0..50)
+        .map(|n| {
+            let front = format!("---\ntitle: T{n}\na-b: B{n}\n---\n");
+            (format!("p{n}.njk"), format!("{front}{body}"))
+        })
+        .collect();
+    let pages: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(&config(LOOKUPS), &pages);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    for n in 0..50 {
+        assert_eq!(
+            page(t.path(), &format!("p{n}")),
+            format!("T{n}B{n}").repeat(20)
+        );
+    }
+    let (_, calls) = counts(&all, "built-in prototypes were compared");
+    // Two names a page, and the first calls, made again with the variables.
+    assert!(calls <= 120, "{calls} calls\n{all}");
+}
+
+/// What is remembered of a lookup follows the variable's value, not only the name.
+#[test]
+fn a_lookup_of_a_variable_gives_what_it_holds_then() {
+    if !has_node() {
+        return;
+    }
+    let body = "---\ntitle: a\nlist: [1, 2]\n---\n{% for n in range(0, 3) %}{{ 'title' | v }}{{ 'title' | w }}{% endfor %}{% set title = 'b' %}{{ 'title' | v }}{{ 'title' | w }}{% set title = 'a' %}{{ 'title' | v }}|{{ 'list' | v }}{% set list = [3] %}{{ 'list' | v }}|{{ 'later' | v }}{% set later = 'some' %}{{ 'later' | v }}|{% set title = 5 %}{{ ('title' | v) + 1 }}{% set title = '5' %}{{ ('title' | v) + 1 }}";
+    let t = site(&config(LOOKUPS), &[("a.njk", body), ("b.njk", body)]);
+    for flags in [&["build", "--no-order-check"][..], &["build"]] {
+        let (o, all) = run(t.path(), flags);
+        assert!(o.status.success(), "{all}");
+        for p in ["a", "b"] {
+            assert_eq!(page(t.path(), p), "aaaaaabba|1,23|some|651", "{flags:?}");
+        }
+    }
+}
+
+/// A variable Brrrty can't hand over still refuses the page, though the same name was remembered.
+#[test]
+fn a_lookup_of_a_variable_that_cant_be_handed_over_is_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let body = "---\ntitle: a\n---\n{{ 'title' | v }}{{ 'title' | v }}{% set title = 'x' | safe %}{{ 'title' | v }}";
+    let t = site(&config(LOOKUPS), &[("a.njk", body)]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("can't hand to a function"), "{all}");
+}
