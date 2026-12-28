@@ -12,6 +12,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
+use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
@@ -4729,7 +4730,7 @@ impl BodyAt {
 struct Large {
     body: Arc<str>,
     /// What it gave, when a copy of that is as good as reading the text again.
-    read: Option<(Json, Value)>,
+    read: Option<(Json, Value, Original)>,
 }
 
 impl Large {
@@ -4742,7 +4743,7 @@ impl Large {
             body: body.clone(),
             read: match ok {
                 Some(Ok(d)) if own && d.is_exact() && !d.safe && !d.buffer => {
-                    Some((head.clone(), d.value.clone()))
+                    Some((head.clone(), d.value.clone(), Original::new()))
                 }
                 _ => None,
             },
@@ -4751,11 +4752,13 @@ impl Large {
 
     /// Each page has its own value in 11ty, so each reply has its own lists and objects.
     fn copy(&self) -> Option<(Json, Decoded)> {
-        let (head, value) = self.read.as_ref()?;
+        let (head, value, of) = self.read.as_ref()?;
+        let value = own_copy(value, &HashSet::new(), &mut |_| {})?;
+        copies::note(&value, *of);
         Some((
             head.clone(),
             Decoded {
-                value: own_copy(value, &HashSet::new(), &mut |_| {})?,
+                value,
                 functions: Vec::new(),
                 refused: Vec::new(),
                 safe: false,

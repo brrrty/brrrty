@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use brrrty_js::{Value, traps};
+use brrrty_js::{Value, copies, traps};
 use indexmap::IndexMap;
 
 use crate::collections::{SwapMemo, swap_items};
@@ -201,7 +201,7 @@ impl Remade {
         let now_data = now.get("data").and_then(object)?;
         let mut links = IndexMap::new();
         for (k, v) in old.data.as_ref().unwrap_or(now_data) {
-            if k != "collections" && holders.holds_item(v) {
+            if k != "collections" && !holds_none(v) && holders.holds_item(v) {
                 links.insert(k.clone(), v.clone());
             }
         }
@@ -274,13 +274,19 @@ impl Remade {
 
     /// Make the items in `v` the newest ones, wherever in it they are.
     pub fn update(&mut self, v: &mut Value) {
-        if self.swaps.is_empty() {
+        if self.swaps.is_empty() || holds_none(v) {
             return;
         }
         if let Some(new) = swap_items(v, &self.swaps, &mut self.seen) {
             *v = new;
         }
     }
+}
+
+/// Whether it is known without a look that no collection item is in `v`: it is a page's own copy of
+/// what a function gave every page, and all in it was made for it.
+fn holds_none(v: &Value) -> bool {
+    copies::original(v).is_some()
 }
 
 /// Which values hold a collection item.
