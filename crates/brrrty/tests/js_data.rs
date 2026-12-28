@@ -2731,6 +2731,37 @@ fn a_change_late_in_a_long_build_is_found_though_it_is_undone() {
     );
 }
 
+/// A change that no walk came after until the end of the build gets the error a walk after the call
+/// gives: which function, and what to do instead (#909).
+#[test]
+fn a_change_found_at_the_end_of_the_build_names_the_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nlet n = 0;\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); if (++n === 700) rows.push(1); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    // The message is wrapped to the terminal's width.
+    let flat = out.replace('│', " ");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("changes the data src/_data/d.js gives (an `all.sort()`, a `list.push()`"),
+        "{out}"
+    );
+    assert!(flat.contains("the function `f` (src/_data/d.js:4:"), "{out}");
+}
+
 /// How long the walks took, and the time since the first call, in milliseconds, from the trace.
 fn walk_ms(out: &str) -> (u64, u64) {
     let line = out
