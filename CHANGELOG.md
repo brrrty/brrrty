@@ -8,6 +8,7 @@
 - A template that makes one page per name in `collections`, and keeps those pages in the collections, now builds when the config adds collections. A config collection function that is given those pages is still refused. What a config collection writes onto items also reaches the pages such a template makes, where before it could be silently missing (#1218, #1308).
 - Before 11ty 3, a computed value set over a key that the page's data already has, on a paginated page, is now empty in Nunjucks, as 11ty 2.x writes it. Before, Brrrty showed the value (#1202, #1306).
 - A function that a template calls can now set a property of its own on the collection items it is given (`p.wordCount = ...`), where before the page was refused. It is still refused where anything else looks at that property. One test site went from 6 to 413 of 413 pages built (#1233, #1325).
+- A module preloaded with `--require` or `--import` that had already called `util.promisify` on `exec`, `execFile` or `fs.exists` no longer stops the build while the config loads (#1245, #1326).
 
 ## 0.2.202 - 2026-12-28
 
