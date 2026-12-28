@@ -48,6 +48,8 @@ function withLocalsCompiler(parser, Make, known, compiled = () => {}) {
       const names = [];
       for (const name of found.reads.keys()) if (name in data) names.push(name);
       for (const name of found.changed) if (name in data) return null;
+      // A function called by its name has the data as its `this`, and could add a name to a copy.
+      if (Object.getPrototypeOf(data) === null) for (const name of found.called) if (name in data) return null;
       // The message of an error the code catches would name `locals.title`.
       if (found.catches && names.length > 0) return null;
       const key = names.join();
@@ -85,8 +87,8 @@ function withoutWith(body, locals, found, names) {
 }
 
 // Of the function's `with`: where it is in `body` (`start`, and `block`, its code), where its code
-// reads each name (`short`: as `{ name }`), the names it declares, assigns or deletes, and whether it
-// catches errors. Null when the `with` has to stay whatever the data.
+// reads each name (`short`: as `{ name }`), the names it declares, assigns or deletes, those it
+// calls, and whether it catches errors. Null when the `with` has to stay whatever the data.
 function readWith(parser, params, body, locals) {
   // As `new Function` puts them together.
   const head = `(function anonymous(${params}\n) {\n`;
@@ -98,6 +100,7 @@ function readWith(parser, params, body, locals) {
   let catches = false;
   const reads = new Map();
   const changed = new Set();
+  const called = new Set();
   // The names a pattern binds or assigns.
   const change = (target) => {
     switch (target?.type) {
@@ -181,6 +184,8 @@ function readWith(parser, params, body, locals) {
       else if (node.type === "UpdateExpression" || (node.type === "UnaryExpression" && node.operator === "delete")) change(node.argument);
       else if (node.type === "VariableDeclarator" || node.type.startsWith("Class")) change(node.id);
       else if (node.type === "CatchClause") change(node.param);
+      else if (node.type === "CallExpression" && node.callee.type === "Identifier") called.add(node.callee.name);
+      else if (node.type === "TaggedTemplateExpression" && node.tag.type === "Identifier") called.add(node.tag.name);
       else if (/Function/.test(node.type)) {
         change(node.id);
         node.params.forEach(change);
@@ -191,5 +196,5 @@ function readWith(parser, params, body, locals) {
   };
   visit(fn.body, false, false);
   if (stays || block === null) return null;
-  return { start: block.start - head.length, block: block.body.start - head.length, reads, changed, catches };
+  return { start: block.start - head.length, block: block.body.start - head.length, reads, changed, called, catches };
 }

@@ -10,7 +10,7 @@ const source = process.binding("natives")["internal/deps/acorn/acorn/dist/acorn"
 const m = { exports: {} };
 new Function("exports", "module", source)(m.exports, m);
 // A page's data as the worker gives it: ejs hands the function that itself.
-const view = new Proxy({ title: "v", toString: undefined }, {});
+const view = new Proxy({ title: "v", toString: undefined, who() { return this === view } }, {});
 const make = withLocalsCompiler(() => m.exports, Function, (data) => data === view || (!types.isProxy(data) && Object.getPrototypeOf(data) === null));
 const PARAMS = "locals, escapeFn, include, rethrow";
 // The text ejs 3.1.10 makes of a template whose code is `body`.
@@ -160,7 +160,7 @@ const CASES: &[(&str, &str, bool)] = &[
     (
         "for (const i of list) __append(who(i) + who?.(i) + who`a` + (who)(i) + (0, who)(i))",
         "{ list: [1], name: 'n', who() { return this && this.name } }",
-        true,
+        false,
     ),
     (
         "for (const i of list) __append(title)",
@@ -334,6 +334,21 @@ console.log(JSON.stringify(locals.map((l) => [call(real, l), call(made, l), made
             ["vv", "vv", true],
         ])
     );
+}
+
+/// A function of the page's own data still has that as its `this`.
+#[test]
+fn a_function_of_the_view_is_called_on_it() {
+    let Some(got) = run(r#"
+const code = "for (const i of [1]) __append([who(i), who?.(i), who`a`, (who)(i), (0, who)(i)].join())";
+const real = new Function(PARAMS, text(code));
+const made = make([PARAMS, text(code)], real);
+console.log(JSON.stringify([call(real, view), call(made, view), made.without(view) !== null]));"#)
+    else {
+        return;
+    };
+    let want = "true,true,true,true,false";
+    assert_eq!(got, serde_json::json!([want, want, true]));
 }
 
 /// Only a function of ejs's shape, and one whose code repeats something: the rest costs a parse and
