@@ -15612,3 +15612,220 @@ fn a_node_without_load_hooks_lists_no_scripts_where_the_config_loaded_11ty() {
     let said = build(&["--no-order-check"]);
     assert!(!said.contains(listed), "no record is kept: {said}");
 }
+
+/// Every file under `_site`, with its text.
+fn site_files(dir: &Path) -> Vec<(String, String)> {
+    fn walk(at: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+        for e in fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else {
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy();
+                out.push((rel.replace('\\', "/"), fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let root = dir.join("_site");
+    let mut out = Vec::new();
+    walk(&root, &root, &mut out);
+    out.sort();
+    out
+}
+
+fn pages(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect()
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1224-virtual-layout`): a virtual template in the
+/// includes folder is a layout like any file there, and writes no page of its own.
+#[test]
+fn a_virtual_layout_is_used_and_not_written() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            "node_modules/css-plugin/index.js",
+            r#"module.exports = (c) => {
+  c.addTemplate('_includes/l.njk', '<b>{{ content | safe }}</b>', {});
+  c.addTemplate('v.md', 'virtual', { layout: 'l.njk' });
+};
+"#,
+        ),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addPlugin(require("css-plugin"), {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/b.njk", "n\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("a/index.html", "<p>md</p>\n"),
+                ("b/index.html", "n\n"),
+                ("v/index.html", "<b><p>virtual</p>\n</b>"),
+            ]),
+            "{how}: {out}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1227-layouts-dir`): with a separate `dir.layouts`, the
+/// virtual layout is found there, and neither folder's virtual templates are written.
+#[test]
+fn a_virtual_layout_in_a_separate_layouts_folder_is_used_and_not_written() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addTemplate('_layouts/l.njk', '<b>{{ content | safe }}</b>', {});
+  c.addTemplate('_includes/i.njk', '<i>{{ content | safe }}</i>', {});
+  c.addTemplate('v.md', 'virtual', { layout: 'l.njk' });
+  return { templateFormats: ["md", "njk"], dir: { input: "src", layouts: "_layouts" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("a/index.html", "<p>md</p>\n"),
+                ("v/index.html", "<b><p>virtual</p>\n</b>"),
+            ]),
+            "{how}: {out}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1227-lookup` and `probes/1227-order`): a virtual layout is
+/// looked up as a file is (aliases, bare names, chains, front matter under its data).
+#[test]
+fn virtual_layouts_are_looked_up_like_files() {
+    if !has_node() {
+        return;
+    }
+    let mut files = vec![(
+        ".eleventy.js",
+        r#"module.exports = function (c) {
+  c.addTemplate('_includes/bare.njk', '<bare>{{ content | safe }}{{ t }}</bare>', { t: 'data' });
+  c.addTemplate('_includes/fm.njk', '---\nf: front\nlayout: disk.njk\n---\n<fm>{{ content | safe }}{{ f }}</fm>', {});
+  c.addTemplate('_includes/top.njk', '<top>{{ content | safe }}</top>', {});
+  c.addTemplate('_includes/sub/deep.liquid', '<deep>{{ content }}</deep>', {});
+  c.addTemplate('_includes/md.md', '# h\n\n{{ content }}', {});
+  c.addTemplate('./_includes/y.md', 'virtual-y:{{ content }}', {});
+  c.addTemplate('_includes/both.njk', '---\na: front\nb: front\n---\n{{ a }} {{ b }} {{ content | safe }}', { b: 'object' });
+  c.addLayoutAlias('al', 'top.njk');
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#
+        .to_string(),
+    )];
+    files.push((
+        "src/_includes/disk.njk",
+        "<disk>{{ content | safe }}</disk>\n".into(),
+    ));
+    files.push((
+        "src/_includes/under.njk",
+        "---\nlayout: top.njk\n---\n<under>{{ content | safe }}</under>\n".into(),
+    ));
+    files.push((
+        "src/_includes/y.njk",
+        "disk-y:{{ content | safe }}\n".into(),
+    ));
+    let layouts = [
+        ("p1", "bare"),
+        ("p2", "bare.njk"),
+        ("p3", "fm.njk"),
+        ("p4", "under.njk"),
+        ("p5", "al"),
+        ("p7", "sub/deep.liquid"),
+        ("p8", "md.md"),
+        ("y", "y"),
+        ("z", "both.njk"),
+    ];
+    let sources: Vec<(String, String)> = layouts
+        .iter()
+        .map(|(p, l)| {
+            (
+                format!("src/{p}.md"),
+                format!("---\nlayout: {l}\n---\npage {p}\n"),
+            )
+        })
+        .collect();
+    let all: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (*p, t.as_str()))
+        .chain(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())))
+        .collect();
+    for (how, t, out) in build_plain_and_ported(&all) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("p1/index.html", "<bare><p>page p1</p>\ndata</bare>"),
+                ("p2/index.html", "<bare><p>page p2</p>\ndata</bare>"),
+                (
+                    "p3/index.html",
+                    "<disk><fm><p>page p3</p>\nfront</fm></disk>\n"
+                ),
+                (
+                    "p4/index.html",
+                    "<top><under><p>page p4</p>\n</under>\n</top>"
+                ),
+                ("p5/index.html", "<top><p>page p5</p>\n</top>"),
+                ("p7/index.html", "<deep><p>page p7</p>\n</deep>"),
+                ("p8/index.html", "<h1>h</h1>\n<p>page p8</p>\n"),
+                ("y/index.html", "<p>virtual-y:<p>page y</p></p>\n"),
+                ("z/index.html", "front object <p>page z</p>\n"),
+            ]),
+            "{how}: {out}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1227-same-path` and `probes/1227-unlisted`): a virtual
+/// layout wins over a file at its path, in a listed format or not, with nothing to warn about.
+#[test]
+fn a_virtual_layout_wins_over_the_file_at_its_path() {
+    if !has_node() {
+        return;
+    }
+    for formats in [r#"["md", "njk"]"#, r#"["md"]"#] {
+        let config = format!(
+            r#"module.exports = function (c) {{
+  c.addTemplate('_includes/l.njk', '<virtual>{{{{ content | safe }}}}</virtual>', {{}});
+  c.addTemplate('_includes/inc.njk', 'virtual', {{}});
+  return {{ templateFormats: {formats}, dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let files = [
+            (".eleventy.js", config.as_str()),
+            ("src/_includes/l.njk", "<disk>{{ content | safe }}</disk>\n"),
+            ("src/_includes/inc.njk", "disk\n"),
+            ("src/a.md", "---\nlayout: l.njk\n---\nmd\n"),
+        ];
+        for (how, t, out) in build_plain_and_ported(&files) {
+            assert_eq!(
+                site_files(t.path()),
+                pages(&[("a/index.html", "<virtual><p>md</p>\n</virtual>")]),
+                "{how} {formats}: {out}"
+            );
+            assert!(!out.contains("addTemplate"), "{how} {formats}: {out}");
+        }
+    }
+}
