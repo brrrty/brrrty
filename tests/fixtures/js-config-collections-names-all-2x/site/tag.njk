@@ -1,0 +1,10 @@
+---
+pagination:
+  data: collections
+  size: 1
+  alias: tag
+  filter: [all]
+  addAllPagesToCollections: true
+permalink: "tags/{{ tag }}/index.html"
+---
+{{ tag }}: {% for p in collections[tag] %}{{ p.url }} {% endfor %}{{ collections.all.length }}

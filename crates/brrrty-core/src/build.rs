@@ -5200,7 +5200,7 @@ fn build_once(
     // A page is tried in several orders (see `any_order`) only while no
     // function is known to keep state between calls: the extra calls would
     // change what the later pages get.
-    let tries_orders = !brrrty_js::serial::requested(&root);
+    let tries_orders = !brrrty_js::serial::keeps_state(&root);
     // The templates whose pages are in some collection.
     let in_collections: Vec<bool> = entries
         .iter()
@@ -5273,13 +5273,6 @@ fn build_once(
                                 help,
                             )
                         };
-                        // A config collection's function is given the pages in one
-                        // order, and may keep anything it sees there.
-                        if in_collections[i] && !opts.config.collections.is_empty() {
-                            return Err(refused(
-                                "The template's own pages are in `collections` too, in an order that changes with the order its files load, and the config's collections are given them in that order. Set `eleventyExcludeFromCollections: true` on it, or paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
-                            ));
-                        }
                         let known = names
                             // A function that keeps state, or the I18n plugin's map of
                             // pages, may follow the order the pages come in.
@@ -5295,11 +5288,10 @@ fn build_once(
                                 "11ty's key order here changes with the order its files load, and these pages (their paths or their data) change with it; Brrrty refuses them rather than guess. Paginate one collection by name (`collections.post`), which is sorted by date and the same every time.",
                             ));
                         };
-                        if !in_collections[i] {
-                            made[i] = Some(pages);
-                            return Ok(Vec::new());
-                        }
-                        held.extend(publishes[i].iter().cloned());
+                        // The config's own collections never hold them: a function that asks
+                        // for these pages is refused (see `collections::build`).
+                        let tags = publishes[i].iter();
+                        held.extend(tags.filter(|t| !config_names.contains(*t)).cloned());
                         let items: Vec<Page> = pages.iter().map(|p| p.collection_page()).collect();
                         lock(&shared.items_withheld).add(&items, &pages);
                         slot_items[i] = items.iter().map(|x| x.item.clone()).collect();
@@ -5363,6 +5355,9 @@ fn build_once(
                     }
                     for v in p.data.values_mut() {
                         remade.update(v);
+                    }
+                    for place in p.places.iter_mut().flatten() {
+                        place.update(&mut remade);
                     }
                     remade.update(item);
                     // A page that isn't written (`permalink: false`) stays so.
@@ -5898,6 +5893,9 @@ fn build_once(
                     if k != "collections" {
                         remade.update(v);
                     }
+                }
+                for place in p.places.iter_mut().flatten() {
+                    place.update(&mut remade);
                 }
                 p.data
                     .insert("collections".to_string(), Value::Object(rebuilt.clone()));
@@ -6850,7 +6848,11 @@ fn build_once(
         report.problems.extend(stop);
         return finish(report, strict, start);
     }
-    report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
+    // For the record of the order check, which a build with the check turned off doesn't keep. Before
+    // Node 22.15 the list takes a while to make.
+    if opts.js.order_check {
+        report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
+    }
     if let Some(c) = &js_calls {
         for p in c.reads(js_hooks) {
             if p.is_relative() {

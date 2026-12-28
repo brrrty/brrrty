@@ -1,0 +1,6 @@
+# A template with one page per name in `collections`, whose pages stay in the collections, under a
+# config `all` that lists the posts only and links neighbours, on a site whose template order isn't
+# known (a JavaScript template) (brrrty#1218). Expected output from real 11ty 2.0.1
+# (fixtures-refresh).
+eleventy = "2.0.1"
+node = true

@@ -1,0 +1,3 @@
+{% for p in collections.all %}{{ p.url }} {% endfor %}
+{{ prevPost.url }}|{{ nextPost.data.title }}
+{{ content | safe }}

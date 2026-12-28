@@ -707,6 +707,9 @@ pub struct Worker {
     lines_sent: usize,
     /// The last request sent by then.
     contents_end: Option<u64>,
+    /// The files loaded when the pages' calls had ended ([`JsRuntime::loaded`]), asked for while the
+    /// order check ran.
+    listed: Option<Option<Vec<PathBuf>>>,
     /// [`Record`]s without a reply, of the calls told of so far ([`JsRuntime::plan`]), or why one
     /// can't be.
     planning: Result<Vec<Record>, String>,
@@ -1358,6 +1361,7 @@ impl Worker {
             replayed: 0,
             lines_sent: 0,
             contents_end: None,
+            listed: None,
             planning: Ok(Vec::new()),
             ahead: None,
             ends_free: HashSet::new(),
@@ -1405,6 +1409,14 @@ impl Worker {
             };
             walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), walk);
         }
+    }
+
+    /// Have the files loaded listed while the replays run in Nodes of their own: before Node 22.15 it
+    /// takes a while, and this Node has nothing else to do. What it loads after the pages' calls gave
+    /// no page anything.
+    fn list_loaded(&mut self) {
+        self.listed = None;
+        self.listed = Some(self.loaded());
     }
 
     /// Note whether this build froze the data files' values or had to walk them, for the
@@ -3100,12 +3112,12 @@ impl Worker {
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
     /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
-    /// what follows that order.
-    fn again_serially(&mut self, why: &str) -> RuntimeFailure {
+    /// what follows that order, `kind` whether a function keeps something between calls.
+    fn again_serially(&mut self, why: &str, kind: brrrty_js::serial::Why) -> RuntimeFailure {
         if trace() {
             eprintln!("note: the build is made again, one page at a time: {why}");
         }
-        brrrty_js::serial::request(&self.root);
+        brrrty_js::serial::request(&self.root, kind);
         let mut f = self.fail(&format!(
             "{why}, so the pages are rendered one at a time in 11ty's order"
         ));
@@ -4209,7 +4221,10 @@ impl JsRuntime for Worker {
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.
         if !self.serial && self.drew_seeded {
-            return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+            return JsResult::Failed(self.again_serially(
+                "seeded random numbers were drawn",
+                brrrty_js::serial::Why::SeededDraws,
+            ));
         }
         match self.kept_lists_change() {
             Ok(false) => {}
@@ -4316,6 +4331,7 @@ impl JsRuntime for Worker {
         let (a, b) = if self.serial {
             drop(a);
             b.run(calls);
+            self.list_loaded();
             (Ok(Vec::new()), b.finish())
         } else {
             a.run(calls.clone());
@@ -4323,6 +4339,7 @@ impl JsRuntime for Worker {
             if self.replayed == 0 {
                 self.start_others(&calls);
             }
+            self.list_loaded();
             let mut a = a.finish();
             for r in self.starters.drain(..) {
                 // They make none of the renders `left` is about.
@@ -4370,11 +4387,10 @@ impl JsRuntime for Worker {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
                 }
-                JsResult::Failed(
-                    self.again_serially(
-                        "a function's result depends on the order of the pages' calls",
-                    ),
-                )
+                JsResult::Failed(self.again_serially(
+                    "a function's result depends on the order of the pages' calls",
+                    brrrty_js::serial::Why::State,
+                ))
             }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries
@@ -4430,6 +4446,9 @@ impl JsRuntime for Worker {
     }
 
     fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        if let Some(listed) = self.listed.take() {
+            return listed;
+        }
         let text = op_text("loaded", |_| {});
         match self.request(Request::new("loaded", text), "the list of files loaded") {
             JsResult::Ok(d) => {
