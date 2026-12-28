@@ -8187,6 +8187,132 @@ fn the_order_check_does_not_write_the_same_file_again() {
     }
 }
 
+/// The ways to write "body{}" and not wait for it.
+const NOT_WAITED_FOR: [&str; 3] = [
+    // The callback is one too many, and is never called.
+    r#"fs.promises.writeFile("gen/s.css", "body{}", "utf8", () => {});"#,
+    r#"fs.writeFile("gen/s.css", "body{}", () => {});"#,
+    r#"fs.promises.writeFile("gen/s.css", (function* () { yield "body"; yield "{}"; })());"#,
+];
+
+/// What the `after` handler read of the file that `write` makes, and what it holds after the build.
+/// `busy(n, times)` keeps Node's four threads that write at work.
+fn written_without_waiting(filter: &str, handler: &str, args: &[&str]) -> [String; 2] {
+    let config = format!(
+        r#"import fs from "node:fs";
+import {{ pbkdf2 }} from "node:crypto";
+const busy = (n, times) => {{
+  for (let i = 0; i < n; i++) pbkdf2("a", "b", times, 64, "sha512", () => {{}});
+}};
+export default function (c) {{
+  {filter}
+  c.on("eleventy.before", () => {{
+    let first = true;
+    try {{ fs.mkdirSync("gen"); }} catch {{ first = false; }}
+    {handler}
+  }});
+  c.on("eleventy.after", () => fs.writeFileSync("seen.txt", fs.readFileSync("gen/s.css", "utf8")));
+}}
+"#
+    );
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", &config),
+            ("a.njk", "{{ \"a\" | wait }}"),
+        ],
+        args,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    ["seen.txt", "gen/s.css"].map(|p| fs::read_to_string(t.path().join(p)).unwrap())
+}
+
+/// The order check's workers run the `before` handler too. One that found a file the build had
+/// emptied and not yet written took it for a file to write, emptied it after the build had written
+/// it, and was stopped before its own write: the file stayed empty.
+///
+/// The build's write goes on once a worker has begun its own (or after a second, when none does
+/// before), which empties the file only after 4 pieces of work, and writes it well after the check
+/// has compared: after 8 more, or after a timer.
+#[test]
+fn the_order_check_leaves_no_file_empty_that_a_handler_does_not_wait_for() {
+    if !has_node() {
+        return;
+    }
+    let filter = r#"c.addAsyncFilter("wait", async (s) => { await new Promise((r) => setTimeout(r, 1000)); return s; });"#;
+    for write in [
+        r#"fs.promises.writeFile("gen/s.css", "body{}"); fs.writeFileSync("begun", ""); busy(8, 1000000);"#,
+        r#"fs.promises.writeFile("gen/s.css", (async function* () { await new Promise((r) => setTimeout(r, 2000)); yield "body{}"; })()); fs.writeFileSync("begun", "");"#,
+    ] {
+        let handler = format!(
+            r#"async function* slow() {{
+      for (let i = 0; i < 100 && !fs.readdirSync(".").includes("begun"); i++) await new Promise((r) => setTimeout(r, 10));
+      yield "body{{}}";
+    }}
+    if (first) return void fs.promises.writeFile("gen/s.css", slow());
+    busy(4, 300000);
+    {write}"#
+        );
+        let got = written_without_waiting(filter, &handler, &[]);
+        assert_eq!(got, ["body{}", "body{}"], "{write}");
+    }
+}
+
+/// A write goes on only between the calls of the site's functions, and a build can be over soon:
+/// the `after` handlers still find whole what the build wrote.
+#[test]
+fn an_after_handler_reads_whole_files_a_before_handler_did_not_wait_for() {
+    if !has_node() {
+        return;
+    }
+    let filter = r#"c.addFilter("wait", (s) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); return s; });"#;
+    for write in NOT_WAITED_FOR {
+        let handler = format!("{write}\n    busy(8, 400000);");
+        let got = written_without_waiting(filter, &handler, &["--no-order-check"]);
+        assert_eq!(got, ["body{}", "body{}"], "{write}");
+    }
+}
+
+/// A plugin may start to read files as the config adds it, and not wait. 11ty has work of its own
+/// before it runs the `before` handlers, and the files are read by then: a handler that writes
+/// them again must not have the plugin read them empty.
+#[test]
+fn a_before_handler_starts_after_the_files_the_config_reads() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"import fs from "node:fs";
+import { readFile } from "node:fs/promises";
+export default function (c) {
+  const read = (async () => {
+    let all = "";
+    for (let i = 0; i < 40; i++) all += (await readFile("token.txt", "utf8")) || "-";
+    return all;
+  })();
+  c.on("eleventy.before", () => {
+    fs.writeFileSync("token.txt", "");
+    setTimeout(() => fs.writeFileSync("token.txt", "x"), 100);
+  });
+  c.on("eleventy.after", async () => fs.writeFileSync("seen.txt", await read));
+}
+"#;
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_with(
+            &[
+                ("package.json", "{\"type\":\"module\"}\n"),
+                ("eleventy.config.js", config),
+                ("token.txt", "x"),
+                ("a.njk", "a"),
+            ],
+            args,
+        );
+        let s = text(&o);
+        assert!(o.status.success(), "{s}");
+        let seen = fs::read_to_string(t.path().join("seen.txt")).expect(&s);
+        assert_eq!(seen, "x".repeat(40), "{args:?}");
+    }
+}
+
 /// A file only the first run wrote is still there when the build is done, as is one that was
 /// there before it.
 #[test]

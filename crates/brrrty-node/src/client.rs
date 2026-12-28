@@ -117,6 +117,7 @@ fn logged(op: &str) -> bool {
             | "missedFiles"
             | "hideFiles"
             | "leaveFiles"
+            | "filesWritten"
             | "loadsChanged"
             | "exportsFinal"
             | "describe"

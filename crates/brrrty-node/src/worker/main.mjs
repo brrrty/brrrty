@@ -289,6 +289,27 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
 const leaving = { on: false, why: null, beside: null };
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
+// The changes to files the site's code started that haven't ended, whether it waits for them or not.
+const filesChanging = new Set();
+// Until there are none. A write empties its file first, so before that a file may be read empty.
+// Bounded, as `settled` is: one may write what never ends.
+async function filesWritten() {
+  const until = rawNow() + 15000;
+  while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
+}
+// Until the file work that the site's code started, and what it goes on to, has ended: none is left
+// for a few turns. 11ty has work of its own between loading the config and its first event, in which
+// a plugin's reads end; Brrrty has next to none. Bounded, as 11ty doesn't wait for them either.
+// (`CloseReq`: a promise's read closes its file last.)
+const FILE_WORK = new Set(["FSReqPromise", "FSReqCallback", "CloseReq"]);
+async function filesQuiet() {
+  const until = rawNow() + 1000;
+  for (let turns = 0; turns < 3 && rawNow() < until; turns++) {
+    await new Promise((r) => realSetImmediate(r));
+    if (process.getActiveResourcesInfo().some((r) => FILE_WORK.has(r))) turns = -1;
+  }
+}
+const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
   const lstat = fs.lstatSync.bind(fs);
@@ -346,6 +367,33 @@ const Thread = threads.Worker;
   let changes = (what) => {
     leaving.why ??= what;
   };
+  for (const n of FILE_CHANGES) {
+    replace(fs, n, (real) => function (...args) {
+      const cb = args[args.length - 1];
+      // The call itself says what is wrong.
+      if (typeof cb !== "function") return real.apply(this, args);
+      const change = {};
+      args[args.length - 1] = function (...got) {
+        filesChanging.delete(change);
+        return cb.apply(this, got);
+      };
+      filesChanging.add(change);
+      let started = false;
+      try {
+        const result = real.apply(this, args);
+        started = true;
+        return result;
+      } finally {
+        if (!started) filesChanging.delete(change);
+      }
+    });
+    // The promise given is the one that fails, so a failure nobody handles is still seen.
+    replace(fs.promises, n, (real) => function (...args) {
+      const change = {};
+      filesChanging.add(change);
+      return real.apply(this, args).finally(() => filesChanging.delete(change));
+    });
+  }
   // A replay runs the `eleventy.before` handlers again while the build's pages read what they
   // wrote. Writing a file empties it first, so one that would only get what it holds already is
   // left as it is: a page never reads it half written.
@@ -488,8 +536,7 @@ const Thread = threads.Worker;
       changes("write");
       return real.apply(this, args);
     };
-    const names = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
-    for (const n of names) {
+    for (const n of FILE_CHANGES) {
       for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
         if (typeof obj[name] === "function") replace(obj, name, wrote);
       }
@@ -7848,6 +7895,9 @@ async function handle(req) {
       // file: that replay waits for the end, and the counts with it, unless it `leaves` the files alone.
       const { wrote } = fileMisses;
       if (req.contents === true && wrote && req.leaves !== true) return { ok: null, wrote };
+      // The replays start on what is asked here. One that finds a file emptied and not written yet
+      // would write it too, and empty it again when it is whole.
+      await filesWritten();
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
@@ -7859,6 +7909,10 @@ async function handle(req) {
       fileMisses.counts.clear();
       fileMisses.wrote = false;
       return { ok: null, missed, wrote };
+    }
+    case "filesWritten": {
+      await filesWritten();
+      return { ok: null };
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
