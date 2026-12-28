@@ -448,3 +448,30 @@ fn printing_a_value_reads_only_the_large_values_in_it() {
     );
     assert_eq!(page, "bad: ");
 }
+
+/// Each page's own large value is read where a filter is given it. The worker notes the id of every
+/// list and object in it: an entry in a weak collection for each cost most of the reading.
+#[test]
+fn reading_a_large_value_puts_nothing_in_a_weak_collection() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  let entries = 0;
+  for (const [proto, name] of [[WeakSet.prototype, "add"], [WeakMap.prototype, "set"]]) {
+    const native = proto[name];
+    proto[name] = function (...args) {
+      if (!util.types.isProxy(args[0]) && Object.hasOwn(args[0], "text") && Object.hasOwn(args[0], "links")) entries++;
+      return Reflect.apply(native, this, args);
+    };
+  }
+  c.addFilter("entries", (graph) => `${Object.keys(graph.nodes).length} nodes, ${entries} entries`);"#,
+        "{{ graph | entries }}",
+    );
+    let o = build(&t, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for i in 0..PAGES {
+        let page = fs::read_to_string(t.path().join(format!("_site/n{i:02}/index.html"))).unwrap();
+        assert_eq!(page, format!("{PAGES} nodes, 0 entries"), "page {i}");
+    }
+}
