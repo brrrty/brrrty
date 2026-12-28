@@ -104,11 +104,16 @@ export default {
   ratio(coll, tags) {
     plain ??= JSON.parse(JSON.stringify(coll));
     const own = [...tags];
-    // The best of a few, so a pause on a busy machine doesn't count.
+    const wrapped = () => related(coll, "/p1/", own);
+    const copied = () => related(plain, "/p1/", own);
+    // As many calls of each before any is timed, so neither is measured before it is optimised.
+    for (let k = 0; k < 50; k++) { wrapped(); copied(); }
+    // The best of many, so a pause on a busy machine doesn't count. Each sample of the plain
+    // copy is ten calls, so that it is not too short to time.
     let a = Infinity, b = Infinity;
-    for (let n = 0; n < 8; n++) {
-      a = Math.min(a, time(() => related(coll, "/p1/", own)));
-      b = Math.min(b, time(() => { for (let k = 0; k < 10; k++) related(plain, "/p1/", own); }) / 10);
+    for (let n = 0; n < 30; n++) {
+      a = Math.min(a, time(wrapped));
+      b = Math.min(b, time(() => { for (let k = 0; k < 10; k++) copied(); }) / 10);
     }
     return a / b;
   },
@@ -215,6 +220,9 @@ fn kept(n: usize) -> (Value, Value) {
 
 /// Where every file is strict, a kept collection's items are read with no trap at all.
 /// About 3.4 times a plain list's time, and 34 before; a bound of 5 failed once on a busy machine.
+/// Each sample is one call, and there are many: other tests run beside this one, and on a busy
+/// machine a sample of twenty calls is rarely run without a pause. The best of twelve such samples
+/// read 2 to 22 times on macOS where the best single calls read 3.1 every time.
 #[test]
 fn a_kept_collection_is_read_like_a_plain_list() {
     let Some(node) = node() else { return };
@@ -230,12 +238,12 @@ const pick = (coll, url) => coll.filter((i) => {
   return n > 0;
 });
 let plain;
-const time = (f) => { const t = performance.now(); for (let k = 0; k < 20; k++) f(); return performance.now() - t; };
+const time = (f) => { const t = performance.now(); f(); return performance.now() - t; };
 export default {
   ratio(coll) {
     plain ??= JSON.parse(JSON.stringify(coll));
     let a = Infinity, b = Infinity;
-    for (let n = 0; n < 12; n++) {
+    for (let n = 0; n < 240; n++) {
       a = Math.min(a, time(() => pick(coll, "/p1/")));
       b = Math.min(b, time(() => pick(plain, "/p1/")));
     }

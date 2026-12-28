@@ -9,13 +9,17 @@ mod client;
 pub mod decode;
 mod find;
 mod replay;
+mod size;
 mod source_file;
 pub mod stack;
+mod walk_memo;
 mod wire;
 
 pub use client::{RunMode, Worker, WorkerError, encode, stop_all};
 pub use decode::decode;
 pub use find::{AskedNode, MIN_NODE, NodeInfo, NodeMissing, ask_node, find_node, parse_version};
+pub use size::note_output;
+pub use walk_memo::{LOCKFILES, cache_folder, stamp};
 
 /// The worker's value encoding, as JavaScript source.
 pub const ENCODE_SOURCE: &str = include_str!("worker/encode.mjs");

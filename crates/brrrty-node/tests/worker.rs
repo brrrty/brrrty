@@ -714,7 +714,8 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
     let mut vars = TemplateVars::default();
     vars.values
         .insert("title".into(), Value::String("T".into()));
-    let mut call = |file: &str, vars: Option<&TemplateVars>| {
+    let vars = std::sync::Arc::new(vars);
+    let mut call = |file: &str, vars: Option<&std::sync::Arc<TemplateVars>>| {
         let f = ok(w.load(&t.path().join(file), false)).functions[0].1;
         let this = NunjucksThis {
             base: &base,
@@ -765,8 +766,9 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     let mut vars = TemplateVars::default();
     vars.values
         .insert("title".into(), Value::String("T".into()));
+    let vars = std::sync::Arc::new(vars);
     let f = ok(w.load(&t.path().join("count.js"), false)).functions[0].1;
-    let mut call = |vars: Option<&TemplateVars>| {
+    let mut call = |vars: Option<&std::sync::Arc<TemplateVars>>| {
         let this = NunjucksThis {
             base: &base,
             guard: &[],

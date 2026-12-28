@@ -1,0 +1,7 @@
+---
+title: A
+linksTo: ["/p/one/"]
+---
+{% for p in collections.post %}{{ p.data.backlinks | join(" ") }};{% for m in p.data.mentions %}{{ m.title }} {% endfor %}
+{% endfor %}own: {% for m in mentions %}{{ m.title }} {% endfor %}
+all: {% for p in collections.all %}{{ p.url }}={{ p.data.mentions | length }} {% endfor %}

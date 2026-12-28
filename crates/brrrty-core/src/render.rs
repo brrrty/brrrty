@@ -3,6 +3,7 @@
 //! runs them. `.md` and `.html` run the config's `markdownTemplateEngine`
 //! and `htmlTemplateEngine` (Liquid by default).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,11 +14,12 @@ use brrrty_liquid::{ErrorKind, LiquidError};
 use brrrty_markdown::MarkdownRenderer;
 use indexmap::IndexMap;
 
+use crate::data::without_hidden;
 use crate::layout::{Kind, LayoutFile};
 use crate::options::{FormatEngine, TemplateEngines};
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, codes};
-use crate::templates::{Compiled, Lang, Langs, TplError, has_tags};
+use crate::templates::{Compiled, Lang, Langs, Rendered, TplError, Writes, has_tags};
 use brrrty_nunjucks::ChunkMode;
 
 /// What runs on a page's body.
@@ -558,6 +560,8 @@ pub(crate) struct Job<'a> {
     pub body_line: usize,
     pub engines: Engines,
     pub data: &'a IndexMap<String, Value>,
+    /// Keys of `data` its Nunjucks templates don't see (see [`without_hidden`]).
+    pub hidden: &'a [String],
     pub layouts: &'a [Arc<LayoutFile>],
     /// A feed's template, which Brrrty renders itself.
     pub feed: Option<&'a crate::plugins::rss::FeedTemplate>,
@@ -570,6 +574,8 @@ pub(crate) struct Job<'a> {
     /// Why the page has no `collections`, when the collections can't be
     /// built: a JavaScript template or layout reading it is refused.
     pub gap: Option<&'a str>,
+    /// The page is in the collections, which hold its data.
+    pub in_collections: bool,
 }
 
 impl Job<'_> {
@@ -587,6 +593,61 @@ impl Job<'_> {
     }
 }
 
+/// What one layout read of the `collections`.
+pub(crate) struct LayoutReads {
+    pub reads: brrrty_js::traps::Reads,
+    /// A custom extension's render: the replay check can give it its lists in another order.
+    pub own_lists: bool,
+}
+
+/// Tells one layout's reads from those before it on this thread, which has all of them again once
+/// this drops.
+struct Reading {
+    before: Option<brrrty_js::traps::Reads>,
+    handed: bool,
+    unnamed: bool,
+}
+
+impl Reading {
+    fn start() -> Reading {
+        Reading {
+            before: Some(brrrty_js::traps::swap_reads(Default::default())),
+            handed: brrrty_js::traps::swap_handed(false),
+            unnamed: brrrty_js::traps::swap_unnamed(false),
+        }
+    }
+
+    fn finish(mut self, js: bool) -> LayoutReads {
+        let (mut reads, handed, unnamed) = self.end();
+        // A custom extension's render is handed all of them too, and says which it read.
+        reads.all |= unnamed || handed && !js;
+        LayoutReads {
+            reads,
+            own_lists: js && !unnamed,
+        }
+    }
+
+    fn end(&mut self) -> (brrrty_js::traps::Reads, bool, bool) {
+        let Some(mut all) = self.before.take() else {
+            return Default::default();
+        };
+        let mine = brrrty_js::traps::swap_reads(Default::default());
+        all.add(mine.clone());
+        brrrty_js::traps::swap_reads(all);
+        let handed = brrrty_js::traps::swap_handed(false);
+        brrrty_js::traps::swap_handed(handed || self.handed);
+        let unnamed = brrrty_js::traps::swap_unnamed(false);
+        brrrty_js::traps::swap_unnamed(unnamed || self.unnamed);
+        (mine, handed, unnamed)
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// A rendered page and the variables it read that nothing defined.
 pub(crate) struct Output {
     pub html: String,
@@ -600,6 +661,45 @@ pub(crate) struct Output {
     pub reversed: bool,
     /// The page's own render resolved to a Buffer. Only a content render sets it.
     pub buffer: bool,
+    /// What the page's own render changed in the page's data, for its layouts. Only a content
+    /// render sets it.
+    pub writes: Writes,
+}
+
+/// The keys 11ty itself goes by after a page's content rendered: `layout` picks the layout, the
+/// transforms get `page`, and `content` and `collections` are what 11ty puts there.
+const KEYS_11TY_READS: &[&str] = &["layout", "page", "content", "collections"];
+
+/// Refuses writes to the page's data that Brrrty doesn't follow: those 11ty itself acts on, and any
+/// on a page in the collections. They hold that same data, and other pages have more ways to it than
+/// Brrrty sees (a computed value, a list the config kept), so it is the page that writes that is
+/// refused, whoever reads it.
+fn check_writes(writes: &Writes, job: &Job<'_>, file: &Path) -> Result<(), Problem> {
+    let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
+        return match writes.changed() {
+            Some(key) if job.in_collections => Err(Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "a tag here writes to `{key}` in the page's data, which other pages can read through `collections`"
+                ),
+            )
+            .with_path(file)
+            .with_help(
+                "11ty builds this page; Brrrty can't show other pages what a tag wrote yet. Set `eleventyExcludeFromCollections: true` on the page (its layouts still get what the tag writes), or have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`.",
+            )),
+            _ => Ok(()),
+        };
+    };
+    Err(Problem::error(
+        codes::DATA_UNSUPPORTED,
+        format!(
+            "a tag here writes to `{key}` in the page's data, which 11ty goes by after the render"
+        ),
+    )
+    .with_path(file)
+    .with_help(
+        "11ty builds this page; Brrrty can't follow that write yet. A tag can write any other key.",
+    ))
 }
 
 pub(crate) struct Pipeline<'a> {
@@ -646,6 +746,20 @@ fn highlight_problem(
 }
 
 impl Pipeline<'_> {
+    /// Whether a custom Liquid tag (`addLiquidTag`) may run in the page's own content.
+    pub fn runs_liquid_tag(&self, job: &Job<'_>) -> bool {
+        let lang = match job.engines {
+            Engines::Template(lang) => Some(lang),
+            Engines::Markdown { pre } => pre,
+            Engines::Raw
+            | Engines::Js(_)
+            | Engines::MarkdownJs(_)
+            | Engines::HtmlJs(_)
+            | Engines::JsMarkdown(_) => None,
+        };
+        lang == Some(Lang::Liquid) && self.langs.liquid_in_node(job.body)
+    }
+
     /// The page's content without its layouts: what 11ty calls
     /// `templateContent`, and what a collection item's `content` holds.
     /// `content`, and when it fails, what the page read that nothing
@@ -663,6 +777,7 @@ impl Pipeline<'_> {
         undefined: &mut BTreeSet<String>,
     ) -> Result<Output, Problem> {
         let reversed = std::cell::Cell::new(false);
+        let writes = std::cell::RefCell::new(Writes::default());
         let page = |lang: Lang, undefined: &mut BTreeSet<String>| -> Result<String, Problem> {
             // Without its delimiters, a body renders as written.
             if !has_tags(lang, job.body) {
@@ -673,10 +788,16 @@ impl Pipeline<'_> {
                 .langs
                 .compile(lang, &name, job.real, job.body)
                 .map_err(|e| self.problem(&e, job))?;
-            let data = Value::Object(Arc::new(job.data.clone()));
-            let (text, did) = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
-            reversed.set(did);
-            Ok(text)
+            let hidden = match lang {
+                Lang::Nunjucks => job.hidden,
+                _ => &[],
+            };
+            let data = Value::Object(Arc::new(without_hidden(job.data, hidden).into_owned()));
+            let r = self.render(&t, &data, undefined, job, ChunkMode::Reverse)?;
+            check_writes(&r.writes, job, job.shown)?;
+            reversed.set(r.reversed);
+            *writes.borrow_mut() = r.writes;
+            Ok(r.output)
         };
         if let Some(feed) = job.feed {
             let r = crate::plugins::rss::feed::render(
@@ -702,6 +823,7 @@ impl Pipeline<'_> {
                 js: None,
                 reversed: false,
                 buffer: false,
+                writes: Writes::default(),
             });
         }
         let html = match job.engines {
@@ -715,6 +837,7 @@ impl Pipeline<'_> {
                         js: None,
                         reversed: false,
                         buffer,
+                        writes: Writes::default(),
                     }),
                     other => Ok(Output {
                         html: String::new(),
@@ -722,6 +845,7 @@ impl Pipeline<'_> {
                         js: Some(other),
                         reversed: false,
                         buffer: false,
+                        writes: Writes::default(),
                     }),
                 };
             }
@@ -738,6 +862,7 @@ impl Pipeline<'_> {
                             js: None,
                             reversed: false,
                             buffer: false,
+                            writes: Writes::default(),
                         });
                     }
                     // value-wildcard-ok: Markdown throws on every value that isn't a string
@@ -781,7 +906,8 @@ impl Pipeline<'_> {
                 // A line in the page is only known when the template
                 // language changed nothing.
                 let line = (source == job.body).then_some(job.body_line);
-                self.render_markdown(&source, job.shown, line, Some(job.data))?
+                let data = writes.borrow().over(job.data).into_owned();
+                self.render_markdown(&source, job.shown, line, Some(&data))?
             }
             Engines::Markdown { pre: None } => {
                 self.render_markdown(job.body, job.shown, Some(job.body_line), Some(job.data))?
@@ -793,21 +919,25 @@ impl Pipeline<'_> {
             js: None,
             reversed: reversed.get(),
             buffer: false,
+            writes: writes.into_inner(),
         })
     }
 
     /// The page's layout chain around `content`, its rendered content (text,
     /// or what a JavaScript template gave). `js` in the result is what the
     /// last layout gave when that isn't text. A failure comes with what the
-    /// layouts read that nothing defined, as [`Pipeline::content`]'s does.
+    /// layouts read that nothing defined, as [`Pipeline::content`]'s does. `reversed` and `writes`
+    /// are what the content's render did ([`Output`]). Each layout's reads go to `reads`.
     pub fn layouts(
         &self,
         job: &Job<'_>,
         content: &Value,
         reversed: bool,
+        writes: &Writes,
+        reads: &mut Vec<LayoutReads>,
     ) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
-        self.layouts_into(job, content, reversed, &mut undefined)
+        self.layouts_into(job, content, reversed, writes, &mut undefined, reads)
             .map_err(|p| (p, undefined))
     }
 
@@ -816,9 +946,15 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         content: &Value,
         reversed: bool,
+        writes: &Writes,
         undefined: &mut BTreeSet<String>,
+        reads: &mut Vec<LayoutReads>,
     ) -> Result<Output, Problem> {
         let mut content = content.clone();
+        let mut page_data = writes.over(job.data);
+        // 11ty 3 gives each layout a copy of the page's data, which its writes end with. Before,
+        // the page's layouts share the page's own.
+        let shares_data = !self.layout_content_keys.is_empty();
         let mode = if reversed {
             ChunkMode::Frozen
         } else {
@@ -843,9 +979,9 @@ impl Pipeline<'_> {
             // 11ty renders a layout with `{ content, ...data }`; before 3.0
             // also `layoutContent` (and before 2.0 `_layoutContent`), set
             // after the data so they win over it.
-            let mut with_content = IndexMap::with_capacity(job.data.len() + 3);
+            let mut with_content = IndexMap::with_capacity(page_data.len() + 3);
             with_content.insert("content".to_string(), content.clone());
-            for (k, v) in job.data {
+            for (k, v) in page_data.iter() {
                 with_content.insert(k.clone(), v.clone());
             }
             for key in self.layout_content_keys {
@@ -853,14 +989,35 @@ impl Pipeline<'_> {
             }
             let layout_data = Value::Object(Arc::new(with_content));
             let text = |s: String| Value::String(s.into());
+            let mut wrote = Writes::default();
+            let reading = Reading::start();
+            let mut template = |t: &Compiled, undefined: &mut BTreeSet<String>| {
+                let seen = match (t, &layout_data) {
+                    (Compiled::Nunjucks(_) | Compiled::JsNunjucks(_), Value::Object(o))
+                        if !job.hidden.is_empty() =>
+                    {
+                        Cow::Owned(Value::Object(Arc::new(
+                            without_hidden(o, job.hidden).into_owned(),
+                        )))
+                    }
+                    // value-wildcard-ok: `layout_data` is the object made above
+                    _ => Cow::Borrowed(&layout_data),
+                };
+                let r = self.render(t, &seen, undefined, job, mode)?;
+                if shares_data {
+                    check_writes(&r.writes, job, &layout.shown)?;
+                    wrote = r.writes;
+                }
+                Ok::<String, Problem>(r.output)
+            };
             content = match &layout.kind {
-                Kind::Template(t) => text(self.render(t, &layout_data, undefined, job, mode)?.0),
+                Kind::Template(t) => text(template(t, undefined)?),
                 Kind::Markdown(pre) => {
                     let out = match pre {
-                        Some(t) => self.render(t, &layout_data, undefined, job, mode)?.0,
+                        Some(t) => template(t, undefined)?,
                         None => layout.body.clone(),
                     };
-                    text(self.render_markdown(&out, &layout.shown, None, Some(job.data))?)
+                    text(self.render_markdown(&out, &layout.shown, None, Some(&page_data))?)
                 }
                 Kind::Raw => text(layout.body.clone()),
                 Kind::Js(id) => {
@@ -869,6 +1026,10 @@ impl Pipeline<'_> {
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
+            reads.push(reading.finish(matches!(layout.kind, Kind::Js(_))));
+            if !wrote.is_empty() {
+                page_data = std::borrow::Cow::Owned(wrote.over(&page_data).into_owned());
+            }
         }
         Ok(match content {
             Value::String(s) => Output {
@@ -877,6 +1038,7 @@ impl Pipeline<'_> {
                 js: None,
                 reversed: false,
                 buffer: false,
+                writes: Writes::default(),
             },
             other => Output {
                 html: String::new(),
@@ -884,6 +1046,7 @@ impl Pipeline<'_> {
                 js: Some(other),
                 reversed: false,
                 buffer: false,
+                writes: Writes::default(),
             },
         })
     }
@@ -1023,13 +1186,13 @@ impl Pipeline<'_> {
         undefined: &mut BTreeSet<String>,
         job: &Job<'_>,
         mode: ChunkMode,
-    ) -> Result<(String, bool), Problem> {
-        let r = self.langs.render_chunked(t, data, mode).map_err(|e| {
+    ) -> Result<Rendered, Problem> {
+        let mut r = self.langs.render_chunked(t, data, mode).map_err(|e| {
             undefined.extend(e.undefined().iter().cloned());
             self.problem(&e, job)
         })?;
-        undefined.extend(r.undefined);
-        Ok((r.output, r.reversed))
+        undefined.extend(std::mem::take(&mut r.undefined));
+        Ok(r)
     }
 
     /// Where an error came from: the page, one of its layouts, or a

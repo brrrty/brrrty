@@ -1917,6 +1917,181 @@ fn get_all_tried_in_every_order_reads_the_items_and_records_the_result_once() {
     );
 }
 
+/// 30 pages, each with a date of its own, over three sets of JavaScript data files, and a
+/// `latest` collection that is what `body` returns from `api`.
+fn latest_site(body: &str, day: impl Fn(usize) -> usize) -> tempfile::TempDir {
+    let config = format!(
+        "module.exports = function (c) {{\n  c.addCollection(\"latest\", (api) => {{ {body} }});\n}};\n"
+    );
+    let t = three_sets_site(&[], "return [];");
+    fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+    for i in 0..30 {
+        let set = ["a", "b", "c"][i % 3];
+        fs::write(
+            t.path().join(format!("src/{set}/p{i:02}.md")),
+            format!("---\ndate: 2024-01-{:02}\n---\np{i}\n", day(i)),
+        )
+        .unwrap();
+    }
+    fs::write(
+        t.path().join("src/index.njk"),
+        "---\ndate: 2023-01-01\n---\n{% for p in collections.latest %}{{ p.fileSlug }} {% endfor %}",
+    )
+    .unwrap();
+    t
+}
+
+/// How many orders the trace says `latest` was tried in, after a build that gives `want`.
+fn latest_tried(t: &tempfile::TempDir, want: &str) -> usize {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--no-order-check", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(read(t.path(), "index.html"), want, "{out}");
+    let note = "note: collection latest tried in ";
+    // Trying it must not look like the site changing a built-in, which builds everything again.
+    assert_eq!(out.matches(note).count(), 1, "{out}");
+    let rest = out
+        .lines()
+        .find_map(|l| l.strip_prefix(note))
+        .unwrap_or_else(|| panic!("no trial: {out}"));
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+const WORK_ON_EACH: &str = "const all = []; for (const item of api.getAll()) { let n = 0; for (let i = 0; i < 1000; i++) n += i; if (n > 0) all.push(item); } return all.sort((a, b) => b.date - a.date).slice(0, 5);";
+
+/// A sort in which no two pages tie gives one list whatever order they come in, so a callback
+/// that does its work on each page isn't run again for every order (brrrty#1184).
+#[test]
+fn a_callback_that_sorts_with_no_ties_is_not_run_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let tried = latest_tried(
+        &latest_site(WORK_ON_EACH, |i| i + 1),
+        "p29 p28 p27 p26 p25 ",
+    );
+    assert!(tried <= 3, "tried in {tried} orders");
+    // Pages that tie after the ones it keeps change nothing.
+    let tied = latest_site(WORK_ON_EACH, |i| if i < 20 { 1 } else { i });
+    let tried = latest_tried(&tied, "p29 p28 p27 p26 p25 ");
+    assert!(tried <= 3, "tried in {tried} orders");
+}
+
+/// Without that proof every order is tried still, and a result that follows it is refused.
+#[test]
+fn a_callback_whose_sort_does_not_settle_the_order_is_tried_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    let refused = |t: tempfile::TempDir| {
+        let out = text(&build(t.path(), &["--no-order-check"]));
+        assert!(
+            out.contains("getAll() gives pages in the order 11ty added them"),
+            "{out}"
+        );
+        assert!(!t.path().join("_site/index.html").exists(), "{out}");
+    };
+    // The fifth and the sixth tie.
+    refused(latest_site(
+        WORK_ON_EACH,
+        |i| if i == 25 { 25 } else { i + 1 },
+    ));
+    // What is sorted follows which page is first: only an order with a page of `b` first shows it.
+    refused(latest_site(
+        "return api.getAll().filter((p, i, all) => !all.find((q) => q.fileSlug).inputPath.includes(\"/b/\")).sort((a, b) => b.date - a.date).slice(0, 5);",
+        |i| i + 1,
+    ));
+    // The keys don't say it all: the sort is by the month, which all but one page share.
+    let same = latest_site(
+        "return api.getAll().sort((a, b) => b.date.getMonth() - a.date.getMonth()).map((p) => p.date.getFullYear()).slice(0, 1).filter((y) => y < 0);",
+        |i| i + 1,
+    );
+    assert!(latest_tried(&same, "") > 3);
+}
+
+/// 11ty never adds the pages of one folder the other way round, so a result (or an error) that only
+/// that gives refuses nothing: every order it can add them in is tried instead.
+#[test]
+fn a_callback_that_differs_only_with_the_pages_reversed_is_tried_in_every_order() {
+    if !has_node() {
+        return;
+    }
+    for answer in ["return false", "throw new Error(\"reversed\")"] {
+        let t = latest_site("", |i| i + 1);
+        let config = format!(
+            "let last;\nconst fine = (p) => {{ const was = last; last = p.fileSlug; if (was === \"p03\" && last === \"p00\") {answer}; return true; }};\nmodule.exports = function (c) {{\n  c.addCollection(\"latest\", (api) => api.getAll().filter((p) => fine(p)).sort((a, b) => a.date - b.date).slice(0, 5));\n}};\n"
+        );
+        fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+        let tried = latest_tried(&t, " p00 p01 p02 p03 ");
+        assert!(tried > 3, "tried in {tried} orders");
+    }
+}
+
+/// The proof takes the site's own functions to answer alike for the same page, and the second order
+/// checks that. This one answers by the page it saw before, and the first of the other orders the
+/// data files allow is the usual one again here: only the pages the other way round tell.
+#[test]
+fn a_callback_that_sorts_what_a_function_with_a_memory_picks_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let last;
+const afterA = (p) => { const r = last === "a" && p.data.kind === "b"; last = p.data.kind || "none"; return r; };
+module.exports = function (c) {
+  c.addCollection("latest", (api) => api.getAll().filter((p) => afterA(p)).sort((a, b) => b.date - a.date));
+};
+"#;
+    let mut files = vec![
+        (
+            "brrrty.config.rhai".to_string(),
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n".to_string(),
+        ),
+        ("eleventy.config.js".to_string(), config.to_string()),
+        (
+            "src/a/a.11tydata.js".to_string(),
+            "module.exports = { kind: \"a\" };\n".to_string(),
+        ),
+        (
+            "src/b/b.11tydata.js".to_string(),
+            "module.exports = { kind: \"b\" };\n".to_string(),
+        ),
+        (
+            "src/b/x/x.11tydata.js".to_string(),
+            "module.exports = { more: 1 };\n".to_string(),
+        ),
+        (
+            "src/index.njk".to_string(),
+            "---\ndate: 2023-01-01\n---\n{% for p in collections.latest %}{{ p.fileSlug }} {% endfor %}"
+                .to_string(),
+        ),
+    ];
+    for i in 1..=6 {
+        let dir = if i <= 3 { "a" } else { "b/x" };
+        files.push((
+            format!("src/{dir}/p{i}.md"),
+            format!("---\ndate: 2024-01-0{i}\n---\np{i}\n"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(f, b)| (f.as_str(), b.as_str()))
+        .collect();
+    let t = site(&files);
+    assert_order_refused(&t);
+    let out = text(&build(t.path(), &["--no-order-check"]));
+    assert!(
+        out.contains("getAll() gives pages in the order 11ty added them"),
+        "{out}"
+    );
+    assert!(!t.path().join("_site/index.html").exists(), "{out}");
+}
+
 /// A config collection may call `getAll()` when two JavaScript data files make
 /// the add order unknown, as long as its result is the same under any order of
 /// the pages: here a sort by date with no ties.
@@ -2049,4 +2224,294 @@ fn a_buffer_in_data_refuses_only_the_page_that_reads_it_outside_node() {
     assert!(said.contains("Buffer"), "{said}");
     assert!(said.contains("loud.11ty.js"), "{said}");
     assert!(!said.contains("quiet.11ty.js"), "{said}");
+}
+
+/// 12 posts whose content is ready one after another, and what `extra` adds.
+fn slow_posts_site(extra: &[(&str, &str)]) -> tempfile::TempDir {
+    let posts: Vec<(String, String)> = (0..12)
+        .map(|i| {
+            (
+                format!("src/posts/p{i:02}.njk"),
+                format!(
+                    "---\ntags: post\ndate: 2024-01-{:02}\n---\n{{% wait {} %}}p{i}",
+                    i + 1,
+                    i * 20
+                ),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addAsyncShortcode(\"wait\", (ms) => new Promise((r) => setTimeout(() => r(\"\"), ms))); };\n",
+        ),
+    ];
+    files.extend(posts.iter().map(|(p, b)| (p.as_str(), b.as_str())));
+    files.extend_from_slice(extra);
+    site(&files)
+}
+
+/// How many `render` requests Node got, from a traced build that must work.
+fn traced_renders(dir: &Path) -> usize {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    out.lines()
+        .filter_map(|l| l.strip_prefix("note:   render: "))
+        .filter_map(|l| l.split(' ').next()?.parse().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no render count: {out}"))
+}
+
+const ALL_POSTS: &str = "data.collections.post.map((p) => p.templateContent.trim()).join(\",\")";
+
+fn posts_joined() -> String {
+    let all: Vec<String> = (0..12).map(|i| format!("p{i}")).collect();
+    all.join(",")
+}
+
+/// A JavaScript template stops at the first post whose content isn't rendered yet, so it names one
+/// post at a time. Rendering it again after each one took a render per post, and the replay check
+/// ran them all again: 100 s on a site of 6,800 posts that 11ty builds in 14 s.
+#[test]
+fn a_javascript_template_that_reads_every_posts_content_is_not_rendered_once_per_post() {
+    if !has_node() {
+        return;
+    }
+    let body = format!("module.exports = (data) => {ALL_POSTS};\n");
+    let t = slow_posts_site(&[("src/stats.11ty.js", &body)]);
+    let renders = traced_renders(t.path());
+    assert_eq!(read(t.path(), "stats/index.html"), posts_joined());
+    assert!(renders <= 3, "{renders} renders of one template");
+}
+
+/// A page that waits for all the others still gives its content to a page that reads it, and two
+/// such pages don't wait for each other.
+#[test]
+fn pages_that_wait_for_every_post_can_be_read_by_others() {
+    if !has_node() {
+        return;
+    }
+    let body = |tag: &str, more: &str| {
+        format!(
+            "module.exports = {{ data: {{ tags: \"{tag}\" }}, render: (data) => {ALL_POSTS}{more} }};\n"
+        )
+    };
+    let a = body("a", "");
+    let b = body("b", " + \"|\" + data.collections.a[0].templateContent");
+    let t = slow_posts_site(&[
+        ("src/a.11ty.js", &a),
+        ("src/b.11ty.js", &b),
+        (
+            "src/c.njk",
+            "{% for p in collections.b %}{{ p.templateContent | safe }}{% endfor %}!",
+        ),
+    ]);
+    let renders = traced_renders(t.path());
+    let all = posts_joined();
+    assert_eq!(read(t.path(), "a/index.html"), all);
+    assert_eq!(read(t.path(), "b/index.html"), format!("{all}|{all}"));
+    assert_eq!(read(t.path(), "c/index.html"), format!("{all}|{all}!"));
+    assert!(renders <= 7, "{renders} renders of two templates");
+}
+
+/// What `BRRRTY_JS_TRACE` says of a build that must work.
+fn traced(dir: &Path) -> String {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    out
+}
+
+/// A site whose pages call `inContent`, and their layout `inLayout`.
+fn two_phase_site(functions: &str) -> tempfile::TempDir {
+    let config = format!(
+        "const fs = require(\"fs\");\n{functions}\nmodule.exports = (c) => {{ c.addFilter(\"inContent\", inContent); c.addFilter(\"inLayout\", inLayout); }};\n"
+    );
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", &config),
+        (
+            "src/_includes/l.njk",
+            "{{ page.url | inLayout }}|{{ content | safe }}",
+        ),
+        (
+            "src/a.njk",
+            "---\nlayout: l.njk\n---\n{{ \"a\" | inContent }}",
+        ),
+        (
+            "src/b.njk",
+            "---\nlayout: l.njk\n---\n{{ \"b\" | inContent }}",
+        ),
+        (
+            "src/c.njk",
+            "---\nlayout: l.njk\n---\n{{ \"c\" | inContent }}",
+        ),
+    ])
+}
+
+const EARLY: &str = "calls while the layouts render";
+
+/// 11ty renders every page's content before the first layout, so the order check need not wait
+/// for the layouts to run the contents' calls again: on a site of 6,800 posts, whose `.ejs`
+/// pages take seconds, that wait was a third of the build.
+#[test]
+fn the_order_check_runs_the_contents_calls_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const seen = new Map();\nconst inContent = (n) => { seen.set(n, 1); return `[${n}]`; };\nconst memo = {};\nconst inLayout = (u) => (memo[u] ??= u + \"!\");",
+    );
+    let out = traced(t.path());
+    let early = out.lines().find(|l| l.ends_with(EARLY));
+    assert_eq!(
+        early,
+        Some("note: the order check runs 3 calls while the layouts render"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "a/index.html"), "/a/!|[a]");
+}
+
+/// What a layout reads of what the contents' calls left is the same in every order 11ty can take.
+#[test]
+fn a_layout_may_read_what_every_content_left() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const seen = new Set();\nconst inContent = (n) => { seen.add(n); return n; };\nconst inLayout = () => [...seen].sort().join(\"\");",
+    );
+    let out = traced(t.path());
+    assert!(!out.contains("the build is made again"), "{out}");
+    for page in ["a", "b", "c"] {
+        assert_eq!(
+            read(t.path(), &format!("{page}/index.html")),
+            format!("abc|{page}")
+        );
+    }
+}
+
+/// Two contents' calls that depend on each other are still found, though their replay ran early.
+#[test]
+fn contents_that_depend_on_each_other_are_found_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "let first;\nconst inContent = (n) => (first ??= n);\nconst inLayout = (u) => u;",
+    );
+    let out = traced(t.path());
+    assert!(out.contains("the build is made again"), "{out}");
+    assert_eq!(read(t.path(), "c/index.html"), "/c/|a");
+}
+
+/// A file the layouts make wasn't there for the contents, and isn't for their replay, which may
+/// run after it was made.
+#[test]
+fn a_file_the_layouts_make_is_not_there_for_the_contents_replay() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const log = [];\nconst inContent = (n) => { log.push(n); const t = Date.now(); while (Date.now() < t + 100); return String(fs.existsSync(\"made.txt\")); };\nconst inLayout = (u) => { log.push(u); fs.writeFileSync(\"made.txt\", \"x\"); return u; };",
+    );
+    let out = traced(t.path());
+    assert!(out.contains(EARLY), "{out}");
+    assert!(!out.contains("the build is made again"), "{out}");
+    assert_eq!(read(t.path(), "a/index.html"), "/a/|false");
+}
+
+/// A replay would write the contents' files again while the layouts read them: it waits.
+#[test]
+fn contents_that_write_files_are_not_run_again_while_the_layouts_render() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        "const log = [];\nconst inContent = (n) => { log.push(n); fs.writeFileSync(`${n}.txt`, n); return n; };\nconst inLayout = (u) => { log.push(u); return fs.readFileSync(`${u.slice(1, -1)}.txt`, \"utf8\"); };",
+    );
+    let out = traced(t.path());
+    assert!(
+        out.contains("runs no calls while the layouts render: one wrote a file"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "b/index.html"), "b|b");
+}
+
+/// Node gives `exec` and `execFile` promisified forms of their own, which resolve with `stdout`
+/// and `stderr`. The worker wraps both functions, to notice programs that may write files.
+#[cfg(unix)]
+#[test]
+fn promisified_programs_give_what_node_gives() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { exec, execFile } = require("child_process");
+const { promisify } = require("util");
+const path = require("path");
+const inContent = async (n) => {
+  const ran = await promisify(exec)("pwd", { cwd: "src" });
+  const file = await promisify(execFile)("echo", ["hi-" + n]);
+  return `${path.basename(ran.stdout.trim())},${ran.stderr.length},${file.stdout.trim()}`;
+};
+const inLayout = async () => {
+  const failed = (e) => `failed ${e.code}`;
+  const ran = await promisify(exec)("exit 3").then(() => "worked", failed);
+  const file = await promisify(execFile)("sh", ["-c", "exit 4"], { timeout: 20000 }).then(() => "worked", failed);
+  return `${ran},${file}`;
+};"#,
+    );
+    traced(t.path());
+    for page in ["a", "b", "c"] {
+        assert_eq!(
+            read(t.path(), &format!("{page}/index.html")),
+            format!("failed 3,failed 4|src,0,hi-{page}")
+        );
+    }
+}
+
+/// A promisified program counts as one that may have written a file, and
+/// `util.promisify(fs.exists)` resolves with the answer.
+#[cfg(unix)]
+#[test]
+fn promisified_functions_are_noticed_like_the_others() {
+    if !has_node() {
+        return;
+    }
+    let t = two_phase_site(
+        r#"const { execFile } = require("child_process");
+const { promisify } = require("util");
+const inContent = async (n) => {
+  const { stdout } = await promisify(execFile)("echo", [n]);
+  return `${stdout.trim()},${await promisify(fs.exists)("src/a.njk")},${await promisify(fs.exists)("nope")}`;
+};
+const inLayout = (u) => u;"#,
+    );
+    let out = traced(t.path());
+    assert!(
+        out.contains("runs no calls while the layouts render: one wrote a file"),
+        "{out}"
+    );
+    assert_eq!(read(t.path(), "b/index.html"), "/b/|b,true,false");
 }

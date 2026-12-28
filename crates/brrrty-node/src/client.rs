@@ -1,28 +1,32 @@
 //! One Node process running the worker, and the requests Brrrty makes of it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
+use brrrty_js::copies::{self, Original};
+use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
-    Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError, JsResult,
-    JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
+    AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
+    JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
     RuntimeFailure, Settle, TemplateId, This, Waited,
 };
+use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
-use crate::decode::decode_with;
+use crate::decode::{Piece, Pieces, decode_with, own_copy, whole};
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
-use crate::wire::{Added, Refs, Table};
+use crate::walk_memo::{self, Walk, WalkMemo};
+use crate::wire::{Added, Copied, Refs, Table};
 
 /// The worker's source: the encoding, the computed data proxy, then the
 /// protocol. Written to a file Node runs (see [`crate::source_file`]).
@@ -33,6 +37,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
+    include_str!("worker/liquid.mjs"),
+    "\n",
     include_str!("worker/template_config.mjs"),
     "\n",
     include_str!("worker/twin_tables.mjs"),
@@ -41,9 +47,13 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/pure.mjs"),
     "\n",
+    include_str!("worker/plain.mjs"),
+    "\n",
     include_str!("worker/navigation.mjs"),
     "\n",
     include_str!("worker/images.mjs"),
+    "\n",
+    include_str!("worker/with_locals.mjs"),
     "\n",
     include_str!("worker/main.mjs"),
 );
@@ -112,6 +122,8 @@ fn logged(op: &str) -> bool {
             | "callsBegin"
             | "missedFiles"
             | "hideFiles"
+            | "leaveFiles"
+            | "filesWritten"
             | "loadsChanged"
             | "exportsFinal"
             | "describe"
@@ -123,7 +135,7 @@ fn logged(op: &str) -> bool {
 /// answered: less than any pipe holds.
 const PIPE_SAFE: usize = 4000;
 
-/// How long a wait for a reply looks for it before sleeping.
+/// How long a wait for a reply looks for it before sleeping, when no other request waits.
 const SPIN: Duration = Duration::from_micros(60);
 
 /// How often a wait for a reply checks that Node still runs.
@@ -174,7 +186,9 @@ pub(crate) struct Frame {
     ok: Option<Result<Decoded, String>>,
     /// The reply as sent, without its id and clock: what the replay check
     /// compares.
-    pub body: Box<str>,
+    pub body: Arc<str>,
+    /// How many bytes of it crossed: none where it repeats an earlier one.
+    pub crossed: usize,
     /// The clock and random values the request read, as JSON text.
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
@@ -207,7 +221,7 @@ pub(crate) struct LoadRecord {
     /// or neither.
     pub kind: LoadKind,
     pub path: String,
-    pub body: Box<str>,
+    pub body: Arc<str>,
     pub clock: Option<Box<str>>,
 }
 
@@ -220,6 +234,7 @@ pub(crate) enum LoadKind {
 
 /// One request made after the data files loaded, with its reply, for the
 /// replay check.
+#[derive(Clone)]
 pub(crate) struct Record {
     /// The render that made it ([`brrrty_js::functions::unit`]); a request
     /// made outside one is a unit of its own.
@@ -232,8 +247,8 @@ pub(crate) struct Record {
     pub handle: Option<u32>,
     /// The request as sent, without its id. It refers to the values the
     /// workers keep by id, which are the same in every worker.
-    pub text: Box<str>,
-    pub body: Box<str>,
+    pub text: Arc<str>,
+    pub body: Arc<str>,
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
     pub made: bool,
@@ -251,6 +266,13 @@ pub(crate) struct Record {
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
+    /// The link of a call ([`brrrty_js::functions::Link`]).
+    pub link: Link,
+    /// It took or gave a list the config keeps (see [`LentLists`]).
+    pub lent: bool,
+    /// How it left the lists it reordered, where a replay gives them to it so once a render before
+    /// it did the same (see [`left_lists`]). Empty for every other call.
+    pub left: Vec<Json>,
     /// When Node started it: the request's id, as Node starts requests in
     /// the order they are sent. Replies come as calls end and threads take
     /// them in any order, so the log is put in this order before the replay
@@ -263,13 +285,24 @@ pub(crate) struct Record {
     pub fence: bool,
 }
 
-impl Record {
-    /// Whether the request drew from `Math.random` (see `ambient` in the worker).
-    fn drew_random(&self) -> bool {
-        self.clock
-            .as_deref()
-            .is_some_and(|c| c.contains("[\"random\","))
-    }
+/// The transforms' calls that are checked while the build makes them (see [`JsRuntime::plan`]).
+struct Ahead {
+    planned: Arc<crate::replay::Planned>,
+    /// By render, the calls still to make: which of them it is, its request, and its place in the
+    /// order they are to be made in.
+    calls: HashMap<u64, (usize, Arc<str>, usize)>,
+    /// When Node started those made ([`Record::at`]), by that place.
+    made: std::collections::BTreeMap<usize, u64>,
+    /// Why what the replays make of them says nothing.
+    unsure: Option<String>,
+}
+
+/// Whether a request that read `clock` drew from `Math.random` or `crypto` (see `ambient` in the
+/// worker).
+fn drew_random(clock: &str) -> bool {
+    ["random", "bytes", "uuid", "int"]
+        .iter()
+        .any(|kind| clock.contains(&format!("[\"{kind}\",")))
 }
 
 /// Where notes about a slow request go.
@@ -315,13 +348,17 @@ impl Mux {
         deadline: Option<Duration>,
     ) -> Result<Frame, String> {
         // Most replies come within microseconds: look for one a few times
-        // before sleeping, which costs more than the wait.
+        // before sleeping, which costs more than the wait. Not behind other requests: Node
+        // answers those first, and looking takes the processor time it needs for that.
+        let alone = locked(&self.routes).len() <= 1;
         let spun = Instant::now();
         loop {
             match rx.try_recv() {
                 Ok(r) => return r,
                 Err(mpsc::TryRecvError::Disconnected) => break,
-                Err(mpsc::TryRecvError::Empty) if spun.elapsed() < SPIN => std::hint::spin_loop(),
+                Err(mpsc::TryRecvError::Empty) if alone && spun.elapsed() < SPIN => {
+                    std::hint::spin_loop()
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
@@ -524,6 +561,8 @@ struct Sent {
     /// Which call of its function this is, in one of several renders of a page
     /// ([`brrrty_js::traps::next_call`]).
     nth: Option<usize>,
+    /// See [`Request::link`].
+    link: Link,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -570,7 +609,7 @@ impl Ticket {
                     .next(&self.rx, &self.what, &mut wait, self.deadline)
                 {
                     Ok(f) if f.question => match self.mux.answer(&f, filters) {
-                        Ok(reply) => questions.push((f.body.clone(), reply)),
+                        Ok(reply) => questions.push((Box::from(&*f.body), reply)),
                         Err(why) => {
                             failure = Some(why);
                             break 'all;
@@ -643,10 +682,10 @@ pub struct Worker {
     earlier: Option<Decoded>,
     /// The loads whose value is the same every time, and whether the last
     /// load's reply said so.
-    fixed: std::collections::HashSet<(bool, PathBuf)>,
+    fixed: HashSet<(bool, PathBuf)>,
     last_fixed: bool,
     /// The data files with a function that waited (see [`JsRuntime::waited`]).
-    waited: std::collections::HashSet<PathBuf>,
+    waited: HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -661,7 +700,21 @@ pub struct Worker {
     /// files finish loading).
     global_end: usize,
     /// The requests made since, with their replies.
-    call_log: Vec<Record>,
+    call_log: Vec<Arc<Record>>,
+    /// How many of them, and of the table's lines, the replays were sent when the contents had
+    /// rendered (see [`JsRuntime::contents_done`]).
+    replayed: usize,
+    lines_sent: usize,
+    /// The last request sent by then.
+    contents_end: Option<u64>,
+    /// [`Record`]s without a reply, of the calls told of so far ([`JsRuntime::plan`]), or why one
+    /// can't be.
+    planning: Result<Vec<Record>, String>,
+    ahead: Option<Ahead>,
+    /// The renders whose last call the replay check leaves out.
+    ends_free: HashSet<u64>,
+    /// [`Worker::missed_files`] the replays were sent with the calls so far.
+    calls_missed: Vec<Json>,
     /// A call changed a value the worker kept.
     dropped: bool,
     /// Set once the data files loaded: see [`JsRuntime::begin_calls`].
@@ -675,6 +728,13 @@ pub struct Worker {
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
     replays: Option<[crate::replay::Handle; 2]>,
+    /// Those that only start the calls of [`JsRuntime::starts`] in the orders the two don't.
+    starters: Vec<crate::replay::Handle>,
+    /// See [`JsRuntime::starts`].
+    starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// How to start one more replay, and what it is told of the loads.
+    boot: Option<crate::replay::Boot>,
+    loaded: Option<Arc<crate::replay::Loads>>,
     /// The replays have been sent how this worker loaded the data.
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
@@ -684,7 +744,12 @@ pub struct Worker {
     /// replay in the order of the pages' names is run.
     serial: bool,
     /// Functions whose calls the replay check doesn't run again (see `skip_replay_of`).
-    replay_exempt: std::collections::HashSet<u32>,
+    replay_exempt: HashSet<u32>,
+    /// A call the replay check would run again drew a random number, where the corpus harness seeds
+    /// them.
+    drew_seeded: bool,
+    /// The corpus harness seeds the random numbers.
+    seeded: bool,
     /// The longest a request took.
     slowest: Duration,
     /// How long a request may take before the worker is given up on (the
@@ -693,12 +758,27 @@ pub struct Worker {
     /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
     last_template: Option<(u64, bool)>,
     next_ticket: u64,
+    sent_vars: SentVars,
+    lent: LentLists,
     /// What the requests cost, for `BRRRTY_JS_TRACE`.
     stats: Stats,
     /// The worker froze the data files' values when the calls began.
     frozen: bool,
     /// Why it walks them instead, when it does.
     walks: Option<String>,
+    /// Whether it was started walking.
+    started_walking: bool,
+    /// The thread that keeps the compile cache from growing without end (see [`empty_if_large`]).
+    compiled: Option<std::thread::JoinHandle<()>>,
+    /// Where the build's own worker notes that this folder's builds walk; `None` for the
+    /// replay check's.
+    memo: Option<Memo>,
+}
+
+/// A folder's entry in the [`WalkMemo`]: what it holds for, and where it is kept.
+struct Memo {
+    key: u64,
+    folder: Option<PathBuf>,
 }
 
 /// What a worker's requests cost so far.
@@ -716,6 +796,8 @@ struct Stats {
     received: u64,
     /// Replies of calls that touched no shared state (see [`Frame::state_free`]).
     state_free: u64,
+    /// How often a request named a value the worker no longer had, and went again.
+    lost: u64,
     /// Time between a request going out and its reply coming in.
     waited: Duration,
     /// The same, by the kinds of request a ticket held (`call`, `call+content`, ...):
@@ -724,6 +806,8 @@ struct Stats {
     /// The wait of the calls, by the function called (its handle): how many calls, and the
     /// wait, shared evenly over a ticket's requests.
     by_function: std::collections::BTreeMap<u32, (u64, Duration)>,
+    /// How often a template's variables were written as text, and for how many calls.
+    vars: (u64, u64),
 }
 
 /// One request of the first run: what to send, and what the replay check
@@ -745,6 +829,206 @@ struct Request<'a> {
     /// The arguments that are lists, by place, for a call that may reorder one
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
+    /// Where in `text` the template's variables are (see [`SentVars`]).
+    ctx: Option<Ctx>,
+    /// The link of a call.
+    link: Link,
+}
+
+/// The lists the config's filters keep and give again (`lentLists` in the worker, which numbers
+/// them and counts how often each changed). A filter that sorts one in place sorts the site's own
+/// list, as in 11ty. Whether what a page has of it is out of date by then, the worker tells; here
+/// is what the site's code may have kept of Brrrty's copies.
+#[derive(Default)]
+struct LentLists {
+    /// How often each list changed, as far as replies told.
+    changes: HashMap<u64, u64>,
+    /// The links' tokens a list was given under that the next call has yet to take, by the render
+    /// that waits.
+    handed: HashMap<u64, Option<u64>>,
+    /// The lists of which the site's code may have kept a copy.
+    held: HashSet<u64>,
+    /// The site's code may hold a copy that isn't what 11ty has.
+    clash: bool,
+    /// The renders that made a call with a link, so that may have such a list.
+    renders: HashSet<u64>,
+    /// Whether each list is known to be kept and to change ([`brrrty_js::functions::note_list`]).
+    unsteady: HashMap<u64, Arc<AtomicBool>>,
+    /// Calls changed one while another waited with it.
+    mixed: bool,
+}
+
+impl LentLists {
+    /// Those of the links `open` that wait with a list in `unit`.
+    fn waiting(&self, mut open: Vec<u64>, unit: Option<u64>) -> Vec<u64> {
+        open.retain(|token| self.handed.get(token) == Some(&unit));
+        open
+    }
+
+    /// The list has changed `changes` times. Replies are read in any order.
+    fn changed(&mut self, list: u64, changes: u64) {
+        let known = self.changes.entry(list).or_default();
+        if changes > *known {
+            *known = changes;
+            self.clash |= self.held.contains(&list);
+        }
+    }
+
+    fn unsteady(&mut self, list: &Lent) -> &Arc<AtomicBool> {
+        let known = self.unsteady.entry(list.id).or_default();
+        if list.unsteady {
+            known.store(true, Ordering::Relaxed);
+        }
+        known
+    }
+
+    /// Whether what a page has of such a list may follow the order of the pages' calls, as far as
+    /// replies told.
+    fn follows_order(&self) -> bool {
+        self.mixed || self.unsteady.values().any(|u| u.load(Ordering::Relaxed))
+    }
+
+    /// The site's code may have kept a copy.
+    fn kept(&mut self, copy: Copied) {
+        self.held.insert(copy.list);
+        self.clash |= self.changes.get(&copy.list).copied().unwrap_or(0) != copy.changes;
+    }
+}
+
+/// A list one of the config's filters gave, as a reply names it.
+struct Lent {
+    id: u64,
+    /// How often it has changed.
+    changes: u64,
+    /// The config keeps it, and it changes.
+    unsteady: bool,
+}
+
+/// What a reply says of the lists the config's filters keep (`lentCall` in the worker).
+struct LentReply {
+    /// The one the call gave.
+    gave: Option<Lent>,
+    /// It took the one the call before it gave, not a copy.
+    took: bool,
+    /// Those that changed.
+    resorted: Vec<Lent>,
+    /// What the render has of one of them isn't in the order the list is in now.
+    outdated: bool,
+    /// Another call changed one while this one waited with it.
+    mixed: bool,
+}
+
+impl LentReply {
+    fn of(frame: &Frame) -> LentReply {
+        let list = |v: &Json| {
+            Some(Lent {
+                id: v.get(0)?.as_u64()?,
+                changes: v.get(1)?.as_u64()?,
+                unsteady: v.get(2)?.as_u64()? == 1,
+            })
+        };
+        let head = &frame.head;
+        LentReply {
+            gave: head.get("lent").and_then(list),
+            took: head.get("took").is_some(),
+            resorted: head
+                .get("resorted")
+                .and_then(Json::as_array)
+                .map(|l| l.iter().filter_map(list).collect())
+                .unwrap_or_default(),
+            outdated: head.get("outdated").and_then(Json::as_bool) == Some(true),
+            mixed: head.get("mixed").and_then(Json::as_bool) == Some(true),
+        }
+    }
+}
+
+/// A template's variables in a request.
+struct Ctx {
+    at: std::ops::Range<usize>,
+    /// What the text there was written from, where that gives the same text again.
+    from: Option<Written>,
+}
+
+/// What a set of variables was written from. It is written the same while all of this is: the
+/// `Arc` is held, so nothing in it changes and no other takes its address.
+#[derive(Clone)]
+struct Written {
+    vars: Arc<brrrty_js::TemplateVars>,
+    /// [`Table::forgotten`] then.
+    forgotten: u64,
+    /// [`brrrty_js::traps::stood`] then.
+    stood: usize,
+    again: crate::wire::Again,
+}
+
+impl Written {
+    fn is(&self, vars: &Arc<brrrty_js::TemplateVars>, forgotten: u64, stood: usize) -> bool {
+        Arc::ptr_eq(&self.vars, vars) && self.forgotten == forgotten && self.stood == stood
+    }
+}
+
+/// The sets of a template's variables the worker was sent last, as text: a set is most of a call's
+/// request, and a page's calls mostly have the same one. A request that has one of these names it
+/// by its id. Only on the wire: the replay check keeps, and sends, the whole request.
+#[derive(Default)]
+struct SentVars {
+    sets: VecDeque<SentSet>,
+    next: u64,
+}
+
+struct SentSet {
+    id: u64,
+    text: Box<str>,
+    /// What it was last written from.
+    from: Option<Written>,
+}
+
+/// How many sets each side keeps, the first sent dropped first (`VARS_MAX` in the worker).
+const VARS_MAX: usize = 64;
+
+impl SentVars {
+    /// The text that was written from `vars`, if writing them now gives the same, and from what.
+    fn known(
+        &self,
+        vars: &Arc<brrrty_js::TemplateVars>,
+        forgotten: u64,
+        stood: usize,
+    ) -> Option<(&SentSet, &Written)> {
+        self.sets.iter().rev().find_map(|s| {
+            let from = s.from.as_ref()?;
+            from.is(vars, forgotten, stood).then_some((s, from))
+        })
+    }
+
+    /// Write the set `text` to `out`: whole the first time, by its id after. `from` is what it was
+    /// written from, where that gives it again.
+    fn write(&mut self, text: &str, from: Option<Written>, out: &mut String) {
+        let known = from
+            .as_ref()
+            .and_then(|f| self.known(&f.vars, f.forgotten, f.stood))
+            .map(|(s, _)| s.id);
+        let id = known.or_else(|| {
+            let set = self.sets.iter_mut().rev().find(|s| *s.text == *text)?;
+            if from.is_some() {
+                set.from = from.clone();
+            }
+            Some(set.id)
+        });
+        if let Some(id) = id {
+            let _ = write!(out, "{{\"$vars\":{id}}}");
+            return;
+        }
+        self.next += 1;
+        if self.sets.len() == VARS_MAX {
+            self.sets.pop_front();
+        }
+        self.sets.push_back(SentSet {
+            id: self.next,
+            text: text.into(),
+            from,
+        });
+        let _ = write!(out, "{{\"$vars\":{},\"v\":{text}}}", self.next);
+    }
 }
 
 /// The list a reply's `reordered` is about, and the same in its new order.
@@ -754,13 +1038,76 @@ fn reordered(
     lists: &[Option<Arc<Vec<Value>>>],
 ) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
     let list = lists.get(moved.get("arg")?.as_u64()? as usize)?.clone()?;
+    let after = in_order(&list, moved)?;
+    Some((list, after))
+}
+
+/// The counts of several [`Worker::missed_files`], as one.
+fn all_missed(several: &[Json]) -> Json {
+    let mut counts = std::collections::BTreeMap::new();
+    for missed in several.iter().filter_map(Json::as_array).flatten() {
+        if let (Some(path), Some(n)) = (missed[0].as_str(), missed[1].as_u64()) {
+            *counts.entry(path).or_insert(0) += n;
+        }
+    }
+    json!(counts.into_iter().collect::<Vec<_>>())
+}
+
+/// Nothing of a render whose page was rendered again is in the site. Replayed, it would fill what the
+/// site's code remembers just as it did here, and hide that the render which counts got something
+/// 11ty, which renders the page once, never made.
+fn drop_superseded(records: &mut Vec<Arc<Record>>) {
+    records.retain(|r| !brrrty_js::functions::is_superseded(r.unit));
+}
+
+/// Has the replay give the renders of each unit in `units` the lists in the order the unit left them,
+/// but for the first to reorder a list: 11ty gives that one the list as it was made, and code that
+/// compares the orders it saw finds two.
+/// Gives the units it can't: what they left isn't one order.
+fn left_lists(records: &mut [Arc<Record>], units: &[u64]) -> Vec<u64> {
+    let mut cant = Vec::new();
+    for &unit in units {
+        // By list.
+        let mut left: Vec<Json> = Vec::new();
+        let mut one = true;
+        for r in records.iter().filter(|r| r.unit == unit && !r.unchecked) {
+            let body = parse_reply(r.body.as_bytes()).unwrap_or(Json::Null);
+            for moved in body
+                .get("moves")
+                .and_then(Json::as_array)
+                .into_iter()
+                .flatten()
+            {
+                match left.iter().find(|l| l.get("list") == moved.get("list")) {
+                    Some(l) => one &= l == moved,
+                    None => left.push(moved.clone()),
+                }
+            }
+        }
+        if !one || left.is_empty() {
+            cant.push(unit);
+            continue;
+        }
+        for r in records
+            .iter_mut()
+            .filter(|r| r.unit == unit && r.op == "render")
+        {
+            let r = Arc::make_mut(r);
+            r.left = left.clone();
+        }
+    }
+    cant
+}
+
+/// `list` in the `order` of `moved`.
+fn in_order(list: &[Value], moved: &Json) -> Option<Arc<Vec<Value>>> {
     let after = moved
         .get("order")?
         .as_array()?
         .iter()
         .map(|i| list.get(i.as_u64()? as usize).cloned())
         .collect::<Option<Vec<Value>>>()?;
-    (after.len() == list.len()).then(|| (list, Arc::new(after)))
+    (after.len() == list.len()).then(|| Arc::new(after))
 }
 
 impl<'a> Request<'a> {
@@ -774,6 +1121,8 @@ impl<'a> Request<'a> {
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
+            ctx: None,
+            link: Link::default(),
         }
     }
 }
@@ -801,7 +1150,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true, None)
+        Worker::start_checked(node, root, run_mode, replay, true, None, None)
     }
 
     /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
@@ -831,7 +1180,7 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(&node.path, root, run_mode, None, order_check, None)
+        Worker::start_checked(&node.path, root, run_mode, None, order_check, None, None)
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -840,7 +1189,10 @@ impl Worker {
     /// worker's `hasBeforeWork`), and loads twice where one already was when it registers the
     /// handler. Where its text, or that of a file of the site's it loads, names the event, the
     /// worker starts walking, so it loads once.
-    /// Only the time depends on this guess: the worker decides by what the config registers.
+    ///
+    /// A small site's worker starts walking too (see [`crate::size`]), unless
+    /// `BRRRTY_JS_EXPORTS=freeze`.
+    /// Only the time depends on these guesses: the worker decides by what the config registers.
     ///
     /// `node` is the program alone, which may not have said yet that it is Node (see
     /// [`crate::ask_node`]): wait for that before the first request.
@@ -852,8 +1204,13 @@ impl Worker {
         config: &Path,
     ) -> Result<Worker, WorkerError> {
         let walk = config_names_before_event(config)
-            .then(|| "the config names an event that runs before the build".to_string());
-        Worker::start_checked(node, root, run_mode, None, order_check, walk)
+            .then(|| Walk::because("the config names an event that runs before the build"))
+            .or_else(|| {
+                let asked = std::env::var_os("BRRRTY_JS_EXPORTS").is_some_and(|v| v == "freeze");
+                (!asked && crate::size::small_site(root))
+                    .then(|| Walk::because("the site is small"))
+            });
+        Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
     }
 
     fn start_checked(
@@ -862,14 +1219,23 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
         order_check: bool,
-        walk: Option<String>,
+        walk: Option<Walk>,
+        config: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
-        let walk = match replay {
-            Some(boot) => boot.walk.clone(),
-            None => walk_roots().starting(root).or(walk),
+        let memo = replay.is_none().then(|| Memo {
+            key: walk_roots().key(node, root, run_mode, config),
+            folder: walk_memo::folder(root),
+        });
+        let walk = match (replay, &memo) {
+            (Some(boot), _) => boot.walk.clone(),
+            (None, Some(m)) => walk_roots()
+                .starting(root, m.key, m.folder.as_deref())
+                .or(walk),
+            (None, None) => walk,
         };
+        let started_walking = walk.is_some();
         let cannot =
             |e: std::io::Error| WorkerError(format!("cannot start {}: {e}", node.display()));
         let source =
@@ -887,14 +1253,38 @@ impl Worker {
         } else {
             cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
         }
-        if let Some(why) = &walk {
+        if let Some(walk) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
-            cmd.env("BRRRTY_JS_WALK_WHY", why);
+            cmd.env("BRRRTY_JS_WALK_WHY", &walk.why);
+            if walk.shared_lists {
+                cmd.env("BRRRTY_JS_LISTS", "shared");
+            }
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
+        }
+        // Keep what V8 compiles, of the worker and of the site's code, for the next build:
+        // compiling is most of what loading them costs. In the user's own cache folder, not Node's
+        // default under the system's temporary one, where another user could make the folder first
+        // and plant code. In the environment, as only that covers the worker's own source too; the
+        // worker takes it out again before any of the site's code runs. The user's own variables
+        // win (Node follows `NODE_DISABLE_COMPILE_CACHE` whatever is set here).
+        cmd.env_remove("BRRRTY_COMPILE_CACHE");
+        let mut compiled = None;
+        if std::env::var_os("NODE_COMPILE_CACHE").is_none_or(|v| v.is_empty())
+            && let Some(folder) = walk_memo::cache_folder(root, "node-compile-cache")
+        {
+            cmd.env("NODE_COMPILE_CACHE", &folder);
+            cmd.env("BRRRTY_COMPILE_CACHE", "1");
+            // Not for the replay check's workers, which start beside the build's own.
+            if replay.is_none() {
+                compiled = std::thread::Builder::new()
+                    .name("brrrty-compile-cache".into())
+                    .spawn(move || empty_if_large(&folder))
+                    .ok();
+            }
         }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
@@ -933,18 +1323,13 @@ impl Worker {
         let tail = stderr_tail.clone();
         let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
         // The replay check's Node starts now, while this one loads.
-        let replays = (replay.is_none() && order_check).then(|| {
-            let boot = || crate::replay::Boot {
-                node: node.to_path_buf(),
-                root: root.to_path_buf(),
-                run_mode,
-                walk: walk.clone(),
-            };
-            [
-                crate::replay::Handle::start(boot(), true),
-                crate::replay::Handle::start(boot(), false),
-            ]
+        let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+            node: node.to_path_buf(),
+            root: root.to_path_buf(),
+            run_mode,
+            walk: walk.clone(),
         });
+        let replays = boot.as_ref().map(crate::replay::Handle::pair);
         Ok(Worker {
             _source: source,
             mux,
@@ -961,36 +1346,83 @@ impl Worker {
             failed: None,
             last_loaded: HashMap::new(),
             earlier: None,
-            fixed: std::collections::HashSet::new(),
+            fixed: HashSet::new(),
             last_fixed: false,
-            waited: std::collections::HashSet::new(),
+            waited: HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
             load_log: Vec::new(),
             global_end: 0,
             call_log: Vec::new(),
+            replayed: 0,
+            lines_sent: 0,
+            contents_end: None,
+            planning: Ok(Vec::new()),
+            ahead: None,
+            ends_free: HashSet::new(),
+            calls_missed: Vec::new(),
             dropped: false,
             calls_begun: false,
             load_handles: 0,
             load_missed: Json::Null,
             cli_dirs: (None, None),
             replays,
+            starters: Vec::new(),
+            starts: None,
+            boot,
+            loaded: None,
             replays_started: false,
             order_check,
             serial: replay.is_none() && brrrty_js::serial::requested(root),
-            replay_exempt: std::collections::HashSet::new(),
+            replay_exempt: HashSet::new(),
+            drew_seeded: false,
+            seeded: std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some(),
             slowest: Duration::ZERO,
             deadline: None,
             last_template: None,
             next_ticket: 0,
+            sent_vars: SentVars::default(),
+            lent: LentLists::default(),
             stats: Stats {
                 started: Some(Instant::now()),
                 ..Stats::default()
             },
             frozen: false,
             walks: None,
+            started_walking,
+            memo,
+            compiled,
         })
+    }
+
+    /// This build was sent back: it runs again as `walk` says, and this folder's next ones walk.
+    fn sent_back(&self, walk: Walk) {
+        if let Some(m) = &self.memo {
+            let walk = Walk {
+                why: format!("this folder's last build was sent back: {}", walk.why),
+                ..walk
+            };
+            walk_roots().sent_back(&self.root, m.key, m.folder.as_deref(), walk);
+        }
+    }
+
+    /// Note whether this build froze the data files' values or had to walk them, for the
+    /// next one. Not where it was started walking: it didn't find out.
+    fn note_walk(&self) {
+        let Some(m) = &self.memo else {
+            return;
+        };
+        if self.frozen {
+            walk_roots().froze(&self.root, m.folder.as_deref());
+        } else if let Some(why) = &self.walks
+            && !self.started_walking
+            // The user's asking says nothing about the site.
+            && std::env::var_os("BRRRTY_JS_EXPORTS").is_none_or(|v| v != "walk")
+        {
+            let why = format!("an earlier build of this folder walked: {why}");
+            walk_roots().walked(&self.root, m.key, m.folder.as_deref(), why);
+        }
     }
 
     /// The request that opens a page with `data`, and the page's number.
@@ -1182,15 +1614,8 @@ impl Worker {
             <= PIPE_SAFE
     }
 
-    /// Send requests together, in one write. Their replies come to the
-    /// ticket, which is waited on without the worker.
-    fn send(
-        &mut self,
-        reqs: Vec<Request<'_>>,
-        what: &str,
-        shape: Shape,
-        page: Option<PageId>,
-    ) -> Result<Ticket, RuntimeFailure> {
+    /// Send the values `reqs` refer to for the first time.
+    fn define(&mut self, reqs: &[Request<'_>]) -> Result<(), RuntimeFailure> {
         if let Some(f) = &self.failed {
             return Err(f.clone());
         }
@@ -1219,6 +1644,19 @@ impl Worker {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Send requests together, in one write. Their replies come to the
+    /// ticket, which is waited on without the worker.
+    fn send(
+        &mut self,
+        reqs: Vec<Request<'_>>,
+        what: &str,
+        shape: Shape,
+        page: Option<PageId>,
+    ) -> Result<Ticket, RuntimeFailure> {
+        self.define(&reqs)?;
         let (tx, rx) = mpsc::channel();
         // The requests of one ticket say so: when the worker has lost the
         // values one of them refers to, it runs none of the rest.
@@ -1247,7 +1685,15 @@ impl Worker {
                         let _ = write!(lines, "\"feed\":{drew},");
                     }
                 }
-                lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text));
+                match &req.ctx {
+                    Some(Ctx { at, from }) => {
+                        lines.push_str(&req.text[1..at.start]);
+                        let set = &req.text[at.clone()];
+                        self.sent_vars.write(set, from.clone(), &mut lines);
+                        lines.push_str(&req.text[at.end..]);
+                    }
+                    None => lines.push_str(req.text.strip_prefix('{').unwrap_or(&req.text)),
+                }
                 lines.push('\n');
                 if !req.one_way {
                     routes.insert(id, tx.clone());
@@ -1265,6 +1711,7 @@ impl Worker {
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
+                    link: req.link,
                 });
             }
         }
@@ -1308,7 +1755,7 @@ impl Worker {
             let e = self.stats.by_kind.entry(ops.join("+")).or_default();
             e.0 += sent.len() as u64;
             e.1 += waited;
-            e.2 += frames.iter().map(|f| f.body.len() as u64).sum::<u64>();
+            e.2 += frames.iter().map(|f| f.crossed as u64).sum::<u64>();
             if !sent.is_empty() {
                 let share = waited / sent.len() as u32;
                 for h in sent
@@ -1347,15 +1794,20 @@ impl Worker {
             };
             if let Some(f) = &frame {
                 self.stats.requests += 1;
-                self.stats.received += f.body.len() as u64;
+                self.stats.received += f.crossed as u64;
                 self.stats.state_free += u64::from(f.state_free);
                 if f.head.get("stale").is_some() {
                     // The worker forgot the values this refers to (a call
                     // another page made changed one): it ran nothing of
                     // this request or the ones sent with it after it. They
                     // go again, the values with them.
+                    self.stats.lost += 1;
+                    if let Some(a) = &mut self.ahead {
+                        a.unsure = Some("the worker lost the values of a call".to_string());
+                    }
                     if results.iter().all(|r| matches!(r, JsResult::Ok(_))) {
                         self.table.forget();
+                        self.sent_vars.sets.clear();
                         return Finished::Again;
                     }
                     break;
@@ -1391,6 +1843,53 @@ impl Worker {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
             }
+            let left_out = frame.as_ref().is_some_and(|f| f.state_free)
+                || (req.op == "call"
+                    && req.handle.is_some_and(|h| self.replay_exempt.contains(&h)));
+            // The replays have the text of a planned call: one copy is enough.
+            let mut same_text = None;
+            if let Some(u) = brrrty_js::functions::unit()
+                && self.calls_begun
+                && self.order_check
+                && logged(req.op)
+            {
+                if left_out {
+                    self.ends_free.insert(u.id);
+                } else {
+                    self.ends_free.remove(&u.id);
+                }
+                if let (Some(a), Some(f)) = (&mut self.ahead, &frame)
+                    && let Some((i, text, place)) = a.calls.remove(&u.id)
+                {
+                    let odd = |k: &str| f.head.get(k).is_some();
+                    let why = if *text != *req.text {
+                        "a call isn't the one it was to be"
+                    } else if clock.is_some() {
+                        "a call read the clock or drew a random number"
+                    } else if f.made || req.made || !req.dynamic.is_empty() {
+                        "a call made a function"
+                    } else if !answers.is_empty() {
+                        "a call asked for a filter"
+                    } else if f.images {
+                        "a call made images"
+                    } else if odd("dropShared") || odd("itemTraps") {
+                        "a call changed a value it was given"
+                    } else {
+                        ""
+                    };
+                    if !why.is_empty() {
+                        a.unsure = Some(why.to_string());
+                    }
+                    a.made.insert(place, req.id);
+                    same_text = (*text == *req.text).then_some(text);
+                    if let Some(slot) = locked(&a.planned.replies).get_mut(i) {
+                        *slot = Some(body.clone());
+                    }
+                }
+            }
+            if self.seeded && self.calls_begun && !left_out && logged(req.op) {
+                self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
+            }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
@@ -1403,12 +1902,7 @@ impl Worker {
                     body,
                     clock,
                 });
-            } else if logged(req.op)
-                && (!self.order_check
-                    || frame.as_ref().is_some_and(|f| f.state_free)
-                    || (req.op == "call"
-                        && req.handle.is_some_and(|h| self.replay_exempt.contains(&h))))
-            {
+            } else if logged(req.op) && (!self.order_check || left_out) {
                 // Nothing runs the calls again: nothing is kept of them.
                 let dropped = frame
                     .as_ref()
@@ -1424,7 +1918,7 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
-                self.call_log.push(Record {
+                self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
                     unit,
@@ -1432,7 +1926,7 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: req.text.into_boxed_str(),
+                    text: same_text.unwrap_or_else(|| req.text.into()),
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
@@ -1448,10 +1942,17 @@ impl Worker {
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),
                     images: frame.as_ref().is_some_and(|f| f.images),
+                    link: req.link,
+                    lent: frame.as_ref().is_some_and(|f| {
+                        ["lent", "took", "resorted"]
+                            .iter()
+                            .any(|key| f.head.get(key).is_some())
+                    }),
+                    left: Vec::new(),
                     fence: frame
                         .as_ref()
                         .is_some_and(|f| f.head.get("wroteInside").is_some()),
-                });
+                }));
                 unchecked |= dropped;
             }
             let Some(frame) = frame else {
@@ -1466,14 +1967,26 @@ impl Worker {
                         refused: Vec::new(),
                         safe: false,
                         buffer: false,
+                        kept: false,
                     })
                 }));
             }
             // `sharedWrite`: it sorted a list in place, and the worker forgot nothing for it.
             let shared_write =
                 frame.head.get("dropShared").is_some() || frame.head.get("sharedWrite").is_some();
+            let render = (req.op == "render").then(|| {
+                (
+                    frame.head.get("names").cloned(),
+                    frame.head.get("moves").cloned(),
+                    frame.head.get("changed").cloned(),
+                )
+            });
             let moved = frame.head.get("reordered").cloned();
+            let lent = LentReply::of(&frame);
             let mut r = self.interpret(frame, &what);
+            if let Some(refused) = self.follow_lent(req.link, &lent, &r) {
+                r = JsResult::Refused(refused);
+            }
             if let Some(moved) = moved
                 && let JsResult::Ok(d) = &mut r
             {
@@ -1486,9 +1999,52 @@ impl Worker {
                             list,
                             after,
                             function: brrrty_js::functions::calling(),
+                            by_render: false,
                         });
                     }
                     None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
+                }
+            }
+            if let Some((names, moves, changed)) = render {
+                match names.as_ref().and_then(Json::as_array) {
+                    Some(names) => brrrty_js::traps::note_reads(
+                        names.iter().filter_map(Json::as_str).map(str::to_string),
+                        false,
+                    ),
+                    None => brrrty_js::traps::note_unnamed(),
+                }
+                let changed: Vec<String> = changed
+                    .as_ref()
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| n.as_str().map(str::to_string))
+                    .collect();
+                if !changed.is_empty()
+                    && let JsResult::Refused(Refusal { why, .. }) = &r
+                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                {
+                    brrrty_js::traps::note_shared_write(page, why, changed, None);
+                }
+                for moved in moves
+                    .as_ref()
+                    .and_then(Json::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    match self.moved_by_render(moved) {
+                        Some((list, after)) => {
+                            brrrty_js::traps::note_reorder(brrrty_js::traps::Reorder {
+                                list,
+                                after,
+                                function: None,
+                                by_render: true,
+                            });
+                        }
+                        None => {
+                            r = JsResult::Failed(self.fail("a new order for a list never sent"));
+                        }
+                    }
                 }
             }
             if !on_collection.is_empty()
@@ -1611,6 +2167,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut guard: Option<&[(&str, &str)]> = None;
+                let mut ctx = None;
                 let mut text = String::with_capacity(128);
                 let _ = write!(
                     text,
@@ -1625,7 +2182,11 @@ impl Worker {
                     This::Guarded(..) => "text",
                     This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
-                let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                // Most calls are a Nunjucks template's: what is the same in all of them is left out,
+                // as reading a request is a good part of what a small call costs.
+                if safe_string != "keep" {
+                    let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
+                }
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -1637,43 +2198,58 @@ impl Worker {
                         guard = Some(keys);
                     }
                     This::Nunjucks(n) => {
-                        let mut o = match n.base {
-                            Value::Object(o) => (**o).clone(),
-                            _ => Default::default(),
-                        };
-                        if let Some(vars) = n.vars {
-                            o.insert(
-                                "ctx".to_string(),
-                                Value::Object(Arc::new(vars.values.clone())),
-                            );
-                        }
                         text.push_str(",\"this\":");
-                        // The variables may hold `collections`, which a function may be handed.
-                        self.table.argument(
-                            &Value::Object(Arc::new(o)),
-                            true,
-                            &mut text,
-                            &mut added,
-                        )?;
-                        guard = Some(n.guard);
-                        let _ = write!(
-                            text,
-                            ",\"njk\":{{\"filter\":{},\"lazy\":{},\"withheld\":[",
-                            n.filter,
-                            n.vars.is_none()
-                        );
-                        let withheld = n.vars.map_or(&[][..], |v| &v.withheld[..]);
-                        for (i, (k, why)) in withheld.iter().enumerate() {
-                            if i > 0 {
-                                text.push(',');
+                        match n.base {
+                            Value::Object(o) => {
+                                self.table.own_object(o, &mut text, &mut added)?;
                             }
-                            text.push('[');
-                            crate::wire::string(&mut text, k);
-                            text.push(',');
-                            crate::wire::string(&mut text, why);
-                            text.push(']');
+                            _ => text.push_str("{}"),
                         }
-                        text.push_str("]}");
+                        if let Some(vars) = n.vars {
+                            text.push_str(",\"ctx\":");
+                            let start = text.len();
+                            let forgotten = self.table.forgotten();
+                            let stood = brrrty_js::traps::stood();
+                            self.stats.vars.1 += 1;
+                            let from = if let Some((set, from)) =
+                                self.sent_vars.known(vars, forgotten, stood)
+                            {
+                                text.push_str(&set.text);
+                                from.again.used();
+                                Some(from.clone())
+                            } else {
+                                self.stats.vars.0 += 1;
+                                // They may hold `collections`, which a function may be handed.
+                                let again =
+                                    self.table.own_object(&vars.values, &mut text, &mut added)?;
+                                again.map(|again| Written {
+                                    vars: vars.clone(),
+                                    forgotten,
+                                    stood,
+                                    again,
+                                })
+                            };
+                            ctx = Some(Ctx {
+                                at: start..text.len(),
+                                from,
+                            });
+                        }
+                        guard = Some(n.guard);
+                        match n.vars {
+                            None => {
+                                let kind = if n.filter { "filter" } else { "shortcode" };
+                                let _ = write!(text, ",\"njk\":\"{kind}\"");
+                            }
+                            Some(vars) => {
+                                let _ = write!(
+                                    text,
+                                    ",\"njk\":{{\"filter\":{},\"withheld\":",
+                                    n.filter
+                                );
+                                pairs(&mut text, &vars.withheld);
+                                text.push('}');
+                            }
+                        }
                     }
                     This::JavascriptFunctions => text.push_str(",\"javascriptFunctions\":true"),
                     This::Opaque(what) => {
@@ -1681,21 +2257,36 @@ impl Worker {
                         crate::wire::string(&mut text, what);
                     }
                 }
+                let context = brrrty_js::functions::take_context();
+                let link = context.link;
                 text.push_str(",\"args\":[");
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         text.push(',');
                     }
-                    self.table.argument(a, true, &mut text, &mut added)?;
+                    self.table.on_its_own = i == 0 && link.owned.is_some();
+                    let written = self.table.argument(a, true, &mut text, &mut added);
+                    self.table.on_its_own = false;
+                    written?;
                 }
                 text.push(']');
-                let context = brrrty_js::functions::take_context();
-                let link = context.link;
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
                 if let Some(t) = link.owned {
                     let _ = write!(text, ",\"owned\":{t}");
+                }
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                let open = self.lent.waiting(brrrty_js::functions::open_links(), unit);
+                if !open.is_empty() {
+                    let _ = write!(text, ",\"open\":{open:?}");
+                }
+                if let Some(unit) = unit
+                    && (self.lent.renders.contains(&unit)
+                        || (link.keep.is_some() || link.owned.is_some())
+                            && self.lent.renders.insert(unit))
+                {
+                    let _ = write!(text, ",\"render\":{unit}");
                 }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
@@ -1712,8 +2303,20 @@ impl Worker {
                     text.push(']');
                 }
                 // Whose template is calling: the worker finds that page's
-                // own data among the collections' items by it.
-                if let Some((page, number)) = brrrty_js::functions::own_page() {
+                // own data among the collections' items by it, where it is handed any.
+                let plain = |a: &Value| {
+                    matches!(
+                        a,
+                        Value::Undefined
+                            | Value::Null
+                            | Value::Bool(_)
+                            | Value::Number(_)
+                            | Value::String(_)
+                    )
+                };
+                if !args.iter().all(plain)
+                    && let Some((page, number)) = brrrty_js::functions::own_page()
+                {
                     text.push_str(",\"own\":");
                     self.table.argument(&page, false, &mut text, &mut added)?;
                     if let Some(n) = number {
@@ -1746,6 +2349,8 @@ impl Worker {
                 let req = Request {
                     added,
                     lists,
+                    ctx,
+                    link,
                     handle: Some(f.0),
                     on_collection: args
                         .iter()
@@ -1861,7 +2466,14 @@ impl Worker {
                     "{{\"op\":\"render\",\"template\":{},\"data\":",
                     template.0
                 );
-                self.table.page_data(data, true, &mut text, &mut added)?;
+                // Its reply says what it read of the collections.
+                let unnamed = brrrty_js::traps::swap_unnamed(false);
+                let sent = self.table.page_data(data, true, &mut text, &mut added);
+                brrrty_js::traps::swap_unnamed(unnamed);
+                sent?;
+                if brrrty_js::traps::follows_reorders() {
+                    text.push_str(",\"follows\":true");
+                }
                 text.push_str(",\"traps\":");
                 pairs(&mut text, traps);
                 if let Some(first) = first {
@@ -1912,6 +2524,17 @@ impl Worker {
                 (vec![req], Shape::List, None, "a custom extension's compile")
             }
         })
+    }
+
+    /// The list one of a render's `moves` is about, and the same in its new order.
+    #[allow(clippy::type_complexity)]
+    fn moved_by_render(&self, moved: &Json) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
+        let id = u32::try_from(moved.get("list")?.as_u64()?).ok()?;
+        let Some(Value::Array(list)) = self.table.object_at(id) else {
+            return None;
+        };
+        let after = in_order(&list, moved)?;
+        Some((list, after))
     }
 
     /// [`Worker::now`], for an operation with one result.
@@ -1966,6 +2589,11 @@ impl Worker {
         locked(&self.mux.stdin).take()
     }
 
+    /// Give back what [`Worker::take_stdin`] took.
+    pub(crate) fn put_stdin(&mut self, stdin: ChildStdin) {
+        *locked(&self.mux.stdin) = Some(stdin);
+    }
+
     /// Where an answer that goes on stdin is sent while the caller holds it
     /// ([`Worker::take_stdin`]); `None` when it no longer does.
     pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
@@ -2013,7 +2641,7 @@ impl Worker {
         let reply: Box<str> = match self.answers_feed.as_mut() {
             Some(feed) => {
                 let reply: Box<str> = match feed.pop_front() {
-                    Some((q, a)) if q == frame.body => a,
+                    Some((q, a)) if *q == *frame.body => a,
                     _ => r#"{"refused":"asks for a filter the first run didn't ask for at this point"}"#
                         .into(),
                 };
@@ -2028,7 +2656,7 @@ impl Worker {
             }
             None => self.mux.answer(frame, filters)?,
         };
-        self.asked.push((frame.body.clone(), reply));
+        self.asked.push((Box::from(&*frame.body), reply));
         Ok(())
     }
 
@@ -2059,7 +2687,7 @@ impl Worker {
         self.slowest = self.slowest.max(took);
         self.stats.requests += 1;
         self.stats.sent += line.len() as u64;
-        self.stats.received += frame.body.len() as u64;
+        self.stats.received += frame.crossed as u64;
         self.stats.waited += took;
         // A build that never ends still says where its time goes.
         if trace()
@@ -2131,6 +2759,58 @@ impl Worker {
         }
     }
 
+    /// Follow the lists the config's filters keep and give again (`lentLists` in the worker)
+    /// through a call's reply. Why the call is refused, where Brrrty's copies of one would show.
+    fn follow_lent(
+        &mut self,
+        link: Link,
+        lent: &LentReply,
+        r: &JsResult<Decoded>,
+    ) -> Option<Refusal> {
+        if lent.took
+            && let Some(token) = link.owned
+        {
+            self.lent.handed.remove(&token);
+        }
+        self.lent.mixed |= lent.mixed;
+        for list in &lent.resorted {
+            self.lent.changed(list.id, list.changes);
+            self.lent.unsteady(list);
+        }
+        if let (Some(list), JsResult::Ok(d)) = (&lent.gave, r)
+            && matches!(d.value, Value::Array(_))
+        {
+            brrrty_js::functions::note_list(self.lent.unsteady(list));
+            if let Some(token) = link.keep {
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                self.lent.handed.insert(token, unit);
+            }
+            let copied = Copied {
+                list: list.id,
+                changes: list.changes,
+            };
+            self.table.note_copied(&d.value, copied);
+        }
+        let name = brrrty_js::functions::calling()
+            .map_or_else(|| "a function".to_string(), |f| format!("`{f}`"));
+        let advice =
+            "return a new list instead (to sort or reorder, do it on a copy: `[...arr].sort(...)`)";
+        if std::mem::take(&mut self.lent.clash) {
+            return Some(Refusal {
+                why: format!(
+                    "{name} is given a list that one function keeps and changes on later pages (it sorts it in place, say) and another function keeps too, so what that one shows follows 11ty's own page order; {advice}"
+                ),
+                impure: true,
+            });
+        }
+        lent.outdated.then(|| Refusal {
+            why: format!(
+                "{name} changes a list the config keeps, which this page was given before: in 11ty what the page has of it changes too, which Brrrty can't follow, so {advice}"
+            ),
+            impure: false,
+        })
+    }
+
     /// What a reply means.
     fn interpret(&mut self, frame: Frame, what: &str) -> JsResult<Decoded> {
         let Frame {
@@ -2164,12 +2844,15 @@ impl Worker {
             let id = id.as_u64().and_then(|n| u32::try_from(n).ok());
             if let Some(Value::Array(l)) = id.and_then(|id| self.table.object_at(id)) {
                 brrrty_js::traps::note_held_list(&l);
+                if let Some(copy) = self.table.copied(&Value::Array(l)) {
+                    self.lent.kept(copy);
+                }
             }
         }
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
-            walk_roots().sent_back(&self.root, why.as_str().unwrap_or(""));
+            self.sent_back(Walk::asked(why, &reply));
             let mut f = self.fail(&format!(
                 "the JavaScript worker has to check the data files' values after every call ({})",
                 why.as_str().unwrap_or("")
@@ -2177,6 +2860,11 @@ impl Worker {
             f.again = true;
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
+        }
+        if reply.get("dropShared").is_some() {
+            // The worker forgot them; ids go on rising, so none is reused.
+            self.table.forget();
+            self.sent_vars.sets.clear();
         }
         if let Some(t) = reply.get("thrown") {
             return JsResult::Thrown(js_error(t, &self.root));
@@ -2187,10 +2875,6 @@ impl Worker {
                 invalid: true,
                 ..JsError::default()
             });
-        }
-        if reply.get("dropShared").is_some() {
-            // The worker forgot them; ids go on rising, so none is reused.
-            self.table.forget();
         }
         if let Some(r) = reply.get("refused") {
             return JsResult::Refused(Refusal {
@@ -2206,7 +2890,10 @@ impl Worker {
             };
         }
         match ok {
-            Some(Ok(d)) => JsResult::Ok(d),
+            Some(Ok(d)) => JsResult::Ok(Decoded {
+                kept: reply.get("kept").is_some(),
+                ..d
+            }),
             Some(Err(e)) => JsResult::Failed(self.fail(&format!("a value Brrrty can't read: {e}"))),
             None => JsResult::Failed(self.fail(&format!("a reply with no value: {reply}"))),
         }
@@ -2221,6 +2908,150 @@ impl Worker {
         }
         let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
         Ok(frame.head["missed"].take())
+    }
+
+    /// Have the replays run the calls made so far, and not run yet, while the build goes on. How
+    /// many; `Err` is why they run them with the others, later.
+    /// `planned` are calls the build is yet to make: gives which of them to make first, and so on.
+    fn replay_so_far(&mut self, planned: Vec<Record>) -> Result<(usize, Vec<usize>), &'static str> {
+        if self.failed.is_some()
+            || !self.replays_started
+            || self.call_log.len() == self.replayed && planned.is_empty()
+        {
+            return Err("there are none");
+        }
+        if self.call_log.iter().any(|r| r.images) {
+            // Only the end of the build tells whether these are checked.
+            return Err("one made images");
+        }
+        if self.drew_seeded {
+            return Err("one drew a seeded random number");
+        }
+        let mut records = self.call_log.clone();
+        // Those the replays have come first already.
+        let mut rest = records.split_off(self.replayed);
+        rest.sort_by_key(|r| r.at);
+        // Of the pages' contents, none renders again once they are all done.
+        drop_superseded(&mut rest);
+        records.append(&mut rest);
+        let mut calls = crate::replay::Calls {
+            missed: Json::Null,
+            feeds: Vec::new(),
+            replayed: self.replayed,
+            lines_sent: self.lines_sent,
+            more: true,
+            contents_end: self.contents_end,
+            records,
+            load_handles: self.load_handles,
+            slowest: self.slowest,
+            dynamic: HashMap::new(),
+            lines: self.table.lines.clone(),
+            dropped: self.dropped,
+            serial: self.serial,
+            starts: self.starts.clone(),
+            planned: None,
+        };
+        let leaves = !planned.is_empty();
+        let made = calls.records.clone();
+        if leaves {
+            calls.planned = Some(Arc::new(crate::replay::Planned {
+                from: made.len(),
+                replies: Mutex::new(vec![None; planned.len()]),
+            }));
+            calls.records.extend(planned.into_iter().map(Arc::new));
+        }
+        if !self.table.dynamic.is_empty() || !calls.plain() {
+            return Err("one made a function or changed a value it was given");
+        }
+        let text = op_text("missedFiles", |t| {
+            t.push_str(",\"contents\":true");
+            if leaves {
+                t.push_str(",\"leaves\":true");
+            }
+        });
+        let mut frame = self
+            .exchange(&text, None, "the files")
+            .map_err(|_| "the worker stopped")?;
+        if !leaves && frame.head.get("wrote").and_then(Json::as_bool) != Some(false) {
+            // The replays would write it again while the layouts may read it. (The worker still
+            // has the misses, for the end.)
+            return Err("one wrote a file or ran a program");
+        }
+        calls.missed = frame.head["missed"].take();
+        self.calls_missed.push(calls.missed.clone());
+        calls.feeds = crate::replay::feeds(&calls.records);
+        let before = std::mem::replace(&mut self.replayed, made.len());
+        self.lines_sent = calls.lines.len();
+        self.call_log = made;
+        let order = calls.against();
+        if let Some(planned) = &calls.planned {
+            let mut ahead = Ahead {
+                planned: planned.clone(),
+                calls: HashMap::new(),
+                made: Default::default(),
+                unsure: None,
+            };
+            for (place, &i) in order.iter().enumerate() {
+                let r = &calls.records[planned.from + i];
+                (ahead.calls).insert(r.unit, (i, r.text.clone(), place));
+            }
+            self.ahead = Some(ahead);
+        }
+        let calls = Arc::new(calls);
+        for r in self.replays.iter().flatten() {
+            r.run(calls.clone());
+        }
+        // The computed functions that start together are all among the first calls sent.
+        if before == 0 {
+            self.start_others(&calls);
+        }
+        Ok((self.replayed - before, order))
+    }
+
+    /// Why what the replays made of the planned calls says nothing, if so. `missed` is
+    /// [`Worker::missed_files`] now.
+    fn unsure(&self, missed: &Json, left: &[u64]) -> Option<String> {
+        let a = self.ahead.as_ref()?;
+        let sent = || a.made.values();
+        let why = if let Some(why) = &a.unsure {
+            why
+        } else if !a.calls.is_empty() {
+            "not every call was made"
+        } else if sent().zip(sent().skip(1)).any(|(a, b)| a >= b) {
+            "the calls weren't made in their order"
+        } else if missed.as_array().is_none_or(|m| !m.is_empty()) {
+            "a file was looked for before it was there"
+        } else if !left.is_empty()
+            || (self.call_log.iter()).any(|r| brrrty_js::functions::is_superseded(r.unit))
+        {
+            "a page was rendered again"
+        } else {
+            return None;
+        };
+        Some(why.to_string())
+    }
+
+    /// Two replays that begin now.
+    fn afresh(&self, why: &str) -> Option<[crate::replay::Handle; 2]> {
+        if trace() {
+            eprintln!("note: the order check starts afresh: {why}");
+        }
+        let (boot, loads) = (self.boot.as_ref()?, self.loaded.as_ref()?);
+        let replays = crate::replay::Handle::pair(boot);
+        for r in &replays {
+            r.loads(loads.clone());
+            for line in self.table.lines.iter().filter(|l| l.goes_ahead()) {
+                r.line(line.text.clone());
+            }
+        }
+        Some(replays)
+    }
+
+    /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take.
+    fn start_others(&mut self, calls: &Arc<crate::replay::Calls>) {
+        if let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) {
+            self.starters = crate::replay::Handle::start_others(boot, loads, calls);
+        }
     }
 
     /// Start the replay check's two workers: they load the data again, in
@@ -2251,6 +3082,7 @@ impl Worker {
         for r in replays {
             r.loads(loads.clone());
         }
+        self.loaded = Some(loads);
         for line in &self.table.lines {
             if line.goes_ahead() {
                 for r in replays {
@@ -2271,6 +3103,37 @@ impl Worker {
         let mut f = self.fail(&format!(
             "{why}, so the pages are rendered one at a time in 11ty's order"
         ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
+    }
+
+    /// Whether a list that a filter of the config keeps between pages changed. Only the order check
+    /// tells whether a page shows that, so a build that ran it leaves no later one without
+    /// ([`brrrty_js::order_check::decided`]).
+    fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
+        if self.lent.renders.is_empty() {
+            return Ok(false);
+        }
+        if self.lent.follows_order() {
+            return Ok(true);
+        }
+        // A call that was given none may have changed one, and no reply told.
+        let text = op_text("unsteadyLists", |t| {
+            let renders: Vec<u64> = self.lent.renders.iter().copied().collect();
+            let _ = write!(t, ",\"renders\":{}", json!(renders));
+        });
+        // Not `request`, which has the replays make it too.
+        let frame = self.exchange(&text, None, "the lists the config keeps")?;
+        Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+    }
+
+    /// The build left the order check out and needs it: it has to be made again.
+    fn again_with_check(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!("note: the build is made again with the order check: {why}");
+        }
+        let mut f = self.fail(&format!("{why}, so the order check has to run"));
         f.again = true;
         self.failed = Some(f.clone());
         f
@@ -2404,6 +3267,14 @@ fn call_request(
         match set {
             Some(key) => crate::wire::string(t, key),
             None => t.push_str("null"),
+        }
+        match brrrty_js::traps::follows_writes() {
+            FollowWrites::No => {}
+            FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
+            FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
+            FollowWrites::Add(page) => {
+                let _ = write!(t, "{}{page}", crate::replay::ADDS);
+            }
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -2744,6 +3615,17 @@ impl JsRuntime for Worker {
         self.names_read(f, "ofCtx")
     }
 
+    fn plain_tree(&mut self, f: FnHandle) -> Option<Value> {
+        let text = op_text("isPure", |t| {
+            let _ = write!(t, ",\"handle\":{},\"tree\":true", f.0);
+        });
+        let JsResult::Ok(d) = self.request(Request::new("isPure", text), "a function's text")
+        else {
+            return None;
+        };
+        matches!(d.value, Value::Array(_)).then_some(d.value)
+    }
+
     fn purity(&mut self, f: FnHandle) -> Purity {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{}", f.0);
@@ -2964,6 +3846,7 @@ impl JsRuntime for Worker {
                         .collect(),
                     safe: false,
                     buffer: false,
+                    kept: false,
                 },
             ));
         }
@@ -3141,44 +4024,201 @@ impl JsRuntime for Worker {
         self.one(op, filters)
     }
 
-    fn verify(&mut self) -> JsResult<()> {
+    fn data_done(&mut self) {
+        if self.serial || !self.order_check {
+            return;
+        }
+        let early = self.replay_so_far(Vec::new()).map(|(n, _)| n);
+        note_early(early, "pages");
+    }
+
+    fn starts(&mut self, orders: Vec<Vec<usize>>) {
+        if trace() {
+            eprintln!(
+                "note: the order check starts the computed functions in {} orders",
+                orders.len()
+            );
+        }
+        self.starts = Some(Arc::new(orders));
+    }
+
+    fn contents_done(&mut self) {
+        // Rendered one page after another, the replay takes a page's content and layouts
+        // together.
+        if self.serial || !self.order_check {
+            return;
+        }
+        self.contents_end = Some(self.next_id);
+        let early = self.replay_so_far(Vec::new()).map(|(n, _)| n);
+        note_early(early, "layouts");
+    }
+
+    fn can_plan(&mut self, units: &[u64]) -> bool {
+        let clean = |r: &Record| {
+            !(r.images || r.made || r.names_made || r.unchecked)
+                && r.clock.is_none()
+                && r.answers.is_empty()
+                && r.dynamic.is_empty()
+        };
+        if !self.order_check || self.serial || self.drew_seeded || self.dropped {
+            return false;
+        }
+        let text = op_text("leaveFiles", |_| {});
+        let Ok(frame) = self.exchange(&text, None, "the files") else {
+            return false;
+        };
+        if units.is_empty() {
+            return true;
+        }
+        let mut last: HashMap<u64, &Record> = HashMap::new();
+        for r in &self.call_log {
+            last.insert(r.unit, r);
+        }
+        self.replays_started
+            && frame.head.get("why").is_none_or(Json::is_null)
+            && (units.iter())
+                .all(|u| !self.ends_free.contains(u) && last.get(u).is_some_and(|r| clean(r)))
+    }
+
+    fn plan(&mut self, op: Op<'_>) {
+        if self.planning.is_err() {
+            return;
+        }
+        let planned = self.op_requests(op).and_then(|(mut reqs, ..)| {
+            let (Some(req), Some(unit)) = (reqs.pop(), brrrty_js::functions::unit()) else {
+                return Err("a call has no request, or no page".to_string());
+            };
+            if !reqs.is_empty() || req.added.made || !req.added.dynamic.is_empty() {
+                return Err("a call takes more than one request".to_string());
+            }
+            let reqs = [req];
+            self.define(&reqs).map_err(|f| f.message)?;
+            let [req] = reqs;
+            Ok(Record {
+                unit: unit.id,
+                label: unit.label,
+                page: unit.page,
+                op: req.op,
+                handle: req.handle,
+                text: req.text.into(),
+                body: "".into(),
+                clock: None,
+                made: false,
+                dynamic: Vec::new(),
+                names_made: false,
+                answers: Vec::new(),
+                one_way: false,
+                unchecked: false,
+                images: false,
+                link: req.link,
+                lent: false,
+                left: Vec::new(),
+                // After every call made.
+                at: self.next_id + 1,
+                stood: brrrty_js::traps::stood(),
+                fence: false,
+            })
+        });
+        match (planned, &mut self.planning) {
+            (Ok(r), Ok(all)) => all.push(r),
+            (Err(why), planning) => *planning = Err(why),
+            _ => {}
+        }
+    }
+
+    fn check_planned(&mut self) -> Option<Vec<u64>> {
+        let planned = std::mem::replace(&mut self.planning, Ok(Vec::new()));
+        let units: Vec<u64> = planned.iter().flatten().map(|r| r.unit).collect();
+        let began = match planned {
+            Ok(p) if p.is_empty() => Err("there are none".to_string()),
+            Ok(p) => self.replay_so_far(p).map_err(str::to_string),
+            Err(why) => Err(why),
+        };
+        match began {
+            Ok((n, order)) => {
+                if trace() {
+                    eprintln!(
+                        "note: the order check runs {n} calls and {} transforms while the build's own run",
+                        order.len()
+                    );
+                }
+                Some(order.into_iter().map(|i| units[i]).collect())
+            }
+            Err(why) => {
+                if trace() {
+                    eprintln!("note: the order check runs no transforms ahead: {why}");
+                }
+                None
+            }
+        }
+    }
+
+    fn verify_with(
+        &mut self,
+        left: &[u64],
+        names: &brrrty_js::runtime::WhoNames<'_>,
+    ) -> JsResult<Vec<u64>> {
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
-        let images_held = match self.request(
+        let (images_held, added) = match self.request(
             Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
             "the data files' values",
         ) {
-            JsResult::Ok(d) => matches!(d.value, Value::Bool(true)),
+            JsResult::Ok(d) => exports_final(&d.value),
             other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
                 return match other {
                     JsResult::Refused(r) => JsResult::Refused(r),
                     JsResult::Failed(f) => JsResult::Failed(f),
-                    _ => JsResult::Ok(()),
+                    _ => JsResult::Ok(left.to_vec()),
                 };
             }
             JsResult::Thrown(e) => return JsResult::Thrown(e),
         };
+        if !added.is_empty() {
+            let reads = match self.reads() {
+                JsResult::Ok(r) => r,
+                JsResult::Thrown(e) => return JsResult::Thrown(e),
+                JsResult::Refused(r) => return JsResult::Refused(r),
+                JsResult::Failed(f) => return JsResult::Failed(f),
+            };
+            if let Some(why) = names(&added, &reads) {
+                return JsResult::Refused(Refusal { why, impure: true });
+            }
+        }
+        if trace() && self.stats.vars.1 > 0 {
+            let (written, calls) = self.stats.vars;
+            eprintln!(
+                "note: the templates' variables were written {written} times for {calls} calls that read them"
+            );
+        }
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
-        if self.frozen {
-            walk_roots().froze(&self.root);
-        }
+        self.note_walk();
         let missed = match self.missed_files() {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        // The corpus harness's seeded `Math.random` (see `seededRandom` in the worker) gives
+        // The corpus harness's seeded draws (see `seededStreams` in the worker) give
         // each call the next number, so which page gets which follows the order of the calls,
         // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
         // each call the numbers it drew the first time.
-        if !self.serial
-            && std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some()
-            && self.call_log.iter().any(Record::drew_random)
-        {
+        if !self.serial && self.drew_seeded {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
         }
+        match self.kept_lists_change() {
+            Ok(false) => {}
+            Ok(true) => {
+                let lacking = brrrty_js::order_check::needed(&self.root);
+                brrrty_js::order_check::decided(&self.root);
+                if lacking {
+                    let why = "a list that a filter of the config keeps between pages changes";
+                    return JsResult::Failed(self.again_with_check(why));
+                }
+            }
+            Err(f) => return JsResult::Failed(f),
+        }
         let Some(replays) = self.replays.take() else {
-            return JsResult::Ok(());
+            return JsResult::Ok(left.to_vec());
         };
         if images_held {
             let all = self.call_log.len();
@@ -3190,25 +4230,71 @@ impl JsRuntime for Worker {
                 );
             }
         }
-        let calls = Arc::new(crate::replay::Calls {
-            missed,
-            records: {
-                // The order Node started them in, not the order the render
-                // threads took their replies: the replay check's orders are
-                // made from this one, and must differ from it.
-                let mut records = std::mem::take(&mut self.call_log);
-                records.sort_by_key(|r| r.at);
-                records
-            },
-            load_handles: self.load_handles,
-            slowest: self.slowest,
-            dynamic: std::mem::take(&mut self.table.dynamic),
-            lines: self.table.lines.clone(),
-            dropped: self.dropped,
-            serial: self.serial,
-        });
+        // Those checked while they were made aren't checked again, unless that says nothing.
+        let unsure = self.unsure(&missed, left);
+        let ahead = self.ahead.take();
+        let done: HashSet<u64> = ahead
+            .into_iter()
+            .flat_map(|a| a.made.into_values())
+            .collect();
+        // The order Node started them in, not the order the render threads
+        // took their replies: the replay check's orders are made from this
+        // one, and must differ from it.
+        let all = std::mem::take(&mut self.call_log);
+        let dynamic = std::mem::take(&mut self.table.dynamic);
+        // The calls the replays haven't run: all of them for replays that begin now (`fresh`).
+        let calls_left = |w: &Worker, fresh: bool, missed: Json| {
+            let replayed = if fresh { 0 } else { w.replayed };
+            let mut records = all.clone();
+            // Those the replays have come first already.
+            let mut rest = records.split_off(replayed);
+            rest.retain(|r| fresh || !done.contains(&r.at));
+            rest.sort_by_key(|r| r.at);
+            drop_superseded(&mut rest);
+            let other = left_lists(&mut rest, left);
+            records.append(&mut rest);
+            let calls = Arc::new(crate::replay::Calls {
+                missed,
+                replayed,
+                lines_sent: if fresh { 0 } else { w.lines_sent },
+                more: false,
+                contents_end: w.contents_end,
+                feeds: crate::replay::feeds(&records),
+                records,
+                load_handles: w.load_handles,
+                slowest: w.slowest,
+                dynamic: dynamic.clone(),
+                lines: w.table.lines.clone(),
+                dropped: w.dropped,
+                serial: w.serial,
+                starts: w.starts.clone(),
+                planned: None,
+            });
+            (calls, other)
+        };
+        // Every file missed since the calls began, for replays that begin now.
+        let mut every = self.calls_missed.clone();
+        every.push(missed.clone());
+        let every = all_missed(&every);
+        let mut replays = replays;
+        let (calls, mut other) = match &unsure {
+            None => calls_left(self, false, missed),
+            Some(why) => {
+                replays = match self.afresh(why) {
+                    Some(r) => r,
+                    None => {
+                        return JsResult::Failed(self.fail("the order check can't start again"));
+                    }
+                };
+                calls_left(self, true, every.clone())
+            }
+        };
         if trace() {
             self.trace("the pages' calls ended");
+            eprintln!(
+                "note: {} requests named a value the worker had lost, and went again",
+                self.stats.lost
+            );
             if self.stats.state_free > 0 {
                 eprintln!(
                     "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",
@@ -3224,11 +4310,40 @@ impl JsRuntime for Worker {
         let (a, b) = if self.serial {
             drop(a);
             b.run(calls);
-            (Ok(()), b.finish())
+            (Ok(Vec::new()), b.finish())
         } else {
             a.run(calls.clone());
-            b.run(calls);
-            (a.finish(), b.finish())
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
+            let mut a = a.finish();
+            for r in self.starters.drain(..) {
+                // They make none of the renders `left` is about.
+                a = a.and_then(|a| r.finish().map(|_| a));
+            }
+            let doubt = |r: &Result<_, crate::replay::Failure>| match r {
+                Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
+                _ => None,
+            };
+            let mut why = doubt(&a);
+            let mut last = Ok(Vec::new());
+            if why.is_some() {
+                drop(b);
+            } else {
+                last = b.finish();
+                why = doubt(&last);
+            }
+            if let Some(why) = why
+                && let Some([again, too]) = self.afresh(&why)
+            {
+                let (calls, others) = calls_left(self, true, every);
+                other = others;
+                again.run(calls.clone());
+                too.run(calls);
+                (a, last) = (again.finish(), too.finish());
+            }
+            (a, last)
         };
         if trace() {
             eprintln!(
@@ -3236,8 +4351,15 @@ impl JsRuntime for Worker {
                 checking.elapsed().as_secs_f64()
             );
         }
-        match a.and(b) {
-            Ok(()) => JsResult::Ok(()),
+        let found = a.and_then(|mut a| {
+            a.extend(b?);
+            Ok(a)
+        });
+        match found {
+            Ok(found) => {
+                other.extend(found);
+                JsResult::Ok(other)
+            }
             Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
@@ -3270,10 +4392,14 @@ impl JsRuntime for Worker {
                 })
             }
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
-            Err(crate::replay::Failure::Again(why)) => {
-                walk_roots().sent_back(&self.root, &why);
+            Err(crate::replay::Failure::Unsure(why)) => JsResult::Failed(self.fail(&why)),
+            Err(crate::replay::Failure::Again(walk)) => {
+                self.sent_back(walk.clone());
+                // Without the check nothing would have said so.
+                brrrty_js::order_check::decided(&self.root);
                 let mut f = self.fail(&format!(
-                    "the JavaScript worker has to check the data files' values after every call ({why})"
+                    "the JavaScript worker has to check the data files' values after every call ({})",
+                    walk.why
                 ));
                 f.again = true;
                 self.failed = Some(f.clone());
@@ -3294,6 +4420,16 @@ impl JsRuntime for Worker {
             JsResult::Thrown(e) => JsResult::Thrown(e),
             JsResult::Refused(r) => JsResult::Refused(r),
             JsResult::Failed(f) => JsResult::Failed(f),
+        }
+    }
+
+    fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        let text = op_text("loaded", |_| {});
+        match self.request(Request::new("loaded", text), "the list of files loaded") {
+            JsResult::Ok(d) => {
+                strings(&d.value).map(|l| l.into_iter().map(PathBuf::from).collect())
+            }
+            _ => None,
         }
     }
 }
@@ -3322,6 +4458,35 @@ impl Drop for Worker {
         }
         self.stop_group();
         self.finish_stderr();
+        // Done long ago, unless it had something to remove.
+        if let Some(t) = self.compiled.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Node never removes what its compile cache keeps, and a site's own code may import a file under a
+/// new URL each time (`./lib.js?t=<now>`), so past a limit a folder starts again. Each version of
+/// Node has one of its own in `cache`.
+///
+/// Beside the build, as counting the files takes a while: only a cache, so a file may go while Node
+/// looks for it.
+fn empty_if_large(cache: &Path) {
+    const MOST: usize = 20_000;
+    let Ok(versions) = std::fs::read_dir(cache) else {
+        return;
+    };
+    for version in versions.flatten() {
+        // A link isn't Node's doing.
+        if !version.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let files = || std::fs::read_dir(version.path()).into_iter().flatten();
+        if files().count() > MOST {
+            for file in files().flatten() {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 }
 
@@ -3340,7 +4505,7 @@ const MOST_CONFIG_FILES: usize = 100;
 /// Whether the config, or a file it loads by a relative path, names an event that runs before the
 /// build ([`names_before_event`]). Packages aren't read: many name it and are only used in part.
 fn config_names_before_event(config: &Path) -> bool {
-    let mut seen = std::collections::HashSet::from([config.to_path_buf()]);
+    let mut seen = HashSet::from([config.to_path_buf()]);
     let mut left = vec![config.to_path_buf()];
     while let Some(file) = left.pop() {
         let Ok(text) = std::fs::read_to_string(&file) else {
@@ -3397,66 +4562,11 @@ fn script_at(path: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The project folders whose builds found they must walk the data files'
-/// values after each call rather than freeze them (see the worker's
-/// "Freezing"): a build there starts that way.
+/// The builds that walk (see [`WalkMemo`]), as this process has them.
 fn walk_roots() -> MutexGuard<'static, WalkMemo> {
     static ROOTS: std::sync::LazyLock<Mutex<WalkMemo>> =
         std::sync::LazyLock::new(|| Mutex::new(WalkMemo::default()));
     ROOTS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Which folders' builds walk, and for how long. A build that was sent
-/// back runs again walking; the build after that tries the freeze again
-/// (under `brrrty serve` the code may have been fixed). A folder sent
-/// back again and again walks for twice as many builds each time, up to
-/// 64, so a site that can't be frozen stops paying for the try.
-#[derive(Default)]
-pub(crate) struct WalkMemo {
-    roots: HashMap<PathBuf, Walks>,
-}
-
-struct Walks {
-    why: String,
-    /// How many builds still start walking.
-    left: u32,
-    /// How many it was the last time the folder was sent back.
-    last: u32,
-}
-
-impl WalkMemo {
-    const MOST: u32 = 64;
-
-    /// A build of `root` was sent back.
-    pub(crate) fn sent_back(&mut self, root: &Path, why: &str) {
-        let w = self.roots.entry(root.to_path_buf()).or_insert(Walks {
-            why: String::new(),
-            left: 0,
-            last: 0,
-        });
-        // Several of one build's requests may say so.
-        if w.left > 0 {
-            return;
-        }
-        w.why = why.to_string();
-        w.last = (w.last * 2).clamp(1, Self::MOST);
-        w.left = w.last;
-    }
-
-    /// A build of `root` starts: why it walks, if it does.
-    pub(crate) fn starting(&mut self, root: &Path) -> Option<String> {
-        let w = self.roots.get_mut(root)?;
-        if w.left == 0 {
-            return None;
-        }
-        w.left -= 1;
-        Some(w.why.clone())
-    }
-
-    /// A build of `root` froze and passed.
-    pub(crate) fn froze(&mut self, root: &Path) {
-        self.roots.remove(root);
-    }
 }
 
 /// Whether to say on stderr what the JavaScript worker's requests cost
@@ -3621,6 +4731,84 @@ fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// Where a reply's body is.
+#[derive(Clone, Copy)]
+enum BodyAt {
+    /// After the header, so many bytes long; a large one is kept in a slot.
+    Here(usize, Option<u32>),
+    /// The one kept in the slot, again.
+    Again(u32),
+}
+
+impl BodyAt {
+    /// `12`, `5000+3` (kept in slot 3) or `=3` (what slot 3 has).
+    fn parse(s: &str) -> Option<BodyAt> {
+        if let Some(slot) = s.strip_prefix('=') {
+            return Some(BodyAt::Again(slot.parse().ok()?));
+        }
+        Some(match s.split_once('+') {
+            Some((len, slot)) => BodyAt::Here(len.parse().ok()?, Some(slot.parse().ok()?)),
+            None => BodyAt::Here(s.parse().ok()?, None),
+        })
+    }
+}
+
+/// A large reply, which a computed function may give again on the next page.
+struct Large {
+    body: Arc<str>,
+    /// What it gave, when a copy of that is as good as reading the text again.
+    read: Option<(Json, Value, Original)>,
+}
+
+impl Large {
+    fn new(body: &Arc<str>, head: &Json, ok: &Option<Result<Decoded, String>>) -> Large {
+        // Not one that refers to a value Brrrty has, to one sent apart or to a part of itself.
+        let own = ["{\"$R\":", "{\"$P\":", "{\"$i\":"]
+            .iter()
+            .all(|mark| !body.contains(mark));
+        Large {
+            body: body.clone(),
+            read: match ok {
+                Some(Ok(d)) if own && d.is_exact() && !d.safe && !d.buffer => {
+                    Some((head.clone(), d.value.clone(), Original::new()))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    /// Each page has its own value in 11ty, so each reply has its own lists and objects.
+    fn copy(&self) -> Option<(Json, Decoded)> {
+        let (head, value, of) = self.read.as_ref()?;
+        let value = own_copy(value, &HashSet::new(), &mut |_| {})?;
+        copies::note(&value, *of);
+        Some((
+            head.clone(),
+            Decoded {
+                value,
+                functions: Vec::new(),
+                refused: Vec::new(),
+                safe: false,
+                buffer: false,
+                kept: false,
+            },
+        ))
+    }
+}
+
+/// Say what [`Worker::replay_so_far`] did (`BRRRTY_JS_TRACE`).
+fn note_early(early: Result<usize, &'static str>, rendered: &str) {
+    if !trace() {
+        return;
+    }
+    match early {
+        Ok(n) => eprintln!("note: the order check runs {n} calls while the {rendered} render"),
+        Err(why) => {
+            eprintln!("note: the order check runs no calls while the {rendered} render: {why}")
+        }
+    }
+}
+
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`
 /// frames until Node closes its output. Anything else is a protocol error,
 /// sent once.
@@ -3631,7 +4819,7 @@ fn read_frames(
     refs: Refs,
     mux: &Mux,
 ) {
-    read_frames_to(stdout, &tx, decoding, &refs, mux);
+    read_frames_to(stdout, &tx, decoding, &refs, &mux.routes);
     // No more frames: whoever waits for one learns so.
     locked(&mux.routes).clear();
 }
@@ -3641,9 +4829,14 @@ fn read_frames_to(
     tx: &mpsc::Sender<Reply>,
     decoding: Arc<AtomicBool>,
     refs: &Refs,
-    mux: &Mux,
+    routes: &Mutex<HashMap<u64, mpsc::Sender<Reply>>>,
 ) {
     let mut r = BufReader::with_capacity(1 << 16, stdout);
+    // The large replies that may come again, by the slot the worker named (see its `frame`).
+    let mut large: HashMap<u32, Large> = HashMap::new();
+    // The values sent apart, and how many bytes of them since the last reply.
+    let mut pieces = Pieces::new();
+    let mut piece_bytes = 0;
     loop {
         let mut header = Vec::new();
         match r.read_until(b'\n', &mut header) {
@@ -3663,11 +4856,11 @@ fn read_frames_to(
                 let kind = it.next()?;
                 let id = it.next()?.parse::<u64>().ok()?;
                 let clock = it.next()?.parse::<usize>().ok()?;
-                let body = it.next()?.parse::<usize>().ok()?;
-                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q"))
+                let body = BodyAt::parse(it.next()?)?;
+                (it.next().is_none() && matches!(kind, "r" | "f" | "s" | "i" | "q" | "p"))
                     .then_some((kind, id, clock, body))
             });
-        let Some((kind, id, clock_len, body_len)) = fields else {
+        let Some((kind, id, clock_len, body_at)) = fields else {
             let shown = String::from_utf8_lossy(&header);
             let _ = tx.send(Err(format!(
                 "something other than the worker wrote to its output: {:?}",
@@ -3681,7 +4874,16 @@ fn read_frames_to(
                 .map_err(|e| format!("a cut-off reply: {e}"))?;
             String::from_utf8(bytes).map_err(|_| "a reply that isn't UTF-8".to_string())
         };
-        let parts = read(clock_len).and_then(|c| read(body_len).map(|b| (c, b)));
+        let parts = read(clock_len).and_then(|c| {
+            let body: Arc<str> = match body_at {
+                BodyAt::Here(len, _) => read(len)?.into(),
+                BodyAt::Again(slot) => match large.get(&slot) {
+                    Some(l) => l.body.clone(),
+                    None => return Err("a reply that repeats one never sent".to_string()),
+                },
+            };
+            Ok((c, body))
+        });
         let (clock, body) = match parts {
             Ok(p) => p,
             Err(e) => {
@@ -3689,41 +4891,103 @@ fn read_frames_to(
                 return;
             }
         };
-        let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
-        let parsed = parse_reply(body.as_bytes()).map(|mut head| {
-            let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-            let ok = if decode_ok || kind == "q" {
-                value
-                    .as_ref()
-                    .map(|v| decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner())))
-            } else {
-                None
+        if kind == "p" {
+            piece_bytes += body.len();
+            let json = match parse_reply(body.as_bytes()) {
+                Ok(json) => json,
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
             };
-            Frame {
-                question: kind == "q",
-                id,
-                head,
-                ok,
-                body: body.into_boxed_str(),
-                clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
-                made: kind == "f",
-                state_free: kind == "s",
-                images: kind == "i",
+            let text = body.to_string();
+            pieces.insert(id as u32, Piece::new(text, json));
+            continue;
+        }
+        let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
+        // A copy of what the same text gave before, where that is the same as reading it again.
+        let again = match body_at {
+            BodyAt::Again(slot) => large.get(&slot).and_then(Large::copy),
+            BodyAt::Here(..) => None,
+        };
+        let read = match again {
+            Some((head, ok)) => Ok((head, decode_ok.then_some(Ok(ok)))),
+            // A replay compares the text.
+            None if !decode_ok && kind != "q" => {
+                parse_head(body.as_bytes()).map(|head| (head, None))
             }
+            None => parse_reply(body.as_bytes()).map(|mut head| {
+                let value = head.as_object_mut().and_then(|o| o.remove("ok"));
+                let ok = value.as_ref().map(|v| {
+                    decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                });
+                (head, ok)
+            }),
+        };
+        if let (BodyAt::Here(_, Some(slot)), Ok((head, ok))) = (body_at, &read) {
+            large.insert(slot, Large::new(&body, head, ok));
+        }
+        // What the replay check compares has the pieces in it: another run numbers them its own way.
+        let named = !pieces.is_empty() && body.contains("{\"$P\":");
+        let full = match named.then(|| whole(&body, &pieces)).transpose() {
+            Ok(full) => full.map(Arc::from),
+            Err(e) => {
+                let _ = tx.send(Err(e));
+                return;
+            }
+        };
+        let crossed_before = std::mem::take(&mut piece_bytes);
+        let parsed = read.map(|(head, ok)| Frame {
+            question: kind == "q",
+            id,
+            head,
+            ok,
+            body: full.unwrap_or(body),
+            crossed: crossed_before
+                + match body_at {
+                    BodyAt::Here(len, _) => len,
+                    BodyAt::Again(_) => 0,
+                },
+            clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
+            made: kind == "f",
+            state_free: kind == "s",
+            images: kind == "i",
         });
         // A frame a ticket waits for goes to it; any other to the worker.
         let route = match &parsed {
-            Ok(f) => locked(&mux.routes).get(&f.id).cloned(),
+            Ok(f) => locked(routes).get(&f.id).cloned(),
             Err(_) => None,
         };
         let sent = match route {
             Some(to) => to.send(parsed).is_ok(),
             None => tx.send(parsed).is_ok(),
         };
-        if !sent && locked(&mux.routes).is_empty() {
+        if !sent && locked(routes).is_empty() {
             return;
         }
     }
+}
+
+/// The worker's answer to `exportsFinal`: whether the images were held, and
+/// the members added to built-in prototypes.
+fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
+    let Value::Object(o) = value else {
+        return (matches!(value, Value::Bool(true)), Vec::new());
+    };
+    let mut added = Vec::new();
+    if let Some(Value::Array(pairs)) = o.get("added") {
+        for pair in pairs.iter() {
+            if let Value::Array(p) = pair
+                && let [Value::String(name), Value::String(label)] = p.as_slice()
+            {
+                added.push(AddedMember {
+                    name: name.to_string(),
+                    label: label.to_string(),
+                });
+            }
+        }
+    }
+    (matches!(o.get("images"), Some(Value::Bool(true))), added)
 }
 
 /// A list of strings, as `reads` and `varsUsed` reply.
@@ -3740,14 +5004,54 @@ fn strings(v: &Value) -> Option<Vec<String>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`parse_reply`] read a whole body.
+    static READ_WHOLE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One reply body, without serde's nesting limit (see [`REPLY_STACK`]).
 pub(crate) fn parse_reply(body: &[u8]) -> Result<Json, String> {
+    #[cfg(test)]
+    READ_WHOLE.with(|n| n.set(n.get() + 1));
     let mut de = serde_json::Deserializer::from_slice(body);
     de.disable_recursion_limit();
     let v = serde::Deserialize::deserialize(&mut de)
         .and_then(|v: Json| de.end().map(|()| v))
         .map_err(|e| format!("a reply that isn't JSON: {e}"))?;
     Ok(v)
+}
+
+/// The same without its `ok`, which is only checked to be JSON: far cheaper where that is large.
+fn parse_head(body: &[u8]) -> Result<Json, String> {
+    struct Head;
+    impl<'de> serde::de::Visitor<'de> for Head {
+        type Value = serde_json::Map<String, Json>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a reply")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut a: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut head = serde_json::Map::new();
+            while let Some(key) = a.next_key::<String>()? {
+                if key == "ok" {
+                    a.next_value::<serde::de::IgnoredAny>()?;
+                } else {
+                    head.insert(key, a.next_value()?);
+                }
+            }
+            Ok(head)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    de.disable_recursion_limit();
+    serde::Deserializer::deserialize_map(&mut de, Head)
+        .and_then(|head| de.end().map(|()| Json::Object(head)))
+        .map_err(|e| format!("a reply that isn't JSON: {e}"))
 }
 
 /// Pass Node's stderr through to Brrrty's, as it comes, keeping the last
@@ -3864,6 +5168,83 @@ mod source {
 }
 
 #[cfg(test)]
+mod replies {
+    use super::*;
+
+    /// The frames in `text`, read by a worker whose values are decoded or not, and how many bodies
+    /// were read whole.
+    fn frames(text: &str, decode: bool) -> (Vec<Frame>, usize) {
+        let read = || {
+            let (tx, rx) = mpsc::channel();
+            read_frames_to(
+                text.as_bytes(),
+                &tx,
+                Arc::new(AtomicBool::new(decode)),
+                &Refs::default(),
+                &Mutex::default(),
+            );
+            drop(tx);
+            let frames = rx.iter().map(Result::unwrap).collect();
+            (frames, READ_WHOLE.with(|n| n.get()))
+        };
+        // With the stack of the thread that reads them in a build.
+        std::thread::scope(|s| {
+            let reader = std::thread::Builder::new().stack_size(REPLY_STACK);
+            reader.spawn_scoped(s, read).unwrap().join().unwrap()
+        })
+    }
+
+    fn frame(kind: &str, id: u64, slot: &str, body: &str) -> String {
+        format!("\x1eBRRRTY {kind} {id} 0 {}{slot}\n{body}", body.len())
+    }
+
+    #[test]
+    fn a_replay_does_not_read_the_values_of_its_replies() {
+        // Deeper than serde reads by itself.
+        let deep = format!("{}1{}", "[".repeat(300), "]".repeat(300));
+        let text = [
+            frame(
+                "r",
+                1,
+                "",
+                r#"{"held":[4],"ok":{"$o":[["ok",[1,2]]]},"itemKeys":["k"]}"#,
+            ),
+            frame("r", 2, "+7", &format!("{{\"ok\":{deep}}}")),
+            "\x1eBRRRTY r 3 0 =7\n".to_string(),
+            frame("r", 4, "", r#"{"refused":"why"}"#),
+            frame("q", 5, "", r#"{"ok":["shout","x"]}"#),
+        ]
+        .concat();
+        let heads =
+            |frames: &[Frame]| -> Vec<Json> { frames.iter().map(|f| f.head.clone()).collect() };
+        let (build, _) = frames(&text, true);
+        assert!(build[..3].iter().all(|f| f.value().is_some()));
+        let (replay, whole) = frames(&text, false);
+        // What is compared is the text, and what is read besides it is the same.
+        assert_eq!(heads(&replay), heads(&build));
+        assert_eq!(replay[0].head, json!({"held": [4], "itemKeys": ["k"]}));
+        for (a, b) in replay.iter().zip(&build) {
+            assert_eq!(a.body, b.body);
+        }
+        assert!(replay[..4].iter().all(|f| f.ok.is_none()));
+        // A question is answered in a replay too.
+        assert!(replay[4].question && replay[4].value().is_some());
+        assert_eq!(whole, 1, "only the question's value is needed");
+        // One cut short is still an error.
+        let cut = frame("r", 1, "", r#"{"ok":[1,2"#);
+        let (tx, rx) = mpsc::channel();
+        read_frames_to(
+            cut.as_bytes(),
+            &tx,
+            Arc::new(AtomicBool::new(false)),
+            &Refs::default(),
+            &Mutex::default(),
+        );
+        assert!(matches!(rx.try_recv(), Ok(Err(e)) if e.contains("isn't JSON")));
+    }
+}
+
+#[cfg(test)]
 mod source_size {
     use super::*;
 
@@ -3924,45 +5305,6 @@ mod before_event {
         assert!(names_before_event("eleventy.beforeWatch eleventy.before"));
         assert!(!names_before_event("c.on('eleventy.beforeWatch', f)"));
         assert!(!names_before_event("c.on('eleventy.after', f)"));
-    }
-}
-
-#[cfg(test)]
-mod walk_memo {
-    use super::WalkMemo;
-    use std::path::Path;
-
-    /// A build sent back runs again walking, and the one after tries the
-    /// freeze again; a folder sent back every time walks for longer and
-    /// longer, and one that freezes is forgotten.
-    #[test]
-    fn a_folder_sent_back_walks_for_a_while_not_for_good() {
-        let root = Path::new("/site");
-        let mut m = WalkMemo::default();
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "why");
-        // Several requests of the one build may say so.
-        m.sent_back(root, "another request");
-        assert_eq!(m.starting(root).as_deref(), Some("why"));
-        // The build after the rerun tries again.
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "again");
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
-        assert_eq!(m.starting(root).as_deref(), Some("again"));
-        assert_eq!(m.starting(root), None);
-        m.sent_back(root, "third");
-        let walked = std::iter::from_fn(|| m.starting(root)).count();
-        assert_eq!(walked, 4);
-        for _ in 0..10 {
-            m.sent_back(root, "more");
-            while m.starting(root).is_some() {}
-        }
-        m.sent_back(root, "most");
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 64);
-        // A build that froze and passed starts over.
-        m.froze(root);
-        m.sent_back(root, "new");
-        assert_eq!(std::iter::from_fn(|| m.starting(root)).count(), 1);
     }
 }
 
@@ -4040,6 +5382,7 @@ mod skipped_definition {
 #[cfg(test)]
 mod guard_once {
     use super::*;
+    use brrrty_js::TemplateVars;
     use brrrty_js::functions::NunjucksThis;
 
     const GUARD: &[(&str, &str)] = &[
@@ -4098,6 +5441,136 @@ mod guard_once {
             "{} vs {old_guarded}: {later}",
             later.len()
         );
+    }
+
+    /// The text of a set of variables names the values the worker has by id: once it forgot
+    /// them, the same variables are written again, with the ids they have then.
+    #[test]
+    fn variables_are_written_again_when_the_worker_forgot_the_values_in_them() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k].a; }, spoil: function (o) { n++; o.a = 2; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let (Value::Function(get), Value::Function(spoil)) =
+            (d.value.get("get"), d.value.get("spoil"))
+        else {
+            panic!("functions")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let site = Value::from_json(&serde_json::json!({"a": 1}));
+        let mut vars = TemplateVars::default();
+        vars.values.insert("site".to_string(), site.clone());
+        let vars = Arc::new(vars);
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let read = |w: &mut Worker| {
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(&vars),
+                filter: true,
+            };
+            let args = [Value::String("site".into())];
+            let JsResult::Ok(d) = w.call(get, This::Nunjucks(&this), &args, Settle::AsIs) else {
+                panic!("the call works")
+            };
+            assert_eq!(d.value, Value::Number(1.0));
+            w.stats.vars.0
+        };
+        assert_eq!(read(&mut w), 1);
+        assert_eq!(read(&mut w), 1);
+        let spoiled = w.call(spoil, This::Value(&base), &[site], Settle::AsIs);
+        assert!(matches!(spoiled, JsResult::Refused(_)), "{spoiled:?}");
+        assert_eq!(read(&mut w), 2);
+        assert_eq!(read(&mut w), 2);
+    }
+
+    /// The variables of a template are most of a request that has them, and the same in each call
+    /// a page makes: they go to Node once.
+    #[test]
+    fn a_templates_variables_are_sent_once_while_they_stay_the_same() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("d.cjs");
+        std::fs::write(
+            &file,
+            "let n = 0;\nmodule.exports = { get: function (k) { n++; return this.ctx[k]; } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        let JsResult::Ok(d) = w.load(&file, true) else {
+            panic!("the file loads")
+        };
+        let Value::Function(get) = d.value.get("get") else {
+            panic!("a function")
+        };
+        assert_eq!(w.begin_calls(), JsResult::Ok(()));
+        let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+        let mut call = |vars: &TemplateVars, key: &str| {
+            let vars = &Arc::new(vars.clone());
+            let before = w.stats.sent;
+            let this = NunjucksThis {
+                base: &base,
+                guard: &[],
+                vars: Some(vars),
+                filter: true,
+            };
+            let JsResult::Ok(d) = w.call(
+                get,
+                This::Nunjucks(&this),
+                &[Value::String(key.into())],
+                Settle::AsIs,
+            ) else {
+                panic!("the call works")
+            };
+            (d.value, w.stats.sent - before)
+        };
+        let mut vars = TemplateVars::default();
+        for i in 0..100 {
+            vars.values
+                .insert(format!("name{i}"), Value::Number(f64::from(i)));
+        }
+        let (value, first) = call(&vars, "name7");
+        assert_eq!(value, Value::Number(7.0));
+        let (value, second) = call(&vars, "name8");
+        assert_eq!(value, Value::Number(8.0));
+        assert!(second * 4 < first, "{second} bytes, after {first}");
+        // Set again by the template: the function sees what they are now, and then before.
+        let old = vars.clone();
+        vars.values
+            .insert("name8".to_string(), Value::String("new".into()));
+        assert_eq!(call(&vars, "name8").0, Value::String("new".into()));
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        // More sets of them than either side keeps.
+        for i in 0..100 {
+            vars.values
+                .insert("name8".to_string(), Value::Number(f64::from(1000 + i)));
+            assert_eq!(call(&vars, "name8").0, Value::Number(f64::from(1000 + i)));
+        }
+        assert_eq!(call(&old, "name8").0, Value::Number(8.0));
+        assert_eq!(call(&vars, "name8").0, Value::Number(1099.0));
+        assert_eq!(w.verify(), JsResult::Ok(()));
     }
 }
 

@@ -3,12 +3,14 @@
 pub mod by_address;
 pub mod clock;
 mod collate;
+pub mod copies;
 mod eleventy;
 mod eleventy_tables;
 pub mod functions;
 mod loader;
 pub mod locale;
 mod number;
+pub mod order_check;
 pub mod rerun;
 pub mod runtime;
 pub mod serial;

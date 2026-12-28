@@ -1,0 +1,8 @@
+{
+  "name": "js-config-liquid-tag-writes-2x-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@11ty/eleventy": "2.0.1"
+  }
+}

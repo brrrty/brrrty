@@ -34,7 +34,8 @@ fn build(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     cmd.current_dir(dir)
         .args(["build", "--input", "src"])
         .args(args)
-        .env_remove("BRRRTY_NODE");
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -274,6 +275,7 @@ fn ctrl_c_mid_load_leaves_no_node_behind() {
         .current_dir(t.path())
         .args(["build", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -328,6 +330,7 @@ fn signal_stops_a_data_file_stuck_in_a_loop(signal: &str) {
         .current_dir(t.path())
         .args(["build", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -378,6 +381,7 @@ fn a_build_started_ignoring_ctrl_c_keeps_ignoring_it() {
         ])
         .current_dir(t.path())
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1378,6 +1382,65 @@ fn a_seeded_math_random_matches_the_harness_preload() {
     );
 }
 
+/// A function made from text draws at its own place, though the worker's stand-in for `Function` made
+/// it: Pug's templates are such functions.
+#[test]
+fn a_seeded_math_random_in_a_function_made_from_text_matches_the_harness_preload() {
+    if !has_node() {
+        return;
+    }
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    let t = site(&[
+        ("package.json", "{\"type\":\"commonjs\"}"),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "const { one } = require(\"./old.js\");
+const make = (text) => Function(text)();
+module.exports = (c) => {
+  c.addTemplateFormats(\"tt\");
+  c.addExtension(\"tt\", { compile: (text) => { const draw = make(text); return () => draw(one(1)); } });
+  return { dir: { input: \"src\" } };
+};
+",
+        ),
+        // Strict mode would change it, so the build walks.
+        (
+            "old.js",
+            "exports.one = function (a) { a = 2; return arguments[0]; };",
+        ),
+        ("src/a.tt", "return (n) => `${n} ${Math.random()}`;"),
+    ]);
+    let script = "let e; require('./eleventy.config.js')({ addTemplateFormats() {}, addExtension(_, o) { e = o; } });
+console.log(e.compile(fs.readFileSync('src/a.tt', 'utf8'))());";
+    let eleventy = Command::new("node")
+        .args(["--require", shim, "-e", script])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    // Each build is made again for the numbers it drew. Where the walk the cache folder promised was
+    // used up by then, the worker finds the file itself, and only there is its stand-in in place.
+    let cache = tempfile::tempdir().unwrap();
+    let env = [
+        ("BRRRTY_JS_RANDOM_SEED", "1"),
+        ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
+    ];
+    for n in 1..=3 {
+        let o = build(t.path(), &[], &env);
+        assert!(o.status.success(), "{}", text(&o));
+        let page = std::fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert_eq!(
+            page.trim(),
+            String::from_utf8_lossy(&eleventy.stdout).trim(),
+            "build {n}"
+        );
+    }
+}
+
 #[test]
 fn a_computed_key_inside_shared_global_data_stays_the_pages_own() {
     if !has_node() {
@@ -1522,7 +1585,8 @@ fn a_replay_that_never_finishes_is_given_up_on() {
         ("src/a.njk", "{{ d.f() }}"),
     ]);
     let started = Instant::now();
-    let o = build(t.path(), &[], &[]);
+    // The default wait is two minutes: a floor of 1 s makes it 12 s.
+    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "1000")]);
     assert!(
         started.elapsed() < Duration::from_secs(60),
         "{:?}",
@@ -2010,8 +2074,9 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
 
 /// The replay check loads the data files again, several in one request,
 /// and a load may take as long as it took the first time: a slow data
-/// file isn't a stuck worker. (The least a request is allowed is 10 s;
-/// the test sets 1 s so that a file slower than that shows it.)
+/// file isn't a stuck worker. (The least a request is allowed is 2 min;
+/// the test sets a floor that makes it 1.2 s, so that a file slower than
+/// that shows it.)
 #[test]
 fn a_slow_data_file_loads_again_in_the_replay_check() {
     if !has_node() {
@@ -2025,7 +2090,7 @@ fn a_slow_data_file_loads_again_in_the_replay_check() {
         ),
         ("src/a.njk", "{{ slow.f() }}"),
     ]);
-    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "1000")]);
+    let o = build(t.path(), &[], &[("BRRRTY_JS_REPLAY_FLOOR_MS", "100")]);
     let out = text(&o);
     assert_eq!(o.status.code(), Some(0), "{out}");
     assert_eq!(written(&t, "a/index.html").as_deref(), Some("done"));
@@ -2148,6 +2213,7 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
             .current_dir(t.path())
             .args(["doctor", "--input", "src"])
             .env_remove("BRRRTY_NODE")
+            .env("BRRRTY_JS_EXPORTS", "freeze")
             .output()
             .expect("run brrrty doctor");
         let out = text(&o);
@@ -2439,6 +2505,7 @@ fn js_front_matter_input_path_matches_pages_with_input_outside_the_root() {
         .current_dir(t.path().join("proj"))
         .args(["build", "--input", "../x"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty");
     assert!(o.status.success(), "{}", text(&o));
@@ -2608,6 +2675,160 @@ fn walks(out: &str) -> (u64, u64) {
         .lines()
         .find(|l| l.contains("values were walked"))
         .unwrap_or_else(|| panic!("no walk count in the trace:\n{out}"));
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    (n[0], n[1])
+}
+
+/// In a build that takes long, the walks take a smaller share of the time than in a short one: a
+/// site whose pages keep Node busy for a minute paid a tenth of it for them (#909). `f` takes 5 ms,
+/// and a walk of this data about as long. The first calls of a function are still followed by a
+/// walk, however late in the build they come.
+#[test]
+fn the_walks_take_a_smaller_share_of_a_long_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 900) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let (ms, since) = walk_ms(&out);
+    assert!(since >= 4500, "the calls took {since} ms");
+    assert!(ms * 100 <= since * 12, "{ms} ms of walks in {since} ms");
+}
+
+/// A function that a long build comes to late, when the walks have had their time, is looked at as
+/// closely as an early one: `add`'s change is found though the next call takes it back (#909).
+#[test]
+fn a_change_late_in_a_long_build_is_found_though_it_is_undone() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; }, add() { rows.push(1); return ''; }, count() { return rows.length; }, take() { rows.pop(); return ''; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+}
+
+/// A change that no walk came after until the end of the build gets the error a walk after the call
+/// gives: which function, and what to do instead (#909).
+#[test]
+fn a_change_found_at_the_end_of_the_build_names_the_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nlet n = 0;\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); if (++n === 700) rows.push(1); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 700) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    // The message is wrapped to the terminal's width.
+    let flat = out.replace('│', " ");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("changes the data src/_data/d.js gives (an `all.sort()`, a `list.push()`"),
+        "{out}"
+    );
+    assert!(
+        flat.contains("the function `f` (src/_data/d.js:4:"),
+        "{out}"
+    );
+}
+
+/// The first calls of a custom extension's `compile` are looked at as closely when another
+/// extension's came before: `late` changes the data and takes it back, after `soon` had its first
+/// calls and the walks their time (#909).
+#[test]
+fn a_late_extensions_compile_is_walked_after_though_another_extension_had_calls() {
+    if !has_node() {
+        return;
+    }
+    // `late` waits for `soon`'s calls: 11ty's order says nothing about which come first here.
+    let config = r#"const { rows } = require("./src/_data/d.js");
+const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+let soon = 0;
+module.exports = (c) => {
+  c.addTemplateFormats(["soon", "late"]);
+  c.addExtension("soon", { compile: (s) => () => { if (s.startsWith("soon")) { wait(); soon++; } return s; } });
+  c.addExtension("late", {
+    compile: (s) => async () => {
+      for (let i = 0; s === "late add" && soon < 700 && i < 2000; i++) await new Promise((r) => setTimeout(r, 5));
+      if (s === "late add") rows.push(1);
+      if (s === "late take") rows.pop();
+      return s;
+    },
+  });
+};
+"#;
+    let soon: String = (0..350).map(|i| format!("  k{i}: soon {i}\n")).collect();
+    let soon = format!("---\ndate: 2020-01-01\neleventyComputed:\n{soon}---\nx");
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows };\n",
+        ),
+        ("src/a.soon", &soon),
+        (
+            "src/b.late",
+            "---\ndate: 2021-01-01\neleventyComputed:\n  k1: late add\n  k2: late take\n---\nx",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
+}
+
+/// How long the walks took, and the time since the first call, in milliseconds, from the trace.
+fn walk_ms(out: &str) -> (u64, u64) {
+    let line = out
+        .lines()
+        .find(|l| l.contains("the walks took"))
+        .unwrap_or_else(|| panic!("no walk time in the trace:\n{out}"));
     let n: Vec<u64> = line
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|w| w.parse().ok())
@@ -3687,6 +3908,7 @@ fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
         .current_dir(t.path())
         .args(["doctor", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty doctor");
     let out = text(&o);
@@ -4907,5 +5129,76 @@ fn a_seeded_math_random_is_drawn_in_11tys_page_order() {
     assert_eq!(
         drawn.join(","),
         String::from_utf8_lossy(&eleventy.stdout).trim()
+    );
+}
+
+/// The same for `crypto`'s draws (brrrty#1198), as nanoid makes its ids.
+#[test]
+fn a_seeded_crypto_draws_the_same_bytes_as_11tys_in_page_order() {
+    if !has_node() {
+        return;
+    }
+    let draws = "const c = require('crypto');\n\
+        module.exports = { draw: () => [c.randomBytes(4).toString('hex'), c.randomUUID(), \
+        Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(4))).toString('hex'), \
+        c.randomInt(1000000)].join('.') };";
+    let names: Vec<String> = (0..40).map(|i| format!("src/p{i:02}.njk")).collect();
+    let mut files = vec![("brrrty.config.rhai", ON), ("src/_data/h.js", draws)];
+    files.extend(names.iter().map(|n| (n.as_str(), "{{ h.draw() }}")));
+    let t = site(&files);
+    let shim = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../xtask/src/seed-random.cjs"
+    );
+    let eleventy = Command::new("node")
+        .args([
+            "--require",
+            shim,
+            "-p",
+            "const h = require('./src/_data/h.js'); Array.from({ length: 40 }, h.draw).join()",
+        ])
+        .current_dir(t.path())
+        .env("BRRRTY_JS_RANDOM_SEED", "1")
+        .output()
+        .unwrap();
+    let o = build(t.path(), &[], &[("BRRRTY_JS_RANDOM_SEED", "1")]);
+    assert!(o.status.success(), "{}", text(&o));
+    let drawn: Vec<String> = (0..40)
+        .map(|i| written(&t, &format!("p{i:02}/index.html")).unwrap_or_default())
+        .collect();
+    assert_eq!(
+        drawn.join(","),
+        String::from_utf8_lossy(&eleventy.stdout).trim()
+    );
+}
+
+/// brrrty#1129: a paginated template that fails takes `collections` away from
+/// the pages; a function then given `collections.post` must not be reported as
+/// throwing in 11ty, which has the collections.
+#[test]
+fn a_function_given_missing_collections_reports_why_they_are_missing() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/helpers.js",
+            "module.exports = { urls: (list) => list.filter(Boolean).map((x) => x.url).join() };",
+        ),
+        ("src/a.njk", "---\ntags: post\n---\na"),
+        (
+            "src/list.njk",
+            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: p\npermalink: \"{{ p.url | nosuchfilter }}\"\n---\nx",
+        ),
+        ("src/index.njk", "{{ helpers.urls(collections.post) }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(!out.contains("11ty stops the whole build"), "{out}");
+    assert!(
+        out.contains("the collections would be missing its pages"),
+        "{out}"
     );
 }

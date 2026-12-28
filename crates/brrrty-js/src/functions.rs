@@ -9,7 +9,9 @@
 //! 11ty's output there would be JavaScript's own text for the function.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::Value;
 use crate::by_address::{ByAddress, LARGE, address};
@@ -61,7 +63,7 @@ pub struct NunjucksThis<'a> {
     /// The template's variables, as `this.ctx`.
     /// `None` when the function hasn't been seen to read `this.ctx`: nothing is sent, and a
     /// read answers [`NEEDS_CTX`] so the caller can retry with them.
-    pub vars: Option<&'a crate::eleventy::TemplateVars>,
+    pub vars: Option<&'a std::sync::Arc<crate::eleventy::TemplateVars>>,
     /// A filter's `this` is a `Context`, which has `getVariables()`.
     pub filter: bool,
 }
@@ -91,13 +93,18 @@ pub trait Caller: Send + Sync {
     /// Call each of `fns` in turn, awaiting it, with `this` and `args`: the first is handed
     /// `args[0]` and each one after it the text the one before gave, as 11ty runs a page's
     /// transforms (only the first gets what `args` holds after 11ty's two). `Err` is the first that didn't give text, by its place in `fns`, and why;
-    /// the ones after it don't run.
+    /// the ones after it don't run. With `turn`, the first call goes out when that comes.
     fn call_chain(
         &self,
         fns: &[FnHandle],
         this: This<'_>,
         args: &[Value],
+        turn: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)>;
+
+    /// Tell the runtime that [`Caller::call_chain`] will be asked for this
+    /// ([`crate::runtime::JsRuntime::plan`]). Nothing is called.
+    fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]);
 }
 
 /// Why [`Caller::call_chain`] stopped at a function.
@@ -106,6 +113,65 @@ pub enum ChainStop {
     NotText(Value),
     /// Its call failed: see [`Caller::call`].
     Failed(String),
+}
+
+/// The order in which calls planned ahead ([`Caller::plan_chain`]) are sent: each waits for those before it.
+#[derive(Default)]
+pub struct Turns {
+    /// The next to go, and those after it that need no turn any more.
+    state: Mutex<(usize, BTreeSet<usize>)>,
+    moved: std::sync::Condvar,
+}
+
+/// The place of one call in [`Turns`]: the next may go once it is dropped or [`Turn::pass`]ed.
+pub struct Turn {
+    turns: Arc<Turns>,
+    place: usize,
+}
+
+impl Turn {
+    pub fn new(turns: &Arc<Turns>, place: usize) -> Turn {
+        Turn {
+            turns: turns.clone(),
+            place,
+        }
+    }
+
+    fn wait(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.0 < self.place {
+            state = (self.turns.moved.wait(state)).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn pass(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.place >= state.0 {
+            state.1.insert(self.place);
+        }
+        loop {
+            let next = state.0;
+            if !state.1.remove(&next) {
+                break;
+            }
+            state.0 += 1;
+        }
+        self.turns.moved.notify_all();
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.pass();
+    }
+}
+
+/// Wait for the turn, make the call go out with `send`, and let the next one go.
+pub fn in_turn<T>(turn: Option<Turn>, send: impl FnOnce() -> T) -> T {
+    if let Some(t) = &turn {
+        t.wait();
+    }
+    send()
 }
 
 static TIME_EACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -195,6 +261,29 @@ static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// A token no other link has.
 pub fn new_link() -> u64 {
     NEXT_LINK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    static OPEN_LINKS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Run `f`, what an expression evaluates between the two calls that `token` links: the arguments
+/// of the second (`a | f | g(x)` calls `f`, then evaluates `x`, then calls `g`).
+pub fn between_links<T>(token: u64, f: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            OPEN_LINKS.with(|o| o.borrow_mut().pop());
+        }
+    }
+    OPEN_LINKS.with(|o| o.borrow_mut().push(token));
+    let _close = Close;
+    f()
+}
+
+/// The links whose first call is made and whose second waits for the call being made.
+pub fn open_links() -> Vec<u64> {
+    OPEN_LINKS.with(|o| o.borrow().clone())
 }
 
 /// Run `f`, a call that is one end of a link: the call it makes is the one to carry it.
@@ -349,6 +438,37 @@ pub struct Unit {
     /// page's content or layouts: the order a serial build renders pages in
     /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
     pub page: Option<usize>,
+    /// The lists the config's filters gave it.
+    pub lists: GivenLists,
+}
+
+/// For each list a render was given by the config's filters, whether the config is known to keep it
+/// and to change its order: other pages' calls may tell so later ([`note_list`]).
+#[derive(Clone, Default)]
+pub struct GivenLists(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+
+impl GivenLists {
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_ok_and(|l| l.is_empty())
+    }
+
+    /// Whether one of them is kept and changes, as far as is known by now.
+    pub fn any_unsteady(&self) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|l| l.iter().any(|u| u.load(Ordering::Relaxed)))
+    }
+}
+
+/// Note that the render this thread is in was given a list, with what is known of it.
+pub fn note_list(unsteady: &Arc<AtomicBool>) {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow()
+            && let Ok(mut lists) = u.lists.0.lock()
+        {
+            lists.push(unsteady.clone());
+        }
+    });
 }
 
 impl Unit {
@@ -358,6 +478,7 @@ impl Unit {
             id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             label: label.into(),
             page: None,
+            lists: GivenLists::default(),
         }
     }
 }
@@ -396,6 +517,36 @@ impl Drop for UnitGuard {
         let before = self.0.take();
         UNIT.with(|u| *u.borrow_mut() = before);
     }
+}
+
+static SUPERSEDED: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that nothing of the render `unit` ([`Unit::id`]) is used: its page is rendered again, and may
+/// read something else then.
+pub fn supersede(unit: u64) {
+    if let Ok(mut s) = SUPERSEDED.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`supersede`] was told of `unit`.
+pub fn is_superseded(unit: u64) -> bool {
+    SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
+}
+
+static BESIDE_CONTENT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that the render `unit` ([`Unit::id`]) was given lists by the config's filters and shows the
+/// content of other pages, so that 11ty may render its page again after every other.
+pub fn beside_content(unit: u64) {
+    if let Ok(mut s) = BESIDE_CONTENT.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`beside_content`] was told of `unit`.
+pub fn is_beside_content(unit: u64) -> bool {
+    BESIDE_CONTENT.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 /// Make `caller` this thread's caller from now on (none with `None`).

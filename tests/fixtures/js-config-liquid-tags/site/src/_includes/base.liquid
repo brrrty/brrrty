@@ -1,0 +1,5 @@
+<!doctype html>
+<title>{{ title | shout }}</title>
+{% rule %}
+{% box "main" %}{{ content }}{% endbox %}
+{% set_local tail = page.url | append: "#end" %}<a href="{{ tail }}">{{ missing }}end</a>

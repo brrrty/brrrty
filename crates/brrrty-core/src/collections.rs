@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
-use crate::item_links::{OldItem, Remade};
+use crate::item_links::{OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
@@ -676,17 +676,17 @@ pub(crate) fn swap_items(
     swaps: &HashMap<usize, Value>,
     seen: &mut SwapMemo,
 ) -> Option<Value> {
-    #[cfg(test)]
-    SWAP_VISITS.with(|c| c.set(c.get() + 1));
+    seen.visits += 1;
     let (key, arc_keepalive) = match value {
         Value::Object(o) => (Arc::as_ptr(o) as usize, true),
         Value::Array(l) => (Arc::as_ptr(l) as usize, true),
         _ => (0, false),
     };
-    if arc_keepalive && let Some(done) = seen.0.get(&key) {
+    if arc_keepalive && let Some(done) = seen.done.get(&key) {
         return done.1.clone();
     }
     let result = match value {
+        _ if holds_none(value) => None,
         Value::Object(o) => {
             if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
                 Some(new.clone())
@@ -716,7 +716,7 @@ pub(crate) fn swap_items(
         _ => None,
     };
     if arc_keepalive {
-        seen.0.insert(key, (value.clone(), result.clone()));
+        seen.done.insert(key, (value.clone(), result.clone()));
     }
     result
 }
@@ -726,11 +726,10 @@ pub(crate) fn swap_items(
 /// is walked once. Each entry holds its input, so the address can't be
 /// reused by another value while the memo lives.
 #[derive(Default)]
-pub(crate) struct SwapMemo(HashMap<usize, (Value, Option<Value>)>);
-
-#[cfg(test)]
-thread_local! {
-    static SWAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+pub(crate) struct SwapMemo {
+    done: HashMap<usize, (Value, Option<Value>)>,
+    /// How many values it looked at.
+    pub visits: usize,
 }
 
 /// The keys in JavaScript order, one level only: the values are shared, not
@@ -852,6 +851,31 @@ impl AddOrders {
             Some(Found { visits, every })
         };
         self.found.get_or_init(find).as_ref()
+    }
+
+    /// Whether 11ty adds the template `a` before `b`, by index: in every order there is, or in none.
+    /// `None`: that changes from build to build, or can't be told.
+    pub fn always_before(&self, a: usize, b: usize) -> Option<bool> {
+        let mut before = self
+            .found()?
+            .visits
+            .iter()
+            .map(|v| v.places[a] < v.places[b]);
+        let first = before.next()?;
+        before.all(|b| b == first).then_some(first)
+    }
+
+    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page. None
+    /// when that can't be told.
+    pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
+        let visits = self.found().map_or(&[][..], |f| &f.visits);
+        let mut seen = HashSet::new();
+        let orders = visits.iter().map(|v| {
+            let mut pages = pages.to_vec();
+            pages.sort_by_key(|&p| (v.places[of[p]], p));
+            pages
+        });
+        orders.filter(|o| seen.insert(o.clone())).collect()
     }
 
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
@@ -1023,6 +1047,8 @@ pub(crate) struct ItemWrites {
 #[derive(Default, Clone)]
 pub(crate) struct Written {
     pub output_path: Option<String>,
+    /// The function's own properties of the item: no page's data has them.
+    pub own: IndexMap<String, Value>,
     /// As the function gave it: an item in it is one the worker was sent.
     pub data: IndexMap<String, Value>,
 }
@@ -1056,6 +1082,8 @@ impl ItemWrites {
             let written = self.pages.entry(w.page).or_default();
             if w.in_data {
                 written.data.insert(w.key, w.value);
+            } else if w.key != "outputPath" {
+                written.own.insert(w.key, w.value);
             } else if let Value::String(s) = w.value {
                 written.output_path = Some(s.to_string());
             }
@@ -1085,6 +1113,7 @@ impl ItemWrites {
                 versions: versions.clone(),
                 data,
                 output_path: written.and_then(|w| w.output_path.clone()),
+                own: written.map(|w| w.own.clone()).unwrap_or_default(),
                 lacks: None,
             });
         }
@@ -1640,12 +1669,11 @@ mod tests {
             .collect();
         let shared = Value::Array(Arc::new(leaves));
         let swaps: HashMap<usize, Value> = HashMap::new();
-        SWAP_VISITS.with(|c| c.set(0));
         let mut seen = SwapMemo::default();
         for _ in 0..100 {
             assert!(swap_items(&shared, &swaps, &mut seen).is_none());
         }
-        let visits = SWAP_VISITS.with(|c| c.get());
+        let visits = seen.visits;
         assert!(
             visits < 5_000,
             "walked the shared tree per page: {visits} visits"

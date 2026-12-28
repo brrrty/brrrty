@@ -22,6 +22,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
+use brrrty_js::functions::GivenLists;
 use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
 
 use crate::any_order::{self, Attempt, Names, Places};
@@ -30,6 +31,7 @@ use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight,
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline};
 use crate::reorders::{Given, Seen, Turns, View};
+use crate::templates::Writes;
 
 /// One page, as the content renderer sees it.
 pub(crate) struct ContentPage<'a> {
@@ -44,6 +46,8 @@ pub(crate) struct ContentPage<'a> {
     pub places: Option<&'a Places>,
     /// 11ty renders it: false for a `permalink` map without `build`.
     pub renderable: bool,
+    /// A custom extension's `compile` renders it, at a known place in 11ty's order.
+    pub placed: bool,
 }
 
 impl ContentPage<'_> {
@@ -63,6 +67,8 @@ enum State {
         /// Its render reversed the page's `pagination.items` in place, so
         /// its layouts must see the new order.
         reversed: bool,
+        /// What its render changed in the page's data, for its layouts.
+        writes: Writes,
         /// Its render resolved to a Buffer (an `addExtension` render function or an async
         /// `11ty.js` `render`).
         buffer: bool,
@@ -168,10 +174,16 @@ pub(crate) struct Contents {
 struct Left {
     /// The lists it reordered in place.
     made: Vec<Reorder>,
-    /// It handed all of `collections` to the site's code: what that read of them isn't known.
-    unseen: bool,
+    /// What it read of the `collections`, as far as is known: a custom extension's render says so.
+    seen: Reads,
     /// The lists and objects it read from collection items' data.
     through: Reads,
+    /// The times and random numbers its functions read.
+    draws: traps::Draws,
+    /// Each try at it, to the replay check ([`brrrty_js::functions::Unit::id`]).
+    units: Vec<u64>,
+    /// The lists the config's filters gave each try.
+    lists: Vec<GivenLists>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -180,12 +192,43 @@ struct Waits {
     waiters: HashMap<usize, Vec<usize>>,
     /// For each page, how many pages it still waits for.
     count: Vec<usize>,
+    /// How many renders are running or about to.
+    active: usize,
+    /// The pages that render again only once nothing else does ([`Run::draft`]).
+    last: Vec<bool>,
+    /// Those of them whose content to wait for is there.
+    parked: Vec<usize>,
+}
+
+impl Waits {
+    /// The page has all the content it waited for: whether it can render again now. One that goes
+    /// last is parked instead.
+    fn wake(&mut self, i: usize) -> bool {
+        if self.last[i] {
+            self.parked.push(i);
+            return false;
+        }
+        self.active += 1;
+        true
+    }
+
+    /// A render ended: the parked pages to render now, if it was the last one running.
+    fn ended(&mut self) -> Vec<usize> {
+        self.active -= 1;
+        if self.active > 0 {
+            return Vec::new();
+        }
+        self.active = self.parked.len();
+        std::mem::take(&mut self.parked)
+    }
 }
 
 struct Run<'a, 'p> {
     with: With<'a>,
     pages: &'a [ContentPage<'p>],
     turns: Option<&'a Turns<'a>>,
+    /// Whether pages had content before this pass, which Node may have.
+    again: bool,
     left: Vec<Mutex<Left>>,
     live: Arc<Live>,
     waits: Mutex<Waits>,
@@ -197,7 +240,21 @@ struct Run<'a, 'p> {
 }
 
 impl Run<'_, '_> {
+    /// Render page `i`, which [`Waits::active`] counts already, and then what waited for it.
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
+        self.draft(i, scope);
+        let parked = lock(&self.waits).ended();
+        for j in parked {
+            scope.spawn(move |s| self.render(j, s));
+        }
+    }
+
+    /// One try at page `i`. A JavaScript template stops at the first content that isn't there, so
+    /// a draft names only one page of all those it reads. Rendering again after each of them would
+    /// take a render per page read, so a page whose second draft misses content too waits until
+    /// nothing else renders, like the pages 11ty tries again after every other template. That
+    /// can't leave a page waiting for good: once nothing renders, all the parked ones do.
+    fn draft<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         let page = &self.pages[i];
         let job = Job {
             data: self.turns.and_then(|t| t.data(i)).unwrap_or(page.job.data),
@@ -215,28 +272,44 @@ impl Run<'_, '_> {
                 format!("5 content {}", page.label()),
                 i,
             );
+            let mut before = std::mem::take(&mut *lock(&self.left[i]));
+            if let Some(unit) = brrrty_js::functions::unit() {
+                before.units.push(unit.id);
+                before.lists.push(unit.lists);
+            }
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
+            let unnamed = traps::swap_unnamed(false);
             let others = traps::swap_reorders(follows.then(Vec::new));
             traps::swap_item_data(self.turns.is_some());
+            if let Some(turns) = self.turns {
+                traps::start_draws(turns.again().then_some(before.draws));
+            }
             let adding = self.with.bundles.map(|b| b.start(Render::Content(i)));
             let result = self.with.pipeline.content(job);
             drop(adding);
             let through = traps::swap_item_data(false);
+            let drew = traps::finish_draws();
             let made = traps::swap_reorders(others).unwrap_or_default();
             let unseen = traps::swap_handed(handed) || job.may_read_collections_unseen();
-            *lock(&self.left[i]) = Left {
-                made,
-                unseen,
-                through,
-            };
+            let unnamed = traps::swap_unnamed(unnamed) || job.feed.is_some();
             drop(own);
             let highlight = recording.finish();
             let drawn = draws.finish();
+            let mut seen = drawn.reads.clone();
+            seen.all |= unnamed;
+            *lock(&self.left[i]) = Left {
+                made,
+                seen,
+                through,
+                draws: drew,
+                units: before.units,
+                lists: before.lists,
+            };
             Attempt {
                 result,
                 reads: traps::take_item_reads(),
@@ -312,10 +385,12 @@ impl Run<'_, '_> {
                 }
             } else {
                 waits.count[i] = count;
+                waits.last[i] = !before.is_empty();
                 *before = pending;
                 drop(before);
+                let now = count == 0 && waits.wake(i);
                 drop(waits);
-                if count == 0 {
+                if now {
                     scope.spawn(move |s| self.render(i, s));
                 }
                 return;
@@ -349,6 +424,7 @@ impl Run<'_, '_> {
                     js,
                     reversed,
                     buffer,
+                    writes,
                 }),
             ) => match (self.with.check)(i, &undefined) {
                 Some(p) => State::Failed(p),
@@ -356,6 +432,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
+                    writes,
                     buffer,
                     reads: ready,
                     highlight,
@@ -370,6 +447,9 @@ impl Run<'_, '_> {
         *lock(&self.states[i]) = Some(state);
         let done = matches!(fin, Final::Done(_));
         if self.live.cells[i].set(fin).is_ok() && done && self.live.items[i] != 0 {
+            if self.again {
+                traps::note_content_changed(self.live.items[i]);
+            }
             lock(&self.live.ready).push(self.live.items[i]);
         }
 
@@ -379,7 +459,7 @@ impl Run<'_, '_> {
             list.into_iter()
                 .filter(|&j| {
                     waits.count[j] -= 1;
-                    waits.count[j] == 0
+                    waits.count[j] == 0 && waits.wake(j)
                 })
                 .collect()
         };
@@ -449,6 +529,8 @@ pub(crate) fn render_all(
             flipped = contents.next_turns(&order, pages, turns, with.bundles);
         }
         if flipped.is_empty() {
+            contents.refuse_second_renders(pages);
+            contents.refuse_kept_lists();
             enter(Stage::Layouts);
             return contents;
         }
@@ -464,8 +546,9 @@ fn render_pass(
     turns: Option<&Turns<'_>>,
 ) -> Contents {
     let n = pages.len();
+    let again = before.is_some();
     // The pages to render, and the states of the others from the pass before.
-    let (redo, mut kept, left) = match before {
+    let (redo, mut kept, mut left) = match before {
         Some((b, flipped)) => {
             let redo = b.affected(&flipped);
             (redo, b.states.into_iter().map(Some).collect(), b.left)
@@ -505,15 +588,32 @@ fn render_pass(
         }
         states.push(Mutex::new(state));
     }
+    // Before any starts: none may read the content another had, and nothing the earlier renders read
+    // is used.
+    if again {
+        for i in (0..n).filter(|&i| redo[i]) {
+            left[i].lists.clear();
+            for unit in std::mem::take(&mut left[i].units) {
+                brrrty_js::functions::supersede(unit);
+            }
+            if live.items[i] != 0 {
+                traps::note_content_changed(live.items[i]);
+            }
+        }
+    }
     let run = Run {
         with,
         pages,
         turns,
+        again,
         left: left.into_iter().map(Mutex::new).collect(),
         live,
         waits: Mutex::new(Waits {
             waiters: HashMap::new(),
             count: vec![0; n],
+            active: (0..n).filter(|&i| pages[i].renderable && redo[i]).count(),
+            last: vec![false; n],
+            parked: Vec::new(),
         }),
         states,
         yaml,
@@ -575,9 +675,9 @@ impl Contents {
         }
     }
 
-    /// Whether page `i`'s render may have read the collections where Brrrty doesn't see it.
-    pub fn unseen(&self, i: usize) -> bool {
-        self.left[i].unseen
+    /// Whether page `i`'s render read the collection `name`, or may have.
+    pub fn shows(&self, i: usize, name: &str) -> bool {
+        self.left[i].seen.reads(name)
     }
 
     /// The lists and objects page `i`'s render read from collection items' data.
@@ -742,6 +842,100 @@ impl Contents {
         rendered
     }
 
+    /// Refuses the pages that change their data in a template 11ty may render twice: the second
+    /// render starts from what the first one wrote. It renders a template again when one of its pages
+    /// shows content that isn't there yet. Whether it was there isn't always known (next to a
+    /// JavaScript template), so showing any page's content counts. Only for pages out of the
+    /// collections: the others are refused for any change.
+    fn refuse_second_renders(&mut self, pages: &[ContentPage<'_>]) {
+        let changes =
+            |s: &State| matches!(s, State::Done { writes, .. } if writes.changed().is_some());
+        if !self.states.iter().any(changes) {
+            return;
+        }
+        // By template: a page that shows content (true), or that has no content here (false).
+        let mut stops: HashMap<usize, (usize, bool)> = HashMap::new();
+        for (i, state) in self.states.iter().enumerate() {
+            let shows = match state {
+                State::Unrendered => continue,
+                State::Done { reads, .. } if reads.is_empty() => continue,
+                State::Done { .. } | State::Needs(_) | State::Blocked(_) => true,
+                State::Failed(_) => false,
+            };
+            let stop = stops.entry(pages[i].template).or_insert((i, shows));
+            if shows && !stop.1 {
+                *stop = (i, true);
+            }
+        }
+        let own =
+            |i: usize| matches!(&self.states[i], State::Done { reads, .. } if !reads.is_empty());
+        let refused: Vec<(usize, Problem)> = (0..pages.len())
+            .filter(|&i| changes(&self.states[i]))
+            .filter_map(|i| {
+                let &(_, shows) = stops.get(&pages[i].template)?;
+                let why = if own(i) {
+                    "the page shows the content of other pages (`templateContent`)"
+                } else if shows {
+                    "another page of its template shows the content of other pages (`templateContent`)"
+                } else {
+                    "another page of its template has a problem of its own"
+                };
+                let p = Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    self.on_page(i, format!(
+                        "a tag here writes to the page's data, and {why}: 11ty may render it twice, the second time with what the first one wrote"
+                    )),
+                )
+                .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or show that content in a layout: layouts render once, after every page's content.");
+                Some((i, self.at(i, p)))
+            })
+            .collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+    }
+
+    /// Refuses the pages that show the content of others and have a list a filter of the config
+    /// keeps and the site reorders. 11ty may start such a page, stop at content that isn't there, and
+    /// render it again after every other page, so the list's order follows when it stopped, which
+    /// isn't known here.
+    fn refuse_kept_lists(&mut self) {
+        let mut refused = Vec::new();
+        for (i, (state, left)) in self.states.iter().zip(&self.left).enumerate() {
+            if !matches!(state, State::Done { reads, .. } if !reads.is_empty()) {
+                continue;
+            }
+            if left.lists.iter().any(GivenLists::any_unsteady) {
+                refused.push(i);
+                continue;
+            }
+            // The order check may find more of them, in another order of the pages.
+            for (&unit, lists) in left.units.iter().zip(&left.lists) {
+                if !lists.is_empty() {
+                    brrrty_js::functions::beside_content(unit);
+                }
+            }
+        }
+        for &i in &refused {
+            let p = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                self.on_page(i, "the page shows the content of other pages (`templateContent`), and a list that a filter of the config keeps between pages and that is sorted in place: 11ty may render the page twice, and the list's order then follows the pages in between".to_string()),
+            )
+            .with_help("11ty builds this page; Brrrty can't match it yet. Have the filters sort a copy (`[...list].sort(...)`), or show that content in a layout: layouts render once, after every page's content.");
+            self.states[i] = State::Failed(self.at(i, p));
+        }
+        // What shows the content of one of them.
+        let mut gone = refused;
+        while let Some(j) = gone.pop() {
+            for (i, s) in self.states.iter_mut().enumerate() {
+                if matches!(s, State::Done { reads, .. } if reads.contains(&j)) {
+                    *s = State::Needs(j);
+                    gone.push(i);
+                }
+            }
+        }
+    }
+
     /// The pages to render again, with lists reordered as the pages before them leave them:
     /// see [`Turns::next`]. `order` is the pages with content, in 11ty's order.
     fn next_turns(
@@ -772,9 +966,7 @@ impl Contents {
             .zip(&self.left)
             .map(|(s, left)| -> Shows<'_> {
                 match s {
-                    State::Done { drawn, .. } => {
-                        Box::new(|name| left.unseen || drawn.reads.reads(name))
-                    }
+                    State::Done { .. } => Box::new(|name| left.seen.reads(name)),
                     State::Unrendered => Box::new(|_| false),
                     _ => Box::new(|_| true),
                 }
@@ -791,7 +983,8 @@ impl Contents {
                 },
                 made: &self.left[i].made,
                 unplaced: p.renderable
-                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_)),
+                    && matches!(p.job.engines, Engines::Js(_) | Engines::JsMarkdown(_))
+                    && !p.placed,
                 twice: self.twice[i],
             })
             .collect();
@@ -833,6 +1026,14 @@ impl Contents {
     /// Whether page `i`'s render reversed its chunk in place.
     pub fn reversed(&self, i: usize) -> bool {
         matches!(self.states[i], State::Done { reversed: true, .. })
+    }
+
+    /// What page `i`'s render changed in its data, if it rendered.
+    pub fn writes(&self, i: usize) -> Option<&Writes> {
+        match &self.states[i] {
+            State::Done { writes, .. } => Some(writes),
+            _ => None,
+        }
     }
 
     /// Whether 11ty renders page `i` at all.

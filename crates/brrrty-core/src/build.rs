@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use brrrty_js::Value;
@@ -20,10 +20,10 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
-    AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls, JsSession,
-    JsTemplateLoad, Local, OVERRIDE_PREFIX, clean_tags, config_global, frozen_keys, frozen_problem,
-    is_js, js_help, js_object, key_line, load_global, merge, page_data, reserved_keys,
-    reserved_problem, run_deferred,
+    Added, AfterCollections, Applied, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
+    JsSession, JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global,
+    frozen_keys, frozen_problem, is_js, js_help, js_object, key_line, load_global, merge,
+    page_data, reserved_keys, reserved_problem, run_deferred,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
@@ -46,11 +46,11 @@ use crate::render::{
     DataEngine, Engines, Job, Pipeline, body_line, empty_js_text, engines_for, js_override,
     names_js, override_engines,
 };
-use crate::reorders::{self, LayoutMove, Reach, View};
+use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
-use brrrty_js::functions::UnitGuard;
-use brrrty_js::traps::{self, Outcome};
+use brrrty_js::functions::{Turn, Turns, UnitGuard};
+use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
 #[derive(Debug)]
@@ -82,6 +82,8 @@ pub struct BuildReport {
     pub reads: Vec<PathBuf>,
     /// Each JavaScript data file the build saw, and what happened to it.
     pub js_files: Vec<(PathBuf, crate::data::JsFileState)>,
+    /// The files Node loaded as code, absolute; `None` when it didn't run or can't tell.
+    pub js_loaded: Option<Vec<PathBuf>>,
 }
 
 /// A page a build wrote.
@@ -183,6 +185,8 @@ struct Prepared {
     layouts: Option<Vec<Arc<LayoutFile>>>,
     /// Computed functions that read the collections, run once they exist.
     deferred: Vec<AfterCollections>,
+    /// Keys computed data set that Nunjucks doesn't see (11ty 2.x).
+    hidden: Vec<String>,
     /// Its place in each order of the names in `collections` its template
     /// paginates, when that order isn't known.
     places: Option<Places>,
@@ -410,6 +414,9 @@ struct Shared<'a> {
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
     before_gets_functions: bool,
+    /// Whether the site's 11ty hides from Nunjucks what computed data sets over the template's
+    /// data on a paginated page: 2.x.
+    computed_hides: bool,
     langs: &'a Langs<'a>,
     /// `markdownTemplateEngine` and `htmlTemplateEngine`.
     template_engines: TemplateEngines,
@@ -505,13 +512,13 @@ const ELEVENTY_JS_FUNCTIONS: &[&str] = &[
 /// plugin's, or the HTML `<base>` plugin's two alone.
 fn plugin_filters(
     rss: bool,
-    html_base: bool,
+    html_base: Option<crate::plugins::rss::HtmlBase>,
     prefix: &str,
 ) -> Vec<(&'static str, brrrty_liquid::ArgsFilterFn)> {
     if rss {
         crate::plugins::rss::universal_filters()
-    } else if html_base {
-        crate::plugins::rss::html_base_filters(prefix)
+    } else if let Some(plugin) = html_base {
+        crate::plugins::rss::html_base_filters(plugin, prefix)
     } else {
         Vec::new()
     }
@@ -543,6 +550,103 @@ fn i18n_filters(
             i18n::collection_item_filter(map.clone(), 1),
         ),
     ]
+}
+
+/// What Brrrty adds to the site's own LiquidJS besides the config's functions, for the worker's
+/// `liquidRunner`: the filters Brrrty runs (11ty's own the config didn't replace, those from
+/// brrrty.config.rhai and from the plugins, which replace the config's, as in the build's own
+/// engine), the bundles, the highlighter's tag, and the tags it can't run there.
+fn liquid_host(
+    config: &crate::ConfigOptions,
+    rss: bool,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    highlight: bool,
+) -> Value {
+    let prefix = config.path_prefix.as_deref();
+    let map = crate::plugins::i18n::Shared::default();
+    let of_config = |name: &str| {
+        config
+            .js_filters
+            .iter()
+            .any(|f| f.engine != crate::options::FilterEngine::Nunjucks && f.name == name)
+    };
+    let elevens = brrrty_js::eleventy_filters_with(prefix)
+        .into_iter()
+        .map(|(n, _)| n.to_string())
+        .chain(["inputPathToUrl".to_string(), "renderTransforms".to_string()])
+        .chain(
+            crate::plugins::collection_item::filters()
+                .into_iter()
+                .map(|(n, _)| n.to_string()),
+        )
+        .chain(
+            i18n_filters(config.i18n.as_ref(), &map)
+                .into_iter()
+                .map(|(n, _)| n),
+        )
+        .filter(|n| !of_config(n));
+    let later = config.filters.iter().map(|f| f.name.clone()).chain(
+        plugin_filters(rss, config.html_base, prefix.unwrap_or("/"))
+            .into_iter()
+            .map(|(n, _)| n.to_string()),
+    );
+    let render_plugin: &[&str] = if config.render_plugin {
+        &["renderTemplate", "renderFile"]
+    } else {
+        &[]
+    };
+    // Its filter is refused when it is called, by name.
+    let render_filter = config
+        .render_plugin
+        .then(|| "renderContent".to_string())
+        .into_iter();
+    let list = |names: Vec<String>| {
+        Value::Array(Arc::new(
+            names.into_iter().map(|n| Value::String(n.into())).collect(),
+        ))
+    };
+    let host: IndexMap<String, Value> = [
+        (
+            "filters",
+            list(elevens.chain(later).chain(render_filter).collect()),
+        ),
+        ("i18n", Value::Bool(config.i18n.is_some())),
+        (
+            "bundles",
+            list(bundles.map(|b| b.names()).unwrap_or_default()),
+        ),
+        ("highlight", Value::Bool(highlight)),
+        (
+            "refused",
+            list(render_plugin.iter().map(|n| n.to_string()).collect()),
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    Value::Object(Arc::new(host))
+}
+
+/// The syntax highlighting plugin's `{% highlight args %}body{% endhighlight %}`, which LiquidJS
+/// asks for from Node: `(args, body)`, each as written.
+fn highlight_liquid_tag(
+    plugin: &crate::plugins::syntaxhighlight::SyntaxHighlight,
+) -> brrrty_liquid::ArgsFilterFn {
+    use crate::plugins::syntaxhighlight::Error;
+    let plugin = plugin.clone();
+    Arc::new(move |input, args, _| {
+        let body = args.first().cloned().unwrap_or(Value::Undefined);
+        plugin
+            .liquid_tag(&input.to_js_string(), &body.to_js_string())
+            .map(|html| Value::String(html.into()))
+            .map_err(|e| match e {
+                Error::Unsupported(why) => format!(
+                    "{}can't highlight this the way 11ty does: {why}",
+                    brrrty_js::REFUSAL_PREFIX
+                ),
+                Error::Thrown(why) => why,
+            })
+    })
 }
 
 /// The syntax highlighting plugin's `highlight` JavaScript function.
@@ -592,7 +696,7 @@ fn js_this_functions(
 fn js_filters(
     config: &[crate::options::ConfigFilter],
     rss: bool,
-    html_base: bool,
+    html_base: Option<crate::plugins::rss::HtmlBase>,
     path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
@@ -1070,6 +1174,9 @@ enum Withheld {
     /// It differs with the order of the names in `collections`, which 11ty
     /// doesn't keep from build to build.
     NameOrder,
+    /// Computed functions of other pages add to it in the order of the pages, which 11ty doesn't
+    /// keep from build to build.
+    PageOrder,
 }
 
 impl Withheld {
@@ -1088,6 +1195,9 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
+            ),
+            Withheld::PageOrder => format!(
+                "reads `{key}` of a page that other pages' computed functions add to, in an order 11ty changes from build to build"
             ),
             Withheld::NameOrder => format!(
                 "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
@@ -1127,7 +1237,9 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections | Withheld::NameOrder => continue,
+                Withheld::AfterCollections | Withheld::NameOrder | Withheld::PageOrder => {
+                    continue;
+                },
             });
         }
         Ok(())
@@ -2284,10 +2396,15 @@ fn load_page_inner(
         let mut undefined = BTreeSet::new();
         let unit = UnitGuard::enter(format!("1 load {}", shown.display()));
         let draws = PageGuard::enter(&shown, format!("place {}", shown.display()));
-        let located = place.locate(values, &locator, &mut undefined);
+        let located = place.locate(values, &locator, &mut undefined, None);
         let drawn = draws.finish();
         drop(unit);
-        let (data, permalink, deferred) = located?;
+        let Applied {
+            data,
+            permalink,
+            deferred,
+            hidden,
+        } = located?;
         place.check_undefined(&undefined)?;
         let layouts = place.computed_layouts(&data)?;
         let output_rel = match permalink {
@@ -2303,6 +2420,7 @@ fn load_page_inner(
             drawn,
             layouts,
             deferred,
+            hidden,
             places: None,
         }]));
     };
@@ -2449,21 +2567,25 @@ impl Place<'_, '_> {
         values: Data,
         locator: &Locator<'_>,
         undefined: &mut BTreeSet<String>,
-    ) -> Result<(Data, Permalink, Vec<AfterCollections>), Problem> {
+        fallback: Option<&Data>,
+    ) -> Result<Applied, Problem> {
         match self.plan {
-            Some(plan) => {
-                let applied = plan.apply(
-                    self.shared.langs,
-                    locator.shown,
-                    &values,
-                    undefined,
-                    locator,
-                )?;
-                Ok((applied.data, applied.permalink, applied.deferred))
-            }
+            Some(plan) => plan.apply(
+                self.shared.langs,
+                locator.shown,
+                &values,
+                undefined,
+                locator,
+                fallback,
+            ),
             None => {
                 let found = locator.locate(&values, undefined)?;
-                Ok((with_location(values, &found), found.permalink, Vec::new()))
+                Ok(Applied {
+                    data: with_location(values, &found),
+                    permalink: found.permalink,
+                    deferred: Vec::new(),
+                    hidden: Vec::new(),
+                })
             }
         }
     }
@@ -2538,6 +2660,20 @@ impl Place<'_, '_> {
             }
         };
         let base = paging.base(values);
+        // What 11ty 2.x's paginated page has only from the template's data: not its own
+        // `pagination`, `page` and alias. A key Brrrty withholds is there too.
+        let fallback = (self.shared.computed_hides && self.plan.is_some()).then(|| {
+            let mut under = values.clone();
+            for (key, _) in &self.source.withheld {
+                under
+                    .entry(key.clone())
+                    .or_insert_with(|| Value::Refused("withheld".into()));
+            }
+            for own in [Some("pagination"), Some("page"), paging.alias_root()] {
+                under.shift_remove(own.unwrap_or_default());
+            }
+            under
+        });
         let on_page = |n: usize| {
             move |mut p: Problem| {
                 p.message = format!("{} (pagination page {n})", p.message);
@@ -2602,14 +2738,24 @@ impl Place<'_, '_> {
                 // location; computed data runs them again in its order.
                 let data = with_location(data, &found);
                 let mut undefined = BTreeSet::new();
-                let (data, permalink, deferred) = match self.plan {
-                    None => (data, found.permalink, Vec::new()),
+                let Applied {
+                    data,
+                    permalink,
+                    deferred,
+                    hidden,
+                } = match self.plan {
+                    None => Applied {
+                        data,
+                        permalink: found.permalink,
+                        deferred: Vec::new(),
+                        hidden: Vec::new(),
+                    },
                     Some(_) => {
                         let locator = Locator {
                             subdir: (n > 0 && !has_permalink).then_some(n),
                             ..self.locator.clone()
                         };
-                        self.locate(data, &locator, &mut undefined)
+                        self.locate(data, &locator, &mut undefined, fallback.as_ref())
                             .map_err(on_page(n))?
                     }
                 };
@@ -2632,6 +2778,7 @@ impl Place<'_, '_> {
                     drawn,
                     layouts,
                     deferred,
+                    hidden,
                     places: None,
                 });
                 Ok((page, undefined))
@@ -2899,6 +3046,135 @@ fn computed_plan(
     ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
 }
 
+/// What the order check finds decides what this build of `root` writes. Whether the check was left
+/// out: then the build stops here, and `rerun` has it made again with the check.
+fn needs_check(root: &Path, rerun: &std::sync::atomic::AtomicBool) -> bool {
+    let lacking = brrrty_js::order_check::needed(root);
+    if lacking {
+        crate::trace::note(|| {
+            "the build is made again with the order check: what it finds decides a page".into()
+        });
+        rerun.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    brrrty_js::order_check::decided(root);
+    lacking
+}
+
+/// Whether what computed functions write onto other pages can be followed on this site: no function
+/// reads Brrrty's own copy of the collections.
+fn writes_followable(pages: &[Prepared]) -> bool {
+    // 11ty runs every page's first such value before any page's second, and Brrrty a page at a
+    // time. A string is rendered with Brrrty's copy of the collections, which hasn't the writes yet.
+    pages
+        .iter()
+        .all(|p| p.deferred.len() <= 1 && p.deferred.iter().all(AfterCollections::is_function))
+}
+
+/// What the page at an index added to another page's data.
+type AddedBy = (usize, PageWrite, Added);
+
+/// Puts together what each page's function added to other pages' data, where the order 11ty runs
+/// them in isn't known. 11ty starts them all at once, in the order of the pages, and they go on a
+/// promise step at a time: what they add to one list is in the order of the steps, then of the
+/// pages. `before`: whether 11ty has one page before another, when it always does or never.
+///
+/// Gives the values, and those that change from build to build: each with two pages that add to it.
+fn put_together(
+    added: Vec<AddedBy>,
+    before: impl Fn(usize, usize) -> Option<bool>,
+) -> (Vec<PageWrite>, Vec<(PageWrite, [usize; 2])>) {
+    let mut values: IndexMap<([String; 3], String), Vec<AddedBy>> = IndexMap::new();
+    for by in added {
+        let page = by.1.page.each_ref().map(written_name);
+        values.entry((page, by.1.key.clone())).or_default().push(by);
+    }
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for mut by in values.into_values() {
+        // One that only made the list, for others to add to, may come anywhere.
+        let made_only =
+            |(_, w, how): &AddedBy| how.list && matches!(&w.value, Value::Array(l) if l.is_empty());
+        if by.iter().any(|b| !made_only(b)) {
+            by.retain(|b| !made_only(b));
+        }
+        // The pages are in the order Brrrty takes for the one 11ty has, which `before` knows too.
+        by.sort_by_key(|(page, _, how)| (how.step, *page));
+        let in_order = |a: &AddedBy, b: &AddedBy| {
+            let both_known = a.2.list && b.2.list && a.2.step.is_some() && b.2.step.is_some();
+            both_known && (a.2.step < b.2.step || before(a.0, b.0) == Some(true))
+        };
+        let clash = by.windows(2).find(|w| !in_order(&w[0], &w[1]));
+        let clash = clash.map(|w| [w[0].0, w[1].0]);
+        let mut by = by.into_iter();
+        let Some((_, mut first, _)) = by.next() else {
+            continue;
+        };
+        if let Some(clash) = clash {
+            unknown.push((first, clash));
+            continue;
+        }
+        let rest: Vec<Value> = by
+            .flat_map(|(_, w, _)| {
+                let Value::Array(l) = w.value else {
+                    return Vec::new();
+                };
+                l.as_ref().clone()
+            })
+            .collect();
+        if let Value::Array(list) = &mut first.value {
+            Arc::make_mut(list).extend(rest);
+        }
+        known.push(first);
+    }
+    (known, unknown)
+}
+
+/// The index of each page by what the worker tells it by. `None`: two pages have the same.
+fn pages_by_name(pages: &[Prepared]) -> HashMap<[String; 3], Option<usize>> {
+    let mut by_name: HashMap<[String; 3], Option<usize>> = HashMap::new();
+    for (i, p) in pages.iter().enumerate() {
+        if let Some(page) = p.data.get("page") {
+            let key = ["inputPath", "url", "outputPath"].map(|k| written_name(&page.get(k)));
+            by_name
+                .entry(key)
+                .and_modify(|at| *at = None)
+                .or_insert(Some(i));
+        }
+    }
+    by_name
+}
+
+fn written_name(v: &Value) -> String {
+    format!("{v:?}")
+}
+
+/// Puts what a computed function wrote onto pages in their data, noting which in `written`.
+/// `Err`: why it can't be.
+fn apply_writes(
+    pages: &mut [Prepared],
+    writes: Vec<PageWrite>,
+    written: &mut BTreeSet<usize>,
+) -> Result<(), String> {
+    let by_name = pages_by_name(pages);
+    for w in writes {
+        let Some(&Some(j)) = by_name.get(&w.page.each_ref().map(written_name)) else {
+            return Err("and Brrrty can't tell which page".to_string());
+        };
+        let target = &mut pages[j];
+        if target.source.withheld.iter().any(|(k, _)| *k == w.key)
+            || target.deferred.iter().any(|d| d.root() == w.key)
+        {
+            return Err(format!(
+                "and the own `{}` of {} isn't one Brrrty has yet",
+                w.key,
+                target.source.shown.display()
+            ));
+        }
+        target.data.insert(w.key, w.value);
+        written.insert(j);
+    }
+    Ok(())
+}
+
 /// What a page's reads of `collections` are checked against.
 #[derive(Clone, Copy, Default)]
 struct CollectionsState<'a> {
@@ -3093,6 +3369,14 @@ fn missing_data_problem(
     data_dir: &Path,
     state: CollectionsState<'_>,
 ) -> Option<Problem> {
+    // Without its collections a page hands a function `undefined` where 11ty hands it a list, so
+    // what the function then does says nothing about 11ty (brrrty#1129).
+    if state.gap.is_some()
+        && undefined.contains("collections")
+        && let Some(p) = collections_problem(undefined, state)
+    {
+        return Some(p);
+    }
     // A function from JavaScript data the page couldn't use.
     if let Some(why) = undefined
         .iter()
@@ -3227,13 +3511,24 @@ fn missing_data_problem(
     let mut failed: Vec<&(String, Withheld)> = Vec::new();
     let mut refused_late: Vec<&(String, Withheld)> = Vec::new();
     let mut ordered: Vec<&(String, Withheld)> = Vec::new();
+    let mut added_to: Vec<&(String, Withheld)> = Vec::new();
     for entry in &used {
         match &entry.1 {
             Withheld::Failed => failed.push(entry),
             Withheld::AfterCollections => refused_late.push(entry),
             Withheld::NameOrder => ordered.push(entry),
+            Withheld::PageOrder => added_to.push(entry),
             Withheld::Js(_) | Withheld::JsValue { .. } => {}
         }
+    }
+    if failed.is_empty() && !added_to.is_empty() {
+        return Some(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "this page uses {} of a page that other pages' computed functions add to, in an order 11ty changes from build to build on this site",
+                names(&added_to)
+            ),
+        ));
     }
     if failed.is_empty() && !ordered.is_empty() {
         return Some(Problem::error(
@@ -3509,15 +3804,17 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
                 survey: None,
                 reads: Vec::new(),
                 js_files: Vec::new(),
+                js_loaded: None,
             };
             finish(report, opts.strict, start)
         }
     }
 }
 
-/// The reruns the JavaScript runtime may ask for: the walk and the serial
-/// one, in either order, and a spare for each.
-const MAX_RERUNS: u32 = 4;
+/// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
+/// for every render, the serial one, the one with the order check that was left out (see
+/// [`brrrty_js::order_check`]), and a spare.
+const MAX_RERUNS: u32 = 5;
 
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed
@@ -3533,7 +3830,7 @@ fn build_in_pool(
     // it took a shortcut it can't stand behind for this site (see
     // `RuntimeFailure::again`), and the next one it starts here won't.
     let rerun = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    // The walk and the serial rerun each happen once, in either order.
+    // Each kind of rerun happens once, in any order (see `MAX_RERUNS`).
     let mut reruns = 0;
     let files = RerunFiles(opts.root_dir().ok());
     // Whether this run could begin: a later one starts with the config loaded again.
@@ -3597,6 +3894,28 @@ fn build_in_pool(
             }
         }
         if again.is_empty() {
+            // With the check it may pass: a function may count on what a call in the check left, and
+            // pages that are rendered one at a time from the start may be refused where they
+            // aren't side by side.
+            if report.has_errors()
+                && reruns < MAX_RERUNS
+                && files
+                    .0
+                    .as_deref()
+                    .is_some_and(brrrty_js::order_check::failed)
+            {
+                let first = report
+                    .problems
+                    .iter()
+                    .find(|p| matches!(p.severity, Severity::Error));
+                crate::trace::note(|| {
+                    let why = first.map_or_else(String::new, ToString::to_string);
+                    format!("the build is made again with the order check: it failed: {why}")
+                });
+                reruns += 1;
+                begun = files.again(opts);
+                continue;
+            }
             return report;
         }
         found.extend(again);
@@ -3666,6 +3985,7 @@ fn build_once(
         survey: None,
         reads: Vec::new(),
         js_files: Vec::new(),
+        js_loaded: None,
     };
     let strict = opts.strict;
     let log_owned = mode.survey.then(Log::default);
@@ -3798,7 +4118,7 @@ fn build_once(
     }
     let events = events.filter(|_| writes).map(|(e, _)| e);
 
-    let discovery = match discover(opts) {
+    let mut discovery = match discover(opts) {
         Ok(d) => d,
         Err(p) => {
             report.problems.push(p);
@@ -3877,8 +4197,14 @@ fn build_once(
     let transforms_filter = || {
         crate::plugins::render_transforms::filter(
             transforms_hook.clone(),
-            opts.config.rss_filters || !opts.config.feeds.is_empty() || opts.config.html_base,
-            opts.config.path_prefix.clone(),
+            opts.config.rss_filters
+                || !opts.config.feeds.is_empty()
+                || opts.config.html_base.is_some(),
+            // With `baseHref: ""` a call without a base is refused: the prefix is not its base.
+            opts.config
+                .path_prefix
+                .clone()
+                .filter(|_| opts.config.html_base != Some(crate::plugins::rss::HtmlBase::Empty)),
         )
     };
     engine.register_args_filter("renderTransforms", transforms_filter());
@@ -3962,8 +4288,9 @@ fn build_once(
             engine.register_args_filter(name, f);
         }
     }
-    if opts.config.html_base && !rss {
+    if let Some(plugin) = opts.config.html_base.filter(|_| !rss) {
         for (name, f) in crate::plugins::rss::html_base_filters(
+            plugin,
             opts.config.path_prefix.as_deref().unwrap_or("/"),
         ) {
             engine.register_args_filter(name, f);
@@ -4048,13 +4375,16 @@ fn build_once(
     let includes_rel = opts.config.includes_dir();
     let includes = input.join(includes_rel);
     let includes = includes.canonicalize().unwrap_or(includes);
+    let texts: crate::texts::Texts = matches!(opts.js.node, Some(Ok(_))).then(Default::default);
     let loader = FsLoader::new(
         includes.clone(),
         input_rel.join(includes_rel),
         input.clone(),
         input_rel.clone(),
-    );
-    let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone());
+    )
+    .noting(texts.clone());
+    let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone())
+        .noting(texts.clone());
     let mut webc_components = brrrty_webc::Components::new();
     if let Some(dir) = opts.config.webc_components_dir(&root)
         && dir.is_dir()
@@ -4076,7 +4406,18 @@ fn build_once(
         ),
         _ => "Turn on JavaScript data with `--js-data node`, or `config.set_js_data(\"node\")` in brrrty.config.rhai, or add a JS config.".to_string(),
     };
+    // What LiquidJS gets from Brrrty when it renders a template with a custom tag, in Node.
+    let js_liquid = opts.config.js_liquid.as_ref().map(|js| {
+        let own_highlight = highlight
+            .as_ref()
+            .is_some_and(|p| p.options.has_format("liquid"))
+            && !user_highlight;
+        let host = liquid_host(&opts.config, rss, bundles.as_deref(), own_highlight);
+        crate::templates::LiquidInNode::new(js, host)
+    });
     let langs = Langs {
+        texts: texts.clone(),
+        js_liquid,
         webc_runtime_help,
         bundles: bundles.as_deref(),
         webc: &webc,
@@ -4176,6 +4517,11 @@ fn build_once(
         i18n_own
             .into_iter()
             .chain(native_this)
+            .chain(
+                highlight
+                    .as_ref()
+                    .map(|p| ("{% highlight %}".to_string(), highlight_liquid_tag(p))),
+            )
             .chain([("renderTransforms".to_string(), transforms_filter())])
             .collect(),
         bundles.clone(),
@@ -4286,6 +4632,35 @@ fn build_once(
         .chain(&discovery.unsupported)
         .cloned()
         .collect();
+    // 11ty warns about a virtual template in a format the project doesn't list and builds nothing
+    // for it. A file at that path isn't a template either: 11ty copies it as it is.
+    let mut unlisted = |rel: &Path, report: &mut BuildReport| {
+        let name = rel.file_name().unwrap_or_default().to_string_lossy();
+        if crate::discover::template_kind(&opts.config, &name).is_some() {
+            return false;
+        }
+        let formats = match &opts.config.template_formats {
+            Some(f) => f.join(", "),
+            None => "liquid, md, njk, html, 11ty.js".to_string(),
+        };
+        let copied = input.join(rel).is_file();
+        if copied && !discovery.copies.iter().any(|c| c == rel) {
+            discovery.copies.push(rel.to_path_buf());
+        }
+        report.problems.push(
+            Problem::warning(
+                codes::TEMPLATE_FORMAT_UNLISTED,
+                format!(
+                    "a virtual template (`addTemplate`) isn't built: its format isn't one of the project's template formats ({formats}){}",
+                    if copied { "; the file at the same path is copied as it is" } else { "" }
+                ),
+            )
+            .with_path(input_rel.join(rel))
+            .with_help("add its format to `templateFormats`, or call `addTemplateFormats`"),
+        );
+        true
+    };
+    let mut added: HashSet<PathBuf> = HashSet::new();
     for t in &opts.config.virtual_templates {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
@@ -4303,7 +4678,7 @@ fn build_once(
             continue;
         }
         // A later call with the same path replaces nothing in 11ty: it stops the build.
-        if virtuals.contains_key(&rel) {
+        if !added.insert(rel.clone()) {
             report.problems.push(
                 Problem::error(
                     codes::TEMPLATE_UNREADABLE,
@@ -4314,6 +4689,9 @@ fn build_once(
                 )
                 .with_path(input_rel.join(&rel)),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());
@@ -4340,6 +4718,9 @@ fn build_once(
                 .with_path(input_rel.join(&rel))
                 .with_help("11ty stops the whole build here (\"A virtual template had the same path as a file on the file system\"). Give the feed another `input_path`, or rename the file."),
             );
+            continue;
+        }
+        if unlisted(&rel, &mut report) {
             continue;
         }
         loadable.push(rel.clone());
@@ -4585,6 +4966,7 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
         before_gets_functions: brrrty_js::eleventy_version(&root)
             .pagination_before_gets_functions(),
@@ -4802,6 +5184,8 @@ fn build_once(
         slots.push(slot);
     }
     let mut collections_value: Option<Arc<IndexMap<String, Value>>> = None;
+    // The orders 11ty may add the templates in, when that isn't known.
+    let mut add_orders: Option<Arc<collections::AddOrders>> = None;
     // Collections left out because a page Brrrty can't date is in them.
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     // The config's collections that failed.
@@ -4822,6 +5206,8 @@ fn build_once(
         .iter()
         .map(|e| !e.all_excluded || !e.membership.publishes().is_empty())
         .collect();
+    // Whether all of a template's pages are in them, or only its first.
+    let adds_all: Vec<bool> = entries.iter().map(|e| e.membership.add_all).collect();
     let publishes: Vec<Vec<String>> = entries.iter().map(|e| e.membership.publishes()).collect();
     // The collections that hold pages made from the names in an order that
     // isn't known.
@@ -4835,7 +5221,7 @@ fn build_once(
     let mut misplaced: Vec<Problem> = Vec::new();
     if gap.is_none() {
         let graphs = collections::Graphs::of(&brrrty_js::eleventy_version(&root));
-        let add_orders = load_site.map(|site| {
+        add_orders = load_site.map(|site| {
             let config = &opts.config.collections;
             Arc::new(collections::AddOrders::new(site, &entries, config, graphs))
         });
@@ -5166,6 +5552,10 @@ fn build_once(
     // For each page: its template's place in 11ty's order, and its item.
     let mut page_template: Vec<usize> = Vec::new();
     let mut page_item: Vec<Option<usize>> = Vec::new();
+    // The template of each page, by its place among the files.
+    let mut page_entry: Vec<usize> = Vec::new();
+    // Whether each page is in some collection.
+    let mut page_in_collections: Vec<bool> = Vec::new();
     // The item each page has in the collections.
     let mut page_items: Vec<Option<Value>> = Vec::new();
     for (i, (slot, made)) in slots.into_iter().zip(made).enumerate() {
@@ -5175,6 +5565,8 @@ fn build_once(
         };
         for (n, _) in pages.iter().enumerate() {
             page_template.push(template_order[i]);
+            page_entry.push(i);
+            page_in_collections.push(in_collections[i] && (n == 0 || adds_all[i]));
             // Registered even when the collections are refused: a page that
             // paginated one before that still holds its items.
             let item = match slot_items[i].get(n) {
@@ -5242,12 +5634,45 @@ fn build_once(
     if prepared.iter().any(|p| !p.deferred.is_empty()) {
         let mut refused: Vec<bool> = vec![false; prepared.len()];
         let mut late: Vec<usize> = Vec::new();
-        for (i, p) in prepared.iter_mut().enumerate() {
-            if p.deferred.is_empty() {
+        // Pages a computed function wrote onto.
+        let mut written: BTreeSet<usize> = BTreeSet::new();
+        // Whether a function wrote onto a page.
+        let mut wrote = false;
+        // A function failed after writes: what the later ones would see isn't known.
+        let mut lost = false;
+        // Where writes can't be followed they aren't at all: each function that writes is refused.
+        // Where the order isn't known, that needs the replay check, which makes the calls all at
+        // once as 11ty does: a build it found a difference in is made again without following.
+        let mut follow = writes_followable(&prepared)
+            && (order_unknown.is_none()
+                || add_orders.is_some() && tries_orders && opts.js.order_check);
+        let checked = follow && order_unknown.is_some();
+        // What each page's function added to other pages' data, in that case.
+        let mut added: Vec<AddedBy> = Vec::new();
+        // Where the order is known, these calls are in 11ty's order, so what one leaves for the
+        // next is what it is there: they stay in that order in the replay check.
+        let calls = (follow && order_unknown.is_none())
+            .then(|| brrrty_js::functions::Unit::new("4 computed"));
+        // What they all wrote comes back with the last call, for Brrrty needs it only then.
+        let last = prepared.iter().rposition(|p| !p.deferred.is_empty());
+        for i in 0..prepared.len() {
+            if prepared[i].deferred.is_empty() {
                 continue;
             }
-            let result = if collections_value.is_some() {
-                let _unit = UnitGuard::enter(format!("4 computed {}", p.label()));
+            let mut writes = None;
+            let p = &mut prepared[i];
+            let result = if lost {
+                Err(Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    "a computed function before this page's failed after one wrote onto other pages' data",
+                )
+                .with_path(&p.source.shown)
+                .following("Fix the problem reported above."))
+            } else if collections_value.is_some() {
+                let _unit = match &calls {
+                    Some(calls) => UnitGuard::resume(calls),
+                    None => UnitGuard::enter(format!("4 computed {}", p.label())),
+                };
                 let before = brrrty_js::traps::swap_reads(Default::default());
                 // A function is handed the data whole, and what it reads of it isn't seen.
                 let unseen = p.deferred.iter().any(AfterCollections::is_function);
@@ -5257,6 +5682,14 @@ fn build_once(
                     &p.source.traps,
                     shared.langs,
                     &p.source.shown,
+                    match follow {
+                        false => FollowWrites::No,
+                        true if order_unknown.is_some() => FollowWrites::Add(i),
+                        true if last == Some(i) => FollowWrites::Send,
+                        true => FollowWrites::Note,
+                    },
+                    &mut writes,
+                    &mut p.hidden,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
@@ -5306,9 +5739,33 @@ fn build_once(
                 }
                 Err(problem)
             };
+            wrote |= writes.is_some();
+            let result = result.and_then(|()| {
+                let mut writes = writes.unwrap_or_default();
+                if order_unknown.is_some() {
+                    added.extend(writes.drain(..).filter_map(|w| Some((i, w.added?, w))).map(|(i, how, w)| (i, w, how)));
+                }
+                // Empty but for the last call's.
+                if writes.is_empty() {
+                    return Ok(());
+                }
+                let shown = prepared[i].source.shown.clone();
+                apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("a computed function writes onto other pages' data, {why}"),
+                    )
+                    .with_path(&shown)
+                    .with_help("Build the list in a collection (`addCollection`) instead, and read it from there.")
+                })
+            });
             match result {
                 Ok(()) => late.push(i),
                 Err(e) => {
+                    lost |= wrote;
+                    // The worker's copies are as they were before this call, or `lost`.
+                    follow = false;
+                    let p = &prepared[i];
                     // Counted as a refused page of its template, as any
                     // other refusal is.
                     if let Some(log) = log {
@@ -5320,13 +5777,83 @@ fn build_once(
                 }
             }
         }
+        if checked && wrote && needs_check(&root, rerun) {
+            return finish(report, strict, start);
+        }
+        // The keys of pages whose value changes from build to build.
+        let mut in_any_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        if let (Some(orders), Some(why)) = (&add_orders, &order_unknown)
+            && !lost
+        {
+            if let Some(c) = js_calls.as_ref().filter(|_| !added.is_empty()) {
+                let pages: Vec<usize> = (0..prepared.len())
+                    .filter(|&i| !prepared[i].deferred.is_empty())
+                    .collect();
+                c.starts(orders.page_orders(&pages, &page_entry));
+            }
+            let (known, unknown) =
+                put_together(added, |a, b| match (page_entry[a], page_entry[b]) {
+                    (x, y) if x == y => Some(a < b),
+                    (x, y) => orders.always_before(x, y),
+                });
+            let by_name = pages_by_name(&prepared);
+            let mut problems: Vec<(Option<usize>, Problem)> = Vec::new();
+            for (w, [a, b]) in unknown {
+                let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
+                let at = at.flatten();
+                let [a, b] = [a, b].map(|p| prepared[p].source.shown.display().to_string());
+                let on = at.unwrap_or(0);
+                problems.push((
+                    at,
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("computed functions add to this page's `{}` from {a} and {b}, {why}", w.key),
+                    )
+                    .with_path(&prepared[on].source.shown)
+                    .with_help("Build the list in a collection (`addCollection`) from a sorted one instead, and read it from there."),
+                ));
+                if let Some(at) = at {
+                    in_any_order.entry(at).or_default().push(w.key);
+                }
+            }
+            if let Err(why) = apply_writes(&mut prepared, known, &mut written) {
+                problems.push((
+                    last,
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        format!("a computed function writes onto other pages' data, {why}"),
+                    )
+                    .with_path(&prepared[last.unwrap_or(0)].source.shown)
+                    .with_help("Build the list in a collection (`addCollection`) instead, and read it from there."),
+                ));
+            }
+            for (at, problem) in problems {
+                if let Some(at) = at {
+                    refused[at] = true;
+                }
+                if let (Some(log), Some(path)) = (log, &problem.path) {
+                    log.refused(path);
+                    log.problem(path, &problem);
+                }
+                report.problems.push(problem);
+            }
+            // A page that shows it on this one's item is refused too.
+            for key in in_any_order.values().flatten() {
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(key.clone())
+                    .or_insert(Withheld::PageOrder);
+            }
+        }
         if let Some(old) = &collections_value {
             let old_items: Vec<OldItem> = page_items
                 .iter()
                 .zip(&prepared)
                 .enumerate()
                 .map(|(i, (item, p))| {
-                    let late = late.binary_search(&i).is_ok();
+                    let lacking = in_any_order.get(&i);
+                    let late =
+                        late.binary_search(&i).is_ok() || written.contains(&i) || lacking.is_some();
                     OldItem {
                         versions: item.iter().cloned().collect(),
                         data: late.then(|| {
@@ -5336,8 +5863,11 @@ fn build_once(
                             data
                         }),
                         output_path: None,
-                        lacks: late
-                            .then(|| p.source.withheld.iter().map(|(k, _)| k.clone()).collect()),
+                        own: IndexMap::new(),
+                        lacks: late.then(|| {
+                            let own = p.source.withheld.iter().map(|(k, _)| k);
+                            own.chain(lacking.into_iter().flatten()).cloned().collect()
+                        }),
                     }
                 })
                 .collect();
@@ -5386,6 +5916,8 @@ fn build_once(
         page_template.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_item.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
@@ -5465,6 +5997,15 @@ fn build_once(
     }
 
     crate::trace::phase("collections and data ready");
+    crate::trace::note(|| {
+        format!(
+            "{} values were looked at for collection items",
+            remade.looked_at()
+        )
+    });
+    if let Some(c) = &js_calls {
+        c.data_done();
+    }
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).
@@ -5629,17 +6170,23 @@ fn build_once(
                 body_line: p.source.body_line,
                 engines: p.source.engines,
                 data: &p.data,
+                hidden: &p.hidden,
                 layouts: p.layouts(),
                 feed: p.source.feed.as_deref(),
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),
                 traps: &p.source.traps,
                 gap: gap.as_ref().map(|g| g.why.as_str()),
+                in_collections: page_in_collections[i],
             },
             template: page_template[i],
             page_number: p.page_number,
             item: page_item[i],
             places: p.places.as_ref(),
             renderable: content::renderable(&p.data),
+            placed: matches!(
+                engine_of(&shared, &p.source.shown),
+                OrderEngine::Extension(_)
+            ),
         })
         .collect();
     let items_withheld = lock(&shared.items_withheld).reasons.clone();
@@ -5682,9 +6229,14 @@ fn build_once(
     };
     let _ = shared_map.set(content_map_built);
     if let Some(o) = &opts.config.i18n {
-        let pages: Vec<(String, String)> = prepared
+        // In 11ty's order, not the sources': the last `permalink: false` page
+        // is the one its URL map keeps.
+        let mut ordered: Vec<(usize, &Prepared)> =
+            page_template.iter().copied().zip(&prepared).collect();
+        ordered.sort_by_key(|(place, _)| *place);
+        let pages: Vec<(String, String)> = ordered
             .iter()
-            .filter_map(|p| {
+            .filter_map(|(_, p)| {
                 let page = p.data.get("page")?;
                 let Value::String(input_path) = page.get("inputPath") else {
                     return None;
@@ -5738,6 +6290,9 @@ fn build_once(
         &jobs,
         turns.as_mut(),
     );
+    if let Some(c) = &js_calls {
+        c.contents_done();
+    }
     let stale = turns.as_ref().map_or(Vec::new(), |t| t.stale.clone());
     let settled = contents.settled_source();
     // The layouts render once every page's content has: they are given the lists that left.
@@ -5781,6 +6336,112 @@ fn build_once(
         .input_path_to_url
         .then(|| shared_map.get())
         .flatten();
+    let no_writes = crate::templates::Writes::default();
+    /// What the renders of one page's layouts read.
+    #[derive(Default)]
+    struct LayoutNotes {
+        through: std::cell::RefCell<traps::Reads>,
+        /// They may have read the collections where Brrrty doesn't see it.
+        unseen: std::cell::Cell<bool>,
+        /// By layout, in the last render.
+        chain: std::cell::RefCell<Vec<crate::render::LayoutReads>>,
+    }
+    let has_js_layout = |p: &Prepared| {
+        let js = |l: &Arc<LayoutFile>| matches!(l.kind, crate::layout::Kind::Js(_));
+        p.layouts().iter().any(js)
+    };
+    let run_layouts =
+        |i: usize, job: &Job<'_>, content: &Value, follow: bool, notes: &LayoutNotes| {
+            let p = &prepared[i];
+            // A JavaScript layout may read the collections, in Node.
+            let may_read = has_js_layout(p);
+            let mut tries = 0;
+            // Each try is a render of its own to the replay check.
+            let _unit = names
+                .is_some()
+                .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+            let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
+            let _guard = traps::install(settled.clone());
+            // A function that reads an item's content the worker wasn't sent
+            // yet reads it as pending; every page has rendered by now, so the
+            // layouts run again, with the content sent this time.
+            loop {
+                let before = traps::swap_reads(Default::default());
+                let handed = traps::swap_handed(false);
+                let unnamed = traps::swap_unnamed(false);
+                let others = traps::swap_reorders(follow.then(Vec::new));
+                traps::swap_item_data(turns.is_some());
+                let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
+                notes.chain.borrow_mut().clear();
+                let rendered = pipeline.layouts(
+                    job,
+                    content,
+                    contents.reversed(i),
+                    contents.writes(i).unwrap_or(&no_writes),
+                    &mut notes.chain.borrow_mut(),
+                );
+                drop(adding);
+                notes.through.borrow_mut().add(traps::swap_item_data(false));
+                let made = traps::swap_reorders(others).unwrap_or_default();
+                let unseen = traps::swap_handed(handed) || may_read;
+                let unnamed = traps::swap_unnamed(unnamed);
+                notes.unseen.set(notes.unseen.get() || unnamed);
+                // What this render read, then back with what came before.
+                let mine = traps::swap_reads(Default::default());
+                let held = names
+                    .as_ref()
+                    .is_some_and(|n| n.shows(&mine) || unseen && !n.held.is_empty());
+                let mut all = before;
+                all.add(mine);
+                traps::swap_reads(all);
+                let reads = traps::take_item_reads();
+                if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
+                    tries += 1;
+                    continue;
+                }
+                let attempt = Attempt {
+                    result: rendered,
+                    reads,
+                    held,
+                    more: (),
+                };
+                break (attempt, made);
+            }
+        };
+    /// A page in whose layouts a filter reordered a list, to be rendered once more: do they give the
+    /// same from the order they left? 11ty makes no such render, so it waits until every page is done.
+    struct Repeat {
+        page: usize,
+        /// What the page gave, unless that failed.
+        first: Option<(String, Option<Value>)>,
+        added: Option<crate::plugins::bundle::Added>,
+        /// `None` when what they did can't be followed.
+        left: Option<(LayoutMove, Data)>,
+    }
+    let repeats: Mutex<Vec<Repeat>> = Mutex::default();
+    let added = |i: usize| bundles.as_deref().map(|b| b.added(Render::Layouts(i)));
+    let layout_job = |i: usize| Job {
+        data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
+        ..jobs[i].job
+    };
+    // With many pages, the last of the config's transforms run once every page's layouts have: the
+    // order check can then run them at the same time.
+    let apart = last_stage(&opts.config).is_some()
+        && prepared.iter().filter(|p| writes(p)).count() >= APART_FROM
+        && js_calls.as_ref().is_some_and(|c| c.can_plan(&[]));
+    // By page, the render those transforms belong to, and whether they are given a Buffer.
+    let rests: Vec<OnceLock<(brrrty_js::functions::Unit, bool)>> =
+        (0..prepared.len()).map(|_| OnceLock::new()).collect();
+    let transform_failed = |f: TransformFail, shown: &Path| {
+        let mut problem = Problem::error(f.code, f.message).with_path(shown);
+        if let Some(help) = f.help {
+            problem = problem.with_help(help);
+        }
+        if let Some(log) = log {
+            log.problem(shown, &problem);
+        }
+        Refused::Page(problem, None)
+    };
     let ready: Vec<Ready<'_>> = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
@@ -5821,72 +6482,42 @@ fn build_once(
                 }
             })?;
             // A JavaScript layout may read the collections, in Node.
-            let may_read = p
-                .layouts()
-                .iter()
-                .any(|l| matches!(l.kind, crate::layout::Kind::Js(_)));
-            let through = std::cell::RefCell::new(traps::Reads::default());
-            let unseen_reads = std::cell::Cell::new(may_read);
-            let run = |job: &Job<'_>, follow: bool| {
-                let mut tries = 0;
-                // Each try is a render of its own to the replay check.
-                let _unit = names
-                    .is_some()
-                    .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
-                let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
-                let _guard = traps::install(settled.clone());
-                // A function that reads an item's content the worker wasn't sent
-                // yet reads it as pending; every page has rendered by now, so the
-                // layouts run again, with the content sent this time.
-                loop {
-                    let before = traps::swap_reads(Default::default());
-                    let handed = traps::swap_handed(false);
-                    let others = traps::swap_reorders(follow.then(Vec::new));
-                    traps::swap_item_data(turns.is_some());
-                    let adding = bundles.as_deref().map(|b| b.start(Render::Layouts(i)));
-                    let rendered = pipeline.layouts(job, content, contents.reversed(i));
-                    drop(adding);
-                    through.borrow_mut().add(traps::swap_item_data(false));
-                    let made = traps::swap_reorders(others).unwrap_or_default();
-                    let unseen = traps::swap_handed(handed) || may_read;
-                    unseen_reads.set(unseen_reads.get() || unseen);
-                    // What this render read, then back with what came before.
-                    let mine = traps::swap_reads(Default::default());
-                    let held = names.as_ref().is_some_and(|n| {
-                        n.shows(&mine) || unseen && !n.held.is_empty()
-                    });
-                    let mut all = before;
-                    all.add(mine);
-                    traps::swap_reads(all);
-                    let reads = traps::take_item_reads();
-                    if reads.iter().any(|(_, o)| *o == Outcome::Pending) && tries < 2 {
-                        tries += 1;
-                        continue;
-                    }
-                    let attempt = Attempt {
-                        result: rendered,
-                        reads,
-                        held,
-                        more: (),
-                    };
-                    break (attempt, made);
-                }
-            };
-            // Layouts that reorder a list are checked as a page's content is (see
-            // [`crate::reorders`]).
+            let may_read = has_js_layout(p);
+            let notes = LayoutNotes::default();
+            let run = |job: &Job<'_>, follow| run_layouts(i, job, content, follow, &notes);
+            // Layouts that reorder a list are checked (see [`crate::reorders`]).
             let render = |job: &Job<'_>| {
                 let Some(turns) = &turns else {
                     return run(job, false).0;
-                };
-                let added = || {
-                    let b = bundles.as_deref();
-                    b.map(|b| b.added(Render::Layouts(i)))
                 };
                 let (first, made) = run(job, true);
                 if made.is_empty() {
                     return first;
                 }
-                let first_added = added();
+                // Its lists were its own, so this is what 11ty gives, whatever it would give next.
+                // Nothing runs again: that could change what the site's code keeps.
+                if made.iter().any(|r| r.by_render) {
+                    let mut turns = lock(turns);
+                    let last = turns.last.clone();
+                    let all = made.iter().all(|r| r.by_render);
+                    let unit = brrrty_js::functions::unit().map(|u| u.id);
+                    if let (true, Some(unit)) = (all, unit)
+                        && let Some(mut moved) = turns.reorders.layout_move(i, &last, &made)
+                    {
+                        moved.rendered = Some(Rendered { unit, layouts: notes.chain.take() });
+                        lock(&layout_moves).push(moved);
+                        return first;
+                    }
+                    let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
+                    traps::note_shared_write(i, why, turns.reorders.names_of(&made), None);
+                    let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
+                        .with_path(shown)
+                        .with_help("Sort or reverse a copy (`[...list].reverse()`).");
+                    return Attempt {
+                        result: Err((problem, Default::default())),
+                        ..first
+                    };
+                }
                 let left = {
                     let mut turns = lock(turns);
                     let last = turns.last.clone();
@@ -5895,19 +6526,14 @@ fn build_once(
                         (m, data)
                     })
                 };
-                if let Some((moved, data)) = left {
-                    let (again, more) = run(&Job { data: &data, ..*job }, true);
-                    if more.is_empty()
-                        && let (Ok(a), Ok(b)) = (&first.result, &again.result)
-                        && a.html == b.html
-                        && a.js == b.js
-                        && first_added == added()
-                    {
-                        lock(&layout_moves).push(moved);
-                        return first;
-                    }
-                }
-                run(job, false).0
+                let gave = first.result.as_ref().ok();
+                lock(&repeats).push(Repeat {
+                    page: i,
+                    first: gave.map(|o| (o.html.clone(), o.js.clone())),
+                    added: added(i),
+                    left,
+                });
+                first
             };
             let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
             let Attempt {
@@ -5916,20 +6542,19 @@ fn build_once(
                 ..
             } = any_order::render(
                 names.as_ref(),
-                &Job {
-                    data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
-                    ..jobs[i].job
-                },
+                &layout_job(i),
                 places,
                 render,
             );
             let mut drawn = draws.finish();
+            let seen = drawn.reads.clone();
             drawn.touched |= may_read;
             drawn.reads.all |= may_read;
             let layout_drawn = LayoutDrawn {
                 drawn,
-                unseen: unseen_reads.get(),
-                through: through.take(),
+                seen,
+                unseen: notes.unseen.get(),
+                through: notes.through.take(),
                 reads: reads
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
@@ -6047,32 +6672,137 @@ fn build_once(
             // 11ty hands the page's first transform the Buffer its render resolved to, unless a
             // layout wrapped it.
             let buffer = p.layouts().is_empty() && contents.buffered(i);
-            let html = run_transforms(
+            let on = TransformPage {
+                page: &page,
+                output_path: p.transform_path(&page),
+            };
+            let html = first_transforms(
                 &opts.config,
                 bundles.as_deref(),
                 content_map,
                 rendered.html,
-                &TransformPage {
-                    page: &page,
-                    output_path: p.transform_path(&page),
-                },
+                &on,
                 p.page_extension(),
                 None,
                 buffer,
             )
-            .map_err(|f| {
-                let mut problem = Problem::error(f.code, f.message).with_path(shown);
-                if let Some(help) = f.help {
-                    problem = problem.with_help(help);
+            .and_then(|(html, buffer)| {
+                if apart && let Some(unit) = brrrty_js::functions::unit() {
+                    let _ = rests[i].set((unit, buffer));
+                    return Ok(html);
                 }
-                if let Some(log) = log {
-                    log.problem(shown, &problem);
-                }
-                Refused::Page(problem, None)
-            })?;
+                last_transforms(
+                    &opts.config,
+                    bundles.as_deref(),
+                    html,
+                    &on,
+                    false,
+                    buffer,
+                    None,
+                )
+            })
+            .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
         })
         .collect();
+    let ready = if apart {
+        // The page after its last transforms, called when it is their turn.
+        let last = |r, turn: Option<Turn>| {
+            let (i, dest, html, shown, drawn): (usize, PathBuf, String, &Path, LayoutDrawn) = r;
+            let Some((unit, buffer)) = rests[i].get() else {
+                return Ok((i, dest, html, shown, drawn));
+            };
+            let p = &prepared[i];
+            let _unit = UnitGuard::resume(unit);
+            let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
+            let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
+            let on = TransformPage {
+                page: &page,
+                output_path: p.transform_path(&page),
+            };
+            let html = last_transforms(
+                &opts.config,
+                bundles.as_deref(),
+                html,
+                &on,
+                false,
+                *buffer,
+                turn,
+            )
+            .map_err(|f| transform_failed(f, shown))?;
+            Ok((i, dest, html, shown, drawn))
+        };
+        let plan = |(i, _, html, _, _): &(usize, PathBuf, String, &Path, LayoutDrawn)| {
+            let (Some((unit, buffer)), p) = (rests[*i].get(), &prepared[*i]) else {
+                return;
+            };
+            let _unit = UnitGuard::resume(unit);
+            let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
+            let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
+            let on = TransformPage {
+                page: &page,
+                output_path: p.transform_path(&page),
+            };
+            let stage = last_stage(&opts.config);
+            if let Some(t) = stage.and_then(|s| transforms_at(&opts.config, s).next()) {
+                (t.plan)(html, &on, *buffer);
+            }
+        };
+        let unit =
+            |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
+        last_transforms_of(ready, js_calls.as_deref(), unit, plan, last)
+    } else {
+        ready
+    };
+    let repeats = repeats.into_inner().unwrap_or_else(|e| e.into_inner());
+    let refused: HashMap<usize, Problem> = repeats
+        .into_par_iter()
+        .filter_map(|r| {
+            let (i, p) = (r.page, &prepared[r.page]);
+            let content = contents.content(i).ok()?;
+            let label = format!("layout {}", p.label());
+            let _unit = UnitGuard::enter_page(format!("6 {label}"), i);
+            // Nothing it gives is used, so its calls aren't the replay check's either.
+            if let Some(u) = brrrty_js::functions::unit() {
+                brrrty_js::functions::supersede(u.id);
+            }
+            let _draws = PageGuard::enter(&p.source.shown, label);
+            let notes = LayoutNotes::default();
+            let job = layout_job(i);
+            if let Some((moved, data)) = r.left {
+                let (again, more) = run_layouts(i, &Job { data: &data, ..job }, content, true, &notes);
+                let same = more.is_empty()
+                    && matches!((&r.first, &again.result), (Some((html, js)), Ok(b)) if *html == b.html && *js == b.js)
+                    && r.added == added(i);
+                if same {
+                    lock(&layout_moves).push(moved);
+                    return None;
+                }
+            }
+            // Refused as any other change to the data, which the pages that show the list hear of.
+            let problem = match run_layouts(i, &job, content, false, &notes).0.result {
+                Err((problem, undefined)) => check(i, &undefined).unwrap_or(problem),
+                Ok(_) => Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    "a layout of this page reorders a list in place in some of its renders and not in others, which Brrrty can't follow",
+                )
+                .with_path(&p.source.shown)
+                .with_help("Sort a copy in the filter (`[...list].sort()`)."),
+            };
+            Some((i, problem))
+        })
+        .collect();
+    let mut ready = ready;
+    for r in ready.iter_mut() {
+        if let Ok((i, ..)) = r
+            && let Some(problem) = refused.get(i)
+        {
+            if let Some(log) = log {
+                log.problem(&prepared[*i].source.shown, problem);
+            }
+            *r = Err(Refused::Page(problem.clone(), None));
+        }
+    }
     crate::trace::phase("pages rendered");
     if let Some(plugin) = &highlight {
         let unforeseen = plugin.unforeseen();
@@ -6081,16 +6811,46 @@ fn build_once(
             return report;
         }
     }
+    // Which pages 11ty writes differently on every build.
+    let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
+    for (i, _, _, _, d) in ready.iter_mut().flatten() {
+        layout_drawn[*i] = Some(std::mem::take(d));
+    }
+    // Which pages can show a list, whoever changed it.
+    let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
+    let mut layout_moves = layout_moves.into_inner().unwrap_or_else(|e| e.into_inner());
     // A function whose results depended on the order of calls makes any
     // page's result from it differ from 11ty's: write nothing.
-    if let Some(c) = &js_calls {
-        c.verify();
+    let mut lacks_check = false;
+    let stale_layouts = reorders::prove(
+        &mut layout_moves,
+        |i| {
+            Some(View {
+                data: &prepared[i].data,
+                reads: &|_| true,
+                through: &layout_drawn[i].as_ref()?.through,
+            })
+        },
+        &mut reach,
+        |left| {
+            // Whether a page is refused is for the check to say.
+            if !left.is_empty() && opts.js.order_check && needs_check(&root, rerun) {
+                lacks_check = true;
+                return left.to_vec();
+            }
+            (js_calls.as_ref())
+                .map_or_else(Vec::new, |c| c.verify(left, texts.as_deref(), js_hooks))
+        },
+    );
+    if lacks_check {
+        return finish(report, strict, start);
     }
     let stop = js_stop(js_calls.as_ref());
     if !stop.is_empty() {
         report.problems.extend(stop);
         return finish(report, strict, start);
     }
+    report.js_loaded = js_calls.as_ref().and_then(|c| c.loaded());
     if let Some(c) = &js_calls {
         for p in c.reads(js_hooks) {
             if p.is_relative() {
@@ -6105,12 +6865,6 @@ fn build_once(
         .as_ref()
         .filter(|_| events.is_none())
         .map(|c| c.close());
-    // Which pages 11ty writes differently on every build.
-    let mut ready = ready;
-    let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
-    for (i, _, _, _, d) in ready.iter_mut().flatten() {
-        layout_drawn[*i] = Some(std::mem::take(d));
-    }
     // A call that changed the data it was given was refused, but 11ty keeps the change for
     // the pages after it: one of those that reads the collections (which hold the data) may
     // show it, so it is refused too rather than written with the unchanged data.
@@ -6118,7 +6872,6 @@ fn build_once(
     // The layouts of all pages render side by side in 11ty, after every page's content. One that
     // reorders a list (`layout_moves`) is fine where every other layout that reads it leaves it in
     // the same order.
-    let layout_moves = layout_moves.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut turns = turns.map(|t| t.into_inner().unwrap_or_else(|e| e.into_inner()));
     for r in ready.iter_mut() {
         let Ok((i, _, _, shown, _)) = r else { continue };
@@ -6134,6 +6887,8 @@ fn build_once(
                 "{} sorts a list in place that a function was given before and may have kept, and 11ty shows that function the new order",
                 m.function.as_deref().unwrap_or("a function")
             )
+        } else if stale_layouts.contains(&i) {
+            "one of its layouts sorts or reverses a list in place that another of them reads, and 11ty shows that one the new order".to_string()
         } else if let Some((_, f)) = stale.iter().find(|(j, _)| *j == i) {
             format!(
                 "it reads a list through the `data` of a collection item, and {} sorts that list in place",
@@ -6157,8 +6912,6 @@ fn build_once(
         }
         *r = Err(Refused::Page(problem, None));
     }
-    // Which pages can show a list, whoever changed it.
-    let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
     if !layout_moves.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
@@ -6208,11 +6961,8 @@ fn build_once(
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let content_reads = |name: &str| {
-                prepared[i].drawn.reads.reads(name)
-                    || contents.unseen(i)
-                    || contents.random(i).is_some_and(|(d, _)| d.reads.reads(name))
-            };
+            let content_reads =
+                |name: &str| prepared[i].drawn.reads.reads(name) || contents.shows(i, name);
             let content = View {
                 data: &prepared[i].data,
                 reads: &content_reads,
@@ -6359,6 +7109,12 @@ fn build_once(
     report
         .problems
         .extend(random_notes(&prepared, &randomness, &written_pages));
+    // 11ty renders a page without output too, and what a custom Liquid tag writes there is in other
+    // pages: its refusal counts, whether or not a page reads its content.
+    pointed.extend(
+        (0..prepared.len())
+            .filter(|&i| !writes(&prepared[i]) && pipeline.runs_liquid_tag(&jobs[i].job)),
+    );
     let mut explained: BTreeSet<usize> = BTreeSet::new();
     while let Some(j) = pointed.pop() {
         if writes(&prepared[j]) || !contents.renders(j) || !explained.insert(j) {
@@ -6468,7 +7224,7 @@ fn build_once(
     // `results`). 11ty doesn't emit them when the build failed.
     if let Some(e) = events {
         if !report.has_errors() {
-            let results = event_results(&report, &out, &root);
+            let results = event_results(&report.pages, &out, &root, &shared.output_shown);
             if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
                 report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
@@ -6486,7 +7242,8 @@ fn build_once(
             Withheld::JsValue { .. }
             | Withheld::Failed
             | Withheld::AfterCollections
-            | Withheld::NameOrder => None,
+            | Withheld::NameOrder
+            | Withheld::PageOrder => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
@@ -6508,9 +7265,17 @@ fn build_once(
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its
-/// `inputPath`, `outputPath` and `url` as 11ty names them (`./`-relative to the project folder)
-/// and its `content`, read back from the file.
-fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js::Value> {
+/// `inputPath`, `outputPath` and `url` as 11ty names them, and `file`, the page's file in `out`,
+/// which the worker reads its `content` from before any handler runs (`pagesWritten`): sending
+/// the text of every page takes far longer. `outputPath` is under the output folder as named
+/// (`output_shown`, like `page.outputPath`), not as `out` resolves it: a symlink may be on the
+/// way there.
+fn event_results(
+    pages: &[WrittenPage],
+    out: &Path,
+    root: &Path,
+    output_shown: &str,
+) -> Vec<brrrty_js::Value> {
     use brrrty_js::Value;
     let dotted = |p: &Path| {
         let p = p.strip_prefix(root).unwrap_or(p);
@@ -6520,14 +7285,9 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
             format!("./{}", p.display())
         }
     };
-    report
-        .pages
+    pages
         .iter()
         .map(|page| {
-            let file = out.join(&page.output);
-            let content = fs::read(&file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
             let mut o = indexmap::IndexMap::new();
             o.insert(
                 "inputPath".to_string(),
@@ -6535,13 +7295,24 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
             );
             o.insert(
                 "outputPath".to_string(),
-                Value::String(dotted(&file).as_str().into()),
+                Value::String(
+                    format!("{output_shown}{}", slash_path(&page.output))
+                        .as_str()
+                        .into(),
+                ),
             );
             o.insert("url".to_string(), Value::String(page.url.as_str().into()));
-            o.insert(
-                "content".to_string(),
-                Value::String(content.as_str().into()),
-            );
+            let file = out.join(&page.output);
+            let file = std::path::absolute(&file).unwrap_or(file);
+            // A path that isn't Unicode can't be sent: the text is.
+            let (key, text) = match file.to_str() {
+                Some(file) => ("file", file.to_string()),
+                None => {
+                    let read = fs::read(&file).unwrap_or_default();
+                    ("content", String::from_utf8_lossy(&read).into_owned())
+                }
+            };
+            o.insert(key.to_string(), Value::String(text.as_str().into()));
             Value::Object(Arc::new(o))
         })
         .collect()
@@ -6552,6 +7323,8 @@ fn event_results(report: &BuildReport, out: &Path, root: &Path) -> Vec<brrrty_js
 #[derive(Debug, Default)]
 struct LayoutDrawn {
     drawn: Drawn,
+    /// What they read of the `collections`, as far as is known: a custom extension's layout says so.
+    seen: traps::Reads,
     /// They may have read the collections where Brrrty doesn't see it.
     unseen: bool,
     /// The lists and objects they read from collection items' data.
@@ -6562,7 +7335,7 @@ struct LayoutDrawn {
 impl LayoutDrawn {
     /// Whether they read the collection `name`, or may have.
     fn shows(&self, name: &str) -> bool {
-        self.unseen || self.drawn.reads.reads(name)
+        self.unseen || self.seen.reads(name)
     }
 }
 
@@ -7161,24 +7934,143 @@ pub(crate) fn run_transforms(
     config: &crate::options::ConfigOptions,
     bundles: Option<&crate::plugins::bundle::Bundles>,
     content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
+    html: String,
+    on: &TransformPage<'_>,
+    extension: &str,
+    base: Option<(&str, Option<&str>)>,
+    buffer: bool,
+) -> Result<String, TransformFail> {
+    let (html, buffer) = first_transforms(
+        config,
+        bundles,
+        content_map,
+        html,
+        on,
+        extension,
+        base,
+        buffer,
+    )?;
+    last_transforms(config, bundles, html, on, base.is_some(), buffer, None)
+}
+
+/// Call `t` on `html`. `buffer`: the content is a Buffer 11ty hands the first transform as it is;
+/// what a transform returns is text from then on.
+fn run_transform(
+    t: &crate::options::JsConfigTransform,
+    html: &str,
+    on: &TransformPage<'_>,
+    buffer: &mut bool,
+    turn: Option<Turn>,
+) -> Result<String, TransformFail> {
+    (t.run)(html, on, std::mem::take(buffer), turn).map_err(|why| {
+        TransformFail::new(
+            codes::JS_DATA_FUNCTION,
+            why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
+                .unwrap_or(&why)
+                .to_string(),
+        )
+    })
+}
+
+fn transforms_at(
+    config: &crate::options::ConfigOptions,
+    stage: crate::options::TransformStage,
+) -> impl Iterator<Item = &crate::options::JsConfigTransform> {
+    config
+        .js_transforms
+        .iter()
+        .filter(move |t| t.stage == stage)
+}
+
+/// How many pages a build has at least that runs their last transforms apart.
+const APART_FROM: usize = 64;
+
+/// How many of those run before the others are planned: they show whether that is any use.
+const FIRST: usize = 16;
+
+/// The pages `ready` after `last` ran their last transforms. When nothing speaks against it, `plan`
+/// tells the runtime of them first, so that the order check runs them at the same time.
+fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
+    ready: Vec<Result<R, E>>,
+    calls: Option<&crate::data::JsCalls>,
+    unit: impl Fn(&R) -> Option<u64> + Sync,
+    plan: impl Fn(&R),
+    last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
+) -> Vec<Result<R, E>> {
+    let (mut first, mut rest) = (ready, Vec::new());
+    if first.len() > FIRST {
+        rest = first.split_off(FIRST);
+    }
+    let run = |pages: Vec<Result<R, E>>| -> Vec<Result<R, E>> {
+        (pages.into_par_iter())
+            .map(|r| r.and_then(|r| last(r, None)))
+            .collect()
+    };
+    let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
+    // What the layouts did says nothing about the transforms.
+    let calls = calls.filter(|c| c.can_plan(&[]));
+    let mut done = run(first);
+    let order = calls.filter(|c| c.can_plan(&shown)).and_then(|c| {
+        rest.iter().flatten().for_each(plan);
+        c.check_planned()
+    });
+    let Some(order) = order else {
+        done.extend(run(rest));
+        return done;
+    };
+    // The replays take them in one order, so the build sends them in the reverse of it, though
+    // several are on their way at a time.
+    let places: HashMap<u64, usize> = order.iter().enumerate().map(|(n, u)| (*u, n)).collect();
+    let mut queue: Vec<(usize, usize, Result<R, E>)> = (rest.into_iter().enumerate())
+        .map(|(at, r)| {
+            let unit = r.as_ref().ok().and_then(&unit);
+            let place = unit.and_then(|u| places.get(&u).copied());
+            (place.unwrap_or(usize::MAX), at, r)
+        })
+        .collect();
+    queue.sort_by_key(|(place, ..)| *place);
+    let turns = Arc::new(Turns::default());
+    let queue = Mutex::new(queue.into_iter());
+    let mut out: Vec<(usize, Result<R, E>)> = (0..rayon::current_num_threads())
+        .into_par_iter()
+        .flat_map_iter(|_| {
+            std::iter::from_fn(|| {
+                let (place, at, r) = lock(&queue).next()?;
+                // Held to its end: one that makes no call still lets the next go.
+                let turn = (place != usize::MAX).then(|| Turn::new(&turns, place));
+                Some((at, r.and_then(|r| last(r, turn))))
+            })
+        })
+        .collect();
+    out.sort_by_key(|(at, _)| *at);
+    done.extend(out.into_iter().map(|(_, r)| r));
+    done
+}
+
+/// The stage of the config's transforms that [`last_transforms`] runs, when there is one.
+fn last_stage(config: &crate::options::ConfigOptions) -> Option<crate::options::TransformStage> {
+    use crate::options::TransformStage::{Config, Plugin};
+    [Plugin, Config]
+        .into_iter()
+        .find(|s| transforms_at(config, *s).next().is_some())
+}
+
+/// [`run_transforms`] but for its last calls into Node, which are [`last_transforms`]'s: the text
+/// they are given, and `buffer` for them.
+#[allow(clippy::too_many_arguments)]
+fn first_transforms(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    content_map: Option<&crate::plugins::input_path_to_url::ContentMap>,
     mut html: String,
     on: &TransformPage<'_>,
     extension: &str,
     base: Option<(&str, Option<&str>)>,
     mut buffer: bool,
-) -> Result<String, TransformFail> {
+) -> Result<(String, bool), TransformFail> {
     use crate::options::TransformStage;
-    // `buffer`: the content is a Buffer 11ty hands the first transform as it is; what a transform
-    // returns is text from then on.
     let mut run_js = |t: &crate::options::JsConfigTransform, html: &str| {
-        (t.run)(html, on, std::mem::take(&mut buffer)).map_err(|why| {
-            TransformFail::new(
-                codes::JS_DATA_FUNCTION,
-                why.strip_prefix(brrrty_js::REFUSAL_PREFIX)
-                    .unwrap_or(&why)
-                    .to_string(),
-            )
-        })
+        run_transform(t, html, on, &mut buffer, None)
     };
     let page_string = |key: &str| match on.page.get(key) {
         Value::String(u) => u.to_string(),
@@ -7192,13 +8084,7 @@ pub(crate) fn run_transforms(
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
-    let at = |stage| {
-        config
-            .js_transforms
-            .iter()
-            .filter(move |t| t.stage == stage)
-    };
-    for t in at(TransformStage::First) {
+    for t in transforms_at(config, TransformStage::First) {
         if bundles.is_some_and(|b| b.has_placeholder(&html)) {
             let mut f = TransformFail::new(
                 codes::JS_DATA_FUNCTION,
@@ -7275,14 +8161,15 @@ pub(crate) fn run_transforms(
         html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     }
     // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
-    // the feed's base, and under a `pathPrefix` other than `/` for every page with the prefix.
+    // the feed's base, and for every page when the plugin's own base isn't `/` (a `pathPrefix`,
+    // or `baseHref: ""`).
     let html_base = match base {
         Some((base, page_url)) => Some((base, "/", page_url)),
-        None => config
-            .path_prefix
-            .as_deref()
-            .filter(|p| config.html_base && *p != "/")
-            .map(|p| (p, p, None)),
+        None => config.html_base.and_then(|plugin| {
+            let prefix = config.path_prefix.as_deref().unwrap_or("/");
+            let href = plugin.href(prefix);
+            (href != "/").then_some((href, prefix, None))
+        }),
     };
     if let Some((base, prefix, page_url)) = html_base.filter(|_| is_html) {
         let mut tree = crate::plugins::rss::posthtml::parse(&html)
@@ -7315,18 +8202,49 @@ pub(crate) fn run_transforms(
                 .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
         };
     }
-    for t in at(TransformStage::Config) {
-        html = run_js(t, &html)?;
+    if last_stage(config) == Some(TransformStage::Plugin) {
+        for t in transforms_at(config, TransformStage::Config) {
+            html = run_js(t, &html)?;
+        }
+        html = finish_delayed(bundles, on, html, entry)?;
     }
-    if let Some(b) = bundles {
-        html = b
+    Ok((html, buffer))
+}
+
+fn finish_delayed(
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    on: &TransformPage<'_>,
+    html: String,
+    entry: bool,
+) -> Result<String, TransformFail> {
+    match bundles {
+        Some(b) => b
             .finish_delayed(on.page, html, entry)
-            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?;
+            .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why)),
+        None => Ok(html),
     }
-    for t in at(TransformStage::Plugin) {
-        html = run_js(t, &html)?;
+}
+
+/// What is left of [`run_transforms`] after [`first_transforms`]. The first call waits for `turn`.
+fn last_transforms(
+    config: &crate::options::ConfigOptions,
+    bundles: Option<&crate::plugins::bundle::Bundles>,
+    mut html: String,
+    on: &TransformPage<'_>,
+    entry: bool,
+    mut buffer: bool,
+    mut turn: Option<Turn>,
+) -> Result<String, TransformFail> {
+    use crate::options::TransformStage;
+    let _adding = bundles.map(|_| crate::plugins::bundle::adding_to(on.page.get("url")));
+    let last = last_stage(config);
+    for t in last.into_iter().flat_map(|s| transforms_at(config, s)) {
+        html = run_transform(t, &html, on, &mut buffer, turn.take())?;
     }
-    Ok(html)
+    if last == Some(TransformStage::Plugin) {
+        return Ok(html);
+    }
+    finish_delayed(bundles, on, html, entry)
 }
 
 /// Which of Brrrty's own plugins a [`PosthtmlStep::Native`] step runs.
@@ -7696,5 +8614,31 @@ mod tests {
         for bad in ["../x.html", "a/../../x.html", "/etc/passwd", "", "."] {
             assert_eq!(contained_output_path(out, Path::new(bad)), None, "{bad}");
         }
+    }
+
+    /// The worker reads the pages itself: sending them took a second for 7,000 pages, whether or
+    /// not a handler looks at them (brrrty#1175).
+    #[test]
+    fn after_handlers_are_sent_where_the_pages_are_not_the_pages() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a.html"), "the page's text").unwrap();
+        let page = WrittenPage {
+            source: PathBuf::from("src/a.md"),
+            url: "/a.html".to_string(),
+            output: PathBuf::from("a.html"),
+            hash: 0,
+            random: false,
+            random_path: false,
+        };
+        let sent = event_results(&[page], t.path(), Path::new("/site"), "./_site/");
+        let [brrrty_js::Value::Object(o)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert!(!format!("{o:?}").contains("the page's text"), "{o:?}");
+        let file = t.path().join("a.html").display().to_string();
+        assert_eq!(
+            o.get("file"),
+            Some(&brrrty_js::Value::String(file.as_str().into()))
+        );
     }
 }

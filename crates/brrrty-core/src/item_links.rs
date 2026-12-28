@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use brrrty_js::{Value, traps};
+use brrrty_js::{Value, copies, traps};
 use indexmap::IndexMap;
 
 use crate::collections::{SwapMemo, swap_items};
@@ -126,6 +126,8 @@ pub(crate) struct OldItem {
     pub data: Option<IndexMap<String, Value>>,
     /// Its `outputPath`, when that changed.
     pub output_path: Option<String>,
+    /// Properties set on the item itself.
+    pub own: IndexMap<String, Value>,
     /// The keys its data lacks from now on ([`traps::withhold`]), when they are others.
     pub lacks: Option<Vec<String>>,
 }
@@ -143,6 +145,8 @@ pub(crate) struct Remade {
     standing: Standing,
     /// Every version replaced, so that no other value takes its address.
     held: Vec<Value>,
+    /// How many values were looked at for items before `seen` was new, for the trace.
+    looked_at: usize,
 }
 
 impl Remade {
@@ -159,6 +163,7 @@ impl Remade {
             }
         }
         self.swaps.clear();
+        self.looked_at = self.looked_at();
         self.seen = SwapMemo::default();
         let mut links: Vec<(Object, IndexMap<String, Value>)> = Vec::new();
         let mut out = Vec::with_capacity(old.len());
@@ -171,6 +176,7 @@ impl Remade {
                 new
             }));
         }
+        self.looked_at += holders.visits;
         // Only now does every item have the one that stands for it.
         for (data, mut l) in links {
             for v in l.values_mut() {
@@ -199,7 +205,8 @@ impl Remade {
                 links.insert(k.clone(), v.clone());
             }
         }
-        if old.data.is_none() && old.output_path.is_none() && links.is_empty() {
+        if old.data.is_none() && old.output_path.is_none() && old.own.is_empty() && links.is_empty()
+        {
             // The newest one stays.
             let (now, before) = old.versions.split_last()?;
             self.replace(before, now, now_data);
@@ -228,6 +235,7 @@ impl Remade {
         }
         let mut item = now.as_ref().clone();
         item.insert("data".to_string(), Value::Object(data.clone()));
+        item.extend(old.own.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(path) = &old.output_path {
             item.insert(
                 "outputPath".to_string(),
@@ -259,6 +267,11 @@ impl Remade {
         }
     }
 
+    /// How many values were looked at for items, for the trace.
+    pub fn looked_at(&self) -> usize {
+        self.looked_at + self.seen.visits
+    }
+
     /// Make the items in `v` the newest ones, wherever in it they are.
     pub fn update(&mut self, v: &mut Value) {
         if self.swaps.is_empty() {
@@ -270,6 +283,13 @@ impl Remade {
     }
 }
 
+/// Whether it is known without a look that no collection item is in `v`: it is a page's own copy of
+/// what a function gave every page, and all in it was made for it. Other pages' data has theirs, so
+/// this is asked of whatever a walk meets.
+pub(crate) fn holds_none(v: &Value) -> bool {
+    copies::original(v).is_some()
+}
+
 /// Which values hold a collection item.
 #[derive(Default)]
 struct Holders {
@@ -277,10 +297,13 @@ struct Holders {
     items: HashSet<usize>,
     /// The answer for each list and object seen, by address (each is held by a page's data).
     seen: HashMap<usize, bool>,
+    /// How many values it looked at.
+    visits: usize,
 }
 
 impl Holders {
     fn holds_item(&mut self, v: &Value) -> bool {
+        self.visits += 1;
         let at = if let Value::Object(o) = v {
             traps::object_id(o)
         } else if let Value::Array(l) = v {
@@ -294,7 +317,9 @@ impl Holders {
         if let Some(known) = self.seen.get(&at) {
             return *known;
         }
-        let holds = if let Value::Object(o) = v {
+        let holds = if holds_none(v) {
+            false
+        } else if let Value::Object(o) = v {
             o.iter()
                 .any(|(k, x)| k != "collections" && self.holds_item(x))
         } else if let Value::Array(l) = v {

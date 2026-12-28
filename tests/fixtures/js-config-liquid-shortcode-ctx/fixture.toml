@@ -1,0 +1,5 @@
+# Liquid shortcodes that read `this.ctx`, as 11ty gives them LiquidJS's `Context`: `environments`
+# (the page's data, empty inside `{% render %}`), `get` and `getAll`. In a layout, a partial, a page
+# and a Markdown page. Built by 11ty 3.1.8 (2.0.1 writes the same).
+node = true
+input = "src"

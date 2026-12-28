@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
-use brrrty_js::functions::{Caller, ChainStop, Settle, This};
+use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, in_turn};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
@@ -18,6 +18,7 @@ use brrrty_js::{FnHandle, Value, traps};
 
 use crate::options::{JsData, JsNodeMissing, JsOptions, RunMode};
 use crate::problem::{Problem, codes};
+use crate::texts::TemplateTexts;
 
 /// What happened to one JavaScript data file in a build, for doctor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -523,16 +524,18 @@ struct PureMemo {
     known: HashMap<FnHandle, Purity>,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
-    /// With the arguments, when the key names a part of them by its address: they stay alive and
-    /// unchanged, so that no other value takes it.
-    results: HashMap<PureCall, (Decoded, Vec<Value>)>,
+    results: HashMap<PureCall, Decoded>,
     /// What the large values among the arguments and results hold.
     looks: ByAddress<Look>,
+    /// The ids the keys name the large values among the arguments by.
+    ids: ContentIds,
     /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
     of_this: HashMap<FnHandle, Option<Vec<String>>>,
     /// Which of a template's variables each function asked about reads (see
     /// [`JsRuntime::reads_of_ctx`]).
     of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
+    /// The computed functions asked about that Brrrty can work out by itself.
+    plain: HashMap<FnHandle, Option<Arc<super::plain::Body>>>,
     /// What calls gave while pages were tried with several `collections`
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
@@ -571,7 +574,7 @@ fn same_value(v: &Value) -> Option<SameValue> {
         Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
         Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
         Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            plain_key(v, &ByAddress::default()).map(SameValue::Plain)
+            plain_key(v, &ByAddress::default(), &mut ContentIds::default()).map(SameValue::Plain)
         }
         Value::Date(_)
         | Value::Map(_)
@@ -596,9 +599,21 @@ enum PlainArg {
     Array(Vec<PlainArg>),
     /// An object of plain values, in key order.
     Object(Vec<(Arc<str>, PlainArg)>),
-    /// A [`LARGE`] array or object of plain values, by its address: every item of a collection
-    /// holds the site's whole data, which is too much to copy for a key.
-    At(usize),
+    /// A [`LARGE`] array or object of plain values, by the id of what it holds (see
+    /// [`ContentIds`]).
+    Large(u64),
+}
+
+/// An id for what each large value in a key holds: equal values have one id, wherever they are.
+/// Every item of a collection holds the site's whole data, which is too much to copy into each
+/// key, so a value is copied once for each content, its large children by their ids, and read
+/// once for each address.
+#[derive(Default)]
+struct ContentIds {
+    /// The ids given, by content: an [`PlainArg::Array`] or a [`PlainArg::Object`].
+    of: HashMap<PlainArg, u64>,
+    /// The id of each live value asked about.
+    at: ByAddress<u64>,
 }
 
 #[cfg(test)]
@@ -689,16 +704,26 @@ fn look_through(args: &[Value], looks: &mut ByAddress<Look>) -> Look {
         .fold(Look::NOTHING, |all, a| all.and(look(a, looks)))
 }
 
-/// `a` as a key, its large parts (those [`look`] kept an answer for) by address. `None` when it
-/// isn't plain or a `Date`.
-fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
+/// `a` as a key, its large parts (those [`look`] kept an answer for) by the id of what they hold.
+/// `None` when it isn't plain or a `Date`.
+fn plain_key(a: &Value, looks: &ByAddress<Look>, ids: &mut ContentIds) -> Option<PlainArg> {
     #[cfg(test)]
     VISITS.with(|n| n.set(n.get() + 1));
-    if let Some(at) = address(a)
-        && looks.get(at).is_some()
-    {
-        return Some(PlainArg::At(at));
+    let Some(at) = address(a).filter(|at| looks.get(*at).is_some()) else {
+        return content_key(a, looks, ids);
+    };
+    if let Some(id) = ids.at.get(at) {
+        return Some(PlainArg::Large(*id));
     }
+    let content = content_key(a, looks, ids)?;
+    let next = ids.of.len() as u64;
+    let id = *ids.of.entry(content).or_insert(next);
+    ids.at.keep(a, id);
+    Some(PlainArg::Large(id))
+}
+
+/// What `a` holds, as [`plain_key`] has it.
+fn content_key(a: &Value, looks: &ByAddress<Look>, ids: &mut ContentIds) -> Option<PlainArg> {
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -707,12 +732,12 @@ fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
         Value::String(s) => Some(PlainArg::String(s.clone())),
         Value::Array(items) => items
             .iter()
-            .map(|v| plain_key(v, looks))
+            .map(|v| plain_key(v, looks, ids))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Array),
         Value::Object(map) => map
             .iter()
-            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_key(v, looks)?)))
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_key(v, looks, ids)?)))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Object),
         Value::Date(d) => Some(PlainArg::Date(d.millis().to_bits())),
@@ -785,11 +810,62 @@ impl JsCalls {
 
     /// Run the replay check (see [`JsRuntime::verify`]): when a call's
     /// result depended on the calls before it, the build stops.
-    pub fn verify(&self) {
-        let r = self.with(|rt| rt.verify());
-        if let JsResult::Refused(r) = r {
-            let r = Refusal { impure: true, ..r };
-            self.note_refusal(&r);
+    ///
+    /// `texts` are the templates the build loaded, which may name what a call
+    /// added to a built-in prototype; `hooks` is [`Self::reads`]'s.
+    /// `left` and the result are as in [`JsRuntime::verify_with`].
+    pub fn verify(&self, left: &[u64], texts: Option<&TemplateTexts>, hooks: bool) -> Vec<u64> {
+        let root = self
+            .root
+            .canonicalize()
+            .unwrap_or_else(|_| self.root.clone());
+        let r = self.with(|rt| {
+            rt.verify_with(left, &|added, reads| {
+                let mut reads = reads.to_vec();
+                if !hooks {
+                    reads.extend(coarse_reads(&root));
+                }
+                crate::texts::who_names(texts, &root, added, &reads)
+            })
+        });
+        match r {
+            JsResult::Ok(other) => return other,
+            JsResult::Refused(r) => {
+                self.note_refusal(&Refusal { impure: true, ..r });
+            }
+            JsResult::Thrown(_) | JsResult::Failed(_) => {}
+        }
+        left.to_vec()
+    }
+
+    /// See [`JsRuntime::data_done`].
+    pub fn data_done(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.data_done();
+        }
+    }
+
+    /// See [`JsRuntime::contents_done`].
+    pub fn contents_done(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.contents_done();
+        }
+    }
+
+    /// See [`JsRuntime::can_plan`].
+    pub fn can_plan(&self, units: &[u64]) -> bool {
+        (lock(&self.runtime).as_mut()).is_some_and(|rt| rt.can_plan(units))
+    }
+
+    /// See [`JsRuntime::check_planned`].
+    pub fn check_planned(&self) -> Option<Vec<u64>> {
+        lock(&self.runtime).as_mut()?.check_planned()
+    }
+
+    /// See [`JsRuntime::starts`].
+    pub fn starts(&self, orders: Vec<Vec<usize>>) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.starts(orders);
         }
     }
 
@@ -799,6 +875,11 @@ impl JsCalls {
             Some(rt) => reads_of(rt.as_mut(), &self.root, hooks),
             None => Vec::new(),
         }
+    }
+
+    /// See [`JsRuntime::loaded`].
+    pub fn loaded(&self) -> Option<Vec<PathBuf>> {
+        lock(&self.runtime).as_mut()?.loaded()
     }
 
     /// Stop the runtime, on a thread of its own: nothing more is asked of
@@ -1031,6 +1112,14 @@ impl JsCalls {
 
     /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
     fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
+        self.send_in_turn(op, None)
+    }
+
+    fn send_in_turn(
+        &self,
+        op: Op<'_>,
+        mut turn: Option<Turn>,
+    ) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
         let filters = lock(&self.filters).clone();
         let mut filters = |name: &str, args: &[Value]| match &filters {
             Some(f) => f(name, args),
@@ -1050,12 +1139,12 @@ impl JsCalls {
         let context = brrrty_js::functions::peek_context();
         for _ in 0..32 {
             brrrty_js::functions::restore_context(&context);
-            let begun = {
+            let begun = in_turn(turn.take(), || {
                 let mut rt = self.take_turn();
-                match rt.as_mut() {
-                    Some(r) => r.begin(op, &mut filters),
-                    None => return stopped(),
-                }
+                rt.as_mut().map(|r| r.begin(op, &mut filters))
+            });
+            let Some(begun) = begun else {
+                return stopped();
             };
             let finished = match begun {
                 Begun::Done(f) => f,
@@ -1392,11 +1481,27 @@ impl Caller for NoCalls {
         _: &[FnHandle],
         _: This<'_>,
         _: &[Value],
+        _: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)> {
         Err((
             0,
             ChainStop::Failed("this page runs a transform where Node isn't running".into()),
         ))
+    }
+
+    fn plan_chain(&self, _: &[FnHandle], _: This<'_>, _: &[Value]) {}
+}
+
+/// The operation that calls `fns` one after another.
+fn together<'a>(fns: &'a [FnHandle], this: This<'a>, args: &'a [Value]) -> Op<'a> {
+    match fns {
+        [f] => Op::Call {
+            f: *f,
+            this,
+            args,
+            settle: Settle::Await,
+        },
+        _ => Op::Chain { fns, this, args },
     }
 }
 
@@ -1443,7 +1548,7 @@ impl Caller for JsCalls {
         // The answer follows these arguments alone.
         let pure = key.is_some();
         if let Some(key) = &key
-            && let Some((d, _)) = lock(&self.pure).results.get(key)
+            && let Some(d) = lock(&self.pure).results.get(key)
         {
             return Ok(d.value.clone());
         }
@@ -1547,9 +1652,7 @@ impl Caller for JsCalls {
         if !reordered && let Some(key) = key {
             let mut pure = lock(&self.pure);
             if plain_result(&d, &mut pure.looks) {
-                let held = args.iter().filter(|a| address(a).is_some());
-                let held = held.cloned().collect();
-                pure.results.insert(key, (d.clone(), held));
+                pure.results.insert(key, d.clone());
             }
         }
         // A call that read a page's content, or met a trap, says so again each time. The first of
@@ -1572,18 +1675,11 @@ impl Caller for JsCalls {
         fns: &[FnHandle],
         this: This<'_>,
         args: &[Value],
+        mut turn: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)> {
         let mut args = args.to_vec();
         let mut from = 0;
-        // Rendering one page at a time, a call whose result follows the order is refused by its
-        // function's name: each goes alone, so the check can tell which it is.
-        let alone = brrrty_js::functions::times_each_function()
-            || brrrty_js::serial::requested(
-                &self
-                    .root
-                    .canonicalize()
-                    .unwrap_or_else(|_| self.root.clone()),
-            );
+        let alone = self.calls_alone();
         while from < fns.len() {
             // One the order check leaves out goes alone: among others it would be run again.
             let run = if alone || self.skips_check(fns[from]) {
@@ -1594,20 +1690,10 @@ impl Caller for JsCalls {
                     .take_while(|f| !self.skips_check(**f))
                     .count()
             };
-            let (mut results, _) = if run == 1 {
-                self.run(Op::Call {
-                    f: fns[from],
-                    this,
-                    args: &args,
-                    settle: Settle::Await,
-                })
-            } else {
-                self.run(Op::Chain {
-                    fns: &fns[from..from + run],
-                    this,
-                    args: &args,
-                })
-            };
+            traps::count_made();
+            traps::note_asked(None);
+            let op = together(&fns[from..from + run], this, &args);
+            let (mut results, _) = self.send_in_turn(op, turn.take());
             let at = from + results.len().saturating_sub(1);
             let r = results
                 .pop()
@@ -1622,9 +1708,32 @@ impl Caller for JsCalls {
         }
         Ok(args.swap_remove(0))
     }
+
+    fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]) {
+        // Only a chain that goes out as one request can be told ahead.
+        if !self.calls_alone()
+            && fns.iter().all(|f| !self.skips_check(*f))
+            && let Some(rt) = lock(&self.runtime).as_mut()
+        {
+            rt.plan(together(fns, this, args));
+        }
+    }
 }
 
 impl JsCalls {
+    /// Whether each function of a chain is called by itself. Rendering one page at a time, a call
+    /// whose result follows the order is refused by its function's name: each goes alone, so the
+    /// check can tell which it is.
+    fn calls_alone(&self) -> bool {
+        brrrty_js::functions::times_each_function()
+            || brrrty_js::serial::requested(
+                &self
+                    .root
+                    .canonicalize()
+                    .unwrap_or_else(|_| self.root.clone()),
+            )
+    }
+
     /// The key of a call for [`Pure::tried`], and what it must keep alive. `None` when it is given
     /// something that has no key, and for a function that may keep something between calls or read
     /// what another keeps: a page can show the order through that, so those calls are all made.
@@ -1726,6 +1835,20 @@ impl JsCalls {
         reads
     }
 
+    /// The computed function `f`, when Brrrty can work it out by itself (see [`super::plain`]).
+    /// Asked once per function.
+    pub(crate) fn plain_body(&self, f: FnHandle) -> Option<Arc<super::plain::Body>> {
+        if let Some(known) = lock(&self.pure).plain.get(&f) {
+            return known.clone();
+        }
+        let tree = lock(&self.runtime).as_mut().and_then(|r| r.plain_tree(f));
+        let body = tree
+            .and_then(|t| super::plain::Body::from_tree(&t))
+            .map(Arc::new);
+        lock(&self.pure).plain.insert(f, body.clone());
+        body
+    }
+
     /// See [`JsRuntime::purity`]. Asked once per function, at its first call whose arguments
     /// could be remembered.
     fn purity(&self, f: FnHandle, args: &[Value]) -> Purity {
@@ -1763,8 +1886,9 @@ impl JsCalls {
             Purity::ProvenDates => found.dates < 2,
             Purity::Declared => true,
         };
+        let PureMemo { looks, ids, .. } = &mut *pure;
         let key = (found.plain && dates_ok)
-            .then(|| args.iter().map(|a| plain_key(a, &pure.looks)).collect())
+            .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
             .map(|args| (f, settle == Settle::Await, args));
         (key, found.dates)
@@ -1820,6 +1944,21 @@ impl JsCalls {
     }
 }
 
+/// What a computed entry gave.
+#[derive(Debug)]
+pub(crate) struct Gave {
+    pub value: Value,
+    /// It is the very list or object the key already held: only the runtime can tell.
+    pub kept: bool,
+}
+
+impl Gave {
+    /// A value Brrrty worked out: a list or object it made is a new one.
+    pub(crate) fn made(value: Value) -> Gave {
+        Gave { value, kept: false }
+    }
+}
+
 /// A page's data object in the runtime, while its computed values and
 /// permalink run. Forgotten when dropped.
 pub(crate) struct JsPage<'a> {
@@ -1836,6 +1975,7 @@ impl JsPage<'_> {
         self.run_steps(&[PageStep::Call(f, set)])
             .map_err(|(_, problem)| problem)?
             .pop()
+            .map(|gave| gave.value)
             .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
     }
 
@@ -1845,6 +1985,7 @@ impl JsPage<'_> {
         self.run_steps(&[PageStep::Permalink(f, hook)])
             .map_err(|(_, problem)| problem)?
             .pop()
+            .map(|gave| gave.value)
             .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
     }
 
@@ -1856,7 +1997,7 @@ impl JsPage<'_> {
     pub fn run(
         &mut self,
         calls: &[(FnHandle, Option<&str>)],
-    ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
+    ) -> Result<Vec<Gave>, (Option<usize>, Problem)> {
         let steps: Vec<PageStep<'_>> = calls
             .iter()
             .map(|(f, set)| PageStep::Call(*f, *set))
@@ -1864,10 +2005,11 @@ impl JsPage<'_> {
         self.run_steps(&steps)
     }
 
-    fn run_steps(
+    /// [`JsPage::run`] for calls with values Brrrty has set between them.
+    pub fn run_steps(
         &mut self,
         calls: &[PageStep<'_>],
-    ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
+    ) -> Result<Vec<Gave>, (Option<usize>, Problem)> {
         let id = self.id;
         let pending = std::mem::take(&mut self.pending);
         let mut steps: Vec<PageStep<'_>> = pending
@@ -1891,7 +2033,9 @@ impl JsPage<'_> {
                 .problem(r, self.shown)
                 .map_err(|problem| (which, problem))?;
             if which.is_some() {
-                values.push(returned_value(d, self.shown).map_err(|problem| (which, problem))?);
+                let kept = d.kept;
+                let value = returned_value(d, self.shown).map_err(|problem| (which, problem))?;
+                values.push(Gave { value, kept });
             }
         }
         if answered < steps.len() {
@@ -2312,6 +2456,7 @@ mod tests {
                 refused: Vec::new(),
                 safe: false,
                 buffer: false,
+                kept: false,
             })
         }
         fn set_argument(&mut self, _: &Value) -> JsResult<()> {
@@ -2392,7 +2537,11 @@ mod tests {
         ) -> JsResult<Decoded> {
             unreachable!()
         }
-        fn verify(&mut self) -> JsResult<()> {
+        fn verify_with(
+            &mut self,
+            _left: &[u64],
+            _: &brrrty_js::runtime::WhoNames<'_>,
+        ) -> JsResult<Vec<u64>> {
             unreachable!()
         }
     }
@@ -2514,6 +2663,17 @@ mod tests {
         let other = list(other);
         assert!(called.call(std::slice::from_ref(&other)) == other);
         assert_eq!(called.made(), 2);
+    }
+
+    /// A layout that builds a list anew on every page (`reverse`, a slice) hands the same content
+    /// at another address each time.
+    #[test]
+    fn a_pure_function_given_equal_large_values_is_called_once() {
+        let called = Called::new(Purity::Proven);
+        for _ in 0..5 {
+            called.call(&[list(pages(&Value::Null))]);
+        }
+        assert_eq!(called.made(), 1);
     }
 
     /// A list freed and another made in its place is another call, whatever its address.

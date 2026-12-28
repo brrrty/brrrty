@@ -377,3 +377,69 @@ fn a_filter_given_two_dates_runs_once_per_call() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(calls_of(&text(&o), 0), 12, "{}", text(&o));
 }
+
+/// Build `dir` with no more than `most` MB: a build that takes more is stopped.
+#[cfg(target_os = "linux")]
+fn build_within(dir: &Path, most: u64) -> Output {
+    use std::process::Stdio;
+    let child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build"])
+        .env_remove("BRRRTY_NODE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run brrrty");
+    let status = format!("/proc/{}/status", child.id());
+    let watch = std::thread::spawn(move || child.wait_with_output().unwrap());
+    while !watch.is_finished() {
+        let text = fs::read_to_string(&status).unwrap_or_default();
+        let kb = text.lines().find_map(|l| {
+            let kb = l.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?;
+            kb.parse::<u64>().ok()
+        });
+        let pid = status.split('/').nth(2).unwrap();
+        if kb.is_some_and(|kb| kb > most * 1024) {
+            Command::new("kill").args(["-9", pid]).status().unwrap();
+            panic!("the build took more than {most} MB");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    watch.join().unwrap()
+}
+
+/// Each page of a list leads to all of the global data. That is there once, but following it from
+/// every page is as much work as a copy for each (#1192): 200 pages with 100,000 values each here.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_filter_given_a_list_of_pages_does_not_copy_their_data() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let calls = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("count", (pages) => { calls++; return pages.length; });
+  eleventyConfig.addFilter("size", (pages) => pages.length);
+  eleventyConfig.addFilter("sizeOf", (pages) => pages.length, { brrrtyPure: true });
+  return { dir: { input: "src" } };
+}
+"#;
+    let mut pages: Vec<(String, String)> = (0..200)
+        .map(|i| {
+            let page = "---\ntags: post\ndate: 2024-01-02\n---\np";
+            (format!("src/posts/{i}.md"), page.to_string())
+        })
+        .collect();
+    pages.push((
+        "src/_data/big.js".into(),
+        "export default Array.from({ length: 50000 }, (_, i) => ({ id: i, name: \"n\" + i }));"
+            .into(),
+    ));
+    let page = "{{ collections.post | count }} {{ collections.post | size }} {{ collections.post | sizeOf }}";
+    pages.push(("src/a.njk".into(), page.into()));
+    let t = site(config, &pages);
+    let o = build_within(t.path(), 1000);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(got.trim(), "200 200 200");
+}

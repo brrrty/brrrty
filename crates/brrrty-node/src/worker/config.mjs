@@ -117,16 +117,78 @@ function configPlace() {
   return "the config";
 }
 
-// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
-// the worker can't tell, so it says yes.
-function eleventyLoaded() {
-  if (!loadHooks) return true;
+// The site's own 11ty: `{ dir, version, esm }`, or null. Not a read of the site's code, so it isn't
+// recorded as one.
+let siteEleventyFound;
+function siteEleventy() {
+  if (siteEleventyFound !== undefined) return siteEleventyFound;
+  siteEleventyFound = null;
   try {
     // The package's folder: its main file may be in a folder below it.
     let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
     while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-    for (const file of reads) if (file.startsWith(dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
+    const { version, type } = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8"));
+    siteEleventyFound = { dir, version: String(version), esm: type === "module" };
   } catch {}
+  return siteEleventyFound;
+}
+
+// With no 11ty installed, the latest's way.
+function eleventyMajor() {
+  return parseInt(siteEleventy()?.version, 10) || 3;
+}
+
+// The one way to ask whether the site's code replaced a method of a class of its installed 11ty
+// (`src/<name>.js`): the replacement, or undefined. Only a copy of 11ty the site's code has loaded
+// can be changed, and asking doesn't load one. It may have been loaded by `require()` or `import`,
+// and be CommonJS (the class is the exports) or an ES module (the class is the default export).
+function replacedMethod(name, method) {
+  const file = eleventyFile(name);
+  if (!file || !eleventyFileSeen(file)) return;
+  try {
+    const m = requireHere(file);
+    return replacedOn(m?.default ?? m, file, method);
+  } catch {}
+}
+
+// The same where the answer can wait, so an ES module 11ty is imported, which works where
+// `require()` of one doesn't. Without load hooks the worker can't see whether the site's code
+// imported it, so then this may load it.
+async function replacedMethodEvenUnseen(name, method) {
+  const file = eleventyFile(name);
+  if (!file) return;
+  if (!siteEleventy().esm) return replacedMethod(name, method);
+  if (loadHooks && !eleventyFileSeen(file)) return;
+  try {
+    return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
+  } catch {}
+}
+
+function eleventyFile(name) {
+  const found = siteEleventy();
+  return found && path.join(found.dir, "src", `${name}.js`);
+}
+
+function eleventyFileSeen(file) {
+  return Boolean(requireHere.cache[file]) || (loadHooks && reads.has(file));
+}
+
+// 11ty's own method is in its file, word for word; a replacement isn't, however it is spelled. One
+// the class only inherits is not a replacement on it.
+function replacedOn(Class, file, method) {
+  const proto = Class?.prototype;
+  if (!proto || !Object.hasOwn(proto, method)) return;
+  const fn = proto[method];
+  return typeof fn === "function" && !readFileRaw(file, "utf8").includes(Function.prototype.toString.call(fn)) ? fn : undefined;
+}
+
+// Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks
+// the worker can't tell, so it says yes.
+function eleventyLoaded() {
+  if (!loadHooks) return true;
+  const found = siteEleventy();
+  if (!found) return false;
+  for (const file of reads) if (file.startsWith(found.dir + path.sep) && /\.[cm]?js$/.test(file)) return true;
   return false;
 }
 
@@ -582,7 +644,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     const have = new Set(dataKeys);
     const unread = new Set();
     const written = new Set();
-    const base = Object.assign({}, values);
+    const base = copyHeld(values);
     const miss = (target, key) => {
       if (typeof key === "string" && !(key in target) && have.has(key)) unread.add(key);
     };
@@ -598,6 +660,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
         miss(target, key);
         return key in target;
       },
+      getOwnPropertyDescriptor: (target, key) => openDescriptor(target, key),
       set: (target, key, value, receiver) => {
         wrote(key);
         return Reflect.set(target, key, value, receiver);
@@ -634,6 +697,8 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     return html;
   };
   run.library = ready;
+  // See `argumentUnopened`.
+  run.brrrtyOpensHeld = true;
   return run;
 }
 
@@ -809,6 +874,8 @@ let frontMatterYaml = null;
 // The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
 let frontMatterOptions = {};
 let customConfig;
+// The config's `addTemplate` calls: `{ inputPath, content, data }`.
+const virtualTemplates = [];
 
 // Finds a wrapper around `write` on the site's installed `@11ty/eleventy`, and whether 11ty calls it.
 //
@@ -826,35 +893,9 @@ let customConfig;
 //   `addDataExtension` file, asynchronously. It also always checks the input folder that way: on
 //   1.0.0 that alone lets a late wrapper in on about half the builds, on 1.0.2 on none.
 function eleventyWriteWrapper() {
-  let pkg;
-  const eleventy = () => {
-    if (pkg !== undefined) return pkg;
-    pkg = null;
-    try {
-      let dir = path.dirname(requireHere.resolve("@11ty/eleventy"));
-      while (!fs.existsSync(path.join(dir, "package.json")) && path.dirname(dir) !== dir) dir = path.dirname(dir);
-      const file = path.join(dir, "src", "Eleventy.js");
-      const { version } = JSON.parse(readFileRaw(path.join(dir, "package.json"), "utf8"));
-      pkg = { file, source: readFileRaw(file, "utf8"), version: String(version) };
-    } catch {}
-    return pkg;
-  };
-  const major = () => parseInt(eleventy()?.version, 10);
-  const wrapperOn = (Eleventy) => {
-    const write = Eleventy?.prototype?.write;
-    // 11ty's own `write` is in its file, word for word; a wrapper isn't, however it is spelled.
-    return typeof write === "function" && !eleventy().source.includes(Function.prototype.toString.call(write)) ? write : undefined;
-  };
-  // The wrapper there is now. Only a copy of 11ty the site's code has loaded can have one, and
-  // asking doesn't load it.
-  const current = () => {
-    const found = eleventy();
-    if (!found || !(requireHere.cache[found.file] || (loadHooks && reads.has(found.file)))) return;
-    try {
-      const m = requireHere(found.file);
-      return wrapperOn(m?.default ?? m);
-    } catch {}
-  };
+  const major = () => parseInt(siteEleventy()?.version, 10);
+  // The wrapper there is now.
+  const current = () => replacedMethod("Eleventy", "write");
   const turns = () => performance.nodeTiming.uvMetricsInfo?.loopCount;
   // The wrapper 11ty calls for certain, if any.
   let inTime;
@@ -920,16 +961,13 @@ function eleventyWriteWrapper() {
     globalData: (f) => (major() === 1 ? step(true, f) : f()),
     // `{ write }`, or `{ refused }`: what to say when 11ty may or may not call it.
     async find(returned, dataDir) {
-      const found = eleventy();
+      const found = siteEleventy();
       if (!found) return;
       // Plugins wrap it in a `setImmediate`: let those queued while the config loaded run.
       await new Promise((resolve) => setImmediate(resolve));
       let last = current();
-      if (!loadHooks && major() >= 3 && !requireHere.cache[found.file]) {
-        // Without load hooks the worker can't see that an ES module config imported 11ty.
-        try {
-          last = wrapperOn((await import(pathToFileURL(found.file).href)).default);
-        } catch {}
+      if (!last && !loadHooks) {
+        last = await replacedMethodEvenUnseen("Eleventy", "write");
         if (last) return { refused: "a plugin that wraps Eleventy's `write` from an ES module (Node 22.15 or later is needed to run it)" };
       }
       if (last === inTime) return inTime && { write: inTime };
@@ -1129,11 +1167,16 @@ function configRecorder() {
       runI18n(fn, options);
       return;
     }
-    // Native HtmlBase carries the `pathPrefix` itself; a `baseHref` that is not that prefix
+    // Native HtmlBase carries the `pathPrefix` itself, or an empty `baseHref`; any other one
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
-    const otherBase = native === "htmlbase" && options && "baseHref" in options && options.baseHref !== proxy.pathPrefix;
+    const emptyHref = native === "htmlbase" && options?.baseHref === "";
+    const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
-      if (native === "htmlbase") addNativeFilters(native, HTML_BASE_FILTERS);
+      if (native === "htmlbase") {
+        addNativeFilters(native, HTML_BASE_FILTERS);
+        // 11ty adds the plugin once, so the first call's `baseHref` stands.
+        if (emptyHref && !values.nativePlugins?.includes(native)) values.htmlBaseEmptyHref = true;
+      }
       if (native === "render") addNativeFilters(native, ["renderContent"]);
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
@@ -1329,6 +1372,19 @@ function configRecorder() {
     if (typeof fn !== "function") throw new Error('amendLibrary("md", fn): fn must be a function');
     markdownAmendments.push(fn);
   };
+  // `addLiquidTag(name, (liquid) => ({ parse, render }))`: a template that uses the tag renders in
+  // Node, with the site's own LiquidJS (see `liquidRunner`).
+  const liquidTags = [];
+  methods.addLiquidTag = (name, fn) => {
+    if (typeof fn !== "function") {
+      throw new Error(`EleventyConfig.addLiquidTag expects a callback function to be passed in for ${name}: addLiquidTag(name, function(liquidEngine) { return { parse: …, render: … } })`);
+    }
+    const tag = { name: namespaced(name), fn, at: configPlace() };
+    // 11ty keeps tags in an object: a later one of a name takes the earlier one's place.
+    const same = liquidTags.findIndex((t) => t.name === tag.name);
+    if (same === -1) liquidTags.push(tag);
+    else liquidTags[same] = tag;
+  };
   let markdownRun;
   const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
@@ -1518,12 +1574,12 @@ function configRecorder() {
     }
     return out;
   };
-  // The keys of an item's `data` that 11ty reads again after the callbacks to build, place or
-  // collect the page: Brrrty has already used them, so a write to one is refused.
-  const REREAD = new Set([
-    "collections", "eleventy", "eleventyAllowMissingExtension", "eleventyComputed", "eleventyDataSchema",
-    "eleventyExcludeFromCollections", "eleventyImport", "layout", "page", "pagination", "pkg", "tags",
-    "templateEngineOverride",
+  // The keys an item has of its own: 11ty reads these to build and place the page, or Brrrty
+  // makes them itself, so a write to one is refused (`outputPath` aside). Any other key is a
+  // property of the callback's own, which only templates and functions read.
+  const ITEMS_OWN = new Set([
+    "_templateContent", "content", "data", "date", "filePathStem", "fileSlug", "groupNumber",
+    "inputPath", "page", "pageNumber", "rawInput", "template", "templateContent", "url",
   ]);
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
@@ -1534,8 +1590,8 @@ function configRecorder() {
   // A name for each item, for the text of a value that links to it.
   const itemNames = new WeakMap();
   let itemsNamed = 0;
-  // Follows what a callback writes onto the items it was given: `outputPath`, and the values of
-  // keys of `data`: plain ones, and links to other items (`p.data.prevPost = posts[i - 1]`), which
+  // Follows what a callback writes onto the items it was given: `outputPath`, properties of its
+  // own (`p.year = 2020`: plain values), and the values of keys of `data`: plain ones, and links to other items (`p.data.prevPost = posts[i - 1]`), which
   // cross as the items they are. 11ty hands out the live pages, so those reach the page that is written; here
   // they land on the worker's one copy of the item, which every later callback is given too, and
   // are sent with the callback's result as `[index, in data, key, value]`.
@@ -1631,7 +1687,7 @@ function configRecorder() {
     // site's code. Only text, numbers and the like, and only where all that hold it are known.
     const inside = new Set();
     const followsInside = (target, key, value) => {
-      if (isObject(value) || !followable(value, checked) || Array.isArray(target)) return false;
+      if (isObject(value) || !followable(value, checked, false) || Array.isArray(target)) return false;
       const { copies: copyOfWhich, holders, elsewhere, tooMany } = sharedObjects();
       if (tooMany) return false;
       const own = copyOfWhich.get(target);
@@ -1652,12 +1708,13 @@ function configRecorder() {
     };
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
     // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
-    // to be so already, as one list may be written onto every page.
-    const followable = (v, known, inside = new Set()) => {
+    // to be so already, as one list may be written onto every page. Without `links`, no items:
+    // Brrrty makes a link anew only where it is in `data`.
+    const followable = (v, known, links, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
       const at = placesOf().get(v);
-      if (at !== undefined) return !at.data;
+      if (at !== undefined) return links && !at.data;
       if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
@@ -1665,7 +1722,7 @@ function configRecorder() {
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && followable(d.value, known, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, known, links, inside);
       });
       inside.delete(v);
       if (ok) known.add(v);
@@ -1680,6 +1737,7 @@ function configRecorder() {
     });
     // What was followable when written: `done` looks at all of it again.
     const checked = new WeakSet();
+    const checkedOwn = new WeakSet();
     const add = (id, at, key, value) => {
       written.delete(id);
       written.set(id, [at.i, at.data, key, value]);
@@ -1700,7 +1758,13 @@ function configRecorder() {
         const at = placesOf().get(target);
         if (typeof key !== "string") return false;
         if (at === undefined) return followsInside(target, key, value);
-        if (at.data ? REREAD.has(key) || !followable(value, checked) : key !== "outputPath" || typeof value !== "string") return false;
+        if (at.data) {
+          if (REREAD.has(key) || !followable(value, checked, true)) return false;
+        } else if (key === "outputPath") {
+          if (typeof value !== "string") return false;
+        } else if (ITEMS_OWN.has(key) || key in Object.prototype || !followable(value, checkedOwn, false)) {
+          return false;
+        }
         const id = `${at.i} ${at.data} ${key}`;
         const now = ownDescriptor(target, key);
         if (now && !("value" in now)) lacked.add(id);
@@ -1712,14 +1776,14 @@ function configRecorder() {
       // Every write of the call, and the earlier values it changed where they are.
       done() {
         const known = new WeakSet();
+        const knownOwn = new WeakSet();
         const texts = new Map();
         for (const [id, was] of writtenObjects) {
           const { at, key, value } = was;
+          // Looked at for each place it is in: an item's own property can't hold a link.
+          if (!followable(value, at.data ? known : knownOwn, at.data)) throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
           let text = texts.get(value);
-          if (text === undefined) {
-            if (!followable(value, known)) throw new Error(`a callback put something in \`data.${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-            texts.set(value, (text = textOf(value)));
-          }
+          if (text === undefined) texts.set(value, (text = textOf(value)));
           if (text === was.text) continue;
           was.text = text;
           written.set(id, [at.i, at.data, key, value]);
@@ -1906,15 +1970,39 @@ function configRecorder() {
         order.forEach((was, now) => (place[was] = now));
         const moved = (list) => list.map((i) => place[i]);
         const at = (list) => order.map((i) => list[i]);
-        return once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        if (sorts === null) return call();
+        const { result, settled } = watchSort(sorts, call);
+        if (!settled) sorts = null;
+        return result;
       };
+      // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if
+      // what it calls answers alike each time. The pages the other way round are tried still, to
+      // see that it does: not one of `orders`, whose first may be the usual one again.
+      let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
-      for (const order of [...orders, usual]) {
-        result = await inOrder(order);
+      let tried = 1;
+      if (sorts !== null) {
+        tried++;
+        try {
+          if (!sameCopy(first, copyOf(await inOrder([...usual].reverse())))) sorts = null;
+        } catch {
+          sorts = null;
+        }
+      }
+      // 11ty may never add the pages the other way round, so what that gives decides nothing but
+      // this: unless it is the same, every order is tried after all.
+      const left = [...(sorts === null ? orders : []), usual];
+      while (left.length > 0) {
+        const settled = sorts !== null;
+        result = await inOrder(left.shift());
+        tried++;
+        // Its sort left pages tied only this time.
+        if (settled && sorts === null) left.push(...orders, usual);
         if (sameCopy(first, copyOf(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
@@ -1939,7 +2027,7 @@ function configRecorder() {
       }
       record(result);
       if (trace) {
-        process.stderr.write(`note: collection ${name} tried in ${orders.length + 2} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
+        process.stderr.write(`note: collection ${name} tried in ${tried} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
       }
       return result;
     };
@@ -2149,7 +2237,9 @@ function configRecorder() {
   };
   // `addTemplate(inputPath, content, data)`: a virtual template, built in Rust.
   methods.addTemplate = (inputPath, content, data) => {
-    (values.virtualTemplates ||= []).push({ inputPath: String(inputPath), content: String(content), data: data ?? {} });
+    const made = { inputPath: String(inputPath), content: String(content), data: data ?? {} };
+    virtualTemplates.push(made);
+    (values.virtualTemplates ||= []).push(made);
   };
   // 11ty 3.1.8 `CodeManager.runTransforms`: each in turn, awaited, with the same `this`
   // (`page`, `type`, `buckets`), handed what the one before gave. The list is read at each call.
@@ -2427,16 +2517,37 @@ function configRecorder() {
     buildDone(new Proxy([], { get: refused, has: refused, getOwnPropertyDescriptor: refused, ownKeys: (t) => refused(t, "its keys") }));
     await wrapperDone;
   };
+  // The `results` of the after events. Brrrty names each page's file rather than send its text, which
+  // is read here before any handler runs, as one may change the file. Like 11ty's, they are plain
+  // objects that a handler may sort or change: nothing is rendered after them.
+  const pagesWritten = (sent) =>
+    unwrapProxy(sent).map((page) => {
+      const { file, ...result } = unwrapProxy(page);
+      if (file === undefined) return result;
+      let content = "";
+      try {
+        content = readFileRaw(file, "utf8");
+      } catch {
+        // Gone already: a tool the site started removed it.
+      }
+      return { ...result, content };
+    });
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
     const given = { ...(extra || {}) };
+    if (given.results !== undefined) given.results = pagesWritten(given.results);
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
     const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
+    // A handler may write the files that a plugin is still reading.
+    if (names.includes("eleventy.before")) await filesQuiet();
+    // The build's own work ends sooner than 11ty's, and what a handler or a page's call started to
+    // write goes on only between calls: the last handlers must not read a file half written.
+    if (names.includes("eleventy.after")) await filesWritten();
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
       try {
@@ -2628,6 +2739,23 @@ function configRecorder() {
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });
       }
+      // A shortcode that reads `this.ctx` is given LiquidJS's `Context` by 11ty, so a template
+      // that uses one renders where there is one, as with a custom tag.
+      const ctxShortcodes = functions
+        .filter((f) => (f.kind === "shortcode" || f.kind === "pairedShortcode") && (f.engine === "all" || f.engine === "liquid") && readsLiquidCtx(f.fn))
+        .map((f) => f.name);
+      if (liquidTags.length > 0 || ctxShortcodes.length > 0) {
+        // As `installedEleventy` reads it; with no 11ty installed, the latest's way.
+        const major = parseInt(installedEleventy(root) ?? "3", 10);
+        const lib = await loadLiquidjs(major);
+        if (lib === null) for (const { at } of liquidTags) unsupported.push({ method: "addLiquidTag (without the site's `liquidjs` installed, which runs the tag)", at });
+        else {
+          values.liquidTags = [...liquidTags.map((t) => t.name), ...ctxShortcodes];
+          // 11ty 4's `setDateTimeZone` is LiquidJS's zone too, unless `timezoneOffset` is set.
+          const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
+          functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
+        }
+      }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
       return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), unsupported, directories: { ...directories } };
@@ -2719,6 +2847,7 @@ async function loadConfig(file, cli) {
     throw new Error(`The config ${relFile(file)} must export a function, as 11ty's does`);
   }
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config's files loaded in ${Math.round(rawNow() - started)} ms\n`);
+  const ran = rawNow();
   const plainDir = (o) => (o && typeof o === "object" && o.dir && typeof o.dir === "object" ? o.dir : {});
   rec.setDirSources(plainDir(exported), {});
   rec.setCli(cli);
@@ -2736,5 +2865,7 @@ async function loadConfig(file, cli) {
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
   await rec.runInitEvents(returned);
-  return await rec.done(returned);
+  const reply = await rec.done(returned);
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
+  return reply;
 }

@@ -87,6 +87,42 @@ fn the_configs_compiled_code_is_kept_for_the_next_build() {
     assert_eq!(build(t.path(), cache.path(), &[]), "A[]\n");
 }
 
+/// The worker's own source is most of a small site's JavaScript, so it is kept like the config is.
+#[test]
+fn the_workers_own_compiled_code_is_kept_for_the_next_build() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    let from_cache = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .env("NODE_DEBUG_NATIVE", "COMPILE_CACHE")
+            .env_remove("NODE_COMPILE_CACHE")
+            .env_remove("NODE_DISABLE_COMPILE_CACHE")
+            .env_remove("BRRRTY_NODE")
+            .output()
+            .expect("run brrrty");
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.success(), "{err}");
+        assert!(err.contains("[compile cache]"), "{err}");
+        err.lines()
+            .any(|l| l.contains("brrrty-worker-source.mjs") && l.contains("was accepted"))
+    };
+    assert!(!from_cache(), "the first build has nothing to read");
+    assert!(from_cache(), "the second build compiled it again");
+}
+
+/// The files in the user's `cache` folder that aren't Brrrty's own notes: the order check's record
+/// and the output folders.
+fn compiled(cache: &Path) -> usize {
+    let notes = ["order-check", "output-folders"].map(|n| cache.join("brrrty").join(n));
+    let notes = notes.iter().filter(|n| n.exists()).map(|n| files(n));
+    files(cache) - notes.sum::<usize>()
+}
+
 #[test]
 fn nodes_own_compile_cache_variables_are_followed() {
     if !has_node() {
@@ -102,13 +138,13 @@ fn nodes_own_compile_cache_variables_are_followed() {
         cache.path(),
         &[("NODE_DISABLE_COMPILE_CACHE", Path::new("1"))],
     );
-    assert_eq!(files(cache.path()), 0);
+    assert_eq!(compiled(cache.path()), 0);
     build(
         t.path(),
         cache.path(),
         &[("NODE_COMPILE_CACHE", own.path())],
     );
-    assert_eq!(files(cache.path()), 0);
+    assert_eq!(compiled(cache.path()), 0);
     assert!(files(own.path()) > 0);
 }
 

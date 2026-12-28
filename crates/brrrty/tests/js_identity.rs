@@ -46,7 +46,7 @@ fn built(mode: Option<&str>) -> String {
     c.current_dir(t.path())
         .args(["build", "--input", "src", "--js-data=node"])
         .env_remove("BRRRTY_NODE")
-        .env_remove("BRRRTY_JS_EXPORTS");
+        .env("BRRRTY_JS_EXPORTS", "freeze");
     if let Some(mode) = mode {
         c.env("BRRRTY_JS_EXPORTS", mode);
     }

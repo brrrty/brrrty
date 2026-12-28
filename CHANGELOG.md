@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.2.202 - 2026-12-28
+
+- A filter that keeps its result between pages, followed in the same expression by a filter that sorts that result in place, no longer stops the build. Some pages with such a list are still refused, among them one that also shows another page's `templateContent`. A site with such a list is checked on every build, also after only content changed (#1204, #1266).
+- `eleventy.after` handlers now get `results` as plain objects, as in 11ty. Before, a handler that sorted or changed them stopped the build. Handing the pages to the handlers is also faster: one test site with 13,866 files is now level with 11ty's build time (#1175, #1296).
+- Small sites start faster. On 58 small test sites built without the order check, the median build time went from 1.03 to 0.82 times 11ty's (#1273, #1291).
+- The order check now runs a site's transforms while the build's own transforms run, where it can, which makes some builds faster. One test site went from 79.6 s to 70.6 s, in one build of each (#1211, #1285).
+- A build after only content changed no longer runs the order check just because a plugin wrote into the config's output folder, or the config wrote a file in `.cache` again as it was (#1211, #1294).
+- Sites whose computed data puts the same large value on every page, such as a graph of the whole site or a file tree, do less work for each page. This also holds for Markdown rendered in Node and for Nunjucks filters that are sent the variables. On the one such site measured, the total time changed little (#1211, #1294, #1298, #1300).
+- A function in the config is again called only once for equal large lists or objects that are built anew on every page. On a 2,000-page test site with one list, that is 8 calls instead of 2,000 (#1195, #1301).
+
+## 0.2.201 - 2026-12-27
+
+- `.ejs` templates with a loop or a callback can now run without ejs's `with`, which makes them much faster in Brrrty. One test site went from 1.65 to about 1.0 times 11ty's build time. One difference: an uncaught error about a property of the data now names it as `locals.title`, where 11ty says `title`, also on a page whose template catches and prints the message (#1175, #1289).
+- Long builds of sites with functions in the config look less often for changes to the data files' values, which makes them faster. One test site went from about 1.2 to 1.05 times 11ty's time after a content edit. A change that a later call undoes is now a little more likely to be missed, and the error for one that is found may name several functions (#909, #1288).
+- A custom template extension that changes the data files' values is now caught when another extension had already made many calls. Before, the build could miss it (#909, #1288).
+- An `eleventy.before` handler now starts after the file reads and writes the config started have ended, waiting at most 1 second. Before, it could overwrite a file a plugin was still reading, and one test site got different Vite asset hashes in some runs. The order check and `eleventy.after` handlers now also wait for the site's file changes, so they no longer leave or read a file empty (#1247, #1281).
+- `slugify` called from a JavaScript template now drops the same accents as Brrrty's other templates on a newer Node. A warning about a passthrough file that is not copied now names it from the project folder (#1090, #1287).
+
+## 0.2.200 - 2026-12-27
+
+- A build after only content changed (Markdown, data files, copied files) no longer runs the order check, if the last full check passed. On most test sites this makes such builds much faster; a first build takes as long as before. A build that fails without the check is made again with it. `--order-check` or `config.set_order_check(true)` runs it every time. This needs Node 22.15 or newer (#1271, #1274).
+- Sites whose computed data puts the same large value on every page, such as a graph of the whole site or a file tree, build faster (#1211, #1267, #1277).
+- A site that uses `@11ty/eleventy-img` 6, or otherwise adds an `eleventy.before` handler while pages render, is no longer built twice. As in 11ty, such a handler doesn't run in that build (#1057, #1276).
+- `eleventy.after` handlers now get `outputPath` named as 11ty names it when a symlink is on the way to the output folder, or the output folder is outside the project. Before, it was an absolute path (#1090, #1279).
+
+## 0.2.199 - 2026-12-27
+
+- A template that a custom engine (`addExtension`) renders can now reverse or sort a list in place, and the pages 11ty renders after it get the list in its new order. Before, those pages were refused. Some are still refused, for example layouts of several pages that sort or reverse one list. A site whose engine keeps a list it was given is built twice (#1167, #1237).
+- A computed function that writes onto other pages' data, as `@photogabble/eleventy-plugin-interlinker` does, now builds where the order 11ty adds the pages in is not known, including one that waits for promises. Some writes are still refused, such as two pages adding to one list where 11ty's order is not fixed. The order check now tries up to 32 orders for these sites, which makes their builds slower (#1166, #1241).
+- A function in the config or a plugin that adds a member to a built-in prototype while pages render, as dart-sass does on its first compile, no longer stops the build when nothing but code naming the member could see it. Where it is still refused, the message now says which member changed (#1201, #1265).
+- A Nunjucks shortcode or filter that hands `this` to a helper which reads `this.ctx` now gets the template's variables. Before, it was refused (#1200, #1264).
+- Later builds of a site whose functions walk the data files' values are faster: that it does is now remembered in the user's cache folder, instead of being worked out again in every build (#1185, #1259).
+
+## 0.2.198 - 2026-12-27
+
+- `HtmlBasePlugin` given an empty `baseHref` is no longer refused. With the RSS plugin as well, it still is (#1199, #1260).
+- Builds that make many small filter or shortcode calls are faster. One test site went from 4.3 s to 2.0 s. A function that changes a built-in prototype still stops the build, but the message may now name up to 20 calls it could have been, and a change that is made and undone between two checks is no longer seen (#1183, #1251, #1257).
+- An `addCollection` callback that only filters pages and sorts them with no ties now runs 3 times, not once for each order the pages could be in (up to 19). This relies on the site's own functions in the sort key answering alike for the same page (#1184, #1250).
+
+## 0.2.197 - 2026-12-26
+
+- A computed function that writes onto other pages' data, as a backlinks plugin does, now builds where the order 11ty adds pages in is known and each page has only one computed value that reads `collections`. Before, every such page was refused. Some writes are still refused, for example from a function that waits (#1166, #1234).
+- A JavaScript template that reads every page's content is now rendered after the other pages, not once for each page it reads. One site with such `.ejs` templates went from 97-163 s to about 26 s (#1175, #1238).
+- The order check now runs while the layouts render, which makes some builds faster. A function in a layout or transform that reads what the page contents' calls left, such as a list every page adds to, is no longer refused (#1175, #1239).
+
+## 0.2.196 - 2026-12-26
+
+- A plugin's `_renderFunction` replacement is now used for `compileOptions.permalink`, as in 11ty. Before, `eleventy-sass` with its revision hash option stopped the build. `this.config` in `addExtension` functions now answers `in`, key listing and writes correctly or stops with an error (#1092, #1208).
+- A Liquid shortcode or paired shortcode can now read `this.ctx`. Before, it got undefined, which stopped the build or, with `this.ctx?.x`, wrote a wrong page with no error (#1127, #1213).
+- A property that a collection callback sets on its items, such as `item.year`, is now there for later templates and functions, as in 11ty. Before, the collection was refused (#1165, #1232).
+- After `brrrty init`, a plugin's template formats and virtual templates are no longer dropped, for example a stylesheet that was never written, with no error. A virtual template in a format the project doesn't list is now skipped with a warning, as in 11ty. This includes the RSS plugin's feed when `njk` isn't listed, which Brrrty wrote before. A site that now processes more formats this way can reach a refusal it didn't before (#1196, #1203, #1224).
+- A filter that remembers `Date.now()` no longer makes pages that list the names in `collections` build on one run and be refused on the next, or hang the build (#1151, #1219).
+- `locale_url` given the url of a `permalink: false` page now does what 11ty does. Before, it stopped the build (#1197, #1226).
+- A page built without `collections` now says why, instead of saying that 11ty stops the build at a data function (#1129, #1217).
+
+## 0.2.195 - 2026-12-26
+
+- A build on 0.2.193 or 0.2.194 could use all the machine's memory and be killed, when a filter was given a list of pages on a site with a lot of global data. That is fixed (#1192, #1193, #1194).
+- A tag added with `eleventyConfig.addLiquidTag`, by the site's config or a plugin, now runs. Before, the whole site was refused. A page in the collections whose tag writes to its data is refused by name, as are writes to LiquidJS's `globals` (#1120, #1154).
+- A template that paginates a collection can now read `collections` in its permalink and computed values, as in 11ty. Before, Liquid templates and permalinks were refused. On other pages, a read whose result depends on 11ty's template order is now refused in Nunjucks and JavaScript too: before, they could get other text than 11ty writes, with no error. `eleventyImport.collections` and `collections['all']` now follow 11ty's order on 11ty 3.0.0 and older (#1126, #1172).
+- On 11ty before 3.0, any truthy `eleventyExcludeFromCollections` now excludes a page. Before, a string such as `"true,"` did not, and the page was listed, for example in a sitemap, with no error. A paginated page whose computed data sets the key now keeps its tags there, as in 11ty (#1138, #1177).
+- A correct build is no longer failed because one call was slower when Brrrty's order check ran it again. The check now waits at least 2 minutes for a call before giving up (#970, #1207).
+- Builds are faster. A filter that only builds dates from its argument and formats them is now called once for each distinct date, without a `brrrtyPure` mark. Remembering calls no longer copies the site's global data for every page in a list. Loading the config takes less time, also in the order check (#533, #604, #1152, #1182, #1187, #1189, #1193).
+- A build now stops with an error if the site changes `process.env.TZ` while pages render and Brrrty has relied on the time zone to remember a date filter's result. Setting it at the top of the config is fine (#533, #1187).
+
 ## 0.2.194 - 2026-12-26
 
 - A JavaScript filter that sorts or reverses a shared list in place, such as `list.sort()` on a collection or a list from a JSON data file, no longer fails every page that calls it. Where Brrrty can follow the change, pages rendered later see the new order, as in 11ty. Where it can't, those pages are still refused (#1122, #1164).

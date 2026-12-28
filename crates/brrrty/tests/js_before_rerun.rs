@@ -50,6 +50,7 @@ fn brrrty(dir: &Path, command: &str) -> Output {
         .arg(command)
         .env("BRRRTY_JS_TRACE", "1")
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty")
 }
@@ -361,4 +362,34 @@ fn work_the_config_doesnt_wait_for_runs_the_build_again() {
     assert!(o.status.success(), "{out}");
     let late = fs::read_to_string(t.path().join("late.txt")).unwrap();
     assert_eq!(late, "function", "{out}");
+}
+
+/// `@11ty/eleventy-img` 6 adds its `before` handler from the first call that makes an image.
+/// 11ty has emitted the event by then and never runs it, so it has no work to protect.
+#[test]
+fn a_before_handler_added_by_a_page_call_doesnt_build_twice() {
+    if !node_strictifies() {
+        return;
+    }
+    for on in ["on", "once"] {
+        for event in ["eleventy.before", "beforeBuild"] {
+            let late = format!(
+                "let done = false;\nmodule.exports = (c) => (v) => {{\n  if (!done) {{ done = true; c.{on}('{event}', () => {{ require('fs').writeFileSync('ran.txt', 'x'); }}); }}\n  return v;\n}};\n"
+            );
+            let t = site(
+                "  c.addFilter('f', require('late')(c));",
+                &[
+                    ("node_modules/late/index.js", &late),
+                    ("src/a.njk", "{{ \"a\" | f }}"),
+                ],
+            );
+            let o = brrrty(t.path(), "build");
+            let out = text(&o);
+            assert!(o.status.success(), "{on} {event}: {out}");
+            assert!(!out.contains("sent back"), "{on} {event}: {out}");
+            let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+            assert_eq!(page, "a", "{on} {event}: {out}");
+            assert!(!t.path().join("ran.txt").exists(), "{on} {event}: {out}");
+        }
+    }
 }

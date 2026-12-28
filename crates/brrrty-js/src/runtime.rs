@@ -81,6 +81,8 @@ pub struct Decoded {
     /// The value is the text of a Buffer a template's `render` resolved to (a page's render
     /// only): 11ty hands the page's first transform that Buffer when no layout wraps the page.
     pub buffer: bool,
+    /// A computed function gave back the very list or object its key already held.
+    pub kept: bool,
 }
 
 impl Decoded {
@@ -144,6 +146,19 @@ pub struct Refusal {
     /// 11ty's.
     pub impure: bool,
 }
+
+/// A member the calls added to a built-in prototype, which only code that
+/// names it can see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedMember {
+    pub name: String,
+    /// As messages show it: `Array.prototype.last`.
+    pub label: String,
+}
+
+/// Why the build is refused for members the calls added, if a template or the
+/// site's own code names one; the paths are every file the runtime read.
+pub type WhoNames<'a> = dyn Fn(&[AddedMember], &[PathBuf]) -> Option<String> + 'a;
 
 impl Refusal {
     pub fn new(why: impl Into<String>) -> Refusal {
@@ -419,6 +434,11 @@ pub trait JsRuntime: Send {
             "this runtime can't load an 11ty config".to_string(),
         ))
     }
+    /// The text of `f`, a function of a page's data, as a tree of the parts Brrrty can follow by
+    /// itself (`worker/plain.mjs` makes it). `None` when it can't follow any.
+    fn plain_tree(&mut self, _f: FnHandle) -> Option<Value> {
+        None
+    }
     /// Whether the same arguments always give `f`'s same result, and how that is known.
     fn purity(&mut self, _f: FnHandle) -> Purity {
         Purity::Unknown
@@ -532,6 +552,7 @@ pub trait JsRuntime: Send {
                                         refused: Vec::new(),
                                         safe: false,
                                         buffer: false,
+                                        kept: false,
                                     })
                                 })
                                 .collect(),
@@ -656,6 +677,7 @@ pub trait JsRuntime: Send {
                         refused: Vec::new(),
                         safe: false,
                         buffer: false,
+                        kept: false,
                     }),
                     JsResult::Thrown(e) => JsResult::Thrown(e),
                     JsResult::Refused(r) => JsResult::Refused(r),
@@ -672,6 +694,11 @@ pub trait JsRuntime: Send {
     }
     /// Every file the site's code read or loaded so far, absolute.
     fn reads(&mut self) -> JsResult<Vec<PathBuf>>;
+    /// The files Node loaded as code (or as JSON, with `require` or `import`) so far, absolute.
+    /// `None` where that can't be told.
+    fn loaded(&mut self) -> Option<Vec<PathBuf>> {
+        None
+    }
     /// The global data files are loaded: each of their values that a later
     /// one changed (by its file), as it is now, which is what 11ty's pages
     /// see.
@@ -739,11 +766,61 @@ pub trait JsRuntime: Send {
         permalink: bool,
         filters: &mut FilterCall<'_>,
     ) -> JsResult<Decoded>;
+    /// The data of every page is computed, and no page has rendered: what comes after is never
+    /// called before what came so far, in 11ty either. As [`JsRuntime::contents_done`].
+    fn data_done(&mut self) {}
+    /// The content of every page has rendered, and no layout has: what comes after is never
+    /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
+    /// can begin.
+    fn contents_done(&mut self) {}
+    /// Whether the calls of `units` ([`crate::functions::Unit::id`]), the transforms of some pages,
+    /// show nothing that keeps the others' from being checked before they are made
+    /// ([`JsRuntime::plan`]). Of no units, just before the first of
+    /// them: whether it may be so.
+    fn can_plan(&mut self, _units: &[u64]) -> bool {
+        false
+    }
+    /// `op` will be made, in the render this thread is in ([`crate::functions::unit`]), and is the
+    /// last of its calls.
+    fn plan(&mut self, _op: Op<'_>) {}
+    /// Everything there is to call has been called or planned: check it while the planned calls are
+    /// made. The renders of the planned ones, in the order to make them in; `None` when nothing is
+    /// checked ahead, and any order will do.
+    fn check_planned(&mut self) -> Option<Vec<u64>> {
+        None
+    }
+    /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data. 11ty starts
+    /// them all at once, in one of these orders of the pages: the check does too, in each. None: the
+    /// orders can't be told, and the check fails.
+    fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
     /// difference.
-    fn verify(&mut self) -> JsResult<()>;
+    ///
+    /// `names` is asked first when the calls added members to the built-in
+    /// prototypes that only code naming them can see.
+    ///
+    /// Each render of `left` ([`crate::functions::Unit::id`]) is given the lists in the order it left
+    /// them, but for the first to reorder a list. Gives those that then showed something else, or
+    /// reordered a list again, or that weren't checked: where 11ty rendered another page before them
+    /// that left the lists so, they may not be as in 11ty.
+    fn verify_with(&mut self, left: &[u64], names: &WhoNames<'_>) -> JsResult<Vec<u64>>;
+    /// [`Self::verify_with`] with no such render, for a caller that can't say
+    /// what names an added member: any is refused.
+    fn verify(&mut self) -> JsResult<()> {
+        let names: &WhoNames<'_> = &|added, _| {
+            added
+                .first()
+                .map(|m| format!("a function the pages call adds `{}`", m.label))
+        };
+        match self.verify_with(&[], names) {
+            JsResult::Ok(_) => JsResult::Ok(()),
+            JsResult::Thrown(e) => JsResult::Thrown(e),
+            JsResult::Refused(r) => JsResult::Refused(r),
+            JsResult::Failed(f) => JsResult::Failed(f),
+        }
+    }
 }
 
 #[cfg(test)]

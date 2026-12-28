@@ -174,6 +174,26 @@ pub fn node_options(root: &Path) -> String {
     format!("--require \"{}\"", shim_path(root).display())
 }
 
+/// What `script` prints under the seed preload, run from `dir`.
+#[cfg(test)]
+pub fn seeded_node(dir: &Path, script: &str) -> String {
+    let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/seed-random.cjs");
+    let out = std::process::Command::new("node")
+        .arg("--require")
+        .arg(&shim)
+        .args(["-e", script])
+        .current_dir(dir)
+        .env("BRRRTY_JS_RANDOM_SEED", RANDOM_SEED.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +263,86 @@ mod tests {
             draw("require('./site.js')()"),
             draw("require('./dep.js'); require('./site.js')()")
         );
+    }
+
+    #[test]
+    fn the_worker_and_the_preload_seed_with_the_same_code() {
+        let block = |text: &'static str| {
+            let start = text.find("// seeded: start").unwrap();
+            &text[start..text.find("// seeded: end").unwrap()]
+        };
+        let worker = include_str!("../../crates/brrrty-node/src/worker/main.mjs");
+        assert_eq!(block(worker), block(SEED_SHIM));
+    }
+
+    #[test]
+    fn both_builds_seed_crypto() {
+        let dir = tempfile::tempdir().unwrap();
+        // Every draw on its own line, the ESM import of `node:crypto` among them.
+        std::fs::write(
+            dir.path().join("draws.mjs"),
+            "import c, { randomBytes, randomUUID } from 'node:crypto';\n\
+             console.log(randomBytes(8).toString('hex'));\n\
+             console.log(randomUUID());\n\
+             console.log(c.randomFillSync(new Uint32Array(4), 1, 2).join());\n\
+             console.log(c.getRandomValues(new Uint8Array(8)).join());\n\
+             console.log(globalThis.crypto.getRandomValues(new Uint16Array(4)).join());\n\
+             console.log(globalThis.crypto.randomUUID());\n\
+             console.log(c.randomInt(5, 1000000));\n\
+             randomBytes(8, (e, b) => console.log(b.toString('hex')));\n\
+             c.randomFill(new Uint8Array(8), (e, b) => console.log(b.join()));\n\
+             c.randomInt(1000000, (e, n) => console.log(n));\n",
+        )
+        .unwrap();
+        let draw = || {
+            let out = seeded_node(dir.path(), "import('./draws.mjs')");
+            let mut lines: Vec<String> = out.lines().map(str::to_string).collect();
+            // The callbacks may finish in any order.
+            lines[7..].sort();
+            lines
+        };
+        let first = draw();
+        assert_eq!(first.len(), 10);
+        assert_eq!(first, draw());
+        // Seeded, not constant: the next draw of a place is another one.
+        let twice = seeded_node(
+            dir.path(),
+            "const f = () => require('crypto').randomUUID(); console.log(f()); console.log(f())",
+        );
+        let ids: Vec<&str> = twice.lines().collect();
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0].len(), 36);
+        assert_eq!(&ids[0][14..15], "4");
+    }
+
+    #[test]
+    fn a_dependencys_crypto_draws_do_not_shift_the_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("dep.js"),
+            "require('crypto').randomBytes(3);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("site.js"),
+            "module.exports = () => require('crypto').randomBytes(8).toString('hex');\n",
+        )
+        .unwrap();
+        assert_eq!(
+            seeded_node(dir.path(), "console.log(require('./site.js')())"),
+            seeded_node(
+                dir.path(),
+                "require('./dep.js'); console.log(require('./site.js')())"
+            )
+        );
+    }
+
+    /// On Node 22 a load hook of ours breaks a site that adds its own loader.
+    #[test]
+    fn the_preloads_add_no_module_hooks() {
+        for shim in [SHIM, SEED_SHIM] {
+            assert!(!shim.contains("registerHooks"));
+        }
     }
 
     #[test]

@@ -16,6 +16,8 @@
 //   seen again     {"$i": <n>}  (the n-th list, object, Map or class instance finished so far, counting from 0:
 //                   the same value, so it keeps its identity)
 //   site instance  {"$x": "<what it is>", "$own": [[key, value], ...], "$in": [name, ...]}  (in a Nunjucks filter's result: an instance of a class of the site's own with no `toString()`: a template reads its own properties, and the inherited names are refused)
+//   sent apart     {"$P": <n>}  (in a computed function's result: a value of its own, whose encoding the
+//                   worker sent before under that number, in a frame of its own)
 //   refused        {"$x": "<what it is>"}
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -221,7 +223,70 @@ const TRAP_KEYS = new Set(["templateContent", "content", "template", "collection
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
 // worker's own code may hold the original (data a config added, a collection, a result), so
 // none is any call's own to change.
-const sentObjects = new WeakSet();
+//
+// A mark on the object itself, that no code but this class can see: a private field, which copies
+// don't have either. Large values are covered again on every page, and an entry in a `WeakSet` for
+// each object in them costs several times as much, most of it in the garbage collector.
+class Given {
+  constructor(o) {
+    return o;
+  }
+}
+class SentMark extends Given {
+  // The comparison that last met it (see `metBefore`).
+  #turn = 0;
+  // Whether it is part of what a computed function returned (see `returnsWritten`).
+  #returned = false;
+  // Those that can't have the mark, where JavaScript doesn't add private fields to a frozen object.
+  static #others = new WeakMap();
+  static #othersReturned = new WeakSet();
+
+  static add(o) {
+    if (#turn in o) return;
+    try {
+      new SentMark(o);
+    } catch {
+      if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+    }
+  }
+
+  static has(o) {
+    return o !== null && typeof o === "object" && (#turn in o || SentMark.#others.has(o));
+  }
+
+  // Whether the comparison `turn` met `o`, one of these, before; from now on it has.
+  static metBefore(o, turn) {
+    if (#turn in o) {
+      if (o.#turn === turn) return true;
+      o.#turn = turn;
+      return false;
+    }
+    if (SentMark.#others.get(o) === turn) return true;
+    SentMark.#others.set(o, turn);
+    return false;
+  }
+
+  // The same for the lists and objects computed functions returned, whether they were sent or not.
+  static addReturned(o) {
+    if (#turn in o) o.#returned = true;
+    else SentMark.#othersReturned.add(o);
+  }
+
+  static hasReturned(o) {
+    return (#turn in o && o.#returned) || SentMark.#othersReturned.has(o);
+  }
+}
+const sentObjects = SentMark;
+let comparisons = 0;
+
+// The lists only filters of an expression (`a | f | g`) gave, each as a whole result, to a number
+// of its own: the site's code may keep one, and Brrrty's copies of it are where Brrrty knows. One
+// that crosses any other way (in data, in a collection, inside another value) isn't one any more.
+const lentLists = new WeakMap();
+// Those that aren't any more: a page may still have a copy of one from before.
+const crossedLists = new WeakMap();
+// Whether the value being encoded is such a result.
+let lending = false;
 
 // Whether a page can read inside `v` once it has crossed: a plain object, a list or a Map (a
 // Date holds only its time). Any other object crosses as refused, or as its text.
@@ -240,11 +305,24 @@ const uncheckable = new WeakMap();
 // differently next time.
 let encodedLive = false;
 
+// The large values computed functions gave, with what each was encoded as (`wire`, `text`), and the
+// number it was sent apart under once another value held it (`id`). Pages it is the same on share one.
+const givenValues = new WeakMap();
+let nextPiece = 0;
+
+// Whether the text of an encoded value means the same in any reply: it refers to no other part of
+// it, and nothing in it is a function or refused.
+function standsAlone(text) {
+  return !/\{"\$(?:i|f|x|P)":/.test(text);
+}
+
 // Encode `value`. `register(fn)` returns a handle for a function value.
 // `keepBuffers` (a template's own `data`): a Buffer stays here under a handle, which Brrrty hands
 // back where JavaScript reads it. `readInstances` (a Nunjucks filter's result): an instance of a
-// site's class crosses with its own properties, for the template to read.
-function encodeValue(value, register, keepBuffers = false, readInstances = false) {
+// site's class crosses with its own properties, for the template to read. `again`: an earlier
+// encoding that stands alone (see `standsAlone`), given back itself where `value` encodes to the
+// same. `sendApart`: sends the text of one of `givenValues` that `value` holds, which is named there.
+function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null) {
   const stack = [];
   const stackPaths = [];
   const path = [];
@@ -257,6 +335,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
   let finished = 0;
   // How many `eleventyComputed` keys the path goes through.
   let computed = 0;
+  // The number of the comparison of the whole value with `again`, while it runs: what it met needs
+  // no index, as an encoding that stands alone refers to none.
+  let comparison = 0;
 
   function done(v, wire, byReference) {
     const id = finished++;
@@ -271,6 +352,55 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
   function rewind(count) {
     while (kept.length && seen.get(kept[kept.length - 1]).id >= count) seen.delete(kept.pop());
     finished = count;
+  }
+
+  // Whether `v` would be encoded as `wire`, an encoding that stands alone, with what `enc` notes of
+  // it noted. Far cheaper than encoding it; `false` where that isn't plain to see.
+  function matches(v, wire, shared, depth = stack.length) {
+    if (typeof v === "number") return v === wire && !Object.is(v, -0);
+    if (v === undefined) return wire !== null && wire.$u === 1;
+    if (v === null || typeof v !== "object") return v === wire;
+    if (wire === null || typeof wire !== "object") return false;
+    v = unwrapHook(v);
+    if (utilTypes.isProxy(v) || computedObjects.has(v)) return false;
+    const rid = refHook(v);
+    if (rid >= 0) return wire.$R === rid;
+    sentObjects.add(v);
+    const proto = Object.getPrototypeOf(v);
+    if (proto === Date.prototype) return wire.$d === Date.prototype.getTime.call(v) && Object.keys(v).length === 0;
+    const list = proto === Array.prototype && Array.isArray(v);
+    if ((!list && proto !== Object.prototype && proto !== null) || depth >= MAX_DEPTH) return false;
+    const byReference = list || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    if (byReference && (comparison !== 0 ? sentObjects.metBefore(v, comparison) : seen.has(v))) return false;
+    // Symbols, and what `Object.keys` doesn't list, make the two differ in length or order.
+    const names = Reflect.ownKeys(v);
+    if (list) {
+      if (!Array.isArray(wire) || wire.length !== v.length || names.length !== v.length + 1) return false;
+      for (let i = 0; i < v.length; i++) {
+        if (!Object.prototype.hasOwnProperty.call(v, i) || !matches(v[i], wire[i], true, depth + 1)) return false;
+      }
+    } else {
+      const entries = wire.$o;
+      if (entries === undefined || entries.length !== names.length) return false;
+      for (let i = 0; i < names.length; i++) {
+        const key = names[i];
+        const [was, item] = entries[i];
+        if (key !== was) return false;
+        const d = ownDescriptor(v, key);
+        if (!d.enumerable) return false;
+        if (!("value" in d)) {
+          if (d.get === undefined || !trapGetters.has(d.get) || !TRAP_KEYS.has(key) || item === null || item.$u !== 1) return false;
+        } else if (key === "eleventyComputed") {
+          // Its objects are noted by the way there: only one Brrrty has is known to be the same.
+          const x = unwrapHook(d.value);
+          if (x === null || typeof x !== "object" || item === null || utilTypes.isProxy(x) || refHook(x) < 0 || item.$R !== refHook(x)) return false;
+        } else if (!matches(d.value, item, byReference, depth + 1)) {
+          return false;
+        }
+      }
+    }
+    if (comparison === 0) done(v, null, byReference);
+    return true;
   }
 
   function encodeString(s) {
@@ -335,8 +465,20 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
     const plainObject = proto === Object.prototype || proto === null;
     const byReference = !plainObject || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
-    const again = byReference ? seen.get(v) : undefined;
-    if (again) return { $i: again.id };
+    const before = byReference ? seen.get(v) : undefined;
+    if (before) return { $i: before.id };
+    const given = sendApart === null || stack.length === 0 ? undefined : givenValues.get(v);
+    if (given !== undefined) {
+      const from = finished;
+      if (matches(v, given.wire, shared)) {
+        if (given.id === null) {
+          given.id = nextPiece++;
+          sendApart(given.id, given.text);
+        }
+        return { $P: given.id };
+      }
+      rewind(from);
+    }
     if (proto === Date.prototype) {
       const extra = Object.keys(v);
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
@@ -364,6 +506,10 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       return { $x: `a value nested more than ${MAX_DEPTH} objects and arrays deep` };
     }
     if (Array.isArray(v) && proto === Array.prototype) {
+      if ((!lending || stack.length > 0) && lentLists.has(v)) {
+        crossedLists.set(v, lentLists.get(v));
+        lentLists.delete(v);
+      }
       // Templates can read a property set on an array (`list.total`).
       const extra = Object.keys(v).filter((k) => !(String(k >>> 0) === k && (k >>> 0) !== 4294967295));
       if (extra.length) return { $x: `an array with other properties (${extra.join(", ")})` };
@@ -462,5 +608,10 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     return { $x: describeObject(v) };
   }
 
+  if (again !== null) {
+    comparison = ++comparisons;
+    if (matches(value, again, false)) return again;
+    comparison = 0;
+  }
   return enc(value, false);
 }

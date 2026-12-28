@@ -28,13 +28,17 @@
 //!   reading a computed key sees the key's original value, and a computed
 //!   `permalink` reading `page.url` is a cycle.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::runtime::PageStep;
+use brrrty_js::traps::FollowWrites;
 use indexmap::IndexMap;
 
+use super::js::Gave;
 use crate::frontmatter::Data;
 use crate::permalink::{Locator, Permalink};
 use crate::problem::{Problem, codes};
@@ -94,6 +98,54 @@ pub(crate) struct Applied {
     pub permalink: Permalink,
     /// The functions that read `collections`, to run once they are built.
     pub deferred: Vec<AfterCollections>,
+    /// Keys set here that Nunjucks doesn't see (see [`hides`]).
+    pub hidden: Vec<String>,
+}
+
+/// Whether setting a top-level key that holds `old` to what an entry `gave` hides it from Nunjucks. 11ty 2.x
+/// gives a paginated page its data as a proxy of the page's own values over the template's,
+/// without a `set` trap: a key only the template's data has is made non-enumerable by being set,
+/// so Nunjucks, which copies the data, doesn't get it. Liquid and `data.key` in JavaScript still
+/// do. lodash doesn't set a value equal to the one there: for a list or object, the same one, not
+/// one with the same in it (probed on 1.0.2, 2.0.0, 2.0.1 and 3.0.0).
+fn hides(old: Option<&Value>, gave: &Gave) -> bool {
+    match (old, &gave.value) {
+        (None, _) => false,
+        (Some(Value::Undefined), Value::Undefined) | (Some(Value::Null), Value::Null) => false,
+        (Some(Value::Bool(a)), Value::Bool(b)) => a != b,
+        (Some(Value::Number(a)), Value::Number(b)) => a != b && !(a.is_nan() && b.is_nan()),
+        (Some(Value::String(a)), Value::String(b)) => a != b,
+        // value-wildcard-ok: two of different kinds, or lists and objects, which `kept` is about
+        _ => !gave.kept,
+    }
+}
+
+/// The keys of a page that setting them hides from Nunjucks (see [`hides`]).
+struct Hiding<'a> {
+    /// The template's data, on a page where that can happen.
+    under: Option<&'a Data>,
+    keys: Vec<String>,
+}
+
+impl Hiding<'_> {
+    /// The template's value of the top-level key at `path`.
+    fn under(&self, path: &[String]) -> Option<&Value> {
+        match path {
+            [key] => self.under?.get(key),
+            _ => None,
+        }
+    }
+}
+
+/// `data` as Nunjucks gets it: without the keys in `hidden`.
+pub(crate) fn without_hidden<'a>(data: &'a Data, hidden: &[String]) -> Cow<'a, Data> {
+    let mut seen = Cow::Borrowed(data);
+    for key in hidden {
+        if seen.contains_key(key) {
+            seen.to_mut().shift_remove(key);
+        }
+    }
+    seen
 }
 
 /// A computed function that reads `collections`: 11ty runs it after the
@@ -103,6 +155,8 @@ pub(crate) struct AfterCollections {
     path: Vec<String>,
     key: String,
     what: Late,
+    /// The template's data has the key this sets, on a page where that can hide it.
+    clashes: bool,
 }
 
 /// What a deferred entry is.
@@ -126,15 +180,73 @@ impl AfterCollections {
     }
 }
 
+/// What a deferred function wrote onto the data of a page in its collections.
+pub(crate) struct PageWrite {
+    /// The item's `inputPath`, `url` and `outputPath`.
+    pub page: [Value; 3],
+    pub key: String,
+    pub value: Value,
+    /// Where the order of the calls isn't known, what this call added itself.
+    pub added: Option<Added>,
+}
+
+/// How one call added to a page's data (see [`FollowWrites::Add`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Added {
+    /// How many promise steps after it started. `None`: not known.
+    pub step: Option<u32>,
+    /// The value is what it put at the end of a list.
+    pub list: bool,
+}
+
+/// A function's result, without what was written onto pages, which goes to `writes`: `Some` when
+/// the worker says something was.
+fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
+    let Value::Object(o) = &v else {
+        return v;
+    };
+    let (Some(result), Some(Value::Array(list))) = (o.get("brrrty:result"), o.get("brrrty:writes"))
+    else {
+        return v;
+    };
+    let writes = writes.get_or_insert_default();
+    for w in list.iter() {
+        if let Value::Array(w) = w
+            && let [input, url, output, Value::String(key), value, how @ ..] = w.as_slice()
+        {
+            let added = if let [Value::Number(step), Value::Bool(list), _] = how {
+                Some(Added {
+                    step: (*step >= 0.0).then_some(*step as u32),
+                    list: *list,
+                })
+            } else {
+                None
+            };
+            writes.push(PageWrite {
+                page: [input.clone(), url.clone(), output.clone()],
+                key: key.to_string(),
+                value: value.clone(),
+                added,
+            });
+        }
+    }
+    result.clone()
+}
+
 /// Run the entries a page's computed data deferred, in order, on its data
 /// with the collections in it, and set each result. Gives back what the
-/// renders read as undefined, for the caller's `missing_data_problem` check.
+/// renders read as undefined, for the caller's `missing_data_problem` check, and puts what the
+/// functions wrote onto pages in `writes` (see [`FollowWrites`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_deferred(
     data: &mut Data,
     deferred: &[AfterCollections],
     traps: &[(String, String)],
     langs: &Langs<'_>,
     shown: &Path,
+    follow: FollowWrites,
+    writes: &mut Option<Vec<PageWrite>>,
+    hidden: &mut Vec<String>,
 ) -> Result<BTreeSet<String>, Problem> {
     let mut undefined = BTreeSet::new();
     if deferred.is_empty() {
@@ -155,8 +267,11 @@ pub(crate) fn run_deferred(
     let mut at = 0;
     while at < deferred.len() {
         let d = &deferred[at];
-        let set = |data: &mut Data, d: &AfterCollections, value: Value| {
-            set_path(data, &d.path, value).map_err(|why| {
+        let set = |data: &mut Data, hidden: &mut Vec<String>, d: &AfterCollections, gave: Gave| {
+            if d.clashes && hides(data.get(d.root()), &gave) {
+                hidden.push(d.key.clone());
+            }
+            set_path(data, &d.path, gave.value).map_err(|why| {
                 unsupported(
                     format!("computed key `{}` can't be set: {why}", d.key),
                     format!(
@@ -173,12 +288,19 @@ pub(crate) fn run_deferred(
                 &d.key,
                 langs,
                 shown,
-                data,
+                &without_hidden(
+                    data,
+                    if plan.engine.lang == Some(Lang::Nunjucks) && plan.extension.is_none() {
+                        hidden
+                    } else {
+                        &[]
+                    },
+                ),
                 None,
                 &mut undefined,
                 traps,
             )?;
-            set(data, d, out.clone())?;
+            set(data, hidden, d, Gave::made(out.clone()))?;
             if let Some(p) = page.as_mut() {
                 p.set(&d.key, &out);
             }
@@ -209,21 +331,65 @@ pub(crate) fn run_deferred(
             page = Some(p);
         }
         let p = page.as_mut().expect("just made");
-        let values = p.run(&run).map_err(|(which, e)| match which {
+        let following = brrrty_js::traps::swap_follow_writes(follow);
+        let values = p.run(&run);
+        brrrty_js::traps::swap_follow_writes(following);
+        let values = values.map_err(|(which, e)| match which {
             Some(n) => Problem {
                 message: format!("{} (computing `{}`)", e.message, deferred[from + n].key),
                 ..e
             },
             None => e,
         })?;
-        for (d, value) in deferred[from..at].iter().zip(values) {
-            set(data, d, value)?;
+        for (d, gave) in deferred[from..at].iter().zip(values) {
+            let value = take_writes(gave.value, writes);
+            set(data, hidden, d, Gave { value, ..gave })?;
         }
     }
     if let Some(p) = page {
         p.finish()?;
     }
     Ok(undefined)
+}
+
+/// A page's data in Node, sent only once a function has to run there.
+struct NodePage<'a> {
+    calls: &'a super::JsCalls,
+    base: &'a Data,
+    locator: &'a Locator<'a>,
+    /// The computed keys.
+    keys: Vec<String>,
+    shown: &'a Path,
+    open: Option<super::JsPage<'a>>,
+    /// What was set before it was sent.
+    set: Vec<(String, Value)>,
+}
+
+impl<'a> NodePage<'a> {
+    fn opened(&mut self) -> Result<&mut super::JsPage<'a>, Problem> {
+        if self.open.is_none() {
+            let (mut p, _) = self.calls.page_with_vars(
+                &Value::Object(Arc::new(self.base.clone())),
+                self.locator.traps,
+                &self.keys,
+                &[],
+                self.shown,
+            )?;
+            for (key, value) in self.set.drain(..) {
+                p.set(&key, &value);
+            }
+            self.open = Some(p);
+        }
+        Ok(self.open.as_mut().expect("just made"))
+    }
+
+    /// Set a dotted key of the page's data, wherever it is.
+    fn set(&mut self, key: &str, value: &Value) {
+        match self.open.as_mut() {
+            Some(p) => p.set(key, value),
+            None => self.set.push((key.to_string(), value.clone())),
+        }
+    }
 }
 
 /// Roots that decide where a page goes or which collections it is in: a
@@ -420,6 +586,7 @@ impl Plan {
                 path: leaf.path.clone(),
                 key: names[i].clone(),
                 what,
+                clashes: false,
             });
         }
         let now = order.into_iter().filter(|i| !later.contains(i)).collect();
@@ -489,8 +656,14 @@ impl Plan {
         base: &IndexMap<String, Value>,
         undefined: &mut BTreeSet<String>,
         locator: &Locator<'_>,
+        fallback: Option<&Data>,
     ) -> Result<Applied, Problem> {
-        let mut data = base.clone();
+        let mut data = super::plain::PageData::new(base.clone());
+        let mut hiding = Hiding {
+            under: fallback,
+            keys: Vec::new(),
+        };
+        let nunjucks = self.engine.lang == Some(Lang::Nunjucks) && self.extension.is_none();
         let calls = if self.has_functions() {
             Some(super::js_calls().ok_or_else(|| {
                 Problem::error(
@@ -502,9 +675,19 @@ impl Plan {
         } else {
             None
         };
-        let mut page = None;
+        let mut page = calls.as_deref().map(|calls| NodePage {
+            calls,
+            base,
+            locator,
+            keys: self.leaves.iter().map(|l| l.path.join(".")).collect(),
+            shown,
+            open: None,
+            set: Vec::new(),
+        });
+        // The functions Brrrty works out by itself, by entry.
+        let mut plain: Vec<Option<Arc<super::plain::Body>>> = vec![None; self.leaves.len()];
         let deferred;
-        let order = match &calls {
+        let order = match page.as_mut() {
             None => {
                 let order = self.order.clone().unwrap_or_default();
                 let reads: Vec<Vec<String>> = self.reads.iter().flatten().cloned().collect();
@@ -512,53 +695,62 @@ impl Plan {
                 deferred = later;
                 now
             }
-            Some(calls) => {
-                let keys: Vec<String> = self.leaves.iter().map(|l| l.path.join(".")).collect();
-                // The page's data and what each function reads of it, in
-                // one round trip.
-                let functions: Vec<brrrty_js::FnHandle> = self
-                    .leaves
-                    .iter()
-                    .zip(&self.reads)
-                    .filter_map(|(leaf, read)| match (read, &leaf.value) {
-                        (None, Value::Function(f)) => Some(*f),
-                        _ => None,
-                    })
-                    .collect();
-                let (p, found) = calls.page_with_vars(
-                    &Value::Object(Arc::new(base.clone())),
-                    locator.traps,
-                    &keys,
-                    &functions,
-                    shown,
-                )?;
+            Some(page) => {
                 for leaf in &self.leaves {
                     if lodash_get(&data, &leaf.path).is_none() {
-                        self.set(&mut data, &leaf.path, Value::String("".into()), shown)?;
+                        let empty = Gave::made(Value::String("".into()));
+                        self.set(&mut data, &mut hiding, &leaf.path, empty, shown)?;
                     }
                 }
-                let mut found = found.into_iter();
-                let mut reads = Vec::with_capacity(self.leaves.len());
-                for (leaf, read) in self.leaves.iter().zip(&self.reads) {
-                    reads.push(match (read, &leaf.value) {
-                        (Some(r), _) => r.clone(),
-                        (None, Value::Function(_)) => found.next().unwrap_or_default(),
-                        (None, _) => Vec::new(),
-                    });
+                // What each entry reads. For the functions Brrrty can't follow, the page's data
+                // and what each reads of it come in one round trip.
+                let mut reads: Vec<Vec<String>> = Vec::with_capacity(self.leaves.len());
+                let mut asked: Vec<(usize, brrrty_js::FnHandle)> = Vec::new();
+                for (i, (leaf, read)) in self.leaves.iter().zip(&self.reads).enumerate() {
+                    let mut found = read.clone().unwrap_or_default();
+                    if let (None, Value::Function(f)) = (read, &leaf.value) {
+                        // The items of a collection a page paginates are more than plain data.
+                        let body = page
+                            .calls
+                            .plain_body(*f)
+                            .filter(|_| locator.collections.is_none());
+                        let ran = body
+                            .as_ref()
+                            .and_then(|b| b.run(&data, locator.traps, Some(&mut found)));
+                        if ran.is_some() {
+                            plain[i] = body;
+                        } else {
+                            asked.push((i, *f));
+                        }
+                    }
+                    reads.push(found);
+                }
+                if !asked.is_empty() {
+                    let functions: Vec<_> = asked.iter().map(|(_, f)| *f).collect();
+                    let (p, found) = page.calls.page_with_vars(
+                        &Value::Object(Arc::new(base.clone())),
+                        locator.traps,
+                        &page.keys,
+                        &functions,
+                        shown,
+                    )?;
+                    page.open = Some(p);
+                    for ((i, _), found) in asked.into_iter().zip(found) {
+                        reads[i] = found;
+                    }
                 }
                 let order = self.order_by(&reads).map_err(|e| e.with_path(shown))?;
                 let (now, later) = self.split_deferred(order, &reads, shown)?;
                 deferred = later;
                 // Handing Node the collections is not free: only for a function that reads them now.
                 let reads_now = |i: &usize| reads[*i].iter().any(|r| r == "collections");
-                let p = if locator.collections.is_some() && now.iter().any(reads_now) {
+                if locator.collections.is_some() && now.iter().any(reads_now) {
                     let data = scope_with(base, locator.collections);
-                    let (p, _) = calls.page_with_vars(&data, locator.traps, &keys, &[], shown)?;
-                    p
-                } else {
-                    p
-                };
-                page = Some(p);
+                    let (p, _) =
+                        page.calls
+                            .page_with_vars(&data, locator.traps, &page.keys, &[], shown)?;
+                    page.open = Some(p);
+                }
                 now
             }
         };
@@ -571,31 +763,60 @@ impl Plan {
                 && matches!(step.value, Value::Function(_))
                 && let Some(p) = page.as_mut()
             {
-                // This function and the ones right after it, in one round
-                // trip: each runs on the page's data in the runtime, and
-                // its result is set there for the next.
-                let mut run: Vec<(usize, String, brrrty_js::FnHandle)> = Vec::new();
+                // This function and the ones right after it, in one round trip: each runs on the
+                // page's data in the runtime, and its result is set there for the next. What
+                // Brrrty works out by itself is set between them, so that no other page's
+                // functions run there in the meantime. Where no function before it goes to
+                // Node, it needs no trip.
+                let mut run: Vec<(usize, String, brrrty_js::FnHandle, Option<Value>)> = Vec::new();
                 while let Some(&i) = order.get(at) {
                     let next = &self.leaves[i];
                     let (Value::Function(f), None) = (&next.value, next.page) else {
                         break;
                     };
-                    run.push((i, next.path.join("."), *f));
+                    let key = next.path.join(".");
+                    let value = plain[i]
+                        .as_ref()
+                        .and_then(|b| b.run(&data, locator.traps, None))
+                        .filter(super::plain::crosses);
+                    match &value {
+                        Some(value) => {
+                            let gave = Gave::made(value.clone());
+                            self.set(&mut data, &mut hiding, &next.path, gave, shown)?;
+                        }
+                        None => data.wait_for(&next.path),
+                    }
                     at += 1;
+                    match value {
+                        Some(value) if run.is_empty() => p.set(&key, &value),
+                        value => run.push((i, key, *f, value)),
+                    }
                 }
-                let calls: Vec<(brrrty_js::FnHandle, Option<&str>)> = run
+                if run.is_empty() {
+                    continue;
+                }
+                let steps: Vec<PageStep<'_>> = run
                     .iter()
-                    .map(|(_, key, f)| (*f, Some(key.as_str())))
+                    .map(|(_, key, f, value)| match value {
+                        Some(value) => PageStep::Set(key, value),
+                        None => PageStep::Call(*f, Some(key)),
+                    })
                     .collect();
-                let values = p.run(&calls).map_err(|(which, e)| match which {
-                    Some(n) => Problem {
-                        message: format!("{} (computing `{}`)", e.message, run[n].1),
-                        ..e
-                    },
-                    None => e,
-                })?;
-                for ((i, _, _), value) in run.iter().zip(values) {
-                    self.set(&mut data, &self.leaves[*i].path, value, shown)?;
+                let values = p
+                    .opened()?
+                    .run_steps(&steps)
+                    .map_err(|(which, e)| match which {
+                        Some(n) => Problem {
+                            message: format!("{} (computing `{}`)", e.message, run[n].1),
+                            ..e
+                        },
+                        None => e,
+                    })?;
+                for ((i, _, _, known), gave) in run.iter().zip(values) {
+                    if known.is_none() {
+                        let path = &self.leaves[*i].path;
+                        self.set(&mut data, &mut hiding, path, gave, shown)?;
+                    }
                 }
                 continue;
             }
@@ -603,10 +824,36 @@ impl Plan {
             let value = if let Some(entry) = step.page {
                 // 11ty writes the file `page.outputPath` names, so that
                 // run decides where the page goes.
+                // A permalink that is a function runs in Node, on the page's data there.
+                let own = |v: Option<&Value>| matches!(v, Some(Value::Function(_)));
+                let in_node = locator.hook.is_some()
+                    || own(data.get("permalink"))
+                    || matches!(data.get("eleventyComputed"), Some(Value::Object(c)) if own(c.get("permalink")))
+                        && matches!(
+                            data.get("permalink"),
+                            None | Some(Value::Null | Value::Undefined)
+                        );
+                // The permalink is placed by reading `data.permalink`, which still works.
+                let seen = match locator.data_engine.lang {
+                    Some(Lang::Nunjucks) => {
+                        let mut seen = without_hidden(&data, &hiding.keys);
+                        if let Some(v) = data.get("permalink")
+                            && !seen.contains_key("permalink")
+                        {
+                            seen.to_mut().insert("permalink".into(), v.clone());
+                        }
+                        seen
+                    }
+                    _ => Cow::Borrowed(&*data),
+                };
                 let found = locator.locate_placed(
-                    &data,
+                    &seen,
                     undefined,
-                    page.as_mut(),
+                    match page.as_mut() {
+                        Some(p) if in_node => Some(p.opened()?),
+                        Some(p) => p.open.as_mut(),
+                        None => None,
+                    },
                     self.permalink_computed_by_code
                         .then(|| base.get("permalink")),
                 )?;
@@ -623,30 +870,34 @@ impl Plan {
                     &key,
                     langs,
                     shown,
-                    &data,
+                    &without_hidden(&data, if nunjucks { &hiding.keys } else { &[] }),
                     locator.collections,
                     undefined,
                     locator.traps,
                 )?
             };
             if matches!(step.value, Value::Array(_))
-                && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
+                && matches!(data.get("eleventyComputed"), Some(Value::Object(_)))
             {
                 // 11ty renders an array in place, so the data's own
                 // `eleventyComputed` shows the rendered strings (probed).
-                let _ = set_path(Arc::make_mut(own), &step.path, value.clone());
+                let mut own = vec!["eleventyComputed".to_string()];
+                own.extend(step.path.iter().cloned());
+                let _ = data.set(&own, value.clone());
                 if let Some(p) = page.as_mut() {
                     p.set(&format!("eleventyComputed.{key}"), &value);
                 }
             }
-            self.set(&mut data, &step.path, value.clone(), shown)?;
+            let gave = Gave::made(value.clone());
+            self.set(&mut data, &mut hiding, &step.path, gave, shown)?;
             if let Some(p) = page.as_mut() {
                 p.set(&key, &value);
             }
         }
-        if let Some(p) = page {
+        if let Some(p) = page.and_then(|p| p.open) {
             p.finish()?;
         }
+        let mut data = data.into_data();
         // The data is a JavaScript object: index-like keys come first. The
         // base is in that order already, so only the objects a computed
         // value was set in can be out of it; the rest stay shared.
@@ -668,19 +919,31 @@ impl Plan {
         Ok(Applied {
             data,
             permalink,
-            deferred,
+            deferred: deferred
+                .into_iter()
+                .map(|d| AfterCollections {
+                    clashes: hiding.under(&d.path).is_some(),
+                    ..d
+                })
+                .collect(),
+            hidden: hiding.keys,
         })
     }
 
-    /// `lodash.set` of a computed result, or the problem when Brrrty can't.
+    /// `lodash.set` of a computed result, noting whether that hides the key, or the problem when
+    /// Brrrty can't.
     fn set(
         &self,
-        data: &mut Data,
+        data: &mut super::plain::PageData,
+        hiding: &mut Hiding<'_>,
         path: &[String],
-        value: Value,
+        gave: Gave,
         shown: &Path,
     ) -> Result<(), Problem> {
-        set_path(data, path, value).map_err(|why| {
+        if hides(hiding.under(path), &gave) {
+            hiding.keys.push(path.join("."));
+        }
+        data.set(path, gave.value).map_err(|why| {
             unsupported(
                 format!("computed key `{}` can't be set: {why}", path.join(".")),
                 format!(

@@ -72,14 +72,15 @@ impl Drop for ConfigFiles<'_> {
     }
 }
 
-/// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`.
+/// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`. `order_check`:
+/// whether the build runs the check, unless `watch` had it left out.
 pub fn apply(
     root: &Path,
     node: brrrty_node::AskedNode,
     config: &mut ConfigOptions,
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
-    order_check: bool,
+    (order_check, watch): (bool, Option<&crate::order_record::Watch>),
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
     let program = node.path().to_path_buf();
@@ -90,7 +91,8 @@ pub fn apply(
             codes::CONFIG_ERROR,
             format!("the 11ty config can't run: {missing}"),
         )]),
-        _ => Ok(()),
+        Some(Ok(info)) => Ok(Some(info)),
+        None => Ok(None),
     };
     // The config 11ty reads: the build script's `--config`, else the first default name.
     let named = brrrty_config::eleventy_cli::current_config(root);
@@ -117,14 +119,28 @@ pub fn apply(
     brrrty_js::rerun::begin(root);
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
-        let started =
-            brrrty_node::Worker::start_for_config(&program, root, run_mode, order_check, &file);
-        if let Err(problems) = is_node() {
+        let check = order_check && !brrrty_js::order_check::skipped(root);
+        brrrty_core::trace::phase("Node being started");
+        let started = brrrty_node::Worker::start_for_config(&program, root, run_mode, check, &file);
+        brrrty_core::trace::phase("Node started");
+        // None of the site's code has run.
+        let discard = |started: Result<brrrty_node::Worker, _>| {
             if let Ok(worker) = started {
                 worker.discard();
             }
-            return Err(problems);
+        };
+        match is_node() {
+            Err(problems) => {
+                discard(started);
+                return Err(problems);
+            }
+            Ok(Some(node)) if watch.is_some_and(|w| w.runs_in(&node)) => {
+                discard(started);
+                continue;
+            }
+            Ok(_) => {}
         }
+        brrrty_core::trace::phase("Node's version known");
         let mut worker = started.map_err(|e| {
             vec![problem(
                 format!(
@@ -329,7 +345,13 @@ pub fn apply(
         match name.as_str() {
             "idattribute" => config.id_attribute = true,
             "inputpathtourl" => config.input_path_to_url = true,
-            "htmlbase" => config.html_base = true,
+            "htmlbase" => {
+                config.html_base = Some(if val("htmlBaseEmptyHref").is_some() {
+                    brrrty_core::plugins::rss::HtmlBase::Empty
+                } else {
+                    brrrty_core::plugins::rss::HtmlBase::PathPrefix
+                });
+            }
             "render" => config.render_plugin = true,
             _ => {}
         }
@@ -555,53 +577,58 @@ pub fn apply(
     let normalize = |what: &str, v: &Value| -> Result<Vec<String>, Vec<Problem>> {
         brrrty_config::normalize_template_formats(what, strings(Some(v))).map_err(fmt_err)
     };
-    if !config.template_formats_set {
-        let set = match val("templateFormats") {
+    // What `addTemplate` and `addTemplateFormats` add in Node joins whichever list is the base.
+    if let Some(Value::Array(a)) = val("virtualTemplates") {
+        for t in a.iter() {
+            let mut data = brrrty_core::frontmatter::Data::default();
+            if let Some(Value::Object(o)) = get(t, "data") {
+                data = (**o).clone();
+            }
+            config.virtual_templates.push(brrrty_core::VirtualTemplate {
+                input_path: text(get(t, "inputPath")).unwrap_or_default(),
+                content: text(get(t, "content")).unwrap_or_default(),
+                data,
+            });
+        }
+    }
+    let mut added = Vec::new();
+    if let Some(Value::Array(a)) = val("templateFormatsAdded") {
+        for x in a.iter() {
+            added.extend(normalize("`addTemplateFormats`", x)?);
+        }
+    }
+    let base = if config.template_formats_set {
+        config.template_formats.take()
+    } else {
+        added.extend(config.added_template_formats.iter().cloned());
+        match val("templateFormats") {
             Some(f) => Some(normalize("`setTemplateFormats`", f)?),
             None => match js_returned.and_then(|r| get(r, "templateFormats")) {
                 Some(f) => Some(normalize("`templateFormats`", f)?),
                 None => None,
             },
-        };
-        let mut added = Vec::new();
-        if let Some(Value::Array(a)) = val("virtualTemplates") {
-            for t in a.iter() {
-                let mut data = brrrty_core::frontmatter::Data::default();
-                if let Some(Value::Object(o)) = get(t, "data") {
-                    data = (**o).clone();
-                }
-                config.virtual_templates.push(brrrty_core::VirtualTemplate {
-                    input_path: text(get(t, "inputPath")).unwrap_or_default(),
-                    content: text(get(t, "content")).unwrap_or_default(),
-                    data,
-                });
-            }
         }
-        if let Some(Value::Array(a)) = val("templateFormatsAdded") {
-            for x in a.iter() {
-                added.extend(normalize("`addTemplateFormats`", x)?);
-            }
-        }
-        added.extend(config.added_template_formats.iter().cloned());
-        let formats = match set {
-            Some(f) => Some(f),
-            None if !added.is_empty() => Some(
-                ["liquid", "md", "njk", "html", "11ty.js"]
-                    .map(String::from)
-                    .to_vec(),
-            ),
-            None => None,
-        }
-        .map(|mut f| {
-            for a in added {
-                if !f.contains(&a) {
-                    f.push(a);
-                }
-            }
-            f
-        });
-        config.template_formats = formats.filter(|f| !f.is_empty());
+    };
+    let formats = match base {
+        Some(f) => Some(f),
+        None if !added.is_empty() => Some(
+            ["liquid", "md", "njk", "html", "11ty.js"]
+                .map(String::from)
+                .to_vec(),
+        ),
+        None => None,
     }
+    .map(|mut f| {
+        for a in added {
+            if !f.contains(&a) {
+                f.push(a);
+            }
+        }
+        f
+    });
+    // An empty list the Rhai config set stays what it set.
+    let set = config.template_formats_set;
+    config.template_formats = formats.filter(|f| set || !f.is_empty());
 
     // Template engines from the returned object, unless the Rhai config changed them.
     if config.template_engines == brrrty_core::TemplateEngines::default() {
@@ -779,6 +806,16 @@ pub fn apply(
             config.problems.push(p);
         }
     }
+    // Its default base under these is the prefix, not `""`; which of the two plugins 11ty
+    // keeps depends on the order they are added.
+    if config.html_base == Some(brrrty_core::plugins::rss::HtmlBase::Empty)
+        && (config.rss_filters || !config.feeds.is_empty())
+    {
+        blocking.push(format!(
+            "{}: the HTML `<base>` plugin with `baseHref: \"\"` and the RSS plugin, which Brrrty doesn't run together yet",
+            shown.display()
+        ));
+    }
     if !blocking.is_empty() && config.unported.is_none() {
         config.unported = Some(
             Problem::error(
@@ -852,6 +889,17 @@ const LIQUID_THIS: &[(&str, &str)] = &[
     ("liquid", "the LiquidJS engine"),
 ];
 
+/// A Liquid shortcode's `this` is `{ ctx, page, eleventy }`. A template whose shortcode names `ctx`
+/// renders in Node, which has it; a read from Brrrty's own Liquid is by another way.
+const LIQUID_SHORTCODE_THIS: &[(&str, &str)] = &[
+    ("context", "LiquidJS's variable scope"),
+    ("liquid", "the LiquidJS engine"),
+    (
+        "ctx",
+        "LiquidJS's render context (Brrrty gives it to a shortcode that reads `this.ctx` in its own source)",
+    ),
+];
+
 /// Turn the recorded filter and shortcode functions into ones that call Node.
 fn add_filters(
     v: &Value,
@@ -885,6 +933,7 @@ fn add_filters(
     let mut events_runner = None;
     let mut markdown_runner = None;
     let mut njk_runner = None;
+    let mut liquid_runner = None;
     let mut date_runner = None;
     let mut url_runner = None;
     for f in fns.iter() {
@@ -898,6 +947,12 @@ fn add_filters(
             Some("njkRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     njk_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("liquidRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    liquid_runner = Some(*h);
                 }
                 continue;
             }
@@ -1082,7 +1137,7 @@ fn add_filters(
                     brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match nunjucks {
                     Some(filter) => {
-                        let call = |vars: Option<&brrrty_js::TemplateVars>| {
+                        let call = |vars: Option<&std::sync::Arc<brrrty_js::TemplateVars>>| {
                             brrrty_js::functions::with_safe_args(safe_args.clone(), || {
                                 caller.call(
                                     h,
@@ -1178,7 +1233,15 @@ fn add_filters(
             }
         }
         if engine != FilterEngine::Nunjucks {
-            let run = make(Settle::Await, LIQUID_THIS, None);
+            let run = make(
+                Settle::Await,
+                if shortcode.is_some() {
+                    LIQUID_SHORTCODE_THIS
+                } else {
+                    LIQUID_THIS
+                },
+                None,
+            );
             match shortcode {
                 Some(paired) => {
                     config
@@ -1234,6 +1297,17 @@ fn add_filters(
         config.js_functions.push(stats.clone());
         config.js_njk = Some(brrrty_core::JsNjk {
             run: njk_run(runner, shown, stats),
+        });
+    }
+    if let Some(runner) = liquid_runner {
+        let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(
+            "Liquid tags",
+            "Liquid tags",
+        ));
+        config.js_functions.push(stats.clone());
+        config.js_liquid = Some(brrrty_core::JsLiquid {
+            tags: strings(get(v, "values").and_then(|x| get(x, "liquidTags"))),
+            run: liquid_run(runner, stats),
         });
     }
     if let Some(runner) = preprocess_runner.filter(|_| !preprocessors.is_empty()) {
@@ -1624,9 +1698,15 @@ fn chain(
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>()
         .join("`, `");
-    let handles: Vec<_> = run.iter().map(|t| t.h).collect();
-    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
-        let page = on.page;
+    let handles: std::sync::Arc<[_]> = run.iter().map(|t| t.h).collect();
+    let planned = handles.clone();
+    let plan = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
+        if let Some(caller) = brrrty_js::functions::installed() {
+            let (this, args) = transform_call(content, on, buffer);
+            caller.plan_chain(&planned, This::Value(&this), &args);
+        }
+    });
+    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer, turn| {
         let fail = |at: usize, why: String| {
             format!(
                 "{}the transform `{}` (from {shown}) failed: {why}",
@@ -1637,20 +1717,7 @@ fn chain(
         let Some(caller) = brrrty_js::functions::installed() else {
             return Err(fail(0, "Node isn't running".to_string()));
         };
-        let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
-        let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
-        let mut o = indexmap::IndexMap::new();
-        o.insert("inputPath".to_string(), input);
-        o.insert("outputPath".to_string(), output.clone());
-        o.insert("url".to_string(), url);
-        o.insert("page".to_string(), page.clone());
-        o.insert("baseHref".to_string(), Value::Undefined);
-        let this = Value::Object(std::sync::Arc::new(o));
-        let mut args = vec![Value::String(content.into()), output];
-        // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
-        if buffer {
-            args.push(Value::Bool(true));
-        }
+        let (this, mut args) = transform_call(content, on, buffer);
         let not_text = |at: usize, other: Value| {
             fail(
                 at,
@@ -1674,13 +1741,37 @@ fn chain(
             }
             return Ok(args[0].to_js_string());
         }
-        match caller.call_chain(&handles, This::Value(&this), &args) {
+        match caller.call_chain(&handles, This::Value(&this), &args, turn) {
             Ok(v) => Ok(v.to_js_string()),
             Err((at, ChainStop::NotText(other))) => Err(not_text(at, other)),
             Err((at, ChainStop::Failed(why))) => Err(fail(at, why)),
         }
     });
-    brrrty_core::JsConfigTransform { name, stage, run }
+    brrrty_core::JsConfigTransform {
+        name,
+        stage,
+        run,
+        plan,
+    }
+}
+
+/// The `this` and the arguments of a page's transforms.
+fn transform_call(content: &str, on: &TransformPage, buffer: bool) -> (Value, Vec<Value>) {
+    let page = on.page;
+    let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
+    let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
+    let mut o = indexmap::IndexMap::new();
+    o.insert("inputPath".to_string(), input);
+    o.insert("outputPath".to_string(), output.clone());
+    o.insert("url".to_string(), url);
+    o.insert("page".to_string(), page.clone());
+    o.insert("baseHref".to_string(), Value::Undefined);
+    let mut args = vec![Value::String(content.into()), output];
+    // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
+    if buffer {
+        args.push(Value::Bool(true));
+    }
+    (Value::Object(std::sync::Arc::new(o)), args)
 }
 
 /// The posthtml pass of the config's plugins, called in Node as 11ty's `HtmlTransformer` does:
@@ -1892,6 +1983,31 @@ fn njk_run(
                 data.clone(),
                 Value::String(name.into()),
                 file.map_or(Value::Undefined, |f| Value::String(f.into())),
+            ];
+            let started = std::time::Instant::now();
+            let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
+            stats.record(started.elapsed());
+            called
+        },
+    )
+}
+
+/// [`brrrty_core::JsLiquid::run`]: LiquidJS renders one template in Node, awaited, as 11ty does.
+fn liquid_run(
+    runner: brrrty_js::FnHandle,
+    stats: std::sync::Arc<brrrty_core::JsFunctionStats>,
+) -> brrrty_core::LiquidFn {
+    use brrrty_js::functions::{Settle, This};
+    std::sync::Arc::new(
+        move |source: &str, data: &Value, file: Option<&str>, host: &Value| {
+            let Some(caller) = brrrty_js::functions::installed() else {
+                return Err("Node isn't running".to_string());
+            };
+            let args = [
+                Value::String(source.into()),
+                data.clone(),
+                file.map_or(Value::Undefined, |f| Value::String(f.into())),
+                host.clone(),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);

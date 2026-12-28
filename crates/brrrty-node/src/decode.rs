@@ -2,27 +2,195 @@
 //! values. Anything not exactly one of the forms is an error: the worker
 //! and this file are one protocol, so a mismatch is a bug, never data.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::copies::{self, Original};
 use brrrty_js::runtime::{Decoded, FnHandle, PathPart};
 use serde_json::Value as Json;
 
 /// Decode one encoded value.
 pub fn decode(json: &Json) -> Result<Decoded, String> {
-    decode_with(json, &[])
+    decode_with(json, &[], &Pieces::default())
 }
 
-/// Decode one encoded value; `{"$R": id}` is `refs[id]`, a list or object
-/// Brrrty defined for the worker, which the worker gives back by id.
-pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String> {
-    let mut d = Decoded {
+/// The values the worker sent apart, by the number it gave each (`{"$P": n}`).
+pub(crate) type Pieces = std::collections::HashMap<u32, Piece>;
+
+/// See [`Pieces`].
+pub(crate) struct Piece {
+    pub text: String,
+    json: Json,
+    /// What it reads as, once that was asked for; `None` where a copy isn't as good as reading it
+    /// again.
+    read: std::cell::OnceCell<Option<Read>>,
+}
+
+/// A value to make copies of, and the addresses of what in it is Brrrty's own (`$R`): that is one
+/// object whoever holds it.
+struct Read {
+    value: Value,
+    shared: HashSet<usize>,
+    /// What each copy is noted as a copy of, where nothing in it is Brrrty's own.
+    of: Option<Original>,
+}
+
+impl Piece {
+    pub fn new(text: String, json: Json) -> Piece {
+        Piece {
+            text,
+            json,
+            read: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// A value of its own for one that holds this. Its lists and objects are added to `seen` as
+    /// reading it does. `None` where it has to be read.
+    fn copy(&self, known: (&[Value], &Pieces), seen: &mut Vec<Seen>) -> Option<Value> {
+        let read = self.read.get_or_init(|| {
+            #[cfg(test)]
+            PIECES_READ.with(|n| n.set(n.get() + 1));
+            let d = decode_with(&self.json, known.0, known.1).ok()?;
+            let mut shared = HashSet::new();
+            shared_in(&self.json, known.0, &mut shared);
+            let own = !["{\"$R\":", "{\"$P\":"]
+                .iter()
+                .any(|mark| self.text.contains(mark));
+            let read = Read {
+                value: d.value.clone(),
+                shared,
+                of: own.then(Original::new),
+            };
+            let plain = d.is_exact() && !d.safe && !d.buffer;
+            (plain && own_copy(&read.value, &read.shared, &mut |_| {}).is_some()).then_some(read)
+        });
+        let read = read.as_ref()?;
+        let copy = own_copy(&read.value, &read.shared, &mut |v| {
+            seen.push(Seen {
+                value: v.clone(),
+                refused: Vec::new(),
+                functions: Vec::new(),
+            });
+        })?;
+        if let Some(of) = read.of {
+            copies::note(&copy, of);
+        }
+        Some(copy)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a piece was read from its JSON.
+    static PIECES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Where a list or object is, which no other has while this one is held.
+fn address(v: &Value) -> Option<usize> {
+    if let Value::Object(o) = v {
+        Some(Arc::as_ptr(o) as usize)
+    } else if let Value::Array(a) = v {
+        Some(Arc::as_ptr(a) as usize)
+    } else {
+        None
+    }
+}
+
+/// Add the address of each value of `refs` that `json` names to `out`.
+fn shared_in(json: &Json, refs: &[Value], out: &mut HashSet<usize>) {
+    match json {
+        Json::Array(items) => items.iter().for_each(|x| shared_in(x, refs, out)),
+        Json::Object(o) => {
+            if let Some(id) = o.get("$R").and_then(Json::as_u64) {
+                out.extend(refs.get(id as usize).and_then(address));
+            }
+            o.values().for_each(|x| shared_in(x, refs, out));
+        }
+        _ => {}
+    }
+}
+
+/// `v` with lists and objects of its own, but for those at an address in `shared`. Each goes to
+/// `finished` after what is in it, in the order [`value`] finishes them. `None` where it holds
+/// anything but plain values.
+pub(crate) fn own_copy(
+    v: &Value,
+    shared: &HashSet<usize>,
+    finished: &mut impl FnMut(&Value),
+) -> Option<Value> {
+    if !shared.is_empty() && address(v).is_some_and(|at| shared.contains(&at)) {
+        return Some(v.clone());
+    }
+    let own = match v {
+        Value::Array(a) => {
+            let mut own = Vec::with_capacity(a.len());
+            for x in a.iter() {
+                own.push(own_copy(x, shared, finished)?);
+            }
+            Value::Array(Arc::new(own))
+        }
+        Value::Object(o) => {
+            // A clone keeps the keys' hashes.
+            let mut own = (**o).clone();
+            for x in own.values_mut() {
+                *x = own_copy(x, shared, finished)?;
+            }
+            Value::Object(Arc::new(own))
+        }
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => return Some(v.clone()),
+        Value::Function(_)
+        | Value::Printable(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_) => return None,
+    };
+    finished(&own);
+    Some(own)
+}
+
+/// `body` with the text of each piece it names in its place, which is what two runs of a call have
+/// in common.
+pub(crate) fn whole(body: &str, pieces: &Pieces) -> Result<String, String> {
+    const MARK: &str = "{\"$P\":";
+    let mut out = String::with_capacity(body.len() * 2);
+    let mut rest = body;
+    // A quote in a string is escaped: the mark is never text of the site's.
+    while let Some(at) = rest.find(MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + MARK.len()..];
+        let (piece, left) = after
+            .split_once('}')
+            .and_then(|(id, left)| Some((pieces.get(&id.parse().ok()?)?, left)))
+            .ok_or("a reply that names a value never sent")?;
+        out.push_str(&piece.text);
+        rest = left;
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn empty() -> Decoded {
+    Decoded {
         value: Value::Undefined,
         functions: Vec::new(),
         refused: Vec::new(),
         safe: false,
         buffer: false,
-    };
+        kept: false,
+    }
+}
+
+/// Decode one encoded value; `{"$R": id}` is `refs[id]`, a list or object
+/// Brrrty defined for the worker, which the worker gives back by id, and `{"$P": n}` is
+/// `pieces[n]`.
+pub(crate) fn decode_with(json: &Json, refs: &[Value], pieces: &Pieces) -> Result<Decoded, String> {
+    let mut d = empty();
     // A Nunjucks filter's SafeString result: its text, marked safe.
     if let Json::Object(o) = json
         && o.len() == 1
@@ -37,7 +205,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
         && o.len() == 1
         && let Some(inner) = o.get("$b")
     {
-        let mut d = decode_with(inner, refs)?;
+        let mut d = decode_with(inner, refs, pieces)?;
         d.buffer = true;
         return Ok(d);
     }
@@ -51,7 +219,7 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value]) -> Result<Decoded, String
     }
     let mut path = Vec::new();
     let mut seen = Vec::new();
-    d.value = value(json, &mut path, &mut d, false, refs, &mut seen)?;
+    d.value = value(json, &mut path, &mut d, false, (refs, pieces), &mut seen)?;
     Ok(d)
 }
 
@@ -108,7 +276,7 @@ fn value(
     path: &mut Vec<PathPart>,
     d: &mut Decoded,
     in_array: bool,
-    refs: &[Value],
+    known: (&[Value], &Pieces),
     seen: &mut Vec<Seen>,
 ) -> Result<Value, String> {
     let start = (path.len(), d.refused.len(), d.functions.len());
@@ -124,7 +292,7 @@ fn value(
             let mut out = Vec::with_capacity(items.len());
             for (i, item) in items.iter().enumerate() {
                 path.push(PathPart::Index(i));
-                out.push(value(item, path, d, true, refs, seen)?);
+                out.push(value(item, path, d, true, known, seen)?);
                 path.pop();
             }
             finish(Value::Array(Arc::new(out)), start, d, seen)
@@ -172,7 +340,7 @@ fn value(
                     return Err(format!("not an object entry: {entry}"));
                 };
                 path.push(PathPart::Key(k.clone()));
-                let v = value(v, path, d, false, refs, seen)?;
+                let v = value(v, path, d, false, known, seen)?;
                 path.pop();
                 own.insert(k.clone(), v);
             }
@@ -217,7 +385,7 @@ fn value(
                             return Err(format!("not an object entry: {entry}"));
                         };
                         path.push(PathPart::Key(k.clone()));
-                        let v = value(v, path, d, false, refs, seen)?;
+                        let v = value(v, path, d, false, known, seen)?;
                         path.pop();
                         out.insert(k.clone(), v);
                     }
@@ -230,8 +398,8 @@ fn value(
                             return Err(format!("not a Map entry: {entry}"));
                         };
                         path.push(PathPart::Entry(entry_text(k, i)));
-                        let k = value(k, path, d, false, refs, seen)?;
-                        let v = value(v, path, d, false, refs, seen)?;
+                        let k = value(k, path, d, false, known, seen)?;
+                        let v = value(v, path, d, false, known, seen)?;
                         path.pop();
                         out.push((k, v));
                     }
@@ -239,9 +407,20 @@ fn value(
                 }
                 ("$R", Json::Number(id)) => id
                     .as_u64()
-                    .and_then(|id| refs.get(usize::try_from(id).ok()?))
+                    .and_then(|id| known.0.get(usize::try_from(id).ok()?))
                     .cloned()
                     .ok_or_else(|| format!("not a value Brrrty defined: {json}"))?,
+                ("$P", Json::Number(id)) => {
+                    let piece = id
+                        .as_u64()
+                        .and_then(|id| known.1.get(&u32::try_from(id).ok()?))
+                        .ok_or_else(|| format!("not a value sent before: {json}"))?;
+                    // Each value that holds it has one of its own.
+                    match piece.copy(known, seen) {
+                        Some(v) => v,
+                        None => value(&piece.json, path, d, in_array, known, seen)?,
+                    }
+                }
                 ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
                 ("$i", Json::Number(n)) => {
                     let s = n
@@ -299,4 +478,77 @@ fn value(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(text: &str) -> Json {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn at<'v>(v: &'v Value, path: &[&str]) -> &'v Value {
+        path.iter().fold(v, |v, k| {
+            if let Value::Array(a) = v {
+                &a[k.parse::<usize>().unwrap()]
+            } else if let Value::Object(o) = v {
+                &o[*k]
+            } else {
+                panic!("{k} of {v:?}")
+            }
+        })
+    }
+
+    fn address(v: &Value) -> usize {
+        super::address(v).unwrap()
+    }
+
+    /// The graph of a site is in what each page's function gives: it is read once, and each page
+    /// has its own.
+    #[test]
+    fn a_piece_that_many_replies_name_is_read_once() {
+        let known = [decode(&json(r#"{"$o":[["title","one"]]}"#)).unwrap().value];
+        // Its lists and objects count for `$i` as if they were written out: the inner list is 0,
+        // the object 1, the outer list 2.
+        let text = r#"[{"$o":[["near",["a",1.5]],["item",{"$R":0}],["at",{"$d":5}]]},{"$u":1}]"#;
+        let pieces = Pieces::from([(3, Piece::new(text.to_string(), json(text)))]);
+        let reply =
+            json(r#"{"$o":[["first",{"$P":3}],["near",{"$i":0}],["own",[7]],["last",{"$i":3}]]}"#);
+        let plain = json(&whole(&reply.to_string(), &pieces).unwrap());
+
+        let read: Vec<Value> = (0..3)
+            .map(|_| decode_with(&reply, &known, &pieces).unwrap().value)
+            .collect();
+        assert_eq!(PIECES_READ.with(std::cell::Cell::get), 1);
+        let whole = decode_with(&plain, &known, &Pieces::default()).unwrap();
+        for v in &read {
+            assert_eq!(*v, whole.value);
+            // What refers to a part of it is that part, and what comes after it still counts right.
+            assert_eq!(
+                address(at(v, &["near"])),
+                address(at(v, &["first", "0", "near"]))
+            );
+            assert_eq!(address(at(v, &["last"])), address(at(v, &["own"])));
+            // An item is the one object every page has.
+            assert_eq!(address(at(v, &["first", "0", "item"])), address(&known[0]));
+        }
+        for path in [&["first"][..], &["first", "0"], &["first", "0", "near"]] {
+            assert_ne!(address(at(&read[0], path)), address(at(&read[1], path)));
+            assert_ne!(address(at(&read[1], path)), address(at(&read[2], path)));
+        }
+    }
+
+    /// A Map is no value that is copied: it is read each time.
+    #[test]
+    fn a_piece_that_cannot_be_copied_is_read_again() {
+        let text = r#"[[1],{"$m":[["k",[2]]]}]"#;
+        let pieces = Pieces::from([(0, Piece::new(text.to_string(), json(text)))]);
+        let reply = json(r#"[{"$P":0},[3],{"$i":4}]"#);
+        for _ in 0..3 {
+            let v = decode_with(&reply, &[], &pieces).unwrap().value;
+            assert_eq!(address(at(&v, &["2"])), address(at(&v, &["1"])));
+            assert!(matches!(at(&v, &["0", "1"]), Value::Map(_)));
+        }
+    }
 }

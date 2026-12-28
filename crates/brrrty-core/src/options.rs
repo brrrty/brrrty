@@ -290,7 +290,7 @@ pub struct ConfigOptions {
     /// The `pathPrefix` the JS config returned, when it isn't `/`: the `url` filter adds it.
     pub path_prefix: Option<String>,
     /// `addPlugin(EleventyHtmlBasePlugin)`: its filters (a feed or the RSS filters add them too).
-    pub html_base: bool,
+    pub html_base: Option<crate::plugins::rss::HtmlBase>,
     /// `addPlugin(IdAttributePlugin)`: headings get `id`s on pages written to `.html`.
     pub id_attribute: bool,
     /// `addPlugin(InputPathToUrlTransformPlugin)`: links to source files become page URLs on
@@ -377,6 +377,9 @@ pub struct ConfigOptions {
     /// The site's own Nunjucks environment from the JS config (`setLibrary("njk", env)`): it
     /// renders every Nunjucks template, in Node.
     pub js_njk: Option<JsNjk>,
+    /// The tags the JS config added with `addLiquidTag`, and what renders the templates that use
+    /// them.
+    pub js_liquid: Option<JsLiquid>,
     /// Preprocessors from the JS config (`addPreprocessor`), run in Node before a page renders.
     pub js_preprocessors: Option<JsPreprocessors>,
     /// `addDateParsing` callbacks from the JS config, run in Node when a page's date is read.
@@ -835,12 +838,27 @@ pub struct JsConfigTransform {
     pub name: String,
     pub stage: TransformStage,
     pub run: TransformFn,
+    /// Tells the runtime of a `run` that will come with the same content, page and `buffer`. It
+    /// calls nothing.
+    pub plan: PlanTransformFn,
 }
 
 /// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
-/// content as a Buffer (a page's render that resolved to one, for the page's first transform).
-pub type TransformFn =
-    std::sync::Arc<dyn Fn(&str, &TransformPage<'_>, bool) -> Result<String, String> + Send + Sync>;
+/// content as a Buffer (a page's render that resolved to one, for the page's first transform). The
+/// call waits for its turn, when it has one.
+pub type TransformFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &TransformPage<'_>,
+            bool,
+            Option<brrrty_js::functions::Turn>,
+        ) -> Result<String, String>
+        + Send
+        + Sync,
+>;
+
+/// See [`JsConfigTransform::plan`].
+pub type PlanTransformFn = std::sync::Arc<dyn Fn(&str, &TransformPage<'_>, bool) + Send + Sync>;
 
 impl std::fmt::Debug for JsConfigTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -948,7 +966,8 @@ impl std::fmt::Debug for JsPreprocessors {
 pub struct JsEvents {
     /// `run(events, results, started)`: emit those events in order (`beforeBuild` then `eleventy.before`,
     /// or `afterBuild` then `eleventy.after`) with 11ty's arguments; `results` is what the
-    /// after events get. `Err` is why a handler failed: 11ty stops the build there.
+    /// after events get, with each page's `file` for its `content`. `Err` is why a handler
+    /// failed: 11ty stops the build there.
     pub run: EventsFn,
 }
 
@@ -1000,6 +1019,37 @@ pub type NjkFn = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// The custom Liquid tags of the JS config (`addLiquidTag`). They are written against LiquidJS, so
+/// a template that uses one renders with the site's own, in Node.
+#[derive(Clone)]
+pub struct JsLiquid {
+    /// The tags' names.
+    pub tags: Vec<String>,
+    /// `run(source, data, file, host)`: LiquidJS's render of one template.
+    pub run: LiquidFn,
+}
+
+/// `(template source, its data, its file, what Brrrty adds to the engine) -> what it gave`:
+/// `{ html, undefined }`, or `{ brrrtyThrew, line, column, file }` (the site's own code threw).
+pub type LiquidFn = std::sync::Arc<
+    dyn Fn(
+            &str,
+            &brrrty_js::Value,
+            Option<&str>,
+            &brrrty_js::Value,
+        ) -> Result<brrrty_js::Value, String>
+        + Send
+        + Sync,
+>;
+
+impl std::fmt::Debug for JsLiquid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsLiquid")
+            .field("tags", &self.tags)
+            .finish_non_exhaustive()
+    }
+}
 
 impl std::fmt::Debug for JsNjk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1183,7 +1233,8 @@ pub struct CollectionOutput {
 pub struct ItemWrite {
     /// Index into [`CollectionInput::pages`].
     pub page: usize,
-    /// Set on the item's `data` rather than on the item itself.
+    /// Set on the item's `data` rather than on the item itself: there it is
+    /// `outputPath` (text) or a property of the function's own.
     pub in_data: bool,
     pub key: String,
     pub value: brrrty_js::Value,
