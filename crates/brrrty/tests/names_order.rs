@@ -614,24 +614,176 @@ fn what_takes_the_order_of_the_name_pages_before_the_pages_render_is_refused() {
     }
 }
 
+/// [`CONFIG`] with `more` in it.
+fn config_with(more: &str) -> String {
+    CONFIG.replace("return { dir", &format!("{more}\n  return {{ dir"))
+}
+
+/// The callback 11ty calls again once the name pages are in the collections, `body` being what it does.
+fn config_all(body: &str) -> String {
+    config_with(&format!(
+        "config.addCollection('all', (api) => {{ {body} }});"
+    ))
+}
+
 #[test]
-fn name_pages_in_the_collections_are_refused_with_a_config_collection() {
+fn name_pages_in_the_collections_build_with_a_config_collection_that_does_not_list_them() {
     if !has_node() {
         return;
     }
-    // Its function is given the pages in one order, and may keep anything it sees there.
-    let config = CONFIG.replace(
-        "return { dir",
-        "config.addCollection('mine', () => [1]);\n  return { dir",
+    let posts = "const posts = api.getFilteredByGlob('**/posts/*.md');";
+    let link = "posts.forEach((p, i) => { p.data.prevPost = posts[i - 1]; });";
+    for add_all in KEPT {
+        for config in [
+            config_with("config.addCollection('mine', () => [1]);"),
+            config_all(&format!("{posts} return posts.reverse();")),
+            config_all(&format!("{posts} {link} return posts.reverse();")),
+            config_all("return api.getFilteredByTag('post').reverse();"),
+        ] {
+            let listed = config.contains("reverse");
+            let linked = config.contains("prevPost");
+            let t = site(&[
+                ("eleventy.config.js", &config),
+                ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
+                ("src/posts/posts.json", r#"{"layout": "post.njk"}"#),
+                (
+                    "src/_includes/post.njk",
+                    // Not the same twice: the page is made once, as no order shows in this list.
+                    "{% builtAt %}|{{ collections.all.length }}|{{ prevPost.url }}|{{ content | safe }}",
+                ),
+                ("src/list.njk", "{{ collections.all | urls }}"),
+            ]);
+            let (o, out) = build(&t);
+            assert_eq!(
+                written(&t, "tags/post/index.html").as_deref(),
+                Some("post"),
+                "{config}: {out}"
+            );
+            if !listed {
+                // 11ty's own `all`, which has the name pages.
+                assert_eq!(written(&t, "list/index.html"), None, "{config}: {out}");
+                continue;
+            }
+            assert!(o.status.success(), "{config}: {out}");
+            assert_eq!(
+                written(&t, "list/index.html").as_deref(),
+                Some("/posts/b/ /posts/a/"),
+                "{config}: {out}"
+            );
+            let b = written(&t, "posts/b/index.html").unwrap();
+            let prev = if linked { "/posts/a/" } else { "" };
+            assert!(b.contains(&format!("|2|{prev}|")), "{config}: {b}");
+        }
+    }
+}
+
+#[test]
+fn a_config_collection_that_is_given_the_name_pages_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for body in [
+        "return api.getAll();",
+        "return api.getAllSorted();",
+        "return api.getSortedByDate();",
+        "return api.getFilteredByGlob('src/*.njk');",
+        "return api.getFilteredByTag('');",
+        // It doesn't list them, but it saw their order.
+        "return [api.getAllSorted().map((p) => p.url).join(' ')];",
+        "globalThis.saw = api.getAllSorted().map((p) => p.url); return [];",
+        // Catching the refusal doesn't hide that it asked.
+        "try { return api.getAllSorted(); } catch { return []; }",
+        "try { return api.getSortedByDate(); } catch { return []; }",
+    ] {
+        for add_all in KEPT {
+            let t = site(&[
+                ("eleventy.config.js", &config_all(body)),
+                ("src/tag-pages.njk", &kept(add_all, "", "{{ tag }}")),
+                (
+                    "src/list.njk",
+                    "---\neleventyExcludeFromCollections: true\n---\n{{ collections.all | length }}",
+                ),
+                (
+                    "src/fine.njk",
+                    "---\neleventyExcludeFromCollections: true\n---\n{{ collections.post.length }}",
+                ),
+            ]);
+            let (o, out) = build(&t);
+            assert_eq!(o.status.code(), Some(1), "{body}: {out}");
+            assert!(
+                out.contains("collection `all` failed: it is given the pages of src/tag-pages.njk"),
+                "{body}: {out}"
+            );
+            assert!(!out.contains("whose date"), "{body}: {out}");
+            assert_eq!(written(&t, "list/index.html"), None, "{body}: {out}");
+            assert_eq!(
+                written(&t, "fine/index.html").as_deref(),
+                Some("2"),
+                "{body}: {out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rhai_collection_that_is_given_the_name_pages_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let pages = kept(KEPT[1], "", "{{ tag }}");
+    let files = |call: &str| {
+        site(&[
+            (
+                "brrrty.config.rhai",
+                &format!(
+                    "config.set_input_dir(\"src\");\nconfig.set_js_data(\"node\");\nconfig.add_collection(\"all\", |api| api.{call});\n"
+                ),
+            ),
+            ("src/tag-pages.njk", &pages),
+            (
+                "src/list.njk",
+                "{% for p in collections.all %}{{ p.url }} {% endfor %}",
+            ),
+        ])
+    };
+    let t = files("get_filtered_by_glob(\"**/posts/*.md\")");
+    let (o, out) = build(&t);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        written(&t, "list/index.html").as_deref(),
+        Some("/posts/a/ /posts/b/ ")
     );
-    let t = site(&[
-        ("eleventy.config.js", &config),
-        ("src/tag-pages.njk", &kept(KEPT[1], "", "{{ tag }}")),
-    ]);
+    let t = files("get_all_sorted()");
     let (o, out) = build(&t);
     assert_eq!(o.status.code(), Some(1), "{out}");
-    assert!(out.contains("config's collections"), "{out}");
-    assert_eq!(written(&t, "tags/post/index.html"), None);
+    assert!(
+        out.contains("it is given the pages of src/tag-pages.njk"),
+        "{out}"
+    );
+    assert_eq!(written(&t, "list/index.html"), None);
+}
+
+#[test]
+fn a_config_collection_that_shows_how_often_the_name_template_ran_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // Brrrty makes the name pages in several orders, 11ty in one.
+    let config = config_all("return [globalThis.ran || 0];");
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        (
+            "src/tag-pages.11ty.js",
+            "module.exports = { data: { pagination: { data: 'collections', size: 1, alias: 'tag', filter: ['all'], addAllPagesToCollections: true, before: (names) => { globalThis.ran = (globalThis.ran || 0) + 1; return names; } }, permalink: (d) => `/tags/${d.tag}/` }, render: (d) => d.tag };",
+        ),
+        ("src/count.njk", "{{ collections.all | first }}"),
+    ]);
+    let (_, out) = build(&t);
+    let count = written(&t, "count/index.html");
+    assert!(
+        count.is_none() || count.as_deref() == Some("1"),
+        "{count:?}: {out}"
+    );
 }
 
 /// A cache-busting filter: the first time of each URL is kept, a few milliseconds apart.
