@@ -72,7 +72,7 @@ impl Renderer<'_> {
         };
         let program = self
             .engine
-            .compile_program(&resolved, Some(&path), &source)
+            .compile_loaded(&resolved, &path, source)
             .map_err(|e| RenderErr::Located(Box::new(e)))?;
         self.cache.insert(resolved, program.clone());
         Ok(Some(program))
