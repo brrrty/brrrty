@@ -23,7 +23,7 @@ function twinSlug(text) {
 function twinSlugify(text) {
   let s = String(text).normalize("NFC");
   for (const [key, value] of TRANSLITERATE) if (s.includes(key)) s = s.split(key).join(value);
-  s = s.normalize("NFD").replace(/\p{Diacritic}/gu, "").normalize("NFC");
+  s = s.normalize("NFD").replace(DIACRITICS, "").normalize("NFC");
   s = s.toLowerCase().replace(/([a-zA-Z\d]+)'([ts])(\s|$)/g, "$1$2$3");
   return s.replace(/[^a-z\d]+/g, "-").replace(/^-|-$/g, "");
 }
