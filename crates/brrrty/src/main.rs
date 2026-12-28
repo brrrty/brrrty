@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use brrrty::options::{Flags, build_options};
+use brrrty::options::{Flags, build_options, recorded_options};
 use brrrty::{bug, eleventy_markdown, report};
 use brrrty_core::build;
 use clap::{Args, Parser, Subcommand};
@@ -115,8 +115,12 @@ struct ServeArgs {
     js_config: Option<String>,
     /// Run the site's JavaScript once, without running it again in other orders to
     /// check that pages don't depend on the order they are built in
-    #[arg(long)]
+    #[arg(long, conflicts_with = "order_check")]
     no_order_check: bool,
+    /// Run that check even if only content (Markdown, plain data files, copied files) changed
+    /// since it last passed, which skips it otherwise
+    #[arg(long)]
+    order_check: bool,
     /// File or folder to copy as-is, relative to the current folder (repeatable)
     #[arg(long)]
     passthrough: Vec<PathBuf>,
@@ -148,8 +152,12 @@ struct BuildArgs {
     js_config: Option<String>,
     /// Run the site's JavaScript once, without running it again in other orders to
     /// check that pages don't depend on the order they are built in
-    #[arg(long)]
+    #[arg(long, conflicts_with = "order_check")]
     no_order_check: bool,
+    /// Run that check even if only content (Markdown, plain data files, copied files) changed
+    /// since it last passed, which skips it otherwise
+    #[arg(long)]
+    order_check: bool,
     /// File or folder to copy as-is, relative to the current folder (repeatable)
     #[arg(long)]
     passthrough: Vec<PathBuf>,
@@ -165,6 +173,11 @@ struct BuildArgs {
 /// What a build says when it ran the site's JavaScript without the order
 /// check.
 const ORDER_CHECK_SKIPPED: &str = "The order check was skipped (--no-order-check or config.set_order_check(false)): the site's JavaScript ran once, and Brrrty did not check that its results are the same whatever order pages are built in. `brrrty doctor` runs the check.";
+
+/// `--order-check` and `--no-order-check`.
+fn order_check_flag(on: bool, off: bool) -> Option<bool> {
+    if on { Some(true) } else { off.then_some(false) }
+}
 
 fn js_data_flag(v: Option<&str>) -> Option<brrrty_core::JsData> {
     v.and_then(brrrty_core::JsData::parse)
@@ -190,11 +203,11 @@ fn run_build(args: BuildArgs) -> ExitCode {
         strict: args.strict,
         js_data: js_data_flag(args.js_data.as_deref()),
         js_config: js_data_flag(args.js_config.as_deref()),
-        order_check: args.no_order_check.then_some(false),
+        order_check: order_check_flag(args.order_check, args.no_order_check),
         serve: false,
     };
     brrrty_core::trace::phase("start");
-    let opts = match build_options(&root, &flags) {
+    let (opts, watch) = match recorded_options(&root, &flags) {
         Ok(opts) => opts,
         Err(problems) => {
             report::print_problems(&problems, &root, color);
@@ -207,6 +220,9 @@ fn run_build(args: BuildArgs) -> ExitCode {
     report::print_build(&report, &root, args.quiet, color);
     if opts.js.mode == brrrty_core::JsData::Node && !opts.js.order_check {
         brrrty::say_err!("{ORDER_CHECK_SKIPPED}");
+    }
+    if let Some(w) = watch {
+        w.say_and_finish(&opts, &report, args.quiet);
     }
     if report.has_errors() {
         ExitCode::from(1)
@@ -249,7 +265,7 @@ fn run_serve(args: ServeArgs) -> ExitCode {
             strict: args.strict,
             js_data: js_data_flag(args.js_data.as_deref()),
             js_config: js_data_flag(args.js_config.as_deref()),
-            order_check: args.no_order_check.then_some(false),
+            order_check: order_check_flag(args.order_check, args.no_order_check),
             serve: true,
         },
         quiet,
@@ -499,6 +515,10 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     }
     let report = brrrty_core::survey(&opts, &eleventy_markdown(&opts), temp.is_none());
     stop_point!();
+    // A build that goes by an earlier check could write what this one refuses.
+    if report.has_errors() {
+        brrrty::order_record::forget(&root);
+    }
     let diagnosis = brrrty_core::doctor::diagnose(report);
     // With JavaScript data off, the Node that would run it.
     let node_when_off = (opts.js.mode == brrrty_core::JsData::Off

@@ -269,7 +269,9 @@ fn run_site(
         &root.join("target").join("release").join("brrrty"),
         Build::Compared,
     );
-    cmd.args(["build", "--output"]).arg(&actual);
+    // The order check runs in every comparison, whatever an earlier one found.
+    cmd.args(["build", "--order-check", "--output"])
+        .arg(&actual);
     cmd.args(brrrty_folder_args(&settings, has_brrrty_config(&site_dir)));
     let status = cmd
         .current_dir(&site_dir)

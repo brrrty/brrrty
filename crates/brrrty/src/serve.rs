@@ -46,7 +46,7 @@ use brrrty_serve::{RetiredRoot, RunningServer};
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::options::{Flags, build_options};
+use crate::options::{Flags, build_options, recorded_options};
 use crate::report;
 
 pub use live::LiveReload;
@@ -706,7 +706,7 @@ impl Session {
             refused: Vec::new(),
             entries: Vec::new(),
         };
-        let mut opts = match build_options(&self.root, &self.flags) {
+        let (mut opts, watch) = match recorded_options(&self.root, &self.flags) {
             Ok(o) => o,
             Err(problems) => {
                 report::print_problems(&problems, &self.root, color);
@@ -738,6 +738,9 @@ impl Session {
         opts.run_mode = RunMode::Serve;
         let report = brrrty_core::build(&opts, &crate::eleventy_markdown(&opts));
         report::print_build(&report, &self.root, self.settings.quiet, color);
+        if let Some(w) = watch {
+            w.say_and_finish(&opts, &report, self.settings.quiet);
+        }
         let ok = !report.has_errors();
         // A build that stopped before writing pages is never served, nor under `--strict` one
         // with any error.

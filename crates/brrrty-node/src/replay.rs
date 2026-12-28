@@ -390,7 +390,15 @@ fn work(
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
-        Ok(Msg::Loads(loads)) => work_with(&mut w, &loads, orders, rx, cancelled),
+        Ok(Msg::Loads(loads)) => {
+            let out = work_with(&mut w, &loads, orders, rx, cancelled);
+            // Stopped in the middle of a write, it would leave the file empty. A Node that can't
+            // answer has nothing left to finish.
+            if !cancelled.load(Ordering::SeqCst) {
+                let _ = send(&mut w, r#"{"op":"filesWritten"}"#, None);
+            }
+            out
+        }
         // The build ended without the check.
         _ => Ok(Vec::new()),
     };

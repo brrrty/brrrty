@@ -843,6 +843,11 @@ impl JsCalls {
         }
     }
 
+    /// See [`JsRuntime::loaded`].
+    pub fn loaded(&self) -> Option<Vec<PathBuf>> {
+        lock(&self.runtime).as_mut()?.loaded()
+    }
+
     /// Stop the runtime, on a thread of its own: nothing more is asked of
     /// it, and the build goes on (writing the pages) while it winds down.
     /// The guard waits for it.

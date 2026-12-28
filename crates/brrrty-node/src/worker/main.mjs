@@ -281,6 +281,27 @@ const root = process.cwd();
 // build had seen it (a handler's tool may leave a file it made before as it is).
 // `wrote`: the site's code changed a file, or ran a program that may have.
 const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: false };
+// The changes to files the site's code started that haven't ended, whether it waits for them or not.
+const filesChanging = new Set();
+// Until there are none. A write empties its file first, so before that a file may be read empty.
+// Bounded, as `settled` is: one may write what never ends.
+async function filesWritten() {
+  const until = rawNow() + 15000;
+  while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
+}
+// Until the file work that the site's code started, and what it goes on to, has ended: none is left
+// for a few turns. 11ty has work of its own between loading the config and its first event, in which
+// a plugin's reads end; Brrrty has next to none. Bounded, as 11ty doesn't wait for them either.
+// (`CloseReq`: a promise's read closes its file last.)
+const FILE_WORK = new Set(["FSReqPromise", "FSReqCallback", "CloseReq"]);
+async function filesQuiet() {
+  const until = rawNow() + 1000;
+  for (let turns = 0; turns < 3 && rawNow() < until; turns++) {
+    await new Promise((r) => realSetImmediate(r));
+    if (process.getActiveResourcesInfo().some((r) => FILE_WORK.has(r))) turns = -1;
+  }
+}
+const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
   const lstat = fs.lstatSync.bind(fs);
@@ -335,6 +356,33 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
   const replace = (obj, name, make, makePromised = make) => {
     obj[name] = wrap(obj[name], make, makePromised);
   };
+  for (const n of FILE_CHANGES) {
+    replace(fs, n, (real) => function (...args) {
+      const cb = args[args.length - 1];
+      // The call itself says what is wrong.
+      if (typeof cb !== "function") return real.apply(this, args);
+      const change = {};
+      args[args.length - 1] = function (...got) {
+        filesChanging.delete(change);
+        return cb.apply(this, got);
+      };
+      filesChanging.add(change);
+      let started = false;
+      try {
+        const result = real.apply(this, args);
+        started = true;
+        return result;
+      } finally {
+        if (!started) filesChanging.delete(change);
+      }
+    });
+    // The promise given is the one that fails, so a failure nobody handles is still seen.
+    replace(fs.promises, n, (real) => function (...args) {
+      const change = {};
+      filesChanging.add(change);
+      return real.apply(this, args).finally(() => filesChanging.delete(change));
+    });
+  }
   // A replay runs the `eleventy.before` handlers again while the build's pages read what they
   // wrote. Writing a file empties it first, so one that would only get what it holds already is
   // left as it is: a page never reads it half written.
@@ -370,8 +418,7 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
       fileMisses.wrote = true;
       return real.apply(this, args);
     };
-    const changes = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
-    for (const n of changes) {
+    for (const n of FILE_CHANGES) {
       for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
         if (typeof obj[name] === "function") replace(obj, name, wrote);
       }
@@ -1325,7 +1372,10 @@ if (loadHooks) {
       return r;
     },
     load(url, context, nextLoad) {
-      if (url.startsWith("file:")) note(url.split("?")[0]);
+      if (url.startsWith("file:")) {
+        note(url.split("?")[0]);
+        loadedModules.add(fileURLToPath(url.split("?")[0]));
+      }
       let r = watchImageModule(url, nextLoad(url, context));
       if (r && r.format === "module" && r.source && url.startsWith("file:") && NANOID_FILE.test(url)) {
         r = { ...r, source: withoutPool(url, typeof r.source === "string" ? r.source : Buffer.from(r.source).toString("utf8")) };
@@ -1463,8 +1513,26 @@ if (loadHooks) {
   nodeModule.syncBuiltinESMExports();
 }
 
+// `new Function(...args)` in the site's code: without the `with` of an ejs template where it can go
+// (see `with_locals.mjs`).
+const makeWithoutWith = withLocalsCompiler(
+  acornParser,
+  RawFunction,
+  (data) => data === S().liveRoot?.view || (!utilTypes.isProxy(data) && Object.getPrototypeOf(data) === null),
+  () => {
+    if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: a template function runs without its `with`\n");
+  },
+);
+function functionFromText(args) {
+  const real = Reflect.construct(RawFunction, args);
+  const made = makeWithoutWith(args, real);
+  if (made === null) return real;
+  for (const k of ["name", "length"]) defineProperty(made, k, ownDescriptor(real, k));
+  return disguise(made, real);
+}
+
 // `eval` and the function constructors make code from text. Under the
-// walk nothing stands in for them.
+// walk only `new Function` has a stand-in.
 if (!walkOnly) {
   const realEval = globalThis.eval;
   defineProperty(globalThis, "eval", {
@@ -1500,7 +1568,7 @@ if (!walkOnly) {
       construct(t, args, newTarget) {
         args = asText(args);
         if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
-        return Reflect.construct(t, args, newTarget);
+        return t === RawFunction && newTarget === standIn ? functionFromText(args) : Reflect.construct(t, args, newTarget);
       },
     });
     return disguise(standIn, ctor);
@@ -1528,12 +1596,30 @@ if (!walkOnly) {
       return original.apply(this, args);
     }, original);
   }
+} else {
+  // Only for `functionFromText`. A function, not a proxy, so `instanceof Function` stays fast.
+  const standIn = function (...args) {
+    if (new.target === undefined) return Reflect.apply(RawFunction, undefined, args);
+    return new.target === standIn ? functionFromText(args) : Reflect.construct(RawFunction, args, new.target);
+  };
+  defineProperty(standIn, "name", ownDescriptor(RawFunction, "name"));
+  defineProperty(standIn, "length", ownDescriptor(RawFunction, "length"));
+  defineProperty(standIn, "prototype", { value: RawFunction.prototype, writable: false });
+  defineProperty(RawFunction.prototype, "constructor", { ...ownDescriptor(RawFunction.prototype, "constructor"), value: disguise(standIn, RawFunction) });
+  globalThis.Function = standIn;
 }
 
 const VOUCHED_ADDONS = [
   /[\\/]node_modules[\\/](?:@img[\\/]sharp-(?!libvips)[^\\/]+|sharp)[\\/](?:.*[\\/])?[^\\/]*\.node$/,
   /[\\/]node_modules[\\/]lightningcss(?:-[^\\/]+)?[\\/](?:.*[\\/])?lightningcss\.[^\\/]*\.node$/,
 ];
+
+// The files loaded as modules, for the record of the order check: a change to one of them is a change
+// to the site's code, whatever its extension.
+const loadedModules = new Set();
+function allLoaded() {
+  return [...new Set([...loadedModules, ...Object.keys(requireHere.cache)])].filter((f) => path.isAbsolute(f)).sort();
+}
 
 function allReads() {
   for (const key of Object.keys(requireHere.cache)) note(key);
@@ -4730,6 +4816,15 @@ let comparedCount = 0;
 // wait for the next one (or for the walk at the end of the build, which
 // stops the build the same way), and are all named if it finds a change.
 const WALK_SHARE = 0.2;
+// Once the walks have taken this long (ms), their share is `LONG_WALK_SHARE`: by then a build has
+// seen most of what its functions do. The first calls of each function are walked after all the
+// same, within `WALK_SHARE`, so one that comes late in the build is looked at as closely.
+const WALK_BUDGET = 500;
+const LONG_WALK_SHARE = 0.02;
+const FIRST_CALLS = 10;
+// How many calls each function has had, up to `FIRST_CALLS`, by the function itself, the template, or
+// the custom extension's name.
+const callsOf = new Map();
 const UNWALKED_NAMED = 20;
 let walkMs = 0;
 let callsSince = 0;
@@ -4773,9 +4868,18 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
+// its function.
+function walkIsDue(since, early) {
+  if (walkMs > WALK_SHARE * since) return false;
+  return early || walkMs <= Math.max(WALK_BUDGET, LONG_WALK_SHARE * since);
+}
+
 // After a call from a page: whether it changed what the data files gave.
 // Run once the call's reply is sent, before the next request.
-function checkAfterCall(labelOf) {
+// `key` is what `callsOf` counts it by. Never one that other functions share: they would use up its
+// first calls. A call with none always counts as one of the first.
+function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
@@ -4801,7 +4905,16 @@ function checkAfterCall(labelOf) {
     uncompared = { calls: [], more: false };
     compareMs += rawNow() - now;
   }
-  if (!complete && walkMs > WALK_SHARE * (now - callsSince)) return;
+  const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
+  if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
+  if (!complete && !walkIsDue(now - callsSince, had < FIRST_CALLS)) return;
+  walkData(complete);
+}
+
+// Looks for a change to what the data files gave, by the calls since the last walk, and says in
+// `exportChange` what it finds. After a call, and at the end of the build for the calls no walk
+// came after. Unless `complete`, a property with a symbol key or one that isn't listed isn't seen.
+function walkData(complete) {
   const started = rawNow();
   walkedCount++;
   const since = unwalked;
@@ -4809,7 +4922,8 @@ function checkAfterCall(labelOf) {
   for (const [v, rec] of quickRecords) {
     const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
-      exportChange = `${whoChanged(since, "a function from the data")} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
+      const who = since.calls.length ? whoChanged(since, "a function from the data") : "a function from the data";
+      exportChange = `${who} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
       return;
     }
   }
@@ -7925,7 +8039,7 @@ async function handle(req) {
         if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
-        checkAfterCall(() => describeFn(fn));
+        checkAfterCall(() => describeFn(fn), fn);
         given[0] = r.value;
         given.length = Math.min(given.length, 2);
       }
@@ -7938,6 +8052,9 @@ async function handle(req) {
       // file: that replay waits for the end, and the counts with it.
       const { wrote } = fileMisses;
       if (req.contents === true && wrote) return { ok: null, wrote };
+      // The replays start on what is asked here. One that finds a file emptied and not written yet
+      // would write it too, and empty it again when it is whole.
+      await filesWritten();
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
@@ -7949,6 +8066,10 @@ async function handle(req) {
       fileMisses.counts.clear();
       fileMisses.wrote = false;
       return { ok: null, missed, wrote };
+    }
+    case "filesWritten": {
+      await filesWritten();
+      return { ok: null };
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
@@ -8024,6 +8145,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
@@ -8055,8 +8177,10 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
+      // What that walk can't see.
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
         if (!sameList(recheckRecord(v), loadRecords.get(v))) {
@@ -8247,6 +8371,8 @@ async function handle(req) {
       return { ok: null };
     case "reads":
       return { ok: allReads() };
+    case "loaded":
+      return { ok: loadHooks ? allLoaded() : null };
     case "info":
       return { ok: { loadHooks } };
     default:
@@ -8589,17 +8715,20 @@ function endRequest(req, run, reply) {
   frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
-  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars" || req.op === "together")) {
-    checkAfterCall(() =>
-      typeof req.handle === "number" && typeof handles[req.handle] === "function" ? describeFn(handles[req.handle]) : "a function from the data",
-    );
+  // `together` isn't here: only a replay is sent it, and a replay doesn't look at the data.
+  if (calling && (req.op === "call" || req.op === "pageCall" || req.op === "pageVars")) {
+    const fn = typeof req.handle === "number" ? handles[req.handle] : undefined;
+    checkAfterCall(() => (typeof fn === "function" ? describeFn(fn) : "a function from the data"), fn);
   }
-  if (calling && req.op === "chain") checkAfterCall(() => describeFn(handles[req.handles[reply.at ?? 0]]));
+  if (calling && req.op === "chain") {
+    const fn = handles[req.handles[reply.at ?? 0]];
+    checkAfterCall(() => describeFn(fn), fn);
+  }
   if (calling && req.op === "renderString") {
-    checkAfterCall(() => "a custom extension's compile");
+    checkAfterCall(() => "a custom extension's compile", req.ext);
   }
   if (calling && req.op === "render") {
-    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"));
+    checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"), templates[req.template]);
   }
   // What the request left running writes to the base state from here on.
   if (overlapped) {
