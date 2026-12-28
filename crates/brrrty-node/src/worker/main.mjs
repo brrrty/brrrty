@@ -8226,6 +8226,7 @@ async function handle(req) {
         process.stderr.write(`note: ${looks} garbage collections to look for lists that ${scopesEnded} renders left\n`);
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
+        if (pageSteps.atOnce + pageSteps.waited > 0) process.stderr.write(`note: ${pageSteps.atOnce} steps of pages with computed data were answered at once, ${pageSteps.waited} waited\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
@@ -8489,6 +8490,9 @@ const LIGHT = new Set(["def", "held", "link", "content"]);
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
 const flying = new Set();
+// The steps of pages answered in the turn they were read, and those that ran beside other requests,
+// behind a chain of promises (`BRRRTY_JS_TRACE`).
+const pageSteps = { atOnce: 0, waited: 0 };
 // The last overlapped request of each ticket.
 const tickets = new Map();
 
@@ -8560,6 +8564,7 @@ function fly(keys, p) {
 async function runLine(req) {
   const op = req !== null && typeof req === "object" ? req.op : undefined;
   if (!SERIAL && clockPhase === "calls" && OVERLAPS.has(op) && again === null) {
+    if (PAGE_STEPS.has(op)) pageSteps.waited++;
     const keys = orderKeys(req);
     fly(keys, handleRequest(req, Promise.all(keys.map((k) => tickets.get(k)))));
     flush();
