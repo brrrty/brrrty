@@ -1,0 +1,4 @@
+# A data function and a filter that set a property on the collection items they are given while a
+# page renders, which nothing else reads (brrrty#1233). Expected output from real 11ty 3.1.8.
+node = true
+input = "src"
