@@ -482,3 +482,90 @@ fn render_data_is_plain_data_for_eleventy_2_and_later() {
         "<title>{{ name }} page</title>|name|false"
     );
 }
+
+/// Before 3.0, 11ty 2.x's paginated pages hide a computed value from Nunjucks when the page's
+/// data already has the key (from a layout, front matter or a data file) and the value differs.
+/// Liquid still reads it. Probed on 1.0.2, 2.0.0, 2.0.1 and 3.0.0; brrrty#1202.
+#[test]
+fn computed_values_over_existing_data_follow_the_11ty_version() {
+    for version in ["1.0.2", "2.0.1", "3.0.0"] {
+        let hides = version.starts_with('2');
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let w = |rel: &str, body: &str| write(root, rel, body);
+        w(
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        w("src/_data/list.json", r#"["p"]"#);
+        w("src/_data/fromglobal.json", r#""global""#);
+        w("src/posts/one.md", "---\ntags: [posts, a]\n---\nx\n");
+        w(
+            "src/_includes/l.njk",
+            "---\ntitle: base\n---\n<{{ title }}|{{ content | safe }}>",
+        );
+        w(
+            "src/_includes/l.liquid",
+            "---\ntitle: base\n---\n<{{ title }}|{{ content }}>",
+        );
+        w(
+            "src/tagged.njk",
+            "---\npagination:\n  data: collections\n  size: 1\n  alias: tag\n  filter: [all, posts]\nlayout: l.njk\neleventyComputed:\n  title: Tagged {{ tag }}\npermalink: /tags/{{ tag | slug }}/\n---\n[{{ title }}]",
+        );
+        let paged = "pagination:\n  data: list\n  size: 1\n  alias: it\n";
+        for ext in ["njk", "liquid", "md"] {
+            let layout = if ext == "liquid" { "liquid" } else { "njk" };
+            w(
+                &format!("src/e-{ext}.{ext}"),
+                &format!(
+                    "---\n{paged}layout: l.{layout}\neleventyComputed:\n  title: T {{{{ it }}}}\n  again: A {{{{ title }}}}\npermalink: /{ext}/\n---\n[{{{{ title }}}}][{{{{ again }}}}]"
+                ),
+            );
+        }
+        w(
+            "src/from.njk",
+            &format!(
+                "---\n{paged}own: old\neleventyComputed:\n  own: O\n  fromglobal: G\n  fresh: N\npermalink: /from/\n---\n[{{{{ own }}}}][{{{{ fromglobal }}}}][{{{{ fresh }}}}]"
+            ),
+        );
+        w(
+            "src/equal.njk",
+            &format!(
+                "---\n{paged}same: keep\nn: 2\nchg: old\neleventyComputed:\n  same: keep\n  n: 2\n  chg: new\npermalink: /equal/{{{{ chg }}}}/\n---\n[{{{{ same }}}}][{{{{ n }}}}][{{% for i in [1] %}}{{{{ chg }}}}{{% endfor %}}]"
+            ),
+        );
+        w(
+            "src/late.njk",
+            &format!(
+                "---\n{paged}count: old\neleventyComputed:\n  count: \"{{{{ collections.posts | length }}}}\"\npermalink: /late/\n---\n[{{{{ count }}}}]"
+            ),
+        );
+        w(
+            "src/single.njk",
+            "---\ntitle: own\neleventyComputed:\n  title: Single\npermalink: /single/\n---\n[{{ title }}]",
+        );
+        w(
+            "src/z.njk",
+            "{% for p in collections.all %}{% if p.url == \"/njk/\" %}{{ p.data.title }}{% endif %}{% endfor %}",
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+        let by = |shown: &str, hidden: &str| (if hides { hidden } else { shown }).to_string();
+        let check = |rel: &str, want: String| {
+            assert_eq!(read(root, rel).trim_end(), want, "{version} {rel}");
+        };
+        check("tags/a/index.html", by("<Tagged a|[Tagged a]>", "<|[]>"));
+        check("njk/index.html", by("<T p|[T p][A T p]>", "<|[][A ]>"));
+        check("liquid/index.html", "<T p|[T p][A T p]>".into());
+        check(
+            "md/index.html",
+            by("<T p|<p>[T p][A T p]</p>\n>", "<|<p>[T p][A T p]</p>\n>"),
+        );
+        check("from/index.html", by("[O][G][N]", "[][][N]"));
+        // The permalink reads the data before computed values are set.
+        check("equal/old/index.html", by("[keep][2][new]", "[keep][2][]"));
+        check("late/index.html", by("[1]", "[]"));
+        check("single/index.html", "[Single]".into());
+        check("z/index.html", "T p".into());
+    }
+}
