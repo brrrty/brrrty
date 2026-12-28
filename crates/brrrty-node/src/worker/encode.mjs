@@ -223,7 +223,61 @@ const TRAP_KEYS = new Set(["templateContent", "content", "template", "collection
 // Every list and object any encoding has covered: Brrrty holds a copy of each, and the
 // worker's own code may hold the original (data a config added, a collection, a result), so
 // none is any call's own to change.
-const sentObjects = new WeakSet();
+//
+// A mark on the object itself, that no code but this class can see: a private field, which copies
+// don't have either. Large values are covered again on every page, and an entry in a `WeakSet` for
+// each object in them costs several times as much, most of it in the garbage collector.
+class Given {
+  constructor(o) {
+    return o;
+  }
+}
+class SentMark extends Given {
+  // The comparison that last met it (see `metBefore`).
+  #turn = 0;
+  // Whether it is part of what a computed function returned (see `returnsWritten`).
+  #returned = false;
+  // Those that can't have the mark, where JavaScript doesn't add private fields to a frozen object.
+  static #others = new WeakMap();
+  static #othersReturned = new WeakSet();
+
+  static add(o) {
+    if (#turn in o) return;
+    try {
+      new SentMark(o);
+    } catch {
+      if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+    }
+  }
+
+  static has(o) {
+    return o !== null && typeof o === "object" && (#turn in o || SentMark.#others.has(o));
+  }
+
+  // Whether the comparison `turn` met `o`, one of these, before; from now on it has.
+  static metBefore(o, turn) {
+    if (#turn in o) {
+      if (o.#turn === turn) return true;
+      o.#turn = turn;
+      return false;
+    }
+    if (SentMark.#others.get(o) === turn) return true;
+    SentMark.#others.set(o, turn);
+    return false;
+  }
+
+  // The same for the lists and objects computed functions returned, whether they were sent or not.
+  static addReturned(o) {
+    if (#turn in o) o.#returned = true;
+    else SentMark.#othersReturned.add(o);
+  }
+
+  static hasReturned(o) {
+    return (#turn in o && o.#returned) || SentMark.#othersReturned.has(o);
+  }
+}
+const sentObjects = SentMark;
+let comparisons = 0;
 
 // The lists only filters of an expression (`a | f | g`) gave, each as a whole result, to a number
 // of its own: the site's code may keep one, and Brrrty's copies of it are where Brrrty knows. One
@@ -281,6 +335,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
   let finished = 0;
   // How many `eleventyComputed` keys the path goes through.
   let computed = 0;
+  // The number of the comparison of the whole value with `again`, while it runs: what it met needs
+  // no index, as an encoding that stands alone refers to none.
+  let comparison = 0;
 
   function done(v, wire, byReference) {
     const id = finished++;
@@ -314,7 +371,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     const list = proto === Array.prototype && Array.isArray(v);
     if ((!list && proto !== Object.prototype && proto !== null) || depth >= MAX_DEPTH) return false;
     const byReference = list || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
-    if (byReference && seen.has(v)) return false;
+    if (byReference && (comparison !== 0 ? sentObjects.metBefore(v, comparison) : seen.has(v))) return false;
     // Symbols, and what `Object.keys` doesn't list, make the two differ in length or order.
     const names = Reflect.ownKeys(v);
     if (list) {
@@ -342,7 +399,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
         }
       }
     }
-    done(v, null, byReference);
+    if (comparison === 0) done(v, null, byReference);
     return true;
   }
 
@@ -552,8 +609,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
   }
 
   if (again !== null) {
+    comparison = ++comparisons;
     if (matches(value, again, false)) return again;
-    rewind(0);
+    comparison = 0;
   }
   return enc(value, false);
 }

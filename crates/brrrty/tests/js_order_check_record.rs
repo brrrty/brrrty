@@ -677,19 +677,20 @@ fn a_cache_file_written_again_as_it_was_ends_nothing() {
             "const fs = require('fs');\n{write}\nmodule.exports = (c) => {{\n  c.addFilter('shout', (s) => s + fs.readFileSync('.cache/icon.svg'));\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
         )
     };
+    // Put in place whole: the order check's own Nodes load the config too, and `writeFileSync` empties
+    // the file first, so a filter that runs just then would find nothing in it.
+    let make = |what: &str| {
+        config(&format!(
+            "const made = `${{require('os').tmpdir()}}/icon-${{process.pid}}`;\nfs.writeFileSync(made, {what});\nfs.renameSync(made, '.cache/icon.svg');"
+        ))
+    };
     s.write("proj/.cache/icon.svg", "<svg/>");
-    s.write(
-        "proj/eleventy.config.js",
-        &config("fs.writeFileSync('.cache/icon.svg', '<svg/>');"),
-    );
+    s.write("proj/eleventy.config.js", &make("'<svg/>'"));
     assert!(!skips(), "the first build checks");
     settle();
     assert!(skips());
     // One that comes out different each time is a change.
-    s.write(
-        "proj/eleventy.config.js",
-        &config("fs.writeFileSync('.cache/icon.svg', String(Math.random()));"),
-    );
+    s.write("proj/eleventy.config.js", &make("String(Math.random())"));
     for _ in 0..3 {
         assert!(!skips());
         settle();
