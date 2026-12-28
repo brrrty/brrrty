@@ -157,6 +157,7 @@ fn plain_functions_take_no_step_in_node() {
         "summary: two\nin-reply-to: x\nwatch-of:\n  url: u\n  year: 1999",
         "summary: three\nphoto: [a]\nwatch-of:\n  content:\n    html: H",
         "summary: four\nshort: true\nwatch-of:\n  url: u",
+        "summary: five\nwatch-of:\n  url: u\n  content: some text",
     ];
     let pages = front.map(|f| format!("---\n{f}\n---\n{body}"));
     let (said, err) = build_pages(data, &pages.each_ref().map(String::as_str));
@@ -165,6 +166,7 @@ fn plain_functions_take_no_step_in_node() {
         "two / reply / two: u 1999",
         "three / photo / H",
         "short / note / short: u undefined",
+        "five / note / five: u undefined",
     ];
     let trimmed = |s: &String| s.trim().replace("<p>", "").replace("</p>", "");
     let said: Vec<String> = said.iter().map(trimmed).collect();
@@ -201,6 +203,9 @@ fn a_function_gives_the_same_with_and_without_node() {
         "d.page.fileSlug",
         "d.second",
         "d.name.length",
+        "d.name.html",
+        "d.half.html ?? 'none'",
+        "d.yes.html?.deeper",
     ];
     let keys: Vec<String> = bodies
         .iter()
