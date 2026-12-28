@@ -59,7 +59,9 @@ function plainTree(fn) {
       case "MemberExpression": {
         const key = node.computed ? (text_(node.property) ? node.property.value : null) : node.property.type === "Identifier" ? node.property.name : null;
         if (key === null || inherited(key)) return UNFOLLOWED;
-        return ["get", go(node.object), key, node.optional];
+        // Whether a text, a number and a boolean have nothing of that name.
+        const bare = !/^\d+$/.test(key) && ![String, Number, Boolean].some((c) => key in c.prototype) && key !== "length";
+        return ["get", go(node.object), key, node.optional, bare];
       }
       case "UnaryExpression":
         return node.operator === "!" ? ["not", go(node.argument)] : UNFOLLOWED;

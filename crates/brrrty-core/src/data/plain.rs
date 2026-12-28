@@ -39,6 +39,8 @@ enum Expr {
         of: Box<Expr>,
         key: String,
         optional: bool,
+        /// A text, a number and a boolean have nothing of that name.
+        bare: bool,
     },
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
@@ -141,10 +143,11 @@ fn expr(v: &Value) -> Option<Box<Expr>> {
         ("value", [v]) if plain(v) => Expr::Value(v.clone()),
         ("name", [name]) => Expr::Name(text(name)?.to_string()),
         ("chain", [inner]) => Expr::Chain(expr(inner)?),
-        ("get", [of, key, Value::Bool(optional)]) => Expr::Get {
+        ("get", [of, key, Value::Bool(optional), Value::Bool(bare)]) => Expr::Get {
             of: expr(of)?,
             key: text(key)?.to_string(),
             optional: *optional,
+            bare: *bare,
         },
         ("not", [of]) => Expr::Not(expr(of)?),
         ("&&", [a, b]) => Expr::And(expr(a)?, expr(b)?),
@@ -276,7 +279,12 @@ impl<'a> Run<'a> {
                 Err(Stop::Short) => Value::Undefined,
                 other => return other,
             },
-            Expr::Get { of, key, optional } => return self.get(of, key, *optional),
+            Expr::Get {
+                of,
+                key,
+                optional,
+                bare,
+            } => return self.get(of, key, *optional, *bare),
             Expr::Not(of) => Value::Bool(!self.truthy(of)?),
             Expr::And(a, b) => {
                 if matches!(&**a, Expr::Name(name) if name == self.param) {
@@ -363,7 +371,7 @@ impl<'a> Run<'a> {
         Ok((value, None))
     }
 
-    fn get(&mut self, of: &'a Expr, key: &str, optional: bool) -> Ran<At> {
+    fn get(&mut self, of: &'a Expr, key: &str, optional: bool, bare: bool) -> Ran<At> {
         let (found, path) = match of {
             Expr::Name(name) if name == self.param => {
                 // What Brrrty can't give the page, and the collections: Node says why, or has them.
@@ -381,7 +389,11 @@ impl<'a> Run<'a> {
                     (o.get(key).cloned(), format!("{path}.{key}"))
                 }
                 (v, _) if optional && nullish(&v) => return Err(Stop::Short),
-                // A list or text has members of its own, and reading one of nothing throws.
+                // 11ty's proxy hands a function these as they are: it doesn't see the read.
+                (Value::String(_) | Value::Number(_) | Value::Bool(_), _) if bare => {
+                    return Ok((Value::Undefined, None));
+                }
+                // A list has members of its own, and reading one of nothing throws.
                 // value-wildcard-ok: Node reads whatever isn't a plain object
                 _ => return Err(Stop::Unknown),
             },
