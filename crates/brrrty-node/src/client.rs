@@ -5328,9 +5328,10 @@ fn given(op: &Op<'_>) -> u64 {
         encode(v).to_string().hash(&mut h);
     }
     for a in args.iter() {
-        match a {
-            Value::String(s) => s.hash(&mut h),
-            other => encode(other).to_string().hash(&mut h),
+        if let Value::String(s) = a {
+            s.hash(&mut h);
+        } else {
+            encode(a).to_string().hash(&mut h);
         }
     }
     h.finish()
