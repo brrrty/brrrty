@@ -1,9 +1,11 @@
 //! Checks on `.github/workflows/release.yml`, which only runs on a tag or by
-//! hand, so a mistake in it shows up in the middle of a release.
+//! hand, and on the workflow that retries it, so a mistake in either shows up
+//! in the middle of a release.
 
 use std::collections::BTreeMap;
 
 const WORKFLOW: &str = include_str!("../../.github/workflows/release.yml");
+const RETRY: &str = include_str!("../../.github/workflows/release-retry.yml");
 
 /// The jobs that publish. Every other job builds or tests.
 const PUBLISHING: [&str; 3] = ["release", "publish", "crates"];
@@ -120,4 +122,36 @@ fn crates_wait_for_every_build_and_test_job() {
         "crates can publish without the GitHub Release: {}",
         crates.condition
     );
+}
+
+/// `workflow_run` finds the release by its name: renamed, nothing would be
+/// retried and nothing would say so.
+#[test]
+fn the_retry_watches_the_release_by_its_name() {
+    let name = WORKFLOW
+        .lines()
+        .find_map(|line| line.strip_prefix("name: "))
+        .expect("release.yml has no name");
+    let watched = format!("workflows: [{name}]");
+    assert!(
+        RETRY.lines().any(|line| line.trim() == watched),
+        "release-retry.yml does not say `{watched}`"
+    );
+}
+
+/// A rerun keeps the artifacts of the attempts before it, and uploading one of
+/// those names again fails unless the step says to replace it.
+#[test]
+fn every_upload_can_run_again() {
+    let mut uploads = 0;
+    for step in WORKFLOW.split("\n      - ") {
+        if step.contains("uses: actions/upload-artifact@") {
+            uploads += 1;
+            assert!(
+                step.lines().any(|line| line.trim() == "overwrite: true"),
+                "an upload without `overwrite: true`:\n{step}"
+            );
+        }
+    }
+    assert!(uploads > 0, "found no uploads");
 }
