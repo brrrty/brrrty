@@ -12,7 +12,7 @@ fn has_node() -> bool {
     found
 }
 
-/// Builds two posts, `b.njk` (which marks them with `seen`) and `files`, with `config` in the
+/// Builds two posts, `b.liquid` (which marks them with `seen`) and `files`, with `config` in the
 /// config function. Gives a page's text (or `None`), and what the build printed.
 fn built(
     config: &str,
@@ -43,7 +43,8 @@ module.exports = function (c) {{
             &format!("---\ntitle: {title}\ndate: 2024-01-01\ntags: post\n---\nx\n"),
         );
     }
-    write("src/b.njk", "{{ collections.post | mark }}");
+    // Liquid, which 11ty renders before Nunjucks here.
+    write("src/b.liquid", "{{ collections.post | mark }}");
     for (path, text) in files {
         write(&format!("src/{path}"), text);
     }

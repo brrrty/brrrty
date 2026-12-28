@@ -64,6 +64,7 @@ pub const FRONT_MATTER: &str = "$frontMatter";
 /// How many keys `o` shows: its length, without the hidden keys a collection item carries for
 /// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
 pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
+    note_item_listed(o);
     o.len()
         - [UNPREPROCESSED, FRONT_MATTER]
             .iter()
@@ -316,6 +317,72 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = HELD_LISTS.write() {
         v.clear();
     }
+    if let Ok(mut l) = ITEM_LOOKS.write() {
+        *l = ItemLooks::default();
+    }
+}
+
+/// What Brrrty's own templates looked at of collection items, and what the site's functions set on
+/// them.
+#[derive(Default)]
+struct ItemLooks {
+    /// The names looked for on an item that has no such property.
+    missed: HashSet<String>,
+    /// The names of an item's properties were listed or counted.
+    listed: bool,
+    /// The names of the properties that calls set on items, for the call alone.
+    written: BTreeSet<String>,
+}
+
+static ITEM_LOOKS: LazyLock<RwLock<ItemLooks>> = LazyLock::new(Default::default);
+
+/// Whether `o` is a collection item, as the worker tells one (`isItem`).
+fn is_item(o: &IndexMap<String, Value>) -> bool {
+    ["inputPath", "url", "page"]
+        .iter()
+        .all(|k| o.contains_key(*k))
+}
+
+/// Note that a template looked for `key` on `o`, which has no such property.
+fn note_item_miss(o: &IndexMap<String, Value>, key: &str) {
+    if !is_item(o) {
+        return;
+    }
+    let known = |l: &ItemLooks| l.missed.contains(key);
+    if !ITEM_LOOKS.read().is_ok_and(|l| known(&l))
+        && let Ok(mut l) = ITEM_LOOKS.write()
+    {
+        l.missed.insert(key.to_string());
+    }
+}
+
+/// Note that a template listed or counted the properties of `o`.
+fn note_item_listed(o: &IndexMap<String, Value>) {
+    if is_item(o)
+        && !ITEM_LOOKS.read().is_ok_and(|l| l.listed)
+        && let Ok(mut l) = ITEM_LOOKS.write()
+    {
+        l.listed = true;
+    }
+}
+
+/// Note that a call set the property `key` on a collection item. Later pages see it in 11ty, and
+/// don't in Brrrty (see [`item_write_seen`]).
+pub fn note_item_write(key: &str) {
+    if let Ok(mut l) = ITEM_LOOKS.write() {
+        l.written.insert(key.to_string());
+    }
+}
+
+/// How a template of this build looked at a property that a call set on a collection item, if one
+/// did: before the call or after it, on that item or another.
+pub fn item_write_seen() -> Option<String> {
+    let l = ITEM_LOOKS.read().ok()?;
+    if let Some(key) = l.written.iter().find(|k| l.missed.contains(*k)) {
+        return Some(format!("a template reads `{key}`"));
+    }
+    (l.listed && !l.written.is_empty())
+        .then(|| "a template lists the properties of an item".to_string())
 }
 
 /// The lists the site's code was handed and may have kept. Each is held here, so its address stays
@@ -1380,6 +1447,9 @@ pub fn read(o: &IndexMap<String, Value>, key: &str, found: Option<Value>) -> Opt
     if link.is_some() {
         return link;
     }
+    if found.is_none() {
+        note_item_miss(o, key);
+    }
     match &found {
         Some(Value::Undefined) if CONTENT_KEYS.contains(&key) => match item_content(o) {
             Some(Content::Ready(v)) => Some(v),
@@ -1491,6 +1561,9 @@ pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> 
     let Value::Object(o) = data else {
         return found;
     };
+    if found.is_none() {
+        note_item_miss(o, key);
+    }
     let link = linked(o, key, found.as_ref());
     if matches!(
         link.as_ref().or(found.as_ref()),
@@ -1517,6 +1590,7 @@ pub fn read_item(item: &Value, key: &str) {
 /// may have more, is a trap. True when it recorded one.
 pub fn keys(o: &IndexMap<String, Value>) -> bool {
     touch(o, None);
+    note_item_listed(o);
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));
         return true;
@@ -1541,6 +1615,7 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
     if o.contains_key(key) {
         return true;
     }
+    note_item_miss(o, key);
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));
     } else if withholds(o, key) {
@@ -1558,6 +1633,7 @@ pub fn has(o: &IndexMap<String, Value>, key: &str) -> bool {
 pub fn entries(o: &IndexMap<String, Value>) -> bool {
     touch(o, None);
     note_item_data(o, None);
+    note_item_listed(o);
     let mut trapped = false;
     if o.contains_key(TEMPLATE_GUARD) {
         hit(format!("{ITEM_PREFIX}template"));

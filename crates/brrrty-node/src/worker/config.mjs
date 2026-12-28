@@ -1556,13 +1556,6 @@ function configRecorder() {
     }
     return out;
   };
-  // The keys an item has of its own: 11ty reads these to build and place the page, or Brrrty
-  // makes them itself, so a write to one is refused (`outputPath` aside). Any other key is a
-  // property of the callback's own, which only templates and functions read.
-  const ITEMS_OWN = new Set([
-    "_templateContent", "content", "data", "date", "filePathStem", "fileSlug", "groupNumber",
-    "inputPath", "page", "pageNumber", "rawInput", "template", "templateContent", "url",
-  ]);
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
