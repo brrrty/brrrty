@@ -2375,7 +2375,9 @@ async function together(req) {
       all: () => [],
     };
     try {
-      return await pageCall(call, follower);
+      // Where the build followed no writes this doesn't either, and so looks at no more of what
+      // the function returns than the build did.
+      return await pageCall(call, call.writes === undefined ? null : follower);
     } catch (e) {
       if (e instanceof Stale) throw e;
       return failedReply(e);
