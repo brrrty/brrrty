@@ -242,3 +242,48 @@ fn a_function_gives_the_same_with_and_without_node() {
     }
     assert_eq!(seen, bodies.len(), "{}", said[0]);
 }
+
+/// An object a function returned stays the site's own in Node: what changes in it later is seen by
+/// the functions after it, small ones too.
+#[test]
+fn a_small_function_sees_what_changed_in_an_object_another_returned() {
+    if !has_node() {
+        return;
+    }
+    let data = "const o = { n: 1 };\nmodule.exports = { eleventyComputed: {\n\
+        a: (d) => o,\n\
+        z: (d) => { o.n++; return 'z' + d.a.n; },\n\
+        b: (d) => d.z ? d.a.n : 'none',\n} };\n";
+    let page = "{{ z }} {{ b }}\n";
+    let (said, _) = build_pages(data, &[page, page]);
+    assert_eq!(said, ["<p>z3 3</p>\n", "<p>z5 5</p>\n"]);
+}
+
+/// The same for an object under a key of the page's own, read through a name.
+#[test]
+fn a_small_function_sees_what_changed_in_a_nested_object() {
+    if !has_node() {
+        return;
+    }
+    let data = "const o = { n: 1 };\nmodule.exports = { eleventyComputed: {\n\
+        own: { a: (d) => o },\n\
+        z: (d) => { o.n++; return 'z' + d.own.a.n; },\n\
+        b: (d) => { const { own } = d; return d.z ? own.a.n : 'none'; },\n\
+        c: (d) => { const own = d.own; const a = own.a; return d.z ? `${own.kept} ${a.n}` : 'none'; },\n} };\n";
+    let page = "---\nown:\n  kept: k\n---\n{{ z }} {{ b }} {{ c }}\n";
+    let (said, _) = build_pages(data, &[page, page]);
+    assert_eq!(said, ["<p>z3 3 k 3</p>\n", "<p>z5 5 k 5</p>\n"]);
+}
+
+/// Not all of an object a function returned crosses to Brrrty.
+#[test]
+fn a_small_function_sees_a_hidden_member_of_an_object_another_returned() {
+    if !has_node() {
+        return;
+    }
+    let data = "module.exports = { eleventyComputed: {\n\
+        a: (d) => Object.defineProperty({}, 'y', { value: 'hidden' }),\n\
+        b: (d) => d.a.y ?? 'none',\n} };\n";
+    let (said, _) = build_pages(data, &["{{ b }}\n"]);
+    assert_eq!(said, ["<p>hidden</p>\n"]);
+}
