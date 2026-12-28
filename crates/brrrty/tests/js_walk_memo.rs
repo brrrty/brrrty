@@ -217,3 +217,53 @@ fn a_site_with_much_data_or_many_pages_looks_ahead() {
     }
     assert!(looks(t.path()), "many pages");
 }
+
+/// Builds a small site and says whether each build counted it as small. Its 60 pages are written
+/// to a folder that isn't `_site`, so with them the project has more than 100 files.
+fn counted_as_small(dirs: &str, builds: &[&[&str]]) -> Vec<bool> {
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    fs::remove_file(t.path().join("index.njk")).unwrap();
+    let config = CONFIG.replace("\n};\n", &format!("\n  return {{ dir: {dirs} }};\n}};\n"));
+    fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+    fs::create_dir(t.path().join("src")).unwrap();
+    for i in 0..60 {
+        fs::write(t.path().join(format!("src/{i}.njk")), "{{ 'a' | shout }}\n").unwrap();
+    }
+    let build = |args: &&[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .args(*args)
+            .env("XDG_CACHE_HOME", cache.path())
+            .env("BRRRTY_JS_TRACE", "1")
+            .env_remove("BRRRTY_NODE")
+            .env_remove("BRRRTY_JS_EXPORTS")
+            .output()
+            .expect("run brrrty");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{err}");
+        err.contains("the site is small")
+    };
+    builds.iter().map(build).collect()
+}
+
+/// What Brrrty wrote is no part of a site's size, whatever the output folder is called.
+#[test]
+fn a_small_site_stays_small_after_it_was_built() {
+    if !has_node() {
+        return;
+    }
+    let dist = "{ input: 'src', output: 'dist' }";
+    assert_eq!(counted_as_small(dist, &[&[], &[], &[]]), [true; 3], "dist");
+    let nested = "{ input: 'src', output: 'out/www' }";
+    assert_eq!(counted_as_small(nested, &[&[], &[]]), [true; 2], "nested");
+    let to = &["--output", "public"][..];
+    assert_eq!(
+        counted_as_small(dist, &[&[], to, &[], to]),
+        [true; 4],
+        "two output folders in turn"
+    );
+    // The output folder holds the source.
+    let above = "{ input: 'src', output: '.' }";
+    assert_eq!(counted_as_small(above, &[&[], &[]]), [true; 2], "above");
+}
