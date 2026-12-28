@@ -42,7 +42,7 @@ pub struct Watch {
     started: SystemTime,
     /// The project's files when it started.
     before: BTreeSet<PathBuf>,
-    /// What those held that the build may write again (see [`may_be_made`]).
+    /// What those held that the build may write again (see [`may_be_made`] and [`cached`]).
     held: Hashes,
     kept: Option<Record>,
     holds: bool,
@@ -82,7 +82,9 @@ impl Watch {
         } else {
             let output = flags.output.as_deref().unwrap_or(Path::new("_site"));
             let made = before.iter().filter(|f| !f.starts_with(output));
-            hashes(&root, &made.filter(|f| may_be_made(f)).cloned().collect())
+            let mut made: BTreeSet<_> = made.filter(|f| may_be_made(f)).cloned().collect();
+            made.extend(cached(&root));
+            hashes(&root, &made)
         };
         Some(Watch {
             root,
@@ -351,6 +353,21 @@ fn may_be_made(file: &Path) -> bool {
     !ext.is_some_and(|e| NOT.contains(&&*e))
 }
 
+/// The small files in the project's `.cache`, by their whole paths, as [`place`] gives them: the
+/// site's code may write one again in each build, and read it. The first [`MAX_CACHED`] of them,
+/// since one that isn't known here only costs a check.
+fn cached(root: &Path) -> Vec<PathBuf> {
+    let mut files = BTreeSet::new();
+    list(root, PathBuf::from(".cache"), &mut Vec::new(), &mut files);
+    (files.iter().map(|f| root.join(f)))
+        .filter(|f| may_be_made(f) && f.metadata().is_ok_and(|m| m.len() <= MAX_CACHED_SIZE))
+        .take(MAX_CACHED)
+        .collect()
+}
+
+const MAX_CACHED: usize = 1000;
+const MAX_CACHED_SIZE: u64 = 256 * 1024;
+
 /// Every file in the project, relative to it, links followed.
 fn files_in(root: &Path) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
@@ -399,6 +416,9 @@ struct Rules {
     templates: Vec<PathBuf>,
     data: PathBuf,
     output: PathBuf,
+    /// The output folder the config names where a flag names another, unless the site is in it or
+    /// it is in the input.
+    own_output: Option<PathBuf>,
     /// The passthrough entries.
     copies: Vec<String>,
     /// Files that were copied for another reason.
@@ -456,11 +476,24 @@ impl Rules {
             .chain(opts.passthrough.iter().map(|p| p.display().to_string()))
             .collect();
         let known = Copies::new(copies.iter().map(String::as_str));
+        let templates: Vec<PathBuf> = [config.includes_dir(), config.layouts_dir()]
+            .map(|d| normalize(&input.join(d)))
+            .into();
+        let data = normalize(&input.join(config.data_dir()));
+        // This build doesn't write there, so what it has in common with the site's folders is
+        // source.
+        let apart = |own: &PathBuf| {
+            (templates.iter().chain([&data, &input]))
+                .all(|dir| !own.starts_with(dir) && !dir.starts_with(own))
+        };
+        let own_output = (opts.configured_output.as_ref())
+            .map(|own| normalize(&root.join(own)))
+            .and_then(|own| Some(own.strip_prefix(root).ok()?.to_path_buf()))
+            .filter(apart);
         Some(Rules {
-            templates: [config.includes_dir(), config.layouts_dir()]
-                .map(|d| normalize(&input.join(d)))
-                .into(),
-            data: normalize(&input.join(config.data_dir())),
+            templates,
+            data,
+            own_output,
             output: (output.strip_prefix(root)).map_or(output.clone(), Path::to_path_buf),
             copied: (report.passthrough.iter())
                 .map(|(from, _)| from.clone())
@@ -488,9 +521,17 @@ impl Rules {
         }
         let all: Vec<&PathBuf> = files.iter().chain(&outside).collect();
         all.into_par_iter()
-            .filter(|f| !f.starts_with(&self.output) && !self.is_content(root, f, &copies))
+            .filter(|f| !self.is_made(f) && !self.is_content(root, f, &copies))
             .cloned()
             .collect()
+    }
+
+    /// Whether a file is what a build makes: it is in the output folder, or in the config's own,
+    /// where plugins write whatever `--output` says. Not one there that the site's code loads.
+    fn is_made(&self, file: &Path) -> bool {
+        file.starts_with(&self.output)
+            || (self.own_output.as_ref()).is_some_and(|own| file.starts_with(own))
+                && !self.loaded.contains(file)
     }
 
     fn is_content(&self, root: &Path, file: &Path, copies: &Copies) -> bool {
@@ -556,6 +597,7 @@ impl Rules {
             "templates": self.templates,
             "data": self.data,
             "output": self.output,
+            "own_output": self.own_output,
             "copies": self.copies,
             "copied": self.copied,
             "extensions": self.extensions,
@@ -577,6 +619,10 @@ impl Rules {
             templates: paths("templates")?.collect(),
             data: path("data")?,
             output: path("output")?,
+            own_output: match v.get("own_output")? {
+                own if own.is_null() => None,
+                own => Some(PathBuf::from(own.as_str()?)),
+            },
             copies: texts("copies")?,
             copied: paths("copied")?.collect(),
             extensions: texts("extensions")?,
@@ -679,6 +725,7 @@ impl Record {
         let rules = &self.rules;
         let named = (rules.templates.iter())
             .chain([&rules.input, &rules.data, &rules.output])
+            .chain(&rules.own_output)
             .chain(&rules.copied)
             .chain(&rules.loaded);
         if named.into_iter().any(|p| p.to_str().is_none()) {

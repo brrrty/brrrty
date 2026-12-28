@@ -21,7 +21,7 @@ use brrrty_js::runtime::{
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
-use crate::decode::{Piece, Pieces, decode_with, whole};
+use crate::decode::{Piece, Pieces, decode_with, own_copy, whole};
 use crate::find::NodeInfo;
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, Walk, WalkMemo};
@@ -4755,7 +4755,7 @@ impl Large {
         Some((
             head.clone(),
             Decoded {
-                value: own_copy(value)?,
+                value: own_copy(value, &HashSet::new(), &mut |_| {})?,
                 functions: Vec::new(),
                 refused: Vec::new(),
                 safe: false,
@@ -4763,34 +4763,6 @@ impl Large {
             },
         ))
     }
-}
-
-/// `v` with lists and objects of its own; `None` where it holds anything but plain values.
-fn own_copy(v: &Value) -> Option<Value> {
-    Some(match v {
-        Value::Array(a) => Value::Array(Arc::new(
-            a.iter().map(own_copy).collect::<Option<Vec<_>>>()?,
-        )),
-        Value::Object(o) => {
-            // A clone keeps the keys' hashes.
-            let mut own = (**o).clone();
-            for x in own.values_mut() {
-                *x = own_copy(x)?;
-            }
-            Value::Object(Arc::new(own))
-        }
-        Value::Undefined
-        | Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Date(_) => v.clone(),
-        Value::Function(_)
-        | Value::Printable(_)
-        | Value::Map(_)
-        | Value::Url(_)
-        | Value::Refused(_) => return None,
-    })
 }
 
 /// Say what [`Worker::replay_so_far`] did (`BRRRTY_JS_TRACE`).
@@ -4898,7 +4870,7 @@ fn read_frames_to(
                 }
             };
             let text = body.to_string();
-            pieces.insert(id as u32, Piece { text, json });
+            pieces.insert(id as u32, Piece::new(text, json));
             continue;
         }
         let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
