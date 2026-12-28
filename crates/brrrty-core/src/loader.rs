@@ -277,6 +277,25 @@ mod tests {
     }
 
     #[test]
+    fn nunjucks_keeps_what_it_loaded_for_the_build() {
+        let (t, liquid) = setup();
+        let includes = liquid.roots[0].real.clone();
+        let root = t.path().canonicalize().unwrap();
+        let njk = FsLoader::nunjucks(includes.clone(), PathBuf::from("src/_includes"), root);
+        assert!(njk.load("late.liquid").is_err());
+        for l in [&njk, &liquid] {
+            assert_eq!(l.load("a.liquid").unwrap().1, "A");
+        }
+        fs::write(includes.join("a.liquid"), "B").unwrap();
+        fs::write(includes.join("late.liquid"), "L").unwrap();
+        // Nunjucks's `Environment` has a cache of its templates; 11ty's LiquidJS has none.
+        assert_eq!(njk.load("a.liquid").unwrap().1, "A", "read again");
+        assert_eq!(liquid.load("a.liquid").unwrap().1, "B");
+        // It keeps nothing of a name it did not find.
+        assert_eq!(njk.load("late.liquid").unwrap().1, "L");
+    }
+
+    #[test]
     fn missing_names_list_what_was_tried() {
         let (_t, l) = setup();
         let e = l.load("nope.liquid").unwrap_err();
