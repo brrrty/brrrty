@@ -524,11 +524,11 @@ struct PureMemo {
     known: HashMap<FnHandle, Purity>,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
-    /// With the arguments, when the key names a part of them by its address: they stay alive and
-    /// unchanged, so that no other value takes it.
-    results: HashMap<PureCall, (Decoded, Vec<Value>)>,
+    results: HashMap<PureCall, Decoded>,
     /// What the large values among the arguments and results hold.
     looks: ByAddress<Look>,
+    /// The ids the keys name the large values among the arguments by.
+    ids: ContentIds,
     /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
     of_this: HashMap<FnHandle, Option<Vec<String>>>,
     /// Which of a template's variables each function asked about reads (see
@@ -572,7 +572,7 @@ fn same_value(v: &Value) -> Option<SameValue> {
         Value::Array(a) => Some(SameValue::At(Arc::as_ptr(a) as usize)),
         Value::Object(o) => Some(SameValue::At(Arc::as_ptr(o) as usize)),
         Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-            plain_key(v, &ByAddress::default()).map(SameValue::Plain)
+            plain_key(v, &ByAddress::default(), &mut ContentIds::default()).map(SameValue::Plain)
         }
         Value::Date(_)
         | Value::Map(_)
@@ -597,9 +597,21 @@ enum PlainArg {
     Array(Vec<PlainArg>),
     /// An object of plain values, in key order.
     Object(Vec<(Arc<str>, PlainArg)>),
-    /// A [`LARGE`] array or object of plain values, by its address: every item of a collection
-    /// holds the site's whole data, which is too much to copy for a key.
-    At(usize),
+    /// A [`LARGE`] array or object of plain values, by the id of what it holds (see
+    /// [`ContentIds`]).
+    Large(u64),
+}
+
+/// An id for what each large value in a key holds: equal values have one id, wherever they are.
+/// Every item of a collection holds the site's whole data, which is too much to copy into each
+/// key, so a value is copied once for each content, its large children by their ids, and read
+/// once for each address.
+#[derive(Default)]
+struct ContentIds {
+    /// The ids given, by content: an [`PlainArg::Array`] or a [`PlainArg::Object`].
+    of: HashMap<PlainArg, u64>,
+    /// The id of each live value asked about.
+    at: ByAddress<u64>,
 }
 
 #[cfg(test)]
@@ -690,16 +702,26 @@ fn look_through(args: &[Value], looks: &mut ByAddress<Look>) -> Look {
         .fold(Look::NOTHING, |all, a| all.and(look(a, looks)))
 }
 
-/// `a` as a key, its large parts (those [`look`] kept an answer for) by address. `None` when it
-/// isn't plain or a `Date`.
-fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
+/// `a` as a key, its large parts (those [`look`] kept an answer for) by the id of what they hold.
+/// `None` when it isn't plain or a `Date`.
+fn plain_key(a: &Value, looks: &ByAddress<Look>, ids: &mut ContentIds) -> Option<PlainArg> {
     #[cfg(test)]
     VISITS.with(|n| n.set(n.get() + 1));
-    if let Some(at) = address(a)
-        && looks.get(at).is_some()
-    {
-        return Some(PlainArg::At(at));
+    let Some(at) = address(a).filter(|at| looks.get(*at).is_some()) else {
+        return content_key(a, looks, ids);
+    };
+    if let Some(id) = ids.at.get(at) {
+        return Some(PlainArg::Large(*id));
     }
+    let content = content_key(a, looks, ids)?;
+    let next = ids.of.len() as u64;
+    let id = *ids.of.entry(content).or_insert(next);
+    ids.at.keep(a, id);
+    Some(PlainArg::Large(id))
+}
+
+/// What `a` holds, as [`plain_key`] has it.
+fn content_key(a: &Value, looks: &ByAddress<Look>, ids: &mut ContentIds) -> Option<PlainArg> {
     match a {
         Value::Undefined => Some(PlainArg::Undefined),
         Value::Null => Some(PlainArg::Null),
@@ -708,12 +730,12 @@ fn plain_key(a: &Value, looks: &ByAddress<Look>) -> Option<PlainArg> {
         Value::String(s) => Some(PlainArg::String(s.clone())),
         Value::Array(items) => items
             .iter()
-            .map(|v| plain_key(v, looks))
+            .map(|v| plain_key(v, looks, ids))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Array),
         Value::Object(map) => map
             .iter()
-            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_key(v, looks)?)))
+            .map(|(k, v)| Some((Arc::from(k.as_str()), plain_key(v, looks, ids)?)))
             .collect::<Option<Vec<_>>>()
             .map(PlainArg::Object),
         Value::Date(d) => Some(PlainArg::Date(d.millis().to_bits())),
@@ -1524,7 +1546,7 @@ impl Caller for JsCalls {
         // The answer follows these arguments alone.
         let pure = key.is_some();
         if let Some(key) = &key
-            && let Some((d, _)) = lock(&self.pure).results.get(key)
+            && let Some(d) = lock(&self.pure).results.get(key)
         {
             return Ok(d.value.clone());
         }
@@ -1628,9 +1650,7 @@ impl Caller for JsCalls {
         if !reordered && let Some(key) = key {
             let mut pure = lock(&self.pure);
             if plain_result(&d, &mut pure.looks) {
-                let held = args.iter().filter(|a| address(a).is_some());
-                let held = held.cloned().collect();
-                pure.results.insert(key, (d.clone(), held));
+                pure.results.insert(key, d.clone());
             }
         }
         // A call that read a page's content, or met a trap, says so again each time. The first of
@@ -1850,8 +1870,9 @@ impl JsCalls {
             Purity::ProvenDates => found.dates < 2,
             Purity::Declared => true,
         };
+        let PureMemo { looks, ids, .. } = &mut *pure;
         let key = (found.plain && dates_ok)
-            .then(|| args.iter().map(|a| plain_key(a, &pure.looks)).collect())
+            .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
             .map(|args| (f, settle == Settle::Await, args));
         (key, found.dates)
