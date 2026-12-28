@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::copies::{self, Original};
 use brrrty_js::runtime::{Decoded, FnHandle, PathPart};
 use serde_json::Value as Json;
 
@@ -31,6 +32,8 @@ pub(crate) struct Piece {
 struct Read {
     value: Value,
     shared: HashSet<usize>,
+    /// What each copy is noted as a copy of, where nothing in it is Brrrty's own.
+    of: Option<Original>,
 }
 
 impl Piece {
@@ -51,21 +54,29 @@ impl Piece {
             let d = decode_with(&self.json, known.0, known.1).ok()?;
             let mut shared = HashSet::new();
             shared_in(&self.json, known.0, &mut shared);
+            let own = !["{\"$R\":", "{\"$P\":"]
+                .iter()
+                .any(|mark| self.text.contains(mark));
             let read = Read {
                 value: d.value.clone(),
                 shared,
+                of: own.then(Original::new),
             };
             let plain = d.is_exact() && !d.safe && !d.buffer;
             (plain && own_copy(&read.value, &read.shared, &mut |_| {}).is_some()).then_some(read)
         });
         let read = read.as_ref()?;
-        own_copy(&read.value, &read.shared, &mut |v| {
+        let copy = own_copy(&read.value, &read.shared, &mut |v| {
             seen.push(Seen {
                 value: v.clone(),
                 refused: Vec::new(),
                 functions: Vec::new(),
             });
-        })
+        })?;
+        if let Some(of) = read.of {
+            copies::note(&copy, of);
+        }
+        Some(copy)
     }
 }
 

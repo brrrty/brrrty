@@ -201,7 +201,7 @@ impl Remade {
         let now_data = now.get("data").and_then(object)?;
         let mut links = IndexMap::new();
         for (k, v) in old.data.as_ref().unwrap_or(now_data) {
-            if k != "collections" && !holds_none(v) && holders.holds_item(v) {
+            if k != "collections" && holders.holds_item(v) {
                 links.insert(k.clone(), v.clone());
             }
         }
@@ -274,7 +274,7 @@ impl Remade {
 
     /// Make the items in `v` the newest ones, wherever in it they are.
     pub fn update(&mut self, v: &mut Value) {
-        if self.swaps.is_empty() || holds_none(v) {
+        if self.swaps.is_empty() {
             return;
         }
         if let Some(new) = swap_items(v, &self.swaps, &mut self.seen) {
@@ -284,8 +284,9 @@ impl Remade {
 }
 
 /// Whether it is known without a look that no collection item is in `v`: it is a page's own copy of
-/// what a function gave every page, and all in it was made for it.
-fn holds_none(v: &Value) -> bool {
+/// what a function gave every page, and all in it was made for it. Other pages' data has theirs, so
+/// this is asked of whatever a walk meets.
+pub(crate) fn holds_none(v: &Value) -> bool {
     copies::original(v).is_some()
 }
 
@@ -316,7 +317,9 @@ impl Holders {
         if let Some(known) = self.seen.get(&at) {
             return *known;
         }
-        let holds = if let Value::Object(o) = v {
+        let holds = if holds_none(v) {
+            false
+        } else if let Value::Object(o) = v {
             o.iter()
                 .any(|(k, x)| k != "collections" && self.holds_item(x))
         } else if let Value::Array(l) = v {

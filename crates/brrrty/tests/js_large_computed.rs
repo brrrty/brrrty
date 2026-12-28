@@ -165,7 +165,8 @@ fn other_pages_copies_of_a_large_value_are_not_searched_for_items() {
     let page = fs::read_to_string(t.path().join("_site/n07/index.html")).unwrap();
     assert_eq!(page, "Note 3");
     let looked_at = looked_at(&log);
-    assert!(looked_at < 9_000, "{looked_at}\n{log}");
+    // The lists are looked through, about 6,000 values. With each page's graph it was 16,376.
+    assert!(looked_at < 8_000, "{looked_at}\n{log}");
 }
 
 /// A computed list of every note, with its data, is where Node meets each page's data first.

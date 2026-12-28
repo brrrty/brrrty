@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
-use crate::item_links::{OldItem, Remade};
+use crate::item_links::{OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
@@ -686,6 +686,7 @@ pub(crate) fn swap_items(
         return done.1.clone();
     }
     let result = match value {
+        _ if holds_none(value) => None,
         Value::Object(o) => {
             if let Some(new) = swaps.get(&brrrty_js::traps::object_id(o)) {
                 Some(new.clone())
