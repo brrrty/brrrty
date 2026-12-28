@@ -236,6 +236,14 @@ fn a_templates_variables_are_written_once_while_they_stay_the_same() {
             format!("{}{}", format!("T{n}").repeat(100), "set".repeat(100))
         );
     }
+    // What each function cost, which is what a slow site is looked at for.
+    let (_, asked) = {
+        let ended = all
+            .find("the pages' calls ended")
+            .expect("the calls' costs");
+        counts(&all[ended..], "function #")
+    };
+    assert!(asked >= 1000, "{all}");
     let (written, calls) = counts(&all, "templates' variables were written");
     assert!(calls >= 1000, "{all}");
     // Each page has two sets of them.
