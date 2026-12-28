@@ -590,7 +590,7 @@ impl Plan {
         undefined: &mut BTreeSet<String>,
         locator: &Locator<'_>,
     ) -> Result<Applied, Problem> {
-        let mut data = base.clone();
+        let mut data = super::plain::PageData::new(base.clone());
         let calls = if self.has_functions() {
             Some(super::js_calls().ok_or_else(|| {
                 Problem::error(
@@ -774,11 +774,13 @@ impl Plan {
                 )?
             };
             if matches!(step.value, Value::Array(_))
-                && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
+                && matches!(data.get("eleventyComputed"), Some(Value::Object(_)))
             {
                 // 11ty renders an array in place, so the data's own
                 // `eleventyComputed` shows the rendered strings (probed).
-                let _ = set_path(Arc::make_mut(own), &step.path, value.clone());
+                let mut own = vec!["eleventyComputed".to_string()];
+                own.extend(step.path.iter().cloned());
+                let _ = data.set(&own, value.clone());
                 if let Some(p) = page.as_mut() {
                     p.set(&format!("eleventyComputed.{key}"), &value);
                 }
@@ -791,6 +793,7 @@ impl Plan {
         if let Some(p) = page.and_then(|p| p.open) {
             p.finish()?;
         }
+        let mut data = data.into_data();
         // The data is a JavaScript object: index-like keys come first. The
         // base is in that order already, so only the objects a computed
         // value was set in can be out of it; the rest stay shared.
@@ -819,12 +822,12 @@ impl Plan {
     /// `lodash.set` of a computed result, or the problem when Brrrty can't.
     fn set(
         &self,
-        data: &mut Data,
+        data: &mut super::plain::PageData,
         path: &[String],
         value: Value,
         shown: &Path,
     ) -> Result<(), Problem> {
-        set_path(data, path, value).map_err(|why| {
+        data.set(path, value).map_err(|why| {
             unsupported(
                 format!("computed key `{}` can't be set: {why}", path.join(".")),
                 format!(

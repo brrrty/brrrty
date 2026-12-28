@@ -8,10 +8,53 @@
 //! function. Nothing such a function does can be seen from outside, so running it here first
 //! changes nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::{Value, js_number_to_string, traps};
+
+/// A page's data while its computed values are set. [`Body::run`] reads nothing else.
+///
+/// An object or a list a function returned stays the site's own in Node, where it can change later
+/// and can have members that don't cross. What Brrrty holds of it is a copy, so [`Body::run`] never
+/// reads into one. That goes for every one set here, wherever it is from: there is no way to
+/// set one and not say so.
+#[derive(Debug)]
+pub(crate) struct PageData {
+    data: super::Data,
+    /// The dotted paths of the objects and lists set since the page's own data.
+    set_whole: HashSet<String>,
+}
+
+impl PageData {
+    /// The page's own data, which Node gets a copy of.
+    pub(crate) fn new(data: super::Data) -> PageData {
+        PageData {
+            data,
+            set_whole: HashSet::new(),
+        }
+    }
+
+    /// `lodash.set`, or why Brrrty can't.
+    pub(crate) fn set(&mut self, path: &[String], value: Value) -> Result<(), String> {
+        if !plain(&value) {
+            self.set_whole.insert(path.join("."));
+        }
+        super::computed::set_path(&mut self.data, path, value)
+    }
+
+    pub(crate) fn into_data(self) -> super::Data {
+        self.data
+    }
+}
+
+impl std::ops::Deref for PageData {
+    type Target = super::Data;
+
+    fn deref(&self) -> &super::Data {
+        &self.data
+    }
+}
 
 /// A function of one parameter, the page's data.
 #[derive(Debug)]
@@ -87,7 +130,7 @@ impl Body {
     /// 11ty's computed data proxy finds them.
     pub(crate) fn run(
         &self,
-        data: &super::Data,
+        data: &PageData,
         withheld: &[(String, String)],
         reads: Option<&mut Vec<String>>,
     ) -> Option<Value> {
@@ -227,7 +270,7 @@ type At = (Value, Option<String>);
 
 struct Run<'a> {
     param: &'a str,
-    data: &'a super::Data,
+    data: &'a PageData,
     withheld: &'a [(String, String)],
     reads: Option<&'a mut Vec<String>>,
     names: HashMap<&'a str, At>,
@@ -382,8 +425,11 @@ impl<'a> Run<'a> {
             }
             of => match self.at(of)? {
                 (Value::Object(o), Some(path)) => {
-                    // An object that lacks something only Node can tell of.
-                    if traps::withheld_keys(&o).is_some() || traps::is_open_object(&o) {
+                    // An object Node has its own of, or that lacks something only Node can tell of.
+                    if self.data.set_whole.contains(&path)
+                        || traps::withheld_keys(&o).is_some()
+                        || traps::is_open_object(&o)
+                    {
                         return Err(Stop::Unknown);
                     }
                     (o.get(key).cloned(), format!("{path}.{key}"))
