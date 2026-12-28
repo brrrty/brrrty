@@ -7216,9 +7216,11 @@ fn build_once(
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its
-/// `inputPath`, `outputPath` and `url` as 11ty names them, and its `content`, read back from the
-/// file in `out`. `outputPath` is under the output folder as named (`output_shown`, like
-/// `page.outputPath`), not as `out` resolves it: a symlink may be on the way there.
+/// `inputPath`, `outputPath` and `url` as 11ty names them, and `file`, the page's file in `out`,
+/// which the worker reads its `content` from before any handler runs (`pagesWritten`): sending
+/// the text of every page takes far longer. `outputPath` is under the output folder as named
+/// (`output_shown`, like `page.outputPath`), not as `out` resolves it: a symlink may be on the
+/// way there.
 fn event_results(
     pages: &[WrittenPage],
     out: &Path,
@@ -7237,10 +7239,6 @@ fn event_results(
     pages
         .iter()
         .map(|page| {
-            let file = out.join(&page.output);
-            let content = fs::read(&file)
-                .map(|b| String::from_utf8_lossy(&b).into_owned())
-                .unwrap_or_default();
             let mut o = indexmap::IndexMap::new();
             o.insert(
                 "inputPath".to_string(),
@@ -7255,10 +7253,17 @@ fn event_results(
                 ),
             );
             o.insert("url".to_string(), Value::String(page.url.as_str().into()));
-            o.insert(
-                "content".to_string(),
-                Value::String(content.as_str().into()),
-            );
+            let file = out.join(&page.output);
+            let file = std::path::absolute(&file).unwrap_or(file);
+            // A path that isn't Unicode can't be sent: the text is.
+            let (key, text) = match file.to_str() {
+                Some(file) => ("file", file.to_string()),
+                None => {
+                    let read = fs::read(&file).unwrap_or_default();
+                    ("content", String::from_utf8_lossy(&read).into_owned())
+                }
+            };
+            o.insert(key.to_string(), Value::String(text.as_str().into()));
             Value::Object(Arc::new(o))
         })
         .collect()
