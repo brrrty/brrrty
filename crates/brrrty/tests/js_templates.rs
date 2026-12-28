@@ -2441,6 +2441,66 @@ fn a_file_the_layouts_make_is_not_there_for_the_contents_replay() {
     assert_eq!(read(t.path(), "a/index.html"), "/a/|false");
 }
 
+/// A filter may wait by asking for the time in a loop. That is millions of
+/// reads of the clock, which the replay check is handed back.
+#[test]
+fn a_filter_that_waits_on_the_clock_does_not_hang_the_replay_check() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const fs = require("fs");
+const seen = [];
+const shout = (u) => { seen.push(u); const t = Date.now(); while (Date.now() < t + 150); fs.writeFileSync("src/assets/t.txt", "made"); return u; };
+module.exports = (c) => { c.addFilter("shout", shout); c.addPassthroughCopy("src/assets"); };
+"#;
+    let page = "---\nlayout: l.njk\n---\npage";
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config),
+        (
+            "src/_includes/l.njk",
+            "{{ page.url | shout }}|{{ waited }}|{{ content | safe }}",
+        ),
+        ("src/a.njk", page),
+        ("src/b.njk", page),
+        ("src/c.njk", page),
+        ("src/assets/t.txt", "there"),
+        // A data file waits too, as it loads and when it is called.
+        (
+            "src/_data/waited.js",
+            "const wait = () => { const t = Date.now(); while (Date.now() < t + 100); };\nwait();\nmodule.exports = () => { wait(); return \"waited\"; };\n",
+        ),
+    ]);
+    let log = t.path().join("build.log");
+    let out = fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env_remove("SOURCE_DATE_EPOCH")
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .expect("run brrrty");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed().as_secs() > 60 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("still building: {}", fs::read_to_string(&log).unwrap());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success(), "{}", fs::read_to_string(&log).unwrap());
+    assert_eq!(read(t.path(), "a/index.html"), "/a/|waited|page");
+}
+
 /// A replay would write the contents' files again while the layouts read them: it waits.
 #[test]
 fn contents_that_write_files_are_not_run_again_while_the_layouts_render() {

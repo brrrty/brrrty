@@ -2384,7 +2384,7 @@ async function together(req) {
   const replies = await Promise.all(
     calls.map((c) => {
       const s = freshState();
-      s.clockFeed = Array.isArray(c.call.feed) ? c.call.feed.slice() : null;
+      s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
       states.push(s);
       return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
     }),
@@ -3818,34 +3818,45 @@ const clockRecord = [];
 
 // One read of an ambient source: `real()` gives it, `toJson`/`fromJson`
 // carry it in the record.
-// Each value is recorded as `[kind, value]`. A replayed load or call is
-// handed its own values first; a replayed call that reads more of a kind
-// than it read the first time (a value it saves, read first by another
-// page the first time: `t ??= new Date()`) gets the first run's values of
-// that kind in the order the first run read them.
-let globalFeed = null;
-const globalCursor = new Map();
+// A record is a list of `[kind, value]`, or of `[kind, value, n]` for a
+// value read `n` times in a row: a loop that waits for the time
+// (`while (Date.now() < t + 100)`) reads it millions of times. A replayed
+// load or call is handed its own values first; a replayed call that reads
+// more of a kind than it read the first time (a value it saves, read first
+// by another page the first time: `t ??= new Date()`) gets the first run's
+// values of that kind in the order the first run read them.
+let globalFeed = null; // by kind, a `feedOf` each
+// The entries of `clockRecord` before this one belong to a load that has been
+// sent, or started before the one that is reading: they don't grow.
+let clockSeal = 0;
+
+// Values handed back, read in order without taking the list apart.
+const feedOf = (list) => ({ list, at: 0, used: 0, taken: 0 });
+
+// The next value of `feed`, if it is one of `kind`.
+function takeFed(feed, kind) {
+  const next = feed.list[feed.at];
+  if (next === undefined || next[0] !== kind) return undefined;
+  feed.taken += 1;
+  if (++feed.used >= (next[2] ?? 1)) {
+    feed.at += 1;
+    feed.used = 0;
+  }
+  return next;
+}
 
 function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
   const st = S();
-  const record = clockPhase === "calls" ? st.callClock : clockRecord;
-  if (st.clockFeed !== null && st.clockFeed.length && st.clockFeed[0][0] === kind) {
-    const fed = st.clockFeed.shift();
-    record.push(fed);
-    return fromJson(fed[1]);
-  }
-  if (clockPhase === "calls" && globalFeed !== null && Array.isArray(globalFeed[kind])) {
-    const at = globalCursor.get(kind) || 0;
-    if (at < globalFeed[kind].length) {
-      globalCursor.set(kind, at + 1);
-      const v = globalFeed[kind][at];
-      record.push([kind, v]);
-      return fromJson(v);
-    }
-  }
-  const v = real();
-  record.push([kind, toJson(v)]);
-  return v;
+  const calling = clockPhase === "calls";
+  let fed = st.clockFeed === null ? undefined : takeFed(st.clockFeed, kind);
+  if (fed === undefined && calling && globalFeed !== null && globalFeed.has(kind)) fed = takeFed(globalFeed.get(kind), kind);
+  const v = fed === undefined ? real() : undefined;
+  const json = fed === undefined ? toJson(v) : fed[1];
+  const record = calling ? st.callClock : clockRecord;
+  const last = record.length > (calling ? 0 : clockSeal) ? record[record.length - 1] : undefined;
+  if (last !== undefined && last[0] === kind && last[1] === json) last[2] = (last[2] ?? 1) + 1;
+  else record.push([kind, json]);
+  return fed === undefined ? v : fromJson(json);
 }
 
 // A clock frozen at `SOURCE_DATE_EPOCH` (whole seconds) needs
@@ -8613,14 +8624,14 @@ async function handle(req) {
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
     case "feedCalls": {
-      globalFeed = req.values || {};
+      globalFeed = new Map(Object.entries(req.values || {}).map(([kind, list]) => [kind, feedOf(list)]));
       return { ok: null };
     }
     case "feedClock": {
       // A replay check's worker: it compares replies; the first run
       // already watched the data files' values.
       replaying = true;
-      S().clockFeed = (req.values || []).slice();
+      S().clockFeed = feedOf(req.values || []);
       return { ok: null };
     }
     case "pageOpen":
@@ -8665,8 +8676,8 @@ async function handle(req) {
       const consumed = [];
       for (const item of req.items || []) {
         const saved = S().clockFeed;
-        S().clockFeed = Array.isArray(item.feed) ? item.feed.slice() : [];
-        const before = S().clockFeed.length;
+        const feed = feedOf(Array.isArray(item.feed) ? item.feed : []);
+        S().clockFeed = feed;
         try {
           if (item.kind === "template" && customExtensionOf(item.path)) {
             // A custom template's file is not a module: its load makes it, unless it aliases
@@ -8695,7 +8706,7 @@ async function handle(req) {
             }
           }
         } finally {
-          consumed.push(before - S().clockFeed.length);
+          consumed.push(feed.taken);
           S().clockFeed = saved;
         }
       }
@@ -9052,15 +9063,16 @@ function beginRequest(req, overlapped) {
   const s = overlapped ? freshState() : baseState;
   if (calling) {
     s.callClock = [];
-    s.clockFeed = Array.isArray(req.feed) ? req.feed.slice() : null;
+    s.clockFeed = Array.isArray(req.feed) ? feedOf(req.feed) : null;
     s.stoppedNow = typeof req.now === "number" ? req.now : null;
     s.stoppedReads = 0;
   }
   // A load's own reads, recorded with its reply, and handed back to it
   // alone when the replay check sends them.
   const loadStart = clockRecord.length;
+  if (!calling) clockSeal = loadStart;
   const savedFeed = s.clockFeed;
-  if (!calling && Array.isArray(req.feed)) s.clockFeed = req.feed.slice();
+  if (!calling && Array.isArray(req.feed)) s.clockFeed = feedOf(req.feed);
   s.mentionedMade = false;
   s.stateFree = false;
   s.imagePass = false;
@@ -9087,6 +9099,7 @@ function endRequest(req, run, reply) {
   } else {
     if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
     if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
+    clockSeal = clockRecord.length;
   }
   activeIds.delete(req.id);
   if (s.itemReadIds.size || s.itemTrapIds.size) {

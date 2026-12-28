@@ -655,12 +655,7 @@ fn loads_reordered(
             feed(r)
         } else {
             let all: Json = parse_reply(feed(r).as_bytes()).unwrap_or(json!([]));
-            Json::Array(
-                all.as_array()
-                    .map(|a| a.iter().skip(skip).cloned().collect())
-                    .unwrap_or_default(),
-            )
-            .to_string()
+            Json::Array(unread(all.as_array().map_or(&[], Vec::as_slice), skip)).to_string()
         };
         let got = send(w, &r.text, Some(&rest))?;
         if !same_body(&got.body, &r.body) {
@@ -683,6 +678,26 @@ fn loads_reordered(
         }
     }
     Ok(())
+}
+
+/// The entries of a clock record (see `ambient` in the worker) after its
+/// first `skip` reads. An entry is one read, or as many as its third item.
+fn unread(entries: &[Json], mut skip: usize) -> Vec<Json> {
+    let mut rest = Vec::new();
+    for entry in entries {
+        let reads = entry.get(2).and_then(Json::as_u64).unwrap_or(1) as usize;
+        if skip >= reads {
+            skip -= reads;
+            continue;
+        }
+        let mut entry = entry.clone();
+        if skip > 0 {
+            entry[2] = json!(reads - skip);
+            skip = 0;
+        }
+        rest.push(entry);
+    }
+    rest
 }
 
 /// See [`Calls::phases`].
@@ -1164,12 +1179,12 @@ fn replay(
         let Some(clock) = &r.clock else { continue };
         if let Json::Array(reads) = parse(clock) {
             for read in reads {
-                if let Some([Json::String(kind), v]) = read.as_array().map(Vec::as_slice)
+                if let Some(Json::String(kind)) = read.get(0)
                     && let Json::Array(list) = by_kind
                         .entry(kind.clone())
                         .or_insert_with(|| Json::Array(Vec::new()))
                 {
-                    list.push(v.clone());
+                    list.push(read);
                 }
             }
         }
@@ -2059,5 +2074,28 @@ mod item_reads_tests {
         assert!(same_body(first, r#"{"itemReads":[2981],"ok":"4 min"}"#));
         assert!(same_body(first, r#"{"ok":"4 min","itemTraps":[7]}"#));
         assert!(!same_body(first, r#"{"itemReads":[5480],"ok":"5 min"}"#));
+    }
+}
+
+#[cfg(test)]
+mod clock_record_tests {
+    use super::*;
+
+    #[test]
+    fn the_unread_part_of_a_clock_record_counts_reads_not_entries() {
+        let record = [
+            json!(["now", 1, 3]),
+            json!(["random", 0.5]),
+            json!(["now", 2, 2]),
+        ];
+        let rest = |skip| Json::Array(unread(&record, skip));
+        assert_eq!(rest(0), Json::Array(record.to_vec()));
+        assert_eq!(
+            rest(2),
+            json!([["now", 1, 1], ["random", 0.5], ["now", 2, 2]])
+        );
+        assert_eq!(rest(3), json!([["random", 0.5], ["now", 2, 2]]));
+        assert_eq!(rest(5), json!([["now", 2, 1]]));
+        assert_eq!(rest(6), json!([]));
     }
 }
