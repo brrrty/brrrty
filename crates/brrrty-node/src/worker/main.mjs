@@ -1515,12 +1515,17 @@ if (loadHooks) {
 
 // `new Function(...args)` in the site's code: without the `with` of an ejs template where it can go
 // (see `with_locals.mjs`).
-const withoutWith = withLocalsCompiler(acornParser, RawFunction, utilTypes.isProxy, () => {
-  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: a template function runs without its `with`\n");
-});
+const makeWithoutWith = withLocalsCompiler(
+  acornParser,
+  RawFunction,
+  (data) => data === S().liveRoot?.view || (!utilTypes.isProxy(data) && Object.getPrototypeOf(data) === null),
+  () => {
+    if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: a template function runs without its `with`\n");
+  },
+);
 function functionFromText(args) {
   const real = Reflect.construct(RawFunction, args);
-  const made = withoutWith(args, real);
+  const made = makeWithoutWith(args, real);
   if (made === null) return real;
   for (const k of ["name", "length"]) defineProperty(made, k, ownDescriptor(real, k));
   return disguise(made, real);

@@ -151,6 +151,11 @@ const CASES: &[(&str, &str, bool)] = &[
         "{ list: [1], title: 8 }",
         true,
     ),
+    (
+        "for (const i of list) __append(/title/g.test(title) + `title${i}`)",
+        "{ list: [1], title: 'title' }",
+        true,
+    ),
     // The data's own functions get the data as `this`.
     (
         "for (const i of list) __append(who(i) + who?.(i) + who`a` + (who)(i) + (0, who)(i))",
@@ -357,7 +362,7 @@ console.log(JSON.stringify([
 #[test]
 fn line_numbers_stay() {
     let Some(got) = run(r#"
-const code = "for (const i of list) {\n __line = 7;\n at.push(new Error('x').stack.split('\\n')[1].match(/:(\\d+:\\d+)\\)$/)[1]);\n nothing.here }";
+const code = "for (const i of list) {\n __line = 7;\n at.push(new Error('x').stack.split('\\n')[1].match(/:(\\d+):\\d+\\)$/)[1]);\n nothing.here }";
 const real = new Function(PARAMS, text(code));
 const made = make([PARAMS, text(code)], real);
 const [a, b] = [[], []];
