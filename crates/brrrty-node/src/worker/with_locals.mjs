@@ -22,16 +22,19 @@
 const WITH_PARAMS = /^\s*(\w+)\s*,\s*escapeFn\s*,\s*include\s*,\s*rethrow\s*$/;
 // Without a loop or a callback each name is looked up a few times: not worth reading the code.
 const REPEATS = /\b(?:for|while|function)\b|=>/;
+// How many characters of text to keep what was read of, before starting over.
+const KEPT_TEXT = 1 << 24;
 
 // Gives `make(args, real)`: for `real`, which `new Function(...args)` made, a function that gives the
 // same and runs without the `with` when it can, or null when it never can. `parser` gives acorn or
 // null, `Make` is the function constructor.
 function withLocalsCompiler(parser, Make, known, compiled = () => {}) {
-  return (args, real) => {
-    if (args.length !== 2 || typeof args[0] !== "string" || typeof args[1] !== "string") return null;
-    const [params, body] = args;
-    const locals = WITH_PARAMS.exec(params)?.[1];
-    if (locals === undefined) return null;
+  // By a function's text: its `without`, or null when its `with` has to stay. ejs makes an include's
+  // function again on every call unless its cache is on, and reading one costs far more than calling it.
+  const texts = new Map();
+  let kept = 0;
+  // Gives `without(data)`: the function to call for `data`, or null for the one with its `with`.
+  const compilerOf = (params, body, locals) => {
     const at = body.search(/\bwith\s*\(/);
     if (at === -1 || !REPEATS.test(body.slice(at))) return null;
     let found = null;
@@ -43,7 +46,7 @@ function withLocalsCompiler(parser, Make, known, compiled = () => {}) {
     if (found === null) return null;
     // By the names the data has of those in the code: pages of one template mostly have the same.
     const made = new Map();
-    const without = (data) => {
+    return (data) => {
       if (data === null || typeof data !== "object" || !known(data) || Symbol.unscopables in data) return null;
       const names = [];
       for (const name of found.reads.keys()) if (name in data) names.push(name);
@@ -65,6 +68,24 @@ function withLocalsCompiler(parser, Make, known, compiled = () => {}) {
       }
       return fn;
     };
+  };
+  return (args, real) => {
+    if (args.length !== 2 || typeof args[0] !== "string" || typeof args[1] !== "string") return null;
+    const [params, body] = args;
+    const locals = WITH_PARAMS.exec(params)?.[1];
+    if (locals === undefined) return null;
+    const text = `${params}\n) {\n${body}`;
+    let without = texts.get(text);
+    if (without === undefined) {
+      without = compilerOf(params, body, locals);
+      if (kept + text.length > KEPT_TEXT) {
+        texts.clear();
+        kept = 0;
+      }
+      texts.set(text, without);
+      kept += text.length;
+    }
+    if (without === null) return null;
     const standIn = function (...given) {
       return Reflect.apply(without(given[0]) ?? real, this, given);
     };
