@@ -1513,8 +1513,21 @@ if (loadHooks) {
   nodeModule.syncBuiltinESMExports();
 }
 
+// `new Function(...args)` in the site's code: without the `with` of an ejs template where it can go
+// (see `with_locals.mjs`).
+const withoutWith = withLocalsCompiler(acornParser, RawFunction, utilTypes.isProxy, () => {
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: a template function runs without its `with`\n");
+});
+function functionFromText(args) {
+  const real = Reflect.construct(RawFunction, args);
+  const made = withoutWith(args, real);
+  if (made === null) return real;
+  for (const k of ["name", "length"]) defineProperty(made, k, ownDescriptor(real, k));
+  return disguise(made, real);
+}
+
 // `eval` and the function constructors make code from text. Under the
-// walk nothing stands in for them.
+// walk only `new Function` has a stand-in.
 if (!walkOnly) {
   const realEval = globalThis.eval;
   defineProperty(globalThis, "eval", {
@@ -1550,7 +1563,7 @@ if (!walkOnly) {
       construct(t, args, newTarget) {
         args = asText(args);
         if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
-        return Reflect.construct(t, args, newTarget);
+        return t === RawFunction && newTarget === standIn ? functionFromText(args) : Reflect.construct(t, args, newTarget);
       },
     });
     return disguise(standIn, ctor);
@@ -1578,6 +1591,17 @@ if (!walkOnly) {
       return original.apply(this, args);
     }, original);
   }
+} else {
+  // Only for `functionFromText`. A function, not a proxy, so `instanceof Function` stays fast.
+  const standIn = function (...args) {
+    if (new.target === undefined) return Reflect.apply(RawFunction, undefined, args);
+    return new.target === standIn ? functionFromText(args) : Reflect.construct(RawFunction, args, new.target);
+  };
+  defineProperty(standIn, "name", ownDescriptor(RawFunction, "name"));
+  defineProperty(standIn, "length", ownDescriptor(RawFunction, "length"));
+  defineProperty(standIn, "prototype", { value: RawFunction.prototype, writable: false });
+  defineProperty(RawFunction.prototype, "constructor", { ...ownDescriptor(RawFunction.prototype, "constructor"), value: disguise(standIn, RawFunction) });
+  globalThis.Function = standIn;
 }
 
 const VOUCHED_ADDONS = [
