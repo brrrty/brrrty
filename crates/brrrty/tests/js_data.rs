@@ -2676,6 +2676,47 @@ fn walks(out: &str) -> (u64, u64) {
     (n[0], n[1])
 }
 
+/// In a build that takes long, the walks take a smaller share of the time than in a short one: a
+/// site whose pages keep Node busy for a minute paid a tenth of it for them (#909). `f` takes 5 ms,
+/// and a walk of this data about as long. The first calls of a function are still followed by a
+/// walk, however late in the build they come.
+#[test]
+fn the_walks_take_a_smaller_share_of_a_long_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); return i + 1; } };\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for i in range(0, 900) %}{{ d.f(i) }}{% endfor %}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    let (ms, since) = walk_ms(&out);
+    assert!(since >= 4500, "the calls took {since} ms");
+    assert!(ms * 100 <= since * 12, "{ms} ms of walks in {since} ms");
+}
+
+/// How long the walks took, and the time since the first call, in milliseconds, from the trace.
+fn walk_ms(out: &str) -> (u64, u64) {
+    let line = out
+        .lines()
+        .find(|l| l.contains("the walks took"))
+        .unwrap_or_else(|| panic!("no walk time in the trace:\n{out}"));
+    let n: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    (n[0], n[1])
+}
+
 /// Walking a long list costs little more than comparing its items: listing
 /// its keys, a string for each index, cost many times that (#909). Each call
 /// here takes 5 ms, so the walks' share of the time is 1 ms a call: enough
