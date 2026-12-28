@@ -408,3 +408,63 @@ console.log(JSON.stringify(["add()", "add``", "add?.()"].map((c) => {
         serde_json::json!(vec![serde_json::json!(["string", "string", false]); 3])
     );
 }
+
+/// ejs makes an include's function from its text again for every page, unless the site turns its cache
+/// on. Each is a function of its own, and only the first is read and compiled.
+#[test]
+fn a_text_made_again_is_read_and_compiled_once() {
+    let Some(got) = run(r#"
+let parsed = 0, compiled = 0;
+const again = withLocalsCompiler(() => { parsed++; return m.exports; }, Function, () => true, () => compiled++);
+const rounds = (body, data, params = PARAMS) => {
+  [parsed, compiled] = [0, 0];
+  const made = new Set(), gave = new Set();
+  for (let i = 0; i < 50; i++) {
+    const fn = again([params, body], new Function(params, body));
+    made.add(fn);
+    gave.add(fn === null ? null : call(fn, bare(data(i))));
+  }
+  return [parsed, compiled, made.size, [...gave]];
+};
+const loop = text("for (const i of [1, 2]) __append(typeof title === 'undefined' ? '-' : title)");
+console.log(JSON.stringify([
+  rounds(loop, () => ({ title: "a" })),
+  // Read before, and compiled once more for data without the name.
+  rounds(loop, (i) => (i % 2 ? { title: "b" } : {})),
+  // The same code with another name for the data is another function.
+  rounds(loop.replace("(locals ||", "(it ||"), () => ({ title: "c" }), "it, escapeFn, include, rethrow"),
+  // One that keeps its `with` whatever the data.
+  rounds(text("for (const i of [1]) __append(eval('title'))"), () => ({ title: "d" })),
+]));"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!([
+            [1, 1, 50, ["aa"]],
+            [0, 1, 50, ["--", "bb"]],
+            [1, 1, 50, ["cc"]],
+            [1, 0, 1, [null]],
+        ])
+    );
+}
+
+/// A site can make any number of functions, each from a text of its own: those aren't all kept.
+#[test]
+fn the_kept_texts_are_bounded() {
+    let Some(got) = run(r#"
+let parsed = 0;
+const again = withLocalsCompiler(() => { parsed++; return m.exports; }, Function, () => true);
+const one = (n) => again([PARAMS, text(`for (const i of [1]) __append(${n}) /*${"x".repeat(1 << 20)}*/`)], () => "real");
+for (let n = 0; n < 40; n++) one(n);
+const all = parsed;
+one(39);
+const last = parsed;
+one(0);
+console.log(JSON.stringify([all, last, parsed, call(one(0), bare({}))]));"#)
+    else {
+        return;
+    };
+    assert_eq!(got, serde_json::json!([40, 40, 41, "0"]));
+}
