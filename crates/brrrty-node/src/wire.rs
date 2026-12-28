@@ -126,6 +126,7 @@ fn shared(v: &Value) -> bool {
 
 /// A definition whose value holds a function a call made: kept as text,
 /// for a replay to send with its own handles.
+#[derive(Clone)]
 pub(crate) struct DynamicDef {
     pub line: Arc<str>,
     /// The definitions like it that it refers to, by root.

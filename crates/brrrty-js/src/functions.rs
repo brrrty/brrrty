@@ -93,13 +93,18 @@ pub trait Caller: Send + Sync {
     /// Call each of `fns` in turn, awaiting it, with `this` and `args`: the first is handed
     /// `args[0]` and each one after it the text the one before gave, as 11ty runs a page's
     /// transforms (only the first gets what `args` holds after 11ty's two). `Err` is the first that didn't give text, by its place in `fns`, and why;
-    /// the ones after it don't run.
+    /// the ones after it don't run. With `turn`, the first call goes out when that comes.
     fn call_chain(
         &self,
         fns: &[FnHandle],
         this: This<'_>,
         args: &[Value],
+        turn: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)>;
+
+    /// Tell the runtime that [`Caller::call_chain`] will be asked for this
+    /// ([`crate::runtime::JsRuntime::plan`]). Nothing is called.
+    fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]);
 }
 
 /// Why [`Caller::call_chain`] stopped at a function.
@@ -108,6 +113,65 @@ pub enum ChainStop {
     NotText(Value),
     /// Its call failed: see [`Caller::call`].
     Failed(String),
+}
+
+/// The order in which calls planned ahead ([`Caller::plan_chain`]) are sent: each waits for those before it.
+#[derive(Default)]
+pub struct Turns {
+    /// The next to go, and those after it that need no turn any more.
+    state: Mutex<(usize, BTreeSet<usize>)>,
+    moved: std::sync::Condvar,
+}
+
+/// The place of one call in [`Turns`]: the next may go once it is dropped or [`Turn::pass`]ed.
+pub struct Turn {
+    turns: Arc<Turns>,
+    place: usize,
+}
+
+impl Turn {
+    pub fn new(turns: &Arc<Turns>, place: usize) -> Turn {
+        Turn {
+            turns: turns.clone(),
+            place,
+        }
+    }
+
+    fn wait(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        while state.0 < self.place {
+            state = (self.turns.moved.wait(state)).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn pass(&self) {
+        let mut state = self.turns.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.place >= state.0 {
+            state.1.insert(self.place);
+        }
+        loop {
+            let next = state.0;
+            if !state.1.remove(&next) {
+                break;
+            }
+            state.0 += 1;
+        }
+        self.turns.moved.notify_all();
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.pass();
+    }
+}
+
+/// Wait for the turn, make the call go out with `send`, and let the next one go.
+pub fn in_turn<T>(turn: Option<Turn>, send: impl FnOnce() -> T) -> T {
+    if let Some(t) = &turn {
+        t.wait();
+    }
+    send()
 }
 
 static TIME_EACH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
