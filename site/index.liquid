@@ -18,13 +18,13 @@ description: Brrrty is a static site generator written in Rust. It builds your e
   <section class="hero" aria-labelledby="claim">
     <div class="hero-main">
       <h1 id="claim">Eleventy, but make it go&nbsp;brrr.</h1>
-      <p class="lede">Brrrty is a static site generator written in Rust. It builds your existing 11ty site, with byte-compatible output, in a fraction of the time. Templates, Markdown and data stay as they are; the config moves to Rhai.</p>
+      <p class="lede">Brrrty is a static site generator written in Rust. It builds your existing 11ty site, with byte-compatible output, in a fraction of the time. Templates, Markdown and data stay as they are; your config runs in your own Node, or ports to Rhai.</p>
     </div>
     <div class="hero-side">
       <div class="code install">
 <pre><code>npx brrrty init</code></pre>
       </div>
-      <p class="install-note">In your 11ty site's folder: adds Brrrty to <code>package.json</code> and ports what it can of your config. On macOS and Linux. Or set it up by hand with <code>npm i -D brrrty</code>, or, with Rust 1.89 or later, <code>cargo install brrrty</code>.</p>
+      <p class="install-note">In your 11ty site's folder: adds Brrrty to <code>package.json</code> and writes <code>brrrty.config.rhai</code>. On macOS and Linux. Or set it up by hand with <code>npm i -D brrrty</code>, or, with Rust 1.89 or later, <code>cargo install brrrty</code>.</p>
       <p class="actions">
         <a class="button" href="/docs/getting-started/">Try it on your site</a>
         <a class="button button-quiet" href="/docs/differences/">What's different from 11ty</a>
@@ -34,7 +34,7 @@ description: Brrrty is a static site generator written in Rust. It builds your e
 
   <figure class="bench" aria-labelledby="bench-title">
     <div class="bench-head">
-      <h2 id="bench-title">Clean build of a 2,272-file blog</h2>
+      <h2 id="bench-title">Clean build of a 2,272-file blog, ported to Rhai</h2>
     </div>
     <ol class="runs">
       <li class="run">
@@ -65,13 +65,15 @@ description: Brrrty is a static site generator written in Rust. It builds your e
     <div class="axis" aria-hidden="true"><span style="--i: 0">0</span><span style="--i: 1">1</span><span style="--i: 2">2</span><span style="--i: 3">3</span><span style="--i: 4">4</span><span style="--i: 5">5 s</span></div>
     <figcaption>
       <p class="match"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg> Every file matches, compared file by file against 11ty&nbsp;3.1.8's output on the GitLab and GitHub runners.</p>
+      <p>Measured November 2026. Sites that run their JavaScript in Node build differently: see <a href="/docs/javascript-config/#what-each-costs-in-speed">what each way costs</a>.</p>
     </figcaption>
   </figure>
 
   <section class="band" aria-labelledby="port">
     <div class="band-text">
-      <h2 id="port">Port the config. Keep the rest.</h2>
-      <p>Brrrty doesn't run your JavaScript config, so the same calls go in <code>brrrty.config.rhai</code>, a small <a href="https://rhai.rs">Rhai</a> script: 11ty's method names in snake_case, with <code>config</code> for <code>eleventyConfig</code>.</p>
+      <h2 id="port">Run your config, or port it.</h2>
+      <p>One line, <code>config.set_js_config("node");</code>, runs your 11ty config in your own Node as it is. Or port it to <code>brrrty.config.rhai</code>, a small <a href="https://rhai.rs">Rhai</a> script with 11ty's method names in snake_case, which needs no Node and builds faster.</p>
+      <p><a class="more" href="/docs/javascript-config/">The two ways compared</a></p>
       <p><a class="more" href="/docs/getting-started/#1-port-the-config">Porting a config, step by step</a></p>
     </div>
     <div class="port">
@@ -101,13 +103,13 @@ config.add_collection("posts", |api|
   <section class="band" aria-labelledby="does">
     <div class="band-text">
       <h2 id="does">What it does</h2>
-      <p>Version {{ release }}. It builds this site and <a href="https://joshtronic.com/">a 2,272-file blog</a>. It's still early, so try it on a copy of your site and compare the output with 11ty's.</p>
+      <p>Version {{ release }}. It builds this site and <a href="https://joshtronic.com/">a 2,272-file blog</a>. On 2026-12-28, 122 of 146 public 11ty sites in <a href="/docs/corpus/">the corpus</a> came out byte-identical. Try it on a copy of your site first.</p>
     </div>
     <dl class="spec">
       <div><dt>Output</dt><dd>Byte-compatible with 11ty 3.1.8, checked by building test sites with both and comparing every file.</dd></div>
-      <div><dt>Templates</dt><dd>Liquid, Nunjucks, Markdown and HTML in any mix, with 11ty's data cascade, layouts, pagination, permalinks and collections. <a href="/docs/templates/">Templates</a></dd></div>
-      <div><dt>Config</dt><dd><code>brrrty.config.rhai</code>, shaped like <code>eleventyConfig</code>: filters, collections, global data, passthrough copy, and the RSS and syntax highlighting plugins. <a href="/docs/configuration/">Reference</a></dd></div>
-      <div><dt>Refusals</dt><dd>Where it can't match 11ty exactly, it refuses that page, says why, and builds the rest. It never writes a page that might differ. <a href="/docs/differences/">What it refuses</a></dd></div>
+      <div><dt>Templates</dt><dd>Liquid, Nunjucks, Markdown, HTML and JavaScript (in your Node) in any mix, with 11ty's data cascade, layouts, pagination, permalinks and collections. <a href="/docs/templates/">Templates</a></dd></div>
+      <div><dt>Config</dt><dd>Your 11ty config in your own Node, or <code>brrrty.config.rhai</code>, shaped like <code>eleventyConfig</code>. <a href="/docs/configuration/">Reference</a></dd></div>
+      <div><dt>Refusals</dt><dd>Where it can't match 11ty exactly, it refuses that page, says why, and builds the rest, rather than guess. <a href="/docs/refusals/">How refusals work</a></dd></div>
       <div><dt>Dev server</dt><dd><code>brrrty serve</code> rebuilds on every change and updates open pages in place. <a href="/docs/serve/">Details</a></dd></div>
     </dl>
   </section>

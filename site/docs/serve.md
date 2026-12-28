@@ -7,14 +7,14 @@ lead: <code>brrrty serve</code> stands in for <code>eleventy --serve</code>. It 
 ---
 
 ```sh
-brrrty serve [--port 8080] [--host localhost] [--input DIR] [--output DIR] [--passthrough PATH] [--quiet] [--strict]
+brrrty serve [--port 8080] [--host localhost] [--input DIR] [--output DIR] [--passthrough PATH] [--quiet] [--strict] [--js-data MODE] [--js-config MODE] [--order-check | --no-order-check]
 ```
 
 | Flag | What it does |
 |---|---|
 | `--port <n>` | The port. When it is taken, the next free one up to 10 above it is used, and the startup line says so. Default 8080. |
 | `--host <addr>` | The address to listen on. The default, `localhost`, only answers this machine; `--host 0.0.0.0` lets other devices on your network in. |
-| `--input <dir>`, `--output <dir>`, `--passthrough <path>` | As for `brrrty build`. |
+| `--input <dir>`, `--output <dir>`, `--passthrough <path>`, `--js-data`, `--js-config`, `--order-check`, `--no-order-check` | As for `brrrty build`. |
 | `--quiet` | Print only the `Server at` line, errors and warnings. |
 | `--strict` | Stop each build at its first error, and exit with status 1 if the first build has one, as `eleventy --serve` does. A build with an error is never served; the last good one stays up. |
 

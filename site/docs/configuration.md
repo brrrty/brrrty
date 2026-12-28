@@ -3,7 +3,7 @@ title: Configuration
 order: 2
 summary: Every call brrrty.config.rhai can make, the helpers scripts get, and where Rhai differs from JavaScript.
 description: The brrrty.config.rhai reference.
-lead: <code>brrrty.config.rhai</code> is a Rhai script at the project root. It calls methods on a <code>config</code> object shaped like 11ty's <code>eleventyConfig</code>, in snake_case, and ends with the object 11ty's config function returns.
+lead: <code>brrrty.config.rhai</code> is a Rhai script at the project root. It calls methods on a <code>config</code> object shaped like 11ty's <code>eleventyConfig</code>, in snake_case, and ends with the object 11ty's config function returns. It can also hand your JavaScript config to Node.
 ---
 
 ```rust
@@ -35,6 +35,9 @@ Nothing runs until the whole script has. An error in the script stops the build 
 
 | Call | What it does |
 |---|---|
+| `config.set_js_config("node")` | Runs your 11ty config in your own Node and applies what it sets; also turns JavaScript data on. What this file sets wins. `"off"`, or no call, leaves it unread. See [Node or Rhai](/docs/javascript-config/). |
+| `config.set_js_data("node")` | Runs JavaScript data files and templates in Node. See [JavaScript data](#javascript-data). |
+| `config.set_order_check(bool)` | Always run the order check, or never. See [JavaScript data](#javascript-data). |
 | `config.add_passthrough_copy(path)` | `addPassthroughCopy`. Copies a file or folder as is. The path is from the project root. |
 | `config.add_passthrough_copy(#{ from: to })` | `addPassthroughCopy({...})`. Copies each source to the given output path. |
 | `config.ignores.add(glob)` | `ignores.add`. Leaves matching files out of the build. |
@@ -50,7 +53,7 @@ Nothing runs until the whole script has. An error in the script stops the build 
 | `config.add_template_formats(list)` | `addTemplateFormats`. Adds formats to the list (the default one, if none was set). |
 | `config.add_plugin(name, options)` | `addPlugin`, for the plugins Brrrty has its own version of: `rss`, `syntaxhighlight`, `htmlbase`, `idattribute`, `inputpathtourl` and `render`. `options` is optional. |
 
-Passthrough copy takes a file or folder, not a glob; a glob is refused with `passthrough-unsupported`.
+Passthrough copy takes a file, a folder or a glob.
 
 ### What the script returns
 
@@ -58,7 +61,7 @@ The script's last expression is a map with these keys, all optional. A script ca
 
 | Key | Values |
 |---|---|
-| `dir` | `input` and `output` folders, and `includes` and `layouts`: folders inside the input folder, relative to it. `layouts` defaults to the includes folder. `data` is accepted only as `_data`. |
+| `dir` | `input` and `output` folders, and `includes` and `layouts`: folders inside the input folder, relative to it, and `data`. `layouts` defaults to the includes folder. |
 | `markdownTemplateEngine` | `"liquid"` (the default), `"njk"` or `false` |
 | `htmlTemplateEngine` | `"liquid"` (the default), `"njk"` or `false` |
 | `templateFormats` | A list of formats to build, from `liquid`, `md`, `njk`, `html` and `11ty.js`, or one string with commas between them. The default is all five. A file in another format is neither rendered nor copied, as in 11ty. |
@@ -197,7 +200,8 @@ for file in read_dir("src/_data/notes") {
 `config.add_plugin(name, #{ ... })` adds Brrrty's version of an 11ty plugin, with 11ty's options in snake_case. Any other name is an error. Port every `addPlugin` call: Brrrty only reads the Rhai config, so it can't tell when one is missing, and the pages that plugin would have changed come out as if it weren't there.
 
 - **`rss`** is `@11ty/eleventy-plugin-rss`'s feed plugin, one feed per call. Options: `type` (`"atom"`, `"rss"` or `"json"`), `output_path`, `input_path`, `collection` (`name`, `limit`, `sort`), `metadata`, `template_data`, `stylesheet` and `script`. Its filters work in Liquid and Nunjucks as they do in 11ty. For the filters alone, with no feed (11ty's `addPlugin(pluginRss)`, for a site that writes its own feed template), use `config.add_plugin("rss", #{ feed: false })`.
-- **`htmlbase`** is 11ty's `HtmlBasePlugin` (also exported as `EleventyHtmlBasePlugin`), with no options. Brrrty's `pathPrefix` is always `/`, so the plugin rewrites no URL in a page; it adds the `htmlBaseUrl` and `addPathPrefixToFullUrl` filters. `baseHref` and `extensions` aren't supported yet and are refused. 11ty's `InputPathToUrlTransformPlugin` isn't ported yet.
+- **`htmlbase`** is 11ty's `HtmlBasePlugin` (also exported as `EleventyHtmlBasePlugin`), with no options. The Rhai config has no `pathPrefix` (a [JavaScript config](/docs/javascript-config/) can set one), so from Rhai the plugin rewrites no URL in a page; it adds the `htmlBaseUrl` and `addPathPrefixToFullUrl` filters. `baseHref` and `extensions` aren't supported yet and are refused.
+- **`inputpathtourl`** is 11ty's `InputPathToUrlTransformPlugin`, with no options: a link that names a template's source file (`href="posts/a.md"`) becomes that page's URL.
 - **`render`** is 11ty's `RenderPlugin` (also exported as `EleventyRenderPlugin`), with no options: the `renderTemplate` paired tag, the `renderFile` shortcode and the `renderContent` filter, in Liquid and Nunjucks. The nested template sees only the data you pass, plus `page` and `eleventy`. `tagName`, `tagNameFile`, `filterName` and `accessGlobalData` aren't supported yet and are refused; nor is `this.renderTemplate` in a JavaScript template.
 - **`idattribute`** is 11ty's `IdAttributePlugin`, with no options. On pages written to a `.html` file, a heading (`h1` to `h6`) without an `id` gets one made from its text with the `slugify` filter, numbered when two share one, as in 11ty; the page is printed again the way 11ty's HTML transformer prints it. Two explicit `id`s with one value are 11ty's error, and the page is refused with its message. Its options (`selector`, `slugify`, `decodeEntities`, `checkDuplicates`, `filter`) aren't supported yet and are refused.
 - **`syntaxhighlight`** is `@11ty/eleventy-plugin-syntaxhighlight` with Prism 1.30.0, for Markdown fences and the Liquid `{% highlight %}` tag. It highlights as the version the site installs does (package-lock.json, node_modules or package.json): 5, 4.2.0, 3.2.2 or 2.0.3, and as 5.0.2 when those files name none; another version is an error. Options: `line_separator`, `error_on_invalid_language`, `always_wrap_line_highlights`, `trim`, `languages`, `template_formats`, `pre_attributes` and `code_attributes`. It has 41 of Prism's 297 languages, including `bash`, `css`, `go`, `javascript`, `json`, `liquid`, `markdown`, `markup` (HTML), `php`, `python`, `ruby`, `rust`, `sql`, `toml`, `typescript` and `yaml`. A page in a Prism language Brrrty doesn't have yet is refused.
@@ -267,7 +271,7 @@ Sorting runs V8's own TimSort, so even a comparator that isn't a consistent orde
 
 `to_fixed`, `to_locale_string` and `locale_compare` give what Node gives, checked against it on hundreds of thousands of values. `to_fixed` rounds the number's exact binary value, as V8 does: `to_fixed(2.5, 0)` is `"3"`, but `to_fixed(1.005, 2)` is `"1.00"`, because 1.005 is stored as 1.00499999... `to_locale_string(n)` is the `en-US` format: up to three decimals, thousands grouped with commas (`1,234.568`). `locale_compare(a, b)` is the order Node sorts strings in with an English locale: case and accents count only after the letters (`a`, `A`, `b`, `é`, `f`). In Node, `toLocaleString()` and `localeCompare()` without a locale follow the language set in `LC_ALL`, `LC_MESSAGES` or `LANG` (the first that is set). Brrrty matches the `en-US` result, so without a locale they run only when that is `en_US` (such as `en_US.UTF-8`), `C` or `POSIX`, or nothing is set; another language, another locale argument, or options is an error rather than a guess. `locale_compare` also refuses Chinese and Japanese ideographs (Han): Node sorts them by radical and stroke count, from data Brrrty doesn't have.
 
-`markdown(s, options)` takes markdown-it's `html`, `linkify` and `typographer` options and linkify-it's `fuzzyLink` (as `fuzzy_link`), each `true` or `false`; any other option is an error. It is markdown-it 15 with linkify-it 6, so links without `http://` (`example.com`) need `fuzzy_link: true`, as in JavaScript. A markdown-it plugin or rule can't be added yet.
+`markdown(s, options)` takes markdown-it's `html`, `linkify` and `typographer` options and linkify-it's `fuzzyLink` (as `fuzzy_link`), each `true` or `false`; any other option is an error. It is markdown-it 15 with linkify-it 6, so links without `http://` (`example.com`) need `fuzzy_link: true`, as in JavaScript. `markdown()` takes no plugin; to change how Markdown is rendered, see [Markdown renderer rules](#markdown-renderer-rules).
 
 ### Random filters
 

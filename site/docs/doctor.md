@@ -7,7 +7,7 @@ lead: <code>brrrty doctor</code> looks at your site the way <code>brrrty build</
 ---
 
 ```sh
-brrrty doctor [--json] [--verify [--yes]] [--input DIR] [--output DIR] [--passthrough PATH]
+brrrty doctor [--json] [--verify [--yes]] [--input DIR] [--output DIR] [--passthrough PATH] [--js-data MODE] [--js-config MODE]
 ```
 
 | Flag | What it does |
@@ -15,7 +15,7 @@ brrrty doctor [--json] [--verify [--yes]] [--input DIR] [--output DIR] [--passth
 | `--json` | Print one JSON object instead of the text report. |
 | `--verify` | Also build the site with its own 11ty and with Brrrty, and compare every file. See below. |
 | `--yes` | Run 11ty for `--verify` without asking. Needed when not on a terminal. |
-| `--input <dir>`, `--output <dir>`, `--passthrough <path>` | As for `brrrty build`. Nothing is written to the output folder. |
+| `--input <dir>`, `--output <dir>`, `--passthrough <path>`, `--js-data`, `--js-config` | As for `brrrty build`. Nothing is written to the output folder. |
 
 ## What it reports
 
@@ -31,7 +31,7 @@ Unknown tags (a shortcode, say) are syntax errors to Liquid and Nunjucks: only t
 - **Your 11ty config isn't fully ported.** While `brrrty.config.rhai` still has a `// TODO(brrrty)` line that `brrrty init` left, it blocks every page and comes first, with its line numbers: each TODO is something your 11ty config does that could change any page, so no page can be said to build. Until those are done, the other groups may be knock-ons of them (a layout not found because the folders weren't ported, say). See [Port the config](/docs/getting-started/#1-port-the-config).
 - **A filter** that neither Brrrty nor your `brrrty.config.rhai` defines, such as an 11ty filter you haven't ported yet.
 - **A JavaScript data file** a page reads, while JavaScript data is off. Turn it on with `config.set_js_data("node")` to run the file in your own Node, or port it to a `.rhai` data file (see [Configuration](/docs/configuration/)).
-- **A template language** Brrrty doesn't run, such as `.11ty.js`.
+- **A template language** that isn't being run, such as `.11ty.js` with JavaScript off.
 - **Anything else**, by the problem itself: a syntax error, a feature that isn't supported yet.
 
 Each group lists the refused pages of the templates it affects, every file and line where it shows up, and how to fix it. A page can be refused for several causes, so groups can share pages. The blockers that affect the most pages come first.
@@ -55,6 +55,16 @@ Pages that only wait on other pages aren't blockers of their own. A page that sh
 The last line is the verdict. "At least" means a template paginates data that a blocker stops, so Brrrty can't know how many pages it makes yet: it counts as one until that blocker is fixed. Every group with such a template says "at least" too, and the blockers that stop a pagination come first.
 
 Warnings and notes are listed after the groups, each with its help. They stop nothing. Two of them are about the config: `config-stale` says your 11ty config changed, or 11ty now reads another file, since `brrrty.config.rhai` recorded it as ported, and `config-unverified` says nothing records your 11ty config as ported. Each gives the `// Ported from:` line to put in `brrrty.config.rhai` once your port covers it.
+
+## JavaScript config
+
+When [the config runs in Node](/docs/javascript-config/), the report names the config file and lists each of its filters, shortcodes and other functions with its number of calls and the time they took, the slowest first, then any config method Brrrty doesn't run:
+
+```text
+JavaScript config: on, eleventy.config.js
+  filter shout: 1 call, 7.1 ms
+  shortcode hr: 1 call, 1.5 ms
+```
 
 ## JavaScript data
 
@@ -83,16 +93,18 @@ npx brrrty doctor --verify
 With `--verify`, doctor also builds your site twice, once with the 11ty installed in your project (`node_modules/@11ty/eleventy`) and once with Brrrty, and compares every file:
 
 ```text
-Built your site with 11ty 3.1.8 and with Brrrty 0.0.13, then compared every file.
-  2,272 files: 2,272 byte-identical, 0 different, 0 missing, 0 extra
-  11ty: 2.39 s   Brrrty: 0.89 s   (2.7x faster)
+Built your site with 11ty 3.1.8 and with Brrrty 0.2.202, then compared every file.
+  3 files: 3 byte-identical, 0 different, 0 missing, 0 extra
+  11ty: 0.44 s   Brrrty: 0.04 s   (11.0x faster)
 
-Your site is byte-compatible on Brrrty: 2,272 files, 0.89 s vs 2.39 s
+Your site is byte-compatible on Brrrty: 3 files, 0.04 s vs 0.44 s
 ```
+
+That is a three-file example site on a GitHub Actions runner (2026-12-28). On a site that small the times are mostly startup, and say little about a larger one.
 
 The last line is meant for pasting into an issue or a post. When files differ, the first diffs are shown, and the files only one build wrote are listed. A file that differs only in whitespace counts as different: the check is for byte-identical output. The exception is a random page, one that calls a [random filter](/docs/configuration/#random-filters) or shows such a page's output: 11ty writes it differently on every build, so its file isn't compared. It is counted as random and listed under `random` in `--json`. A random page whose path a random filter gives is written at a different path by each build: the files only 11ty wrote count as random too, when there are no more of them than such files only Brrrty wrote, since which is which can't be told. With any random file, the verdict says how many files were compared and how many weren't, instead of "byte-compatible", and `byte_compatible` in `--json` is `false`; `compared_identical` says whether every compared file is byte-identical, which is what the exit code follows.
 
-- **Your 11ty runs your site's JavaScript:** its config, data files and plugins, with your permissions. Doctor says so before it starts. On a terminal it asks first; anywhere else it needs `--yes`. Brrrty's own build runs JavaScript only for data files, and only when you turn that on.
+- **Your 11ty runs your site's JavaScript:** its config, data files and plugins, with your permissions. Doctor says so before it starts. On a terminal it asks first; anywhere else it needs `--yes`. Brrrty's own build runs JavaScript only when you turn that on (`set_js_data` or `set_js_config`).
 - **Both builds write to the system temp folder,** which is removed afterwards. Your output folder is left alone. 11ty itself may still write caches in your project, as it does in a normal build.
 - **The clock is frozen.** Both builds run at the same instant: `SOURCE_DATE_EPOCH` when it is set, otherwise the time doctor starts. Brrrty reads it itself, and its Node worker is told to freeze JavaScript's clock at it with `BRRRTY_JS_FREEZE_CLOCK=1`, a switch only doctor and Brrrty's own test harnesses set (`SOURCE_DATE_EPOCH` alone leaves JavaScript's clock live, as 11ty's is). 11ty gets it through a small preload script that makes `Date.now()` and `new Date()` return it, so a page that prints the build time matches.
 - **11ty runs with its config file and no other flags,** as `npx @11ty/eleventy` would, apart from the output folder. If your build script passes flags such as `--input` or `--pathprefix`, put them in the config instead, or the two builds won't match.
