@@ -432,6 +432,11 @@ pub trait JsRuntime: Send {
             "this runtime can't load an 11ty config".to_string(),
         ))
     }
+    /// The text of `f`, a function of a page's data, as a tree of the parts Brrrty can follow by
+    /// itself (`worker/plain.mjs` makes it). `None` when it can't follow any.
+    fn plain_tree(&mut self, _f: FnHandle) -> Option<Value> {
+        None
+    }
     /// Whether the same arguments always give `f`'s same result, and how that is known.
     fn purity(&mut self, _f: FnHandle) -> Purity {
         Purity::Unknown

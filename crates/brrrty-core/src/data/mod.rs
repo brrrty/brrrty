@@ -16,6 +16,7 @@ mod dir;
 mod global;
 mod js;
 mod jskeys;
+mod plain;
 mod rhai;
 pub(crate) use cascade::{clean_tags, frozen_keys, page_data};
 pub(crate) use computed::{
