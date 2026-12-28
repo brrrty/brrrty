@@ -949,9 +949,10 @@ fn load_js_templates(
             let custom = config
                 .custom_extension(Path::new(&file_name.to_lowercase()))
                 .map(|c| c.name.clone());
-            if !is_js && custom.is_none() {
+            // A virtual one is never loaded in Node: the lookup refuses those languages.
+            if layouts.is_virtual(&full) || (!is_js && custom.is_none()) {
                 // Another language's layout names the next by its front matter.
-                names.extend(front_layout(&full, layouts.front_js()));
+                names.extend(layouts.parent_of(&full));
                 continue;
             }
             let shown = crate::options::root_relative(root, &full);
@@ -1021,10 +1022,21 @@ fn names_md_layout(
         names.extend(match js.get(&real) {
             Some(Ok((_, data))) => layout_name(data),
             Some(Err(_)) => None,
-            None => front_layout(&file, layouts.front_js()),
+            None => layouts.parent_of(&file),
         });
     }
     false
+}
+
+/// Whether `rel`, in the input folder, is inside the includes or layouts folder, when that
+/// folder isn't the input folder or one around it.
+fn in_template_folder(input: &Path, config: &crate::options::ConfigOptions, rel: &Path) -> bool {
+    let normalize = crate::options::normalize;
+    let path = normalize(&input.join(rel));
+    [config.includes_dir(), config.layouts_dir()]
+        .iter()
+        .map(|d| normalize(&input.join(d)))
+        .any(|d| !input.starts_with(&d) && path.starts_with(&d))
 }
 
 /// The layout the front matter of `file` names.
@@ -4736,6 +4748,12 @@ fn build_once(
             );
             continue;
         }
+        // Any virtual template can be a layout. 11ty writes none from the includes and
+        // layouts folders, in a listed format or not.
+        layouts.add_virtual(&rel, t.content.clone(), t.data.clone());
+        if in_template_folder(&input, &opts.config, &rel) {
+            continue;
+        }
         if unlisted(&rel, &mut report) {
             continue;
         }
@@ -4807,7 +4825,12 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(&full, yaml_engine, &fm_delimiters) else {
+            // A virtual layout's own text, never that of a file it replaces.
+            let text = match layouts.virtual_text(&full) {
+                Some(text) => Some(text.to_string()),
+                None => read_if_script_front_matter(&full, yaml_engine, &fm_delimiters),
+            };
+            let Some(text) = text else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -4830,10 +4853,9 @@ fn build_once(
                 && let Some(block) =
                     crate::frontmatter::front_matter_yaml_block(&text, &fm_delimiters)
             {
-                let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
                     Some(r) => {
-                        front_js.insert(key, r);
+                        front_js.insert(&full, &text, r);
                         continue;
                     }
                     None => break,
@@ -4842,10 +4864,9 @@ fn build_once(
             let Some(code) = crate::frontmatter::front_matter_script(&text, &fm_delimiters) else {
                 continue;
             };
-            let key = full.canonicalize().unwrap_or_else(|_| full.clone());
             match js.front_matter(code, &full, &shown, &input_path) {
                 Some(r) => {
-                    front_js.insert(key, r);
+                    front_js.insert(&full, &text, r);
                 }
                 None => break,
             }
