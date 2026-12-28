@@ -669,6 +669,7 @@ const rank = (a, b) => b.data.rank - a.data.rank;
 const title = (a, b) => (a.data.title < b.data.title ? -1 : 1);
 module.exports = (c) => {
   c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('fresh', (l) => l.filter((p) => p.data.rank > 0));
   c.addFilter('byRank', (l) => l.sort(rank));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
@@ -739,6 +740,22 @@ fn an_edit_that_sorts_a_kept_list_needs_the_check() {
     s.write("proj/src/q02.md", KEPT);
     checks_and_shows(&s, &[BY_TITLE; 6]);
     assert!(s.skips(&[]));
+}
+
+/// A list a filter makes anew for each page may be sorted by the next one: nothing is shared.
+#[test]
+fn an_edit_that_sorts_a_new_list_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let sorted = "{{ collections.post | fresh | byRank | titles }}\n";
+    let s = keeps_a_list(&[KEPT, sorted, KEPT, sorted]);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    s.write("proj/src/q02.md", sorted);
+    assert!(s.skips(&[]));
+    let page = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
+    assert!(page.contains(BY_RANK), "{page}");
 }
 
 /// The same, sorted by a call that is given no list, on a page that has none.

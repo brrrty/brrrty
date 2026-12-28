@@ -825,6 +825,8 @@ struct LentLists {
     renders: HashSet<u64>,
     /// Whether each list is known to be kept and to change ([`brrrty_js::functions::note_list`]).
     unsteady: HashMap<u64, Arc<AtomicBool>>,
+    /// Calls changed one while another waited with it.
+    mixed: bool,
 }
 
 impl LentLists {
@@ -849,6 +851,12 @@ impl LentLists {
             known.store(true, Ordering::Relaxed);
         }
         known
+    }
+
+    /// Whether what a page has of such a list may follow the order of the pages' calls, as far as
+    /// replies told.
+    fn follows_order(&self) -> bool {
+        self.mixed || self.unsteady.values().any(|u| u.load(Ordering::Relaxed))
     }
 
     /// The site's code may have kept a copy.
@@ -877,6 +885,8 @@ struct LentReply {
     resorted: Vec<Lent>,
     /// What the render has of one of them isn't in the order the list is in now.
     outdated: bool,
+    /// Another call changed one while this one waited with it.
+    mixed: bool,
 }
 
 impl LentReply {
@@ -898,6 +908,7 @@ impl LentReply {
                 .map(|l| l.iter().filter_map(list).collect())
                 .unwrap_or_default(),
             outdated: head.get("outdated").and_then(Json::as_bool) == Some(true),
+            mixed: head.get("mixed").and_then(Json::as_bool) == Some(true),
         }
     }
 }
@@ -2641,6 +2652,7 @@ impl Worker {
         {
             self.lent.handed.remove(&token);
         }
+        self.lent.mixed |= lent.mixed;
         for list in &lent.resorted {
             self.lent.changed(list.id, list.changes);
             self.lent.unsteady(list);
@@ -2895,6 +2907,37 @@ impl Worker {
         let mut f = self.fail(&format!(
             "{why}, so the pages are rendered one at a time in 11ty's order"
         ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
+    }
+
+    /// Whether a list that a filter of the config keeps between pages changed. Only the order check
+    /// tells whether a page shows that, so a build that ran it leaves no later one without
+    /// ([`brrrty_js::order_check::decided`]).
+    fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
+        if self.lent.renders.is_empty() {
+            return Ok(false);
+        }
+        if self.lent.follows_order() {
+            return Ok(true);
+        }
+        // A call that was given none may have changed one, and no reply told.
+        let text = op_text("unsteadyLists", |t| {
+            let renders: Vec<u64> = self.lent.renders.iter().copied().collect();
+            let _ = write!(t, ",\"renders\":{}", json!(renders));
+        });
+        // Not `request`, which has the replays make it too.
+        let frame = self.exchange(&text, None, "the lists the config keeps")?;
+        Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+    }
+
+    /// The build left the order check out and needs it: it has to be made again.
+    fn again_with_check(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!("note: the build is made again with the order check: {why}");
+        }
+        let mut f = self.fail(&format!("{why}, so the order check has to run"));
         f.again = true;
         self.failed = Some(f.clone());
         f
@@ -3853,6 +3896,18 @@ impl JsRuntime for Worker {
         // each call the numbers it drew the first time.
         if !self.serial && self.drew_seeded {
             return JsResult::Failed(self.again_serially("seeded random numbers were drawn"));
+        }
+        match self.kept_lists_change() {
+            Ok(false) => {}
+            Ok(true) => {
+                let lacking = brrrty_js::order_check::needed(&self.root);
+                brrrty_js::order_check::decided(&self.root);
+                if lacking {
+                    let why = "a list that a filter of the config keeps between pages changes";
+                    return JsResult::Failed(self.again_with_check(why));
+                }
+            }
+            Err(f) => return JsResult::Failed(f),
         }
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(left.to_vec());
