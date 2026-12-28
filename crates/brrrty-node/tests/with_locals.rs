@@ -373,3 +373,23 @@ console.log(JSON.stringify([call(real, bare({ list: [1], at: a })), call(made, b
     let want = "threw 7: ReferenceError: nothing is not defined";
     assert_eq!(got, serde_json::json!([want, want, true, 1]));
 }
+
+/// A function of the data gets the data as its `this`, and may add a name to it. On the page's own
+/// data that refuses the page; an include's copy would only read otherwise.
+#[test]
+fn a_copy_whose_functions_are_called_keeps_its_with() {
+    let Some(got) = run(r#"
+const text2 = (code) => { const real = new Function(PARAMS, text(code)); return [real, make([PARAMS, text(code)], real)]; };
+const data = () => bare({ list: [1], add() { this.later = "added" } });
+console.log(JSON.stringify(["add()", "add``", "add?.()"].map((c) => {
+  const [real, made] = text2(`for (const i of list) { ${c}; __append(typeof later) }`);
+  return [call(real, data()), call(made, data()), made.without(data()) !== null];
+})));"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!(vec![serde_json::json!(["string", "string", false]); 3])
+    );
+}
