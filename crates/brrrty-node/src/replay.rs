@@ -1039,6 +1039,7 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
+        let phases = self.renders_after_collections(phases);
         let Some(end) = self.contents_end else {
             return phases;
         };
@@ -1057,6 +1058,35 @@ impl Calls {
             }
         }
         split
+    }
+
+    /// `phases` with the pages' renders that follow a config collection's call in ones of their
+    /// own, so that no replay order takes a render's call ahead of it: 11ty runs every collection
+    /// before any page renders. The other calls are still tried on both sides of it, as Brrrty
+    /// doesn't make all of them where 11ty does.
+    fn renders_after_collections(&self, phases: Vec<Phase>) -> Vec<Phase> {
+        let mut out = Vec::with_capacity(phases.len());
+        for mut phase in phases {
+            let records = &mut phase.records;
+            let last = records.iter().rposition(|&i| self.records[i].collection);
+            let mut renders = Vec::new();
+            if let Some(last) = last {
+                let after = records.split_off(last + 1);
+                let (pages, others): (Vec<_>, Vec<_>) = after
+                    .into_iter()
+                    .partition(|&i| self.records[i].page.is_some());
+                records.extend(others);
+                renders = pages;
+            }
+            out.push(phase);
+            if !renders.is_empty() {
+                out.push(Phase {
+                    lines: Vec::new(),
+                    records: renders,
+                });
+            }
+        }
+        out
     }
 
     /// The request that asks, once `records` are made, whether a list that a filter of the config
@@ -2011,6 +2041,7 @@ mod difference_tests {
             images: false,
             link: Default::default(),
             lent: false,
+            collection: false,
             left: Vec::new(),
             at: 0,
             stood: 0,

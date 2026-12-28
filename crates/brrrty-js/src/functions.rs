@@ -422,6 +422,31 @@ impl Drop for OwnPageGuard {
 
 static NEXT_UNIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+thread_local! {
+    static COLLECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the calls on this thread, until it drops, as a config collection's: 11ty runs each before
+/// any page renders, so the order check keeps them where the build made them.
+pub struct CollectionGuard(bool);
+
+impl CollectionGuard {
+    pub fn enter() -> CollectionGuard {
+        CollectionGuard(COLLECTION.replace(true))
+    }
+}
+
+impl Drop for CollectionGuard {
+    fn drop(&mut self) {
+        COLLECTION.set(self.0);
+    }
+}
+
+/// Whether a [`CollectionGuard`] holds on this thread.
+pub fn in_collection() -> bool {
+    COLLECTION.get()
+}
+
 /// The render the calls on this thread belong to (a page's content, its
 /// layouts, the placing of a template's pages): its id, and a name that
 /// orders it among the build's renders the same way every build.

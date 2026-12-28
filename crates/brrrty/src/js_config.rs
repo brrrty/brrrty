@@ -1569,6 +1569,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             Err(CollectionError::Failed(p)) => Err(CollectionError::OnlyTheList(p, lists)),
             other => other,
         };
+        let _collection = brrrty_js::functions::CollectionGuard::enter();
         let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
