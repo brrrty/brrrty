@@ -166,6 +166,11 @@ impl<'a> Layouts<'a> {
         self.virtuals.contains_key(file)
     }
 
+    /// The text of `file`, as [`Layouts::files`] gave it, when it is a virtual template.
+    pub fn virtual_text(&self, file: &Path) -> Option<&str> {
+        self.virtuals.get(file).map(|(text, _)| text.as_str())
+    }
+
     /// The `layout` the front matter and data of `file` name.
     pub fn parent_of(&self, file: &Path) -> Option<String> {
         let (text, data) = match self.virtuals.get(file) {
@@ -255,7 +260,8 @@ impl<'a> Layouts<'a> {
             .filter(|c| self.is_virtual(c) || c.is_file())
     }
 
-    /// Every file and virtual template in the layouts folder, in path order.
+    /// Every file and virtual template in the layouts folder, in path order, without the files
+    /// a virtual template replaces.
     pub fn files(&self) -> Vec<PathBuf> {
         let dir = self.full(&self.dir);
         let mut out: Vec<PathBuf> = self
@@ -272,13 +278,17 @@ impl<'a> Layouts<'a> {
             for e in entries.flatten() {
                 match e.file_type() {
                     Ok(t) if t.is_dir() => stack.push(e.path()),
-                    Ok(_) => out.push(e.path()),
+                    Ok(_) => {
+                        let path = e.path();
+                        if !self.is_virtual(&crate::options::normalize(&path)) {
+                            out.push(path);
+                        }
+                    }
                     Err(_) => {}
                 }
             }
         }
         out.sort();
-        out.dedup();
         out
     }
 

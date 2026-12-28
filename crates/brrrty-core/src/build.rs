@@ -4783,7 +4783,12 @@ fn build_once(
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            let Some(text) = read_if_script_front_matter(&full, yaml_engine, &fm_delimiters) else {
+            // A virtual layout's own text, never that of a file it replaces.
+            let text = match layouts.virtual_text(&full) {
+                Some(text) => Some(text.to_string()),
+                None => read_if_script_front_matter(&full, yaml_engine, &fm_delimiters),
+            };
+            let Some(text) = text else {
                 continue;
             };
             let shown = crate::options::root_relative(&root, &full);
@@ -4806,10 +4811,9 @@ fn build_once(
                 && let Some(block) =
                     crate::frontmatter::front_matter_yaml_block(&text, &fm_delimiters)
             {
-                let key = full.canonicalize().unwrap_or_else(|_| full.clone());
                 match js.front_matter_yaml(block, &full, &shown, &input_path) {
                     Some(r) => {
-                        front_js.insert(key, r);
+                        front_js.insert(&full, &text, r);
                         continue;
                     }
                     None => break,
@@ -4818,10 +4822,9 @@ fn build_once(
             let Some(code) = crate::frontmatter::front_matter_script(&text, &fm_delimiters) else {
                 continue;
             };
-            let key = full.canonicalize().unwrap_or_else(|_| full.clone());
             match js.front_matter(code, &full, &shown, &input_path) {
                 Some(r) => {
-                    front_js.insert(key, r);
+                    front_js.insert(&full, &text, r);
                 }
                 None => break,
             }
