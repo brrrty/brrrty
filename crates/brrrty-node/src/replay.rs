@@ -2004,6 +2004,7 @@ mod difference_tests {
             left: Vec::new(),
             at: 0,
             stood: 0,
+            apart: false,
         }
     }
 
