@@ -1847,7 +1847,8 @@ fn from_left(r: &Record, moved: &mut HashSet<u64>) -> (String, Json) {
 
 /// Whether two replies are the same. (A thrown error is its name and
 /// message: its stack names positions in code each worker wraps its own
-/// way, which says nothing about the order the code ran in.)
+/// way, which says nothing about the order the code ran in.) The transforms' Nodes load the site by
+/// it too ([`crate::apart`]).
 pub(crate) fn same_body(a: &str, b: &str) -> bool {
     if a == b {
         return true;

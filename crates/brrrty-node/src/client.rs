@@ -5359,7 +5359,7 @@ fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
     (matches!(o.get("images"), Some(Value::Bool(true))), added)
 }
 
-/// A list of strings, as `reads` and `varsUsed` reply.
+/// A list of strings, as `reads`, `loaded` and `varsUsed` reply.
 pub(crate) fn strings(v: &Value) -> Option<Vec<String>> {
     match v {
         Value::Array(a) => a
@@ -5424,7 +5424,7 @@ fn parse_head(body: &[u8]) -> Result<Json, String> {
 }
 
 /// Pass Node's stderr through to Brrrty's, as it comes, keeping the last
-/// lines for a failure report.
+/// lines for a failure report. While `quiet`, it is only kept.
 fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>, quiet: &AtomicBool) {
     let mut r = BufReader::new(stderr);
     let mut line = Vec::new();
