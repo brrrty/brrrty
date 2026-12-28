@@ -34,7 +34,8 @@ fn build(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     cmd.current_dir(dir)
         .args(["build", "--input", "src"])
         .args(args)
-        .env_remove("BRRRTY_NODE");
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -274,6 +275,7 @@ fn ctrl_c_mid_load_leaves_no_node_behind() {
         .current_dir(t.path())
         .args(["build", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -328,6 +330,7 @@ fn signal_stops_a_data_file_stuck_in_a_loop(signal: &str) {
         .current_dir(t.path())
         .args(["build", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -378,6 +381,7 @@ fn a_build_started_ignoring_ctrl_c_keeps_ignoring_it() {
         ])
         .current_dir(t.path())
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -2209,6 +2213,7 @@ fn the_order_check_can_be_skipped_and_doctor_still_runs_it() {
             .current_dir(t.path())
             .args(["doctor", "--input", "src"])
             .env_remove("BRRRTY_NODE")
+            .env("BRRRTY_JS_EXPORTS", "freeze")
             .output()
             .expect("run brrrty doctor");
         let out = text(&o);
@@ -2500,6 +2505,7 @@ fn js_front_matter_input_path_matches_pages_with_input_outside_the_root() {
         .current_dir(t.path().join("proj"))
         .args(["build", "--input", "../x"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty");
     assert!(o.status.success(), "{}", text(&o));
@@ -3902,6 +3908,7 @@ fn doctor_and_build_agree_on_a_site_that_needs_the_walk_and_the_serial_rerun() {
         .current_dir(t.path())
         .args(["doctor", "--input", "src"])
         .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .output()
         .expect("run brrrty doctor");
     let out = text(&o);

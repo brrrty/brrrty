@@ -75,7 +75,7 @@ fn build(t: &tempfile::TempDir, env: &[(&str, &str)]) -> Output {
         .current_dir(t.path())
         .arg("build")
         .env_remove("BRRRTY_NODE")
-        .env_remove("BRRRTY_JS_EXPORTS")
+        .env("BRRRTY_JS_EXPORTS", "freeze")
         .envs(env.iter().copied())
         .output()
         .expect("run brrrty")
