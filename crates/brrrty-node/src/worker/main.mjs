@@ -2402,8 +2402,9 @@ function reorderOf(reordered, args, result) {
 const siteLists = new WeakMap();
 // The array a config collection returned that had these elements, in this order, if exactly one did.
 let returnedAs = () => null;
-// The lists the site's functions gave. Brrrty has a copy of each, so when one is a collection's own,
-// a sort of the copy is one of the collection.
+// The callbacks of the config's collections, and the lists the site's other functions gave. Brrrty
+// has a copy of each, so when one is a collection's own, a sort of the copy is one of the collection.
+const collectionCallbacks = new WeakSet();
 const givenLists = new WeakSet();
 // The names of the config collections with such a list that had these elements, in this order.
 let collectionsGivenAs = () => [];
@@ -7460,7 +7461,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
-    if (Array.isArray(result)) givenLists.add(result);
+    if (Array.isArray(result) && !collectionCallbacks.has(fn)) givenLists.add(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
