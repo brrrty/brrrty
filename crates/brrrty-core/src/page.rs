@@ -1,5 +1,6 @@
 //! A discovered template file: its slug, date, data, and body.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::SystemTime;
@@ -28,34 +29,41 @@ static SLUG_DATE: LazyLock<Regex> =
 static PATH_DATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([0-9]{4}-[0-9]{2}-[0-9]{2})").expect("valid regex"));
 
-/// The file name without its template extension, as 11ty's `removeTemplateExtension`: it
-/// comes off only in the format's own case, so `UP.MD` and `c.11TY.js` stay whole (the engine
-/// is still found in any case). `.11ty.js` (and `.cjs`, `.mjs`) comes off whole, else a custom
-/// extension (`addExtension`) whole, dots and all, else the last extension.
-pub(crate) fn stem<'a>(path: &'a Path, custom: Option<&str>) -> &'a str {
-    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let ends = |ext: &str| {
-        name.strip_suffix(ext)
-            .and_then(|s| s.strip_suffix('.'))
-            .filter(|s| !s.is_empty())
+/// The file name `name` without its template extension, as 11ty's `removeTemplateExtension`.
+///
+/// It takes and returns the real name, so a name that isn't valid UTF-8 can't turn into an
+/// empty one: callers that need text convert the result (lossily) themselves.
+pub(crate) fn stem<'a>(name: &'a OsStr, custom: Option<&str>) -> &'a OsStr {
+    let text = name.to_string_lossy();
+    let Some(ext) = template_extension(&text, custom) else {
+        return name;
     };
-    if let Some(base) = ["11ty.js", "11ty.cjs", "11ty.mjs"]
-        .into_iter()
-        .find_map(ends)
-    {
-        return base;
+    // `file_stem` takes off one dot's worth, and never leaves an empty name.
+    (0..=ext.matches('.').count()).fold(name, |n, _| Path::new(n).file_stem().unwrap_or(n))
+}
+
+/// The template extension that comes off `name` (without its dot): only in the format's own
+/// case, so `UP.MD` and `c.11TY.js` stay whole (the engine is still found in any case).
+/// `11ty.js` (and `.cjs`, `.mjs`) whole, else a custom extension (`addExtension`) whole, dots
+/// and all, else the last extension.
+fn template_extension<'a>(name: &'a str, custom: Option<&'a str>) -> Option<&'a str> {
+    let ends = |ext: &&str| {
+        name.strip_suffix(*ext)
+            .and_then(|s| s.strip_suffix('.'))
+            .is_some_and(|s| !s.is_empty())
+    };
+    if let Some(ext) = ["11ty.js", "11ty.cjs", "11ty.mjs"].into_iter().find(ends) {
+        return Some(ext);
     }
     if without_js_extension(name).is_some() {
-        return name;
+        return None;
     }
     // A custom extension: `a.11ty.jsx` is `a`.
-    if let Some(ext) = custom {
-        return ends(ext).unwrap_or(name);
+    if custom.is_some() {
+        return custom.filter(ends);
     }
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(e) if !e.bytes().any(|b| b.is_ascii_uppercase()) => ends(e).unwrap_or(name),
-        _ => name,
-    }
+    let (_, last) = name.rsplit_once('.')?;
+    Some(last).filter(|e| !e.bytes().any(|b| b.is_ascii_uppercase()) && ends(e))
 }
 
 /// `name` without `.11ty.js`, `.11ty.cjs` or `.11ty.mjs` (in any case),
@@ -87,14 +95,15 @@ pub fn file_slug(rel_to_input: &Path) -> String {
 
 /// [`file_slug`] of a file of the custom extension `custom`, if it is one.
 pub fn file_slug_of(rel_to_input: &Path, custom: Option<&str>) -> String {
-    let stem = strip_date(stem(rel_to_input, custom));
+    let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
+    let stem = strip_date(&stem);
     if stem == "index" {
         return rel_to_input
             .parent()
             .and_then(Path::file_name)
-            .and_then(|n| n.to_str())
-            .map_or("", strip_date)
-            .to_string();
+            .map_or_else(String::new, |n| {
+                strip_date(&n.to_string_lossy()).to_string()
+            });
     }
     stem.to_string()
 }
@@ -114,7 +123,8 @@ pub fn file_path_stem_of(rel_to_input: &Path, custom: Option<&str>) -> String {
         .flat_map(|p| p.components())
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
-    parts.push(strip_date(stem(rel_to_input, custom)).to_string());
+    let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
+    parts.push(strip_date(&stem).to_string());
     format!("/{}", parts.join("/"))
 }
 

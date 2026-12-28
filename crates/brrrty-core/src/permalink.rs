@@ -185,7 +185,7 @@ fn default_permalink(
     // 11ty's `_hasDuplicateFolder`: `posts/posts.md` is the folder's index.
     let stem = rel
         .file_name()
-        .map(|_| crate::page::stem(rel, custom).to_string());
+        .map(|n| crate::page::stem(n, custom).to_string_lossy().into_owned());
     // A custom extension writes `<name>.<outputFileExtension>` next to its source.
     if let (Some(ext), Some(stem)) = (output_ext, &stem) {
         if let Some(n) = subdir {

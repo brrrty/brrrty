@@ -465,7 +465,7 @@ pub(crate) fn local_data_files_custom(
     let stem = rel.file_name().map(|n| {
         let name = n.to_string_lossy();
         let added = formats.templates.iter().find(|c| c.matches(&name));
-        crate::page::stem(rel, added.map(|c| c.name.as_str()))
+        crate::page::stem(n, added.map(|c| c.name.as_str()))
     });
     if let Some(stem) = stem {
         bases.push(dir.join(stem));
