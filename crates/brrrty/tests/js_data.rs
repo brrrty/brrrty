@@ -2759,7 +2759,62 @@ fn a_change_found_at_the_end_of_the_build_names_the_function() {
         flat.contains("changes the data src/_data/d.js gives (an `all.sort()`, a `list.push()`"),
         "{out}"
     );
-    assert!(flat.contains("the function `f` (src/_data/d.js:4:"), "{out}");
+    assert!(
+        flat.contains("the function `f` (src/_data/d.js:4:"),
+        "{out}"
+    );
+}
+
+/// The first calls of a custom extension's `compile` are looked at as closely when another
+/// extension's came before: `late` changes the data and takes it back, after `soon` had its first
+/// calls and the walks their time (#909).
+#[test]
+fn a_late_extensions_compile_is_walked_after_though_another_extension_had_calls() {
+    if !has_node() {
+        return;
+    }
+    // `late` waits for `soon`'s calls: 11ty's order says nothing about which come first here.
+    let config = r#"const { rows } = require("./src/_data/d.js");
+const wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+let soon = 0;
+module.exports = (c) => {
+  c.addTemplateFormats(["soon", "late"]);
+  c.addExtension("soon", { compile: (s) => () => { if (s.startsWith("soon")) { wait(); soon++; } return s; } });
+  c.addExtension("late", {
+    compile: (s) => async () => {
+      for (let i = 0; s === "late add" && soon < 700 && i < 2000; i++) await new Promise((r) => setTimeout(r, 5));
+      if (s === "late add") rows.push(1);
+      if (s === "late take") rows.pop();
+      return s;
+    },
+  });
+};
+"#;
+    let soon: String = (0..350).map(|i| format!("  k{i}: soon {i}\n")).collect();
+    let soon = format!("---\ndate: 2020-01-01\neleventyComputed:\n{soon}---\nx");
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config),
+        (
+            "src/_data/d.js",
+            "const rows = [];\nfor (let i = 0; i < 60000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows };\n",
+        ),
+        ("src/a.soon", &soon),
+        (
+            "src/b.late",
+            "---\ndate: 2021-01-01\neleventyComputed:\n  k1: late add\n  k2: late take\n---\nx",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[TRACE, ("BRRRTY_JS_EXPORTS", "walk")]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(
+        out.contains("changes the data src/_data/d.js gives"),
+        "{out}"
+    );
 }
 
 /// How long the walks took, and the time since the first call, in milliseconds, from the trace.
