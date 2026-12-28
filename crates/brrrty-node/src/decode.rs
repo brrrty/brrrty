@@ -77,10 +77,12 @@ thread_local! {
 
 /// Where a list or object is, which no other has while this one is held.
 fn address(v: &Value) -> Option<usize> {
-    match v {
-        Value::Object(o) => Some(Arc::as_ptr(o) as usize),
-        Value::Array(a) => Some(Arc::as_ptr(a) as usize),
-        _ => None,
+    if let Value::Object(o) = v {
+        Some(Arc::as_ptr(o) as usize)
+    } else if let Value::Array(a) = v {
+        Some(Arc::as_ptr(a) as usize)
+    } else {
+        None
     }
 }
 
@@ -475,10 +477,14 @@ mod tests {
     }
 
     fn at<'v>(v: &'v Value, path: &[&str]) -> &'v Value {
-        path.iter().fold(v, |v, k| match v {
-            Value::Object(o) => &o[*k],
-            Value::Array(a) => &a[k.parse::<usize>().unwrap()],
-            other => panic!("{k} of {other:?}"),
+        path.iter().fold(v, |v, k| {
+            if let Value::Array(a) = v {
+                &a[k.parse::<usize>().unwrap()]
+            } else if let Value::Object(o) = v {
+                &o[*k]
+            } else {
+                panic!("{k} of {v:?}")
+            }
         })
     }
 
