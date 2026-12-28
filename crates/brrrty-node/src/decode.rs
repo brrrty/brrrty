@@ -2,6 +2,7 @@
 //! values. Anything not exactly one of the forms is an error: the worker
 //! and this file are one protocol, so a mismatch is a bug, never data.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -20,11 +21,51 @@ pub(crate) type Pieces = std::collections::HashMap<u32, Piece>;
 pub(crate) struct Piece {
     pub text: String,
     json: Json,
+    /// What it reads as, once that was asked for; `None` where a copy isn't as good as reading it
+    /// again.
+    read: std::cell::OnceCell<Option<Read>>,
+}
+
+/// A value to make copies of, and the addresses of what in it is Brrrty's own (`$R`): that is one
+/// object whoever holds it.
+struct Read {
+    value: Value,
+    shared: HashSet<usize>,
 }
 
 impl Piece {
     pub fn new(text: String, json: Json) -> Piece {
-        Piece { text, json }
+        Piece {
+            text,
+            json,
+            read: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// A value of its own for one that holds this. Its lists and objects are added to `seen` as
+    /// reading it does. `None` where it has to be read.
+    fn copy(&self, known: (&[Value], &Pieces), seen: &mut Vec<Seen>) -> Option<Value> {
+        let read = self.read.get_or_init(|| {
+            #[cfg(test)]
+            PIECES_READ.with(|n| n.set(n.get() + 1));
+            let d = decode_with(&self.json, known.0, known.1).ok()?;
+            let mut shared = HashSet::new();
+            shared_in(&self.json, known.0, &mut shared);
+            let read = Read {
+                value: d.value.clone(),
+                shared,
+            };
+            let plain = d.is_exact() && !d.safe && !d.buffer;
+            (plain && own_copy(&read.value, &read.shared, &mut |_| {}).is_some()).then_some(read)
+        });
+        let read = read.as_ref()?;
+        own_copy(&read.value, &read.shared, &mut |v| {
+            seen.push(Seen {
+                value: v.clone(),
+                refused: Vec::new(),
+                functions: Vec::new(),
+            });
+        })
     }
 }
 
@@ -32,6 +73,72 @@ impl Piece {
 thread_local! {
     /// How many times a piece was read from its JSON.
     static PIECES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Where a list or object is, which no other has while this one is held.
+fn address(v: &Value) -> Option<usize> {
+    match v {
+        Value::Object(o) => Some(Arc::as_ptr(o) as usize),
+        Value::Array(a) => Some(Arc::as_ptr(a) as usize),
+        _ => None,
+    }
+}
+
+/// Add the address of each value of `refs` that `json` names to `out`.
+fn shared_in(json: &Json, refs: &[Value], out: &mut HashSet<usize>) {
+    match json {
+        Json::Array(items) => items.iter().for_each(|x| shared_in(x, refs, out)),
+        Json::Object(o) => {
+            if let Some(id) = o.get("$R").and_then(Json::as_u64) {
+                out.extend(refs.get(id as usize).and_then(address));
+            }
+            o.values().for_each(|x| shared_in(x, refs, out));
+        }
+        _ => {}
+    }
+}
+
+/// `v` with lists and objects of its own, but for those at an address in `shared`. Each goes to
+/// `finished` after what is in it, in the order [`value`] finishes them. `None` where it holds
+/// anything but plain values.
+pub(crate) fn own_copy(
+    v: &Value,
+    shared: &HashSet<usize>,
+    finished: &mut impl FnMut(&Value),
+) -> Option<Value> {
+    if !shared.is_empty() && address(v).is_some_and(|at| shared.contains(&at)) {
+        return Some(v.clone());
+    }
+    let own = match v {
+        Value::Array(a) => {
+            let mut own = Vec::with_capacity(a.len());
+            for x in a.iter() {
+                own.push(own_copy(x, shared, finished)?);
+            }
+            Value::Array(Arc::new(own))
+        }
+        Value::Object(o) => {
+            // A clone keeps the keys' hashes.
+            let mut own = (**o).clone();
+            for x in own.values_mut() {
+                *x = own_copy(x, shared, finished)?;
+            }
+            Value::Object(Arc::new(own))
+        }
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_) => return Some(v.clone()),
+        Value::Function(_)
+        | Value::Printable(_)
+        | Value::Map(_)
+        | Value::Url(_)
+        | Value::Refused(_) => return None,
+    };
+    finished(&own);
+    Some(own)
 }
 
 /// `body` with the text of each piece it names in its place, which is what two runs of a call have
@@ -294,10 +401,11 @@ fn value(
                         .as_u64()
                         .and_then(|id| known.1.get(&u32::try_from(id).ok()?))
                         .ok_or_else(|| format!("not a value sent before: {json}"))?;
-                    #[cfg(test)]
-                    PIECES_READ.with(|n| n.set(n.get() + 1));
                     // Each value that holds it has one of its own.
-                    value(&piece.json, path, d, in_array, known, seen)?
+                    match piece.copy(known, seen) {
+                        Some(v) => v,
+                        None => value(&piece.json, path, d, in_array, known, seen)?,
+                    }
                 }
                 ("$url", Json::String(s)) => Value::Url(s.as_str().into()),
                 ("$i", Json::Number(n)) => {
@@ -375,11 +483,7 @@ mod tests {
     }
 
     fn address(v: &Value) -> usize {
-        match v {
-            Value::Object(o) => Arc::as_ptr(o) as usize,
-            Value::Array(a) => Arc::as_ptr(a) as usize,
-            other => panic!("no address: {other:?}"),
-        }
+        super::address(v).unwrap()
     }
 
     /// The graph of a site is in what each page's function gives: it is read once, and each page
