@@ -1,0 +1,73 @@
+name: Retry the release
+
+# GitHub often hands out no macOS arm64 runner (brrrty#243): the release's one
+# macOS job is cancelled unstarted, and the release waits for someone to rerun
+# it. This reruns the failed jobs in that case and in no other, up to the sixth
+# attempt, and then says so on brrrty#243. .github/scripts/release-retry.mjs
+# decides.
+#
+# A rerun made with this workflow's own token does finish as a new
+# `workflow_run`, so every attempt comes back here.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  # Runs after every release, successful ones too, so that a mistake in it
+  # shows before it is needed.
+  retry:
+    name: Retry if no macOS runner came
+    # Only runs someone with write access started.
+    if: github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    outputs:
+      verdict: ${{ steps.decide.outputs.verdict }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+      CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      # The default branch, never the released ref. The repository is public,
+      # so this needs no `contents` permission.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Decide
+        id: decide
+        shell: bash
+        run: |
+          jobs=$(gh api --paginate "$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | {conclusion, labels, steps: (.steps | length)}')
+          verdict=$(node .github/scripts/release-retry.mjs <<< "$jobs")
+          echo "attempt $ATTEMPT concluded $CONCLUSION: $verdict"
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+      - name: Rerun the failed jobs
+        if: steps.decide.outputs.verdict == 'rerun'
+        run: gh api -X POST "$RUN/rerun-failed-jobs"
+
+  # Apart from the rerun so that neither job holds the other's permission.
+  report:
+    name: Say that no runner came
+    needs: retry
+    if: needs.retry.outputs.verdict == 'give-up'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Comment on brrrty#243
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/issues/243/comments" \
+            -f body="No macOS runner took the release job, and the automatic retries are used up (6 attempts). Rerun the failed jobs by hand: $RUN_URL"
