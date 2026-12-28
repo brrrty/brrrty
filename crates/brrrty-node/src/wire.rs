@@ -639,9 +639,9 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
 }
 
 /// Whether what the writer writes for `v` follows from what [`same`] compares, and from nothing
-/// else: no key that is written in a way of its own, and no list or object that something is noted
-/// of by its address. `parts` gets its lists and objects, with their addresses, in the order the
-/// writer numbers them.
+/// else: no key that is written in a way of its own, and no list or object that something is
+/// `noted` of. `parts` gets its lists and objects, with their addresses, in the order the writer
+/// gives them their ids.
 fn plain<'v>(v: &'v Value, noted: &ByObject, parts: &mut Vec<(usize, &'v Value)>) -> bool {
     match v {
         Value::Undefined
