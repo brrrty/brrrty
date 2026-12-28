@@ -1698,9 +1698,15 @@ fn chain(
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>()
         .join("`, `");
-    let handles: Vec<_> = run.iter().map(|t| t.h).collect();
-    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
-        let page = on.page;
+    let handles: std::sync::Arc<[_]> = run.iter().map(|t| t.h).collect();
+    let planned = handles.clone();
+    let plan = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
+        if let Some(caller) = brrrty_js::functions::installed() {
+            let (this, args) = transform_call(content, on, buffer);
+            caller.plan_chain(&planned, This::Value(&this), &args);
+        }
+    });
+    let run = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer, turn| {
         let fail = |at: usize, why: String| {
             format!(
                 "{}the transform `{}` (from {shown}) failed: {why}",
@@ -1711,20 +1717,7 @@ fn chain(
         let Some(caller) = brrrty_js::functions::installed() else {
             return Err(fail(0, "Node isn't running".to_string()));
         };
-        let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
-        let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
-        let mut o = indexmap::IndexMap::new();
-        o.insert("inputPath".to_string(), input);
-        o.insert("outputPath".to_string(), output.clone());
-        o.insert("url".to_string(), url);
-        o.insert("page".to_string(), page.clone());
-        o.insert("baseHref".to_string(), Value::Undefined);
-        let this = Value::Object(std::sync::Arc::new(o));
-        let mut args = vec![Value::String(content.into()), output];
-        // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
-        if buffer {
-            args.push(Value::Bool(true));
-        }
+        let (this, mut args) = transform_call(content, on, buffer);
         let not_text = |at: usize, other: Value| {
             fail(
                 at,
@@ -1748,13 +1741,37 @@ fn chain(
             }
             return Ok(args[0].to_js_string());
         }
-        match caller.call_chain(&handles, This::Value(&this), &args) {
+        match caller.call_chain(&handles, This::Value(&this), &args, turn) {
             Ok(v) => Ok(v.to_js_string()),
             Err((at, ChainStop::NotText(other))) => Err(not_text(at, other)),
             Err((at, ChainStop::Failed(why))) => Err(fail(at, why)),
         }
     });
-    brrrty_core::JsConfigTransform { name, stage, run }
+    brrrty_core::JsConfigTransform {
+        name,
+        stage,
+        run,
+        plan,
+    }
+}
+
+/// The `this` and the arguments of a page's transforms.
+fn transform_call(content: &str, on: &TransformPage, buffer: bool) -> (Value, Vec<Value>) {
+    let page = on.page;
+    let field = |k: &str| get(page, k).cloned().unwrap_or(Value::Undefined);
+    let (input, output, url) = (field("inputPath"), on.output_path.clone(), field("url"));
+    let mut o = indexmap::IndexMap::new();
+    o.insert("inputPath".to_string(), input);
+    o.insert("outputPath".to_string(), output.clone());
+    o.insert("url".to_string(), url);
+    o.insert("page".to_string(), page.clone());
+    o.insert("baseHref".to_string(), Value::Undefined);
+    let mut args = vec![Value::String(content.into()), output];
+    // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
+    if buffer {
+        args.push(Value::Bool(true));
+    }
+    (Value::Object(std::sync::Arc::new(o)), args)
 }
 
 /// The posthtml pass of the config's plugins, called in Node as 11ty's `HtmlTransformer` does:

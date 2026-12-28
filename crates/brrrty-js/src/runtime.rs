@@ -764,6 +764,22 @@ pub trait JsRuntime: Send {
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
     fn contents_done(&mut self) {}
+    /// Whether the calls of `units` ([`crate::functions::Unit::id`]), the transforms of some pages,
+    /// show nothing that keeps the others' from being checked before they are made
+    /// ([`JsRuntime::plan`]). Of no units, just before the first of
+    /// them: whether it may be so.
+    fn can_plan(&mut self, _units: &[u64]) -> bool {
+        false
+    }
+    /// `op` will be made, in the render this thread is in ([`crate::functions::unit`]), and is the
+    /// last of its calls.
+    fn plan(&mut self, _op: Op<'_>) {}
+    /// Everything there is to call has been called or planned: check it while the planned calls are
+    /// made. The renders of the planned ones, in the order to make them in; `None` when nothing is
+    /// checked ahead, and any order will do.
+    fn check_planned(&mut self) -> Option<Vec<u64>> {
+        None
+    }
     /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data. 11ty starts
     /// them all at once, in one of these orders of the pages: the check does too, in each. None: the
     /// orders can't be told, and the check fails.

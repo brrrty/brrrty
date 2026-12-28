@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
-use brrrty_js::functions::{Caller, ChainStop, Settle, This};
+use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, in_turn};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
@@ -828,6 +828,16 @@ impl JsCalls {
         }
     }
 
+    /// See [`JsRuntime::can_plan`].
+    pub fn can_plan(&self, units: &[u64]) -> bool {
+        (lock(&self.runtime).as_mut()).is_some_and(|rt| rt.can_plan(units))
+    }
+
+    /// See [`JsRuntime::check_planned`].
+    pub fn check_planned(&self) -> Option<Vec<u64>> {
+        lock(&self.runtime).as_mut()?.check_planned()
+    }
+
     /// See [`JsRuntime::starts`].
     pub fn starts(&self, orders: Vec<Vec<usize>>) {
         if let Some(rt) = lock(&self.runtime).as_mut() {
@@ -1078,6 +1088,14 @@ impl JsCalls {
 
     /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
     fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
+        self.send_in_turn(op, None)
+    }
+
+    fn send_in_turn(
+        &self,
+        op: Op<'_>,
+        mut turn: Option<Turn>,
+    ) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
         let filters = lock(&self.filters).clone();
         let mut filters = |name: &str, args: &[Value]| match &filters {
             Some(f) => f(name, args),
@@ -1097,12 +1115,12 @@ impl JsCalls {
         let context = brrrty_js::functions::peek_context();
         for _ in 0..32 {
             brrrty_js::functions::restore_context(&context);
-            let begun = {
+            let begun = in_turn(turn.take(), || {
                 let mut rt = self.take_turn();
-                match rt.as_mut() {
-                    Some(r) => r.begin(op, &mut filters),
-                    None => return stopped(),
-                }
+                rt.as_mut().map(|r| r.begin(op, &mut filters))
+            });
+            let Some(begun) = begun else {
+                return stopped();
             };
             let finished = match begun {
                 Begun::Done(f) => f,
@@ -1439,11 +1457,27 @@ impl Caller for NoCalls {
         _: &[FnHandle],
         _: This<'_>,
         _: &[Value],
+        _: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)> {
         Err((
             0,
             ChainStop::Failed("this page runs a transform where Node isn't running".into()),
         ))
+    }
+
+    fn plan_chain(&self, _: &[FnHandle], _: This<'_>, _: &[Value]) {}
+}
+
+/// The operation that calls `fns` one after another.
+fn together<'a>(fns: &'a [FnHandle], this: This<'a>, args: &'a [Value]) -> Op<'a> {
+    match fns {
+        [f] => Op::Call {
+            f: *f,
+            this,
+            args,
+            settle: Settle::Await,
+        },
+        _ => Op::Chain { fns, this, args },
     }
 }
 
@@ -1619,18 +1653,11 @@ impl Caller for JsCalls {
         fns: &[FnHandle],
         this: This<'_>,
         args: &[Value],
+        mut turn: Option<Turn>,
     ) -> Result<Value, (usize, ChainStop)> {
         let mut args = args.to_vec();
         let mut from = 0;
-        // Rendering one page at a time, a call whose result follows the order is refused by its
-        // function's name: each goes alone, so the check can tell which it is.
-        let alone = brrrty_js::functions::times_each_function()
-            || brrrty_js::serial::requested(
-                &self
-                    .root
-                    .canonicalize()
-                    .unwrap_or_else(|_| self.root.clone()),
-            );
+        let alone = self.calls_alone();
         while from < fns.len() {
             // One the order check leaves out goes alone: among others it would be run again.
             let run = if alone || self.skips_check(fns[from]) {
@@ -1641,20 +1668,10 @@ impl Caller for JsCalls {
                     .take_while(|f| !self.skips_check(**f))
                     .count()
             };
-            let (mut results, _) = if run == 1 {
-                self.run(Op::Call {
-                    f: fns[from],
-                    this,
-                    args: &args,
-                    settle: Settle::Await,
-                })
-            } else {
-                self.run(Op::Chain {
-                    fns: &fns[from..from + run],
-                    this,
-                    args: &args,
-                })
-            };
+            traps::count_made();
+            traps::note_asked(None);
+            let op = together(&fns[from..from + run], this, &args);
+            let (mut results, _) = self.send_in_turn(op, turn.take());
             let at = from + results.len().saturating_sub(1);
             let r = results
                 .pop()
@@ -1669,9 +1686,32 @@ impl Caller for JsCalls {
         }
         Ok(args.swap_remove(0))
     }
+
+    fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]) {
+        // Only a chain that goes out as one request can be told ahead.
+        if !self.calls_alone()
+            && fns.iter().all(|f| !self.skips_check(*f))
+            && let Some(rt) = lock(&self.runtime).as_mut()
+        {
+            rt.plan(together(fns, this, args));
+        }
+    }
 }
 
 impl JsCalls {
+    /// Whether each function of a chain is called by itself. Rendering one page at a time, a call
+    /// whose result follows the order is refused by its function's name: each goes alone, so the
+    /// check can tell which it is.
+    fn calls_alone(&self) -> bool {
+        brrrty_js::functions::times_each_function()
+            || brrrty_js::serial::requested(
+                &self
+                    .root
+                    .canonicalize()
+                    .unwrap_or_else(|_| self.root.clone()),
+            )
+    }
+
     /// The key of a call for [`Pure::tried`], and what it must keep alive. `None` when it is given
     /// something that has no key, and for a function that may keep something between calls or read
     /// what another keeps: a page can show the order through that, so those calls are all made.
