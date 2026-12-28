@@ -269,17 +269,21 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   const replay = process.env.BRRRTY_ROLE !== undefined;
   const lstat = fs.lstatSync.bind(fs);
   const there = (p) => lstat(p, { throwIfNoEntry: false });
-  // The file's path, when it is one whose answers count.
-  const counted = (p) => {
+  // The file's path, when it is in the project.
+  const inProject = (p) => {
     let abs;
     try {
       abs = path.resolve(typeof p === "string" ? p : p instanceof URL ? fileURLToPath(p) : Buffer.isBuffer(p) ? p.toString() : "");
     } catch {
       return null;
     }
-    if (!abs.startsWith(root + path.sep)) return null;
+    return abs.startsWith(root + path.sep) ? abs : null;
+  };
+  // The same, when it is one whose answers count.
+  const counted = (p) => {
+    const abs = inProject(p);
     // A cache a library keeps (eleventy-fetch's `.cache`) is state the replay needs as it is.
-    return path.relative(root, abs).split(path.sep).includes(".cache") ? null : abs;
+    return abs === null || path.relative(root, abs).split(path.sep).includes(".cache") ? null : abs;
   };
   const missed = (p) => {
     if (replay || fileMisses.paused) return;
@@ -358,9 +362,11 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
       const now = there(p);
       return !!now && now.isFile() && now.size === bytes.length && read(p).equals(bytes);
     };
+    // Whether writing what is there may be left out: in a cache only where any write would throw.
+    const mayStay = (p) => (leaving.on ? inProject(p) : counted(p)) !== null;
     const holds = (p, data, options) => {
       const { encoding, flag } = typeof options === "string" ? { encoding: options } : (options ?? {});
-      if ((flag ?? "w") !== "w" || counted(p) === null) return false;
+      if ((flag ?? "w") !== "w" || !mayStay(p)) return false;
       try {
         const bytes = typeof data === "string" ? Buffer.from(data, encoding ?? "utf8")
           : ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : null;
@@ -371,7 +377,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
       }
     };
     const copied = (from, to, mode) => {
-      if ((mode ?? 0) !== 0 || counted(to) === null) return false;
+      if ((mode ?? 0) !== 0 || !mayStay(to)) return false;
       try {
         return same(to, read(from));
       } catch {

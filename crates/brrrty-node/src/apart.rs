@@ -255,7 +255,9 @@ fn load(w: &mut Worker, loads: &Loads) -> Result<(), String> {
             .exchange(&l.text, Some(feed), "a load in another Node")
             .map_err(|f| f.message)?;
         if !same_body(&got.body, &l.body) {
-            return Err(format!("{} loads otherwise there", l.path));
+            let thrown = got.head.get("thrown").and_then(|t| t.get("message"));
+            let thrown = thrown.map_or_else(String::new, |m| format!(": {m}"));
+            return Err(format!("{} loads otherwise there{thrown}", l.path));
         }
     }
     let begun = send(w, r#"{"op":"callsBegin"}"#)?;
