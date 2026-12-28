@@ -306,6 +306,8 @@ pub(crate) struct Record {
     pub at: u64,
     /// Which changes of the collection items it came after ([`brrrty_js::traps::stood`]).
     pub stood: usize,
+    /// Another Node than the build's own made it ([`crate::apart`]).
+    pub apart: bool,
 }
 
 /// The transforms' calls that are checked while the build makes them (see [`JsRuntime::plan`]).
@@ -586,6 +588,8 @@ struct Sent {
     nth: Option<usize>,
     /// See [`Request::link`].
     link: Link,
+    /// [`Record::apart`].
+    apart: bool,
 }
 
 /// Requests sent together, their replies still to come. Waiting for them
@@ -1820,6 +1824,7 @@ impl Worker {
                     stood: brrrty_js::traps::stood(),
                     nth,
                     link: req.link,
+                    apart: false,
                 });
             }
         }
@@ -2051,6 +2056,7 @@ impl Worker {
                 self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
+                    apart: req.apart,
                     unit,
                     label,
                     page,
@@ -4008,6 +4014,7 @@ impl JsRuntime for Worker {
                 stood: brrrty_js::traps::stood(),
                 nth: None,
                 link: req.link,
+                apart: true,
             },
             what: what.to_string(),
             shape,
@@ -4443,6 +4450,7 @@ impl JsRuntime for Worker {
                 // After every call made.
                 at: self.next_id + 1,
                 stood: brrrty_js::traps::stood(),
+                apart: false,
             })
         });
         match (planned, &mut self.planning) {
@@ -4698,10 +4706,6 @@ impl JsRuntime for Worker {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
                 }
-                if ran_apart {
-                    let why = "a function's result depends on the calls before it";
-                    return JsResult::Failed(self.again_in_one_node(why));
-                }
                 JsResult::Failed(
                     self.again_serially(
                         "a function's result depends on the order of the pages' calls",
@@ -4728,6 +4732,13 @@ impl JsRuntime for Worker {
                     why: why.replace("{fn}", &named),
                     impure: true,
                 })
+            }
+            Err(crate::replay::Failure::Apart(why)) => {
+                if trace() {
+                    eprintln!("note: the replay check found {why}");
+                }
+                let why = "a transform's result depends on the calls before it";
+                JsResult::Failed(self.again_in_one_node(why))
             }
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
             Err(crate::replay::Failure::Unsure(why)) => JsResult::Failed(self.fail(&why)),

@@ -179,6 +179,8 @@ pub(crate) enum Failure {
     /// A reply differed: why, for the build's problem, and the first run's
     /// handle of the function called, when it was a call, to name it.
     Differs(String, Option<u64>),
+    /// The reply to a call that another Node than the build's own made differed: why.
+    Apart(String),
     /// A replay's Node couldn't run.
     Runtime(RuntimeFailure),
     /// A replay's worker asks for the build to be run again, walking (see
@@ -536,7 +538,7 @@ fn work_with(
 
 fn unsure(f: Failure) -> Failure {
     Failure::Unsure(match f {
-        Failure::Unsure(why) | Failure::Differs(why, _) => why,
+        Failure::Unsure(why) | Failure::Differs(why, _) | Failure::Apart(why) => why,
         Failure::Runtime(f) => f.message,
         Failure::Again(walk) => walk.why,
     })
@@ -1532,6 +1534,9 @@ fn steady(got: &Frame) -> Result<(), Failure> {
 }
 
 fn differs(r: &Record, got: &str) -> Failure {
+    if r.apart {
+        return Failure::Apart(difference(r, got));
+    }
     Failure::Differs(difference(r, got), r.handle.map(u64::from))
 }
 
