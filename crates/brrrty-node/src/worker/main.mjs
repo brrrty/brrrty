@@ -5493,9 +5493,10 @@ function placeUnread(o, k, read) {
   });
 }
 
-// An argument for one of the worker's own functions, which looks at what is in it with `copyHeld`:
-// the page's data 11ty hands a Markdown library, most of which it doesn't read. The values in it
-// that are held as text stay so until something looks at them.
+// What a call is sent, for the worker's own code, which looks at what is in it with `copyHeld` or
+// `openDescriptor`: the page's data 11ty hands a Markdown library, and a Nunjucks template's
+// variables. Most of it isn't read. The values in it that are held as text stay so until something
+// looks at them.
 function argumentUnopened(w) {
   if (!isObject(w) || Array.isArray(w)) return fromWire(w);
   const keys = Object.keys(w);
@@ -7180,7 +7181,7 @@ function nunjucksThis(target, sent, set, njk) {
   const ctx = new Proxy(sent.vars, {
     get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(at(t, k), k, r))),
     getOwnPropertyDescriptor: (t, k) => {
-      const d = reflectOwnDescriptor(at(t, k), k);
+      const d = openDescriptor(at(t, k), k);
       if (d && "value" in d && d.configurable) d.value = watch(d.value);
       return d;
     },
@@ -7771,9 +7772,9 @@ function templateVars(w) {
     if (kept === undefined) throw new Stale(w.$vars);
   } else {
     const anew = [];
-    // Read before `fromWire`, which changes what it is given.
+    // Read before `argumentUnopened`, which changes what it is given.
     for (const [k, x] of w.v.$o ?? Object.entries(w.v)) if (!sameForAll(x)) anew.push([k, JSON.stringify(x)]);
-    kept = { vars: fromWire(w.v), anew };
+    kept = { vars: argumentUnopened(w.v), anew };
     if (keptVars.size === VARS_MAX) keptVars.delete(keptVars.keys().next().value);
     keptVars.set(w.$vars, kept);
   }
