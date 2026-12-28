@@ -1119,6 +1119,8 @@ function pathHash(file) {
   return h | 0;
 }
 
+areConstants = areOuterConstants;
+
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
 // Sloppy CommonJS source as strict, from its syntax tree: the text, what was

@@ -2,9 +2,11 @@
 // the same plain arguments instead of calling it again. The proof is from the function's own
 // text and is deliberately narrow. Every name it uses is one of:
 // - a local: a parameter, a `const`, an inner function;
+// - a `const` from around it that holds a text, a number or the like (see outer.mjs): that is the same
+//   value in every call;
 // - its own name, only to call itself;
 // - a built-in below, only in the forms listed there.
-// The last two are the same object in every call, so any other use of them (a member of its own
+// The last two of these are the same object in every call, so any other use of them (a member of its own
 // name, a built-in under another name) could reach state a call before left there. For the same
 // reason it writes only to its locals and to members of an object or array it made itself: any
 // other object could be a shared one (`text.trim` is). It never reads `this` or `arguments`. A
@@ -260,15 +262,57 @@ function pureClose(tokens, open) {
   return -1;
 }
 
-// The names in a parameter list `tokens[open..close]` that is only names, commas and a rest
-// `...`: no defaults and no patterns, which could name something outside. Null otherwise.
-function pureParams(tokens, open, close) {
+// The names in a parameter list `tokens[open..close]` that is only names, commas, a rest `...` and,
+// with `patterns`, patterns (see `patternNames`): no defaults, which could name something outside.
+// Null otherwise.
+function pureParams(tokens, open, close, patterns = false) {
   const names = [];
   for (let k = open + 1; k < close; k++) {
     const t = tokens[k];
     if (t.t === "id" && !PURE_KEYWORDS.has(t.v)) names.push(t.v);
     else if (t.t === "p" && (t.v === "," || t.v === "...")) continue;
+    else if (patterns && isPattern(t)) {
+      const inside = patternNames(tokens, k);
+      if (inside === null) return null;
+      names.push(...inside);
+      k = pureClose(tokens, k);
+    } else return null;
+  }
+  return names;
+}
+
+const isPattern = (t) => t !== undefined && t.t === "p" && (t.v === "{" || t.v === "[");
+
+// The names that the pattern at `open` gives a value, as in `{ a, b: c, d: [e] }`, or null when it has
+// a default, a computed or quoted key, or reads a member that may run the site's code or reach a
+// built-in's shared objects.
+function patternNames(tokens, open) {
+  const close = pureClose(tokens, open);
+  if (close < 0) return null;
+  const is = (k, v) => tokens[k].t === "p" && tokens[k].v === v;
+  const isName = (k) => tokens[k].t === "id" && !PURE_KEYWORDS.has(tokens[k].v) && !NEVER.includes(tokens[k].v);
+  const names = [];
+  const keyed = is(open, "{");
+  let k = open + 1;
+  while (k < close) {
+    if (!keyed && is(k, ",")) {
+      k++;
+      continue;
+    }
+    const rest = is(k, "...");
+    if (rest) k++;
+    else if (keyed) {
+      if (tokens[k].t !== "id" || BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v)) return null;
+      if (is(k + 1, ":")) k += 2;
+    }
+    if (!rest && isPattern(tokens[k])) {
+      const inside = patternNames(tokens, k);
+      if (inside === null) return null;
+      names.push(...inside);
+      k = pureClose(tokens, k) + 1;
+    } else if (isName(k)) names.push(tokens[k++].v);
     else return null;
+    if (k < close && !is(k++, ",")) return null;
   }
   return names;
 }
@@ -378,7 +422,9 @@ const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "
 
 // `src` is its text. `member` is asked about each member it names, when it may be given objects.
 // `dates.safe` is set when the function may be given a `Date` as well: it can't change one.
-function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
+// `outer` gets the names it uses that nothing in it declares: the proof then holds only if each is a
+// constant. Without it, such a name ends the proof.
+function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer = undefined) {
   if (typeof fn !== "function") return false;
   try {
     src ??= Function.prototype.toString.call(fn);
@@ -407,6 +453,10 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
     const seen = seenAt(name, at);
     return seen.length > 0 && seen.every((d) => d.kind === kind) && !isAmbiguous(name) && !reassigned.has(name);
   };
+  // (`member`: it is given pages, and what a pattern takes out of one isn't followed.)
+  const patterns = member === undefined;
+  // Where the `=` or `of` after a declared pattern is.
+  const afterPattern = new Set();
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
   let bodyStart;
   const first = tokens[0];
@@ -416,7 +466,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
     const nameAt = tokens[k] && tokens[k].t === "id" ? k++ : -1;
     if (!tokens[k] || tokens[k].v !== "(") return false;
     const close = pureClose(tokens, k);
-    const names = close < 0 ? null : pureParams(tokens, k, close);
+    const names = close < 0 ? null : pureParams(tokens, k, close, patterns);
     if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
     const end = bodyEnd(tokens, close + 1);
     if (end < 0) return false;
@@ -430,7 +480,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
     bodyStart = 2;
   } else if (first.t === "p" && first.v === "(") {
     const close = pureClose(tokens, 0);
-    const names = close < 0 ? null : pureParams(tokens, 0, close);
+    const names = close < 0 ? null : pureParams(tokens, 0, close, patterns);
     if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "=>") return false;
     const end = bodyEnd(tokens, close + 2);
     if (end < 0) return false;
@@ -450,7 +500,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
       if (before.t === "id") declare(before.v, k - 1, end);
       else if (before.t === "p" && before.v === ")") {
         const open = pureOpener(tokens, k - 1);
-        const names = open < 0 ? null : pureParams(tokens, open, k - 1);
+        const names = open < 0 ? null : pureParams(tokens, open, k - 1, patterns);
         if (names === null) return false;
         for (const nm of names) declare(nm, open, end);
       } else return false;
@@ -460,7 +510,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
       const nameAt = tokens[j] && tokens[j].t === "id" ? j++ : -1;
       if (!tokens[j] || tokens[j].v !== "(") return false;
       const close = pureClose(tokens, j);
-      const names = close < 0 ? null : pureParams(tokens, j, close);
+      const names = close < 0 ? null : pureParams(tokens, j, close, patterns);
       if (names === null || !tokens[close + 1] || tokens[close + 1].v !== "{") return false;
       const end = bodyEnd(tokens, close + 1);
       if (end < 0) return false;
@@ -476,9 +526,21 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
       }
     } else if (t.t === "id" && (t.v === "const" || t.v === "let" || t.v === "var")) {
       const next = tokens[k + 1];
-      if (!next || next.t !== "id" || PURE_KEYWORDS.has(next.v)) return false;
+      const parts = patterns && isPattern(next) ? patternNames(tokens, k + 1) : null;
+      if (parts === null && (!next || next.t !== "id" || PURE_KEYWORDS.has(next.v))) return false;
       const to = blockEnd(tokens, k);
       if (to < 0) return false;
+      let from = k + 2;
+      if (parts !== null) {
+        from = pureClose(tokens, k + 1) + 1;
+        const then = tokens[from];
+        if (!then || !((then.t === "p" && then.v === "=") || (then.t === "id" && then.v === "of"))) return false;
+        afterPattern.add(from);
+        for (const nm of parts) {
+          if (t.v === "var") hoisted.add(nm);
+          declare(nm, k, to);
+        }
+      }
       const opens = tokens[k + 2] && tokens[k + 2].v === "=" && tokens[k + 3];
       const closes = opens && opens.t === "p" && (opens.v === "{" || opens.v === "[") ? pureClose(tokens, k + 3) : -1;
       const after = tokens[closes + 1];
@@ -487,11 +549,13 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
       const builds = opens && t.v !== "var" && opens.v === "new" && tokens[k + 4] && tokens[k + 4].v === "Date" && tokens[k + 5] && tokens[k + 5].v === "(";
       const past = builds ? pureClose(tokens, k + 5) : -1;
       const date = past > 0 && (tokens[past + 1] === undefined || (tokens[past + 1].t === "p" && [";", ",", "}"].includes(tokens[past + 1].v)) || (startsStatement(tokens, past + 1) && !["in", "instanceof"].includes(tokens[past + 1].v)));
-      if (t.v === "var") hoisted.add(next.v);
-      declare(next.v, k, to, made ? "made" : date ? "date" : "local");
+      if (parts === null) {
+        if (t.v === "var") hoisted.add(next.v);
+        declare(next.v, k, to, made ? "made" : date ? "date" : "local");
+      }
       // `let a = 1, b = 2`: a name after a comma at this level is declared as well.
       let depth = 0;
-      for (let j = k + 2; j < tokens.length; j++) {
+      for (let j = from; j < tokens.length; j++) {
         const u = tokens[j];
         if (depth === 0 && startsStatement(tokens, j)) break;
         if (isOpen(u)) depth++;
@@ -601,7 +665,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
           if (!next || next.t !== "id" || !isDeclared(next.v, k + 1)) return false;
           if (past && past.t === "p" && [".", "?.", "[", "("].includes(past.v)) return false;
         }
-      } else if (ASSIGN_OPS.has(t.v) && !writable(k - 1)) return false;
+      } else if (ASSIGN_OPS.has(t.v) && !afterPattern.has(k) && !writable(k - 1)) return false;
       if (t.v === "[" && prev && (prev.t === "x" || (prev.t === "id" && (isMember(tokens, k - 1) || !PURE_KEYWORDS.has(prev.v))) || (prev.t === "p" && (isClose(prev) || prev.v === "?.")))) {
         // Member access by a computed key: the key can name `constructor` without spelling it.
         // Only a number, or one local (a loop index), is followed; a local key may hold any
@@ -635,6 +699,7 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
     if (NEVER.includes(t.v)) return false;
     if (t.v === "of") {
       // A word of the language only in `for (const x of`; anywhere else it's a name.
+      if (afterPattern.has(k)) continue;
       const word = tokens[k - 2];
       if (!word || word.t !== "id" || !["const", "let", "var"].includes(word.v) || tokens[k - 3].v !== "(") return false;
       continue;
@@ -661,7 +726,13 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
       continue;
     }
     const allowed = PURE_GLOBALS.get(t.v);
-    if (allowed === undefined) return false;
+    if (allowed === undefined) {
+      // A name declared anywhere in it may be that one here (`var`), so only one that isn't is taken
+      // to be from outside.
+      if (outer === undefined || unplaced.has(t.v) || decls.some((d) => d.name === t.v) || t.v in globalThis) return false;
+      outer.add(t.v);
+      continue;
+    }
     if (allowed.value) continue;
     const builtIn = globalThis[t.v];
     if (typeof builtIn === "function" && !isNative(builtIn)) return false;
@@ -685,7 +756,8 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}) {
   if (passesBuiltIn && writesMember) return false;
   const members = tokens.map((t, k) => (t.t === "id" && isMember(tokens, k) ? k : -1)).filter((k) => k >= 0);
   if (usesIntl) {
-    if (readsAnyKey || decls.some((d) => d.name === "Date")) return false;
+    // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
+    if (afterPattern.size > 0 || readsAnyKey || decls.some((d) => d.name === "Date")) return false;
     if (!members.every((k) => !FORMATS_A_DATE.has(tokens[k].v) || givenDate(k))) return false;
   }
   const zoneHeld = process.env.TZ === startTimeZone;
@@ -716,6 +788,11 @@ function isPatched(name) {
 }
 
 const pureCache = new WeakMap();
+
+// Whether each of these names is, for this function, a `const` around it that holds a primitive value:
+// `areConstants` of outer.mjs, which main.mjs puts here.
+let areConstants = () => false;
+
 // The functions of `pureCache` that may be given a `Date`.
 const dateSafe = new WeakSet();
 
@@ -751,7 +828,8 @@ function isPureFunction(fn) {
   if (known === undefined) {
     try {
       const dates = {};
-      known = analyzePure(fn, undefined, undefined, dates);
+      const outer = new Set();
+      known = analyzePure(fn, undefined, undefined, dates, outer) && (outer.size === 0 || areConstants(fn, outer));
       if (known && dates.safe) dateSafe.add(fn);
     } catch {
       known = false;
