@@ -2491,6 +2491,40 @@ const inLayout = async () => {
     }
 }
 
+/// `util.promisify` marks the form it returns as its own promisified form. A module Node preloads
+/// may have called it before the worker wraps the functions.
+#[cfg(unix)]
+#[test]
+fn a_preload_that_promisified_functions_first_does_not_stop_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"same\", (n) => n); };\n",
+        ),
+        ("src/a.njk", "{{ \"a\" | same }}"),
+        (
+            "preload.cjs",
+            r#"const { promisify } = require("util");
+const { exec, execFile } = require("child_process");
+for (const f of [exec, execFile, require("fs").exists]) promisify(f);
+"#,
+        ),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env("NODE_OPTIONS", "--require ./preload.cjs")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(read(t.path(), "a/index.html"), "a");
+}
+
 /// A promisified program counts as one that may have written a file, and
 /// `util.promisify(fs.exists)` resolves with the answer.
 #[cfg(unix)]

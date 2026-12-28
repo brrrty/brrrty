@@ -313,7 +313,9 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   const wrap = (real, make, makePromised) => {
     const made = make(real);
     const own = Object.getOwnPropertyDescriptors(real);
-    if (own[promised]) own[promised].value = wrap(real[promised], makePromised);
+    // `util.promisify` makes the form it returns its own form, so a function something else
+    // promisified first (a preloaded module) has a form that names itself.
+    if (own[promised]) own[promised].value = real[promised] === real ? made : wrap(real[promised], makePromised);
     return Object.defineProperties(made, own);
   };
   const replace = (obj, name, make, makePromised = make) => {
