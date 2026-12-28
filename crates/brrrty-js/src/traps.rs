@@ -37,10 +37,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 
 use indexmap::IndexMap;
 
+use crate::by_address::PtrMap;
 use crate::{FnHandle, Value};
 
 /// Properties that are traps when they hold `undefined`.
@@ -102,14 +103,12 @@ static WATCHED: RwLock<Vec<usize>> = RwLock::new(Vec::new());
 static WATCHED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Withholding objects, by [`object_id`], with the keys they lack.
-static WITHHELD: LazyLock<RwLock<HashMap<usize, Arc<[String]>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static WITHHELD: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock::default);
 /// How many objects are withholding, so a read can skip the lock when none.
 static WITHHELD_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// The linked objects, by [`object_id`], with the value of each linked key.
-static LINKS: LazyLock<RwLock<HashMap<usize, Links>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static LINKS: LazyLock<RwLock<PtrMap<Links>>> = LazyLock::new(RwLock::default);
 /// How many objects are linked, so a read can skip the lock when none.
 static LINKS_COUNT: AtomicUsize = AtomicUsize::new(0);
 
@@ -670,8 +669,7 @@ pub fn unlink(id: usize) {
 }
 
 /// The objects that stand for earlier ones, by [`object_id`], with the ids of those.
-static STANDING: LazyLock<RwLock<HashMap<usize, Arc<[usize]>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static STANDING: LazyLock<RwLock<PtrMap<Arc<[usize]>>>> = LazyLock::new(RwLock::default);
 /// How many times objects were made to stand for others (see [`stood`]).
 static STOOD: AtomicUsize = AtomicUsize::new(0);
 
@@ -789,6 +787,46 @@ pub fn object_id(o: &IndexMap<String, Value>) -> usize {
 fn is_open(o: &IndexMap<String, Value>) -> bool {
     let id = object_id(o);
     OPEN.read().map(|v| v.contains(&id)).unwrap_or(false)
+}
+
+/// What is noted of lists and objects by address, read once to ask about many of them.
+pub struct ByObject {
+    standing: Option<RwLockReadGuard<'static, PtrMap<Arc<[usize]>>>>,
+    links: Option<RwLockReadGuard<'static, PtrMap<Links>>>,
+    withheld: Option<RwLockReadGuard<'static, PtrMap<Arc<[String]>>>>,
+    /// The watched, the open and the unordered ones, of which there are few.
+    others: Vec<usize>,
+}
+
+impl ByObject {
+    /// What is noted now. Nothing can be noted while this is held.
+    pub fn read() -> ByObject {
+        let mut others: Vec<usize> = Vec::new();
+        others.extend(WATCHED.read().iter().flat_map(|v| v.iter()));
+        others.extend(OPEN.read().iter().flat_map(|v| v.iter()));
+        others.extend(
+            UNORDERED
+                .read()
+                .iter()
+                .flat_map(|v| v.iter().map(|(id, ..)| id)),
+        );
+        ByObject {
+            standing: STANDING.read().ok().filter(|m| !m.is_empty()),
+            links: LINKS.read().ok().filter(|m| !m.is_empty()),
+            withheld: WITHHELD.read().ok().filter(|m| !m.is_empty()),
+            others,
+        }
+    }
+
+    /// Whether anything is noted of the list or object at `id`: that it stands for another
+    /// ([`stand_for`]), links to items ([`link`]), lacks keys ([`withhold`]), or is watched, open or
+    /// unordered.
+    pub fn has(&self, id: usize) -> bool {
+        self.standing.as_ref().is_some_and(|m| m.contains_key(&id))
+            || self.links.as_ref().is_some_and(|m| m.contains_key(&id))
+            || self.withheld.as_ref().is_some_and(|m| m.contains_key(&id))
+            || self.others.contains(&id)
+    }
 }
 
 /// Record a trap by name, as a read that hit one does.
