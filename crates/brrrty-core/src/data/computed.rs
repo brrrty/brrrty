@@ -113,6 +113,7 @@ fn hides(old: Option<&Value>, value: &Value) -> bool {
         (Some(Value::Bool(a)), Value::Bool(b)) => a != b,
         (Some(Value::Number(a)), Value::Number(b)) => a != b,
         (Some(Value::String(a)), Value::String(b)) => a != b,
+        // value-wildcard-ok: lodash compares by identity: every other value set is a new one
         _ => true,
     }
 }

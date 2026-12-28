@@ -1000,6 +1000,7 @@ impl Pipeline<'_> {
                             without_hidden(o, job.hidden).into_owned(),
                         )))
                     }
+                    // value-wildcard-ok: `layout_data` is the object made above
                     _ => Cow::Borrowed(&layout_data),
                 };
                 let r = self.render(t, &seen, undefined, job, mode)?;
