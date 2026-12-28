@@ -119,6 +119,30 @@ fn large_computed_data_crosses_once_not_once_per_page() {
     assert!(replies < 0.4, "{replies} MB of replies\n{log}");
 }
 
+/// Every page has its own copy of such a value. That none holds a collection item is known from the
+/// first: with many pages, looking through each page's own took seconds.
+#[test]
+fn the_pages_own_copies_of_a_large_value_are_not_each_searched_for_items() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "{{ graph.nodes['/n03/'].title }}");
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    let looked_at: usize = log
+        .lines()
+        .find_map(|l| {
+            let l = l.strip_prefix("note: ")?;
+            l.strip_suffix(" values were looked at for collection items")
+        })
+        .unwrap_or_else(|| panic!("no line about the items: {log}"))
+        .parse()
+        .unwrap();
+    // One graph has about 200 values. With every page's own it was 11,594.
+    assert!(looked_at < 3_000, "{looked_at}\n{log}");
+}
+
 /// A computed list of every note, with its data, is where Node meets each page's data first.
 #[test]
 fn a_list_that_holds_the_pages_data_does_not_bring_their_large_values_along() {

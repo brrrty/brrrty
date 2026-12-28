@@ -145,6 +145,8 @@ pub(crate) struct Remade {
     standing: Standing,
     /// Every version replaced, so that no other value takes its address.
     held: Vec<Value>,
+    /// How many values were looked at for items before `seen` was new, for the trace.
+    looked_at: usize,
 }
 
 impl Remade {
@@ -161,6 +163,7 @@ impl Remade {
             }
         }
         self.swaps.clear();
+        self.looked_at = self.looked_at();
         self.seen = SwapMemo::default();
         let mut links: Vec<(Object, IndexMap<String, Value>)> = Vec::new();
         let mut out = Vec::with_capacity(old.len());
@@ -173,6 +176,7 @@ impl Remade {
                 new
             }));
         }
+        self.looked_at += holders.visits;
         // Only now does every item have the one that stands for it.
         for (data, mut l) in links {
             for v in l.values_mut() {
@@ -263,6 +267,11 @@ impl Remade {
         }
     }
 
+    /// How many values were looked at for items, for the trace.
+    pub fn looked_at(&self) -> usize {
+        self.looked_at + self.seen.visits
+    }
+
     /// Make the items in `v` the newest ones, wherever in it they are.
     pub fn update(&mut self, v: &mut Value) {
         if self.swaps.is_empty() {
@@ -281,10 +290,13 @@ struct Holders {
     items: HashSet<usize>,
     /// The answer for each list and object seen, by address (each is held by a page's data).
     seen: HashMap<usize, bool>,
+    /// How many values it looked at.
+    visits: usize,
 }
 
 impl Holders {
     fn holds_item(&mut self, v: &Value) -> bool {
+        self.visits += 1;
         let at = if let Value::Object(o) = v {
             traps::object_id(o)
         } else if let Value::Array(l) = v {
