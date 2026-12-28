@@ -3773,8 +3773,8 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
 
 /// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
 /// for every render, the serial one, the one with the order check that was left out (see
-/// [`brrrty_js::order_check`]), and a spare.
-const MAX_RERUNS: u32 = 5;
+/// [`brrrty_js::order_check`]), the one with the transforms in one Node with the rest, and a spare.
+const MAX_RERUNS: u32 = 6;
 
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed

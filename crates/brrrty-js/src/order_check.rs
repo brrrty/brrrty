@@ -21,6 +21,10 @@ struct Build {
     decided: bool,
     /// It failed without the check, and is made again with it.
     failed: bool,
+    /// The transforms gave the same in a Node of their own, with none of the pages' other calls.
+    apart: bool,
+    /// They don't, or something else speaks against it: they run in one Node with the rest.
+    one_node: bool,
 }
 
 fn builds() -> MutexGuard<'static, HashMap<PathBuf, Build>> {
@@ -39,8 +43,8 @@ pub fn begin(root: &Path) {
 }
 
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
-/// time, so this build renders them so from the start.
-pub fn skip(root: &Path, serial: bool) {
+/// time, so this build renders them so from the start. `apart`: [`ran_apart`] held for it.
+pub fn skip(root: &Path, serial: bool, apart: bool) {
     let key = key(root);
     if serial {
         crate::serial::request(root);
@@ -49,6 +53,7 @@ pub fn skip(root: &Path, serial: bool) {
     let build = Build {
         skips: true,
         serial,
+        apart,
         ..Build::default()
     };
     builds().insert(key, build);
@@ -74,7 +79,31 @@ pub fn needed(root: &Path) -> bool {
         crate::serial::clear(root);
         crate::serial::clear(&key);
     }
+    if build.one_node {
+        keep_in_one_node(root);
+    }
     true
+}
+
+/// The check held with the transforms run in a Node of their own.
+pub fn ran_apart(root: &Path) {
+    builds().entry(key(root)).or_default().apart = true;
+}
+
+/// Whether the transforms may run in other Nodes: [`ran_apart`], for this build or the one whose
+/// check it goes by, and nothing spoke against it since.
+pub fn runs_apart(root: &Path) -> bool {
+    (builds().get(&key(root))).is_some_and(|b| b.apart && !b.one_node)
+}
+
+/// The build is made again with the transforms in one Node with the rest.
+pub fn keep_in_one_node(root: &Path) {
+    builds().entry(key(root)).or_default().one_node = true;
+}
+
+/// Whether [`keep_in_one_node`] was called for the build.
+pub fn in_one_node(root: &Path) -> bool {
+    builds().get(&key(root)).is_some_and(|b| b.one_node)
 }
 
 /// The build failed. [`needed`]: with the check it may not, as that calls functions more often and
@@ -110,7 +139,7 @@ mod tests {
     fn a_build_that_needs_the_check_starts_over() {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
-        skip(root, true);
+        skip(root, true, false);
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
@@ -120,9 +149,12 @@ mod tests {
         assert!(was_decided(root));
         begin(root);
         assert!(!was_decided(root) && !failed(root) && !failed_without(root));
-        skip(root, false);
-        assert!(failed(root) && !skipped(root) && failed_without(root));
+        skip(root, false, true);
+        assert!(runs_apart(root));
+        keep_in_one_node(root);
+        assert!(!runs_apart(root));
+        assert!(failed(root) && !skipped(root) && failed_without(root) && in_one_node(root));
         begin(root);
-        assert!(!failed_without(root));
+        assert!(!failed_without(root) && !in_one_node(root));
     }
 }

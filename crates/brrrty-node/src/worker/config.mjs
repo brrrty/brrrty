@@ -2328,6 +2328,7 @@ function configRecorder() {
       // folder the handlers are told: refused by name until the two are one.
       if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt(`on(${event}) in serve`), proxy;
       if (event === "beforeBuild" || event === "eleventy.before") hasBeforeWork(`the config's \`${event}\` handler`);
+      else afterPages = true;
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
       if (surveySafe && event === "eleventy.before") {
@@ -2352,6 +2353,7 @@ function configRecorder() {
     if (found.refused) return notedAt(found.refused);
     if (process.env.ELEVENTY_RUN_MODE === "serve") return notedAt("a plugin that wraps Eleventy's `write`, in serve");
     wrappedWrite = found.write;
+    afterPages = true;
     hasBeforeWork("a plugin's wrapper of Eleventy's `write`");
   };
   // The wrapper's call to 11ty's own `write` lands in the stand-in's `executeBuild`, whose promise

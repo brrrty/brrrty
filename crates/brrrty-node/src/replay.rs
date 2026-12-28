@@ -66,7 +66,7 @@ use std::time::{Duration, Instant};
 use brrrty_js::runtime::RuntimeFailure;
 use serde_json::{Value as Json, json};
 
-use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
+use crate::client::{Frame, LoadKind, LoadRecord, Record, Role, RunMode, Worker, parse_reply};
 use crate::wire::{DynamicDef, Line};
 
 /// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
@@ -429,7 +429,7 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(Vec::new());
     }
-    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
+    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Role::Replay(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
     *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
     // Node is starting; the first run's loads arrive when it has made them.
@@ -1848,7 +1848,7 @@ fn from_left(r: &Record, moved: &mut HashSet<u64>) -> (String, Json) {
 /// Whether two replies are the same. (A thrown error is its name and
 /// message: its stack names positions in code each worker wraps its own
 /// way, which says nothing about the order the code ran in.)
-fn same_body(a: &str, b: &str) -> bool {
+pub(crate) fn same_body(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }

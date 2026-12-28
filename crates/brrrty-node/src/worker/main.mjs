@@ -264,7 +264,9 @@ async function filesQuiet() {
 }
 const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
-  const replay = process.env.BRRRTY_ROLE === "replay";
+  // Of the Nodes beside the build's own, the ones that run its transforms (`apart`) are in this as
+  // the replays are.
+  const replay = process.env.BRRRTY_ROLE !== undefined;
   const lstat = fs.lstatSync.bind(fs);
   const there = (p) => lstat(p, { throwIfNoEntry: false });
   // The file's path, when it is one whose answers count.
@@ -5290,6 +5292,9 @@ function stopWatcher() {
   }
 }
 process.on("exit", stopWatcher);
+// Whether code of the site's runs once the pages are done, which may use what the transforms left.
+let afterPages = false;
+const runsAfter = () => afterPages || process.listenerCount("exit") > 1 || process.listenerCount("beforeExit") > 0;
 
 // Whether a write to a frozen object failed since the last look, or a
 // file loaded as strict threw what strict mode throws.
@@ -8252,7 +8257,7 @@ async function handle(req) {
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
       beginImages();
-      return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
+      return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable, after: runsAfter() };
     }
     case "loadsChanged": {
       // The global data files have loaded: their values as 11ty's pages

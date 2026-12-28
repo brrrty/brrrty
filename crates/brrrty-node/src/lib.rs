@@ -5,6 +5,7 @@
 //! replies, the values encoded exactly (see `worker/encode.mjs`) or
 //! refused.
 
+mod apart;
 mod client;
 pub mod decode;
 mod find;

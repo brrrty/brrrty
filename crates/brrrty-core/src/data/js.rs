@@ -1110,13 +1110,15 @@ impl JsCalls {
 
     /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
     fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
-        self.send_in_turn(op, None)
+        self.send_in_turn(op, None, false)
     }
 
     fn send_in_turn(
         &self,
         op: Op<'_>,
         mut turn: Option<Turn>,
+        // A page's last transforms: see [`JsRuntime::begin_transforms`].
+        transforms: bool,
     ) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
         let filters = lock(&self.filters).clone();
         let mut filters = |name: &str, args: &[Value]| match &filters {
@@ -1139,7 +1141,10 @@ impl JsCalls {
             brrrty_js::functions::restore_context(&context);
             let begun = in_turn(turn.take(), || {
                 let mut rt = self.take_turn();
-                rt.as_mut().map(|r| r.begin(op, &mut filters))
+                rt.as_mut().map(|r| match transforms {
+                    true => r.begin_transforms(op, &mut filters),
+                    false => r.begin(op, &mut filters),
+                })
             });
             let Some(begun) = begun else {
                 return stopped();
@@ -1691,7 +1696,7 @@ impl Caller for JsCalls {
             traps::count_made();
             traps::note_asked(None);
             let op = together(&fns[from..from + run], this, &args);
-            let (mut results, _) = self.send_in_turn(op, turn.take());
+            let (mut results, _) = self.send_in_turn(op, turn.take(), true);
             let at = from + results.len().saturating_sub(1);
             let r = results
                 .pop()

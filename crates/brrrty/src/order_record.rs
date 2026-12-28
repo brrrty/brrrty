@@ -102,7 +102,7 @@ impl Watch {
     /// Leave the check out of this build if nothing but content changed.
     pub fn skip_check(&self) {
         if let Some(r) = self.kept.as_ref().filter(|_| self.holds) {
-            order_check::skip(&self.root, r.serial);
+            order_check::skip(&self.root, r.serial, r.apart);
         }
     }
 
@@ -129,6 +129,13 @@ impl Watch {
             if !report.has_errors() && !known.is_some_and(|(r, loaded)| r.knows(&self.root, loaded))
             {
                 remove(&self.file);
+            } else if let Some(r) =
+                (self.kept).filter(|r| r.apart && order_check::in_one_node(&self.root))
+            {
+                // The next build needn't find that out again.
+                if (Record { apart: false, ..r }).save(&self.file).is_none() {
+                    remove(&self.file);
+                }
             } else if let Ok(f) = std::fs::File::options().append(true).open(&self.file) {
                 // It is in use (see `prune`).
                 let _ = f.set_modified(SystemTime::now());
@@ -217,6 +224,7 @@ impl Watch {
             node: name_of(&node),
             serial: brrrty_js::serial::requested(&self.root),
             unsettled,
+            apart: order_check::runs_apart(&self.root),
             needs_check: self.needs_check || order_check::failed_without(&self.root),
             rules,
             files,
@@ -642,6 +650,8 @@ struct Record {
     /// A file that changed while the build ran. The record is then only there for the next build to
     /// compare with.
     unsettled: Option<String>,
+    /// The transforms gave the same in a Node of their own ([`order_check::ran_apart`]).
+    apart: bool,
     /// A build that skipped the check failed, and passed when it was made again with it.
     needs_check: bool,
     rules: Rules,
@@ -707,6 +717,7 @@ impl Record {
                 u if u.is_null() => None,
                 u => Some(u.as_str()?.to_string()),
             },
+            apart: v.get("apart")?.as_bool()?,
             needs_check: v.get("needs_check")?.as_bool()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
@@ -736,6 +747,7 @@ impl Record {
             "node": self.node,
             "serial": self.serial,
             "unsettled": self.unsettled,
+            "apart": self.apart,
             "needs_check": self.needs_check,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,

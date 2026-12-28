@@ -482,6 +482,10 @@ pub trait JsRuntime: Send {
     fn page_set(&mut self, page: PageId, key: &str, value: &Value) -> JsResult<()>;
     /// Forget the page's data.
     fn page_close(&mut self, page: PageId);
+    /// [`JsRuntime::begin`], for a page's last transforms, which a runtime may run elsewhere.
+    fn begin_transforms(&mut self, op: Op<'_>, filters: &mut FilterCall<'_>) -> Begun {
+        self.begin(op, filters)
+    }
     /// Begin an operation. A runtime that can run several at once sends it
     /// and gives back [`Begun::Sent`]: the render threads then wait for
     /// their results at the same time, and the runtime never waits on

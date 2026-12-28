@@ -169,6 +169,17 @@ impl std::fmt::Display for WorkerError {
     }
 }
 
+/// What a worker is for.
+#[derive(Clone, Copy)]
+pub(crate) enum Role<'a> {
+    /// The build itself.
+    Build,
+    /// The replay check ([`crate::replay`]).
+    Replay(&'a crate::replay::Boot),
+    /// Some of the build's transforms ([`crate::apart`]).
+    Apart(&'a crate::replay::Boot),
+}
+
 /// One frame from the worker, or why there is none.
 type Reply = Result<Frame, String>;
 
@@ -207,6 +218,23 @@ impl Frame {
             Some(Ok(d)) => Some(&d.value),
             _ => None,
         }
+    }
+
+    /// What else than text the reply to a page's transforms tells of.
+    pub fn not_only_text(&self) -> Option<String> {
+        let more = (self.head.as_object().into_iter().flatten()).find(|(k, _)| *k != "at");
+        if let Some((k, _)) = more {
+            return Some(format!("a transform gave more than text (`{k}`)"));
+        }
+        if !matches!(self.value(), Some(Value::String(_))) || self.made || self.images {
+            return Some("a transform gave something else than text".into());
+        }
+        (self.clock.is_some()).then(|| "a transform read the clock or drew a random number".into())
+    }
+
+    /// Whether this reply to `exportsFinal` tells of no change to the site's data.
+    pub fn leaves_exports(&self) -> bool {
+        self.value().is_some_and(|v| exports_final(v).1.is_empty())
     }
 }
 
@@ -586,6 +614,39 @@ pub(crate) struct Done {
     shape: Shape,
     page: Option<PageId>,
     waited: Duration,
+    /// Why what another Node made of it doesn't count ([`crate::apart`]).
+    apart: Option<String>,
+}
+
+/// A page's transforms on their way in another Node.
+struct ApartTicket {
+    rx: Receiver<crate::apart::Given>,
+    sent: Sent,
+    what: String,
+    shape: Shape,
+}
+
+impl Pending for ApartTicket {
+    fn wait(self: Box<Self>, _: &mut FilterCall<'_>) -> Waited {
+        let started = Instant::now();
+        let given = self.rx.recv();
+        let given = given.unwrap_or_else(|_| Err("another Node stopped".into()));
+        let (frames, apart) = match given {
+            Ok(f) => (vec![f], None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
+        Waited(Box::new(Done {
+            sent: vec![self.sent],
+            asked: vec![Vec::new()],
+            frames,
+            failure: None,
+            what: self.what,
+            shape: self.shape,
+            page: None,
+            waited: started.elapsed(),
+            apart,
+        }))
+    }
 }
 
 impl Ticket {
@@ -640,6 +701,7 @@ impl Ticket {
             shape: self.shape,
             page: self.page,
             waited: started.elapsed(),
+            apart: None,
         }
     }
 }
@@ -666,6 +728,8 @@ pub struct Worker {
     replies: Receiver<Reply>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    /// What Node prints isn't shown.
+    quiet: Arc<AtomicBool>,
     root: PathBuf,
     next_id: u64,
     next_page: u64,
@@ -730,6 +794,15 @@ pub struct Worker {
     /// How to start one more replay, and what it is told of the loads.
     boot: Option<crate::replay::Boot>,
     loaded: Option<Arc<crate::replay::Loads>>,
+    /// The Nodes that run transforms beside this one, while they do.
+    apart: Option<crate::apart::Apart>,
+    /// What they loaded and read.
+    apart_files: crate::apart::Ended,
+    /// When the first transforms were sent, and the requests of those before any were planned.
+    transforms_began: Option<Instant>,
+    first_transforms: Vec<u64>,
+    /// No more go there.
+    apart_left: bool,
     /// The replays have been sent how this worker loaded the data.
     replays_started: bool,
     /// The replay check runs (see [`Worker::start_with`]).
@@ -1135,17 +1208,17 @@ impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
     pub fn start(node: &NodeInfo, root: &Path, run_mode: RunMode) -> Result<Worker, WorkerError> {
-        Worker::start_as(&node.path, root, run_mode, None)
+        Worker::start_as(&node.path, root, run_mode, Role::Build)
     }
 
-    /// [`Worker::start`]; `replay` for one of the replay check's workers.
+    /// [`Worker::start`], for `role`.
     pub(crate) fn start_as(
         node: &Path,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Boot>,
+        role: Role<'_>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true, None, None)
+        Worker::start_checked(node, root, run_mode, role, true, None, None)
     }
 
     /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
@@ -1175,7 +1248,15 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(&node.path, root, run_mode, None, order_check, None, None)
+        Worker::start_checked(
+            &node.path,
+            root,
+            run_mode,
+            Role::Build,
+            order_check,
+            None,
+            None,
+        )
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -1205,20 +1286,31 @@ impl Worker {
                 (!asked && crate::size::small_site(root))
                     .then(|| Walk::because("the site is small"))
             });
-        Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
+        Worker::start_checked(
+            node,
+            root,
+            run_mode,
+            Role::Build,
+            order_check,
+            walk,
+            Some(config),
+        )
     }
 
     fn start_checked(
         node: &Path,
         root: &Path,
         run_mode: RunMode,
-        replay: Option<&crate::replay::Boot>,
+        role: Role<'_>,
         order_check: bool,
         walk: Option<Walk>,
         config: Option<&Path>,
     ) -> Result<Worker, WorkerError> {
-        // The build's own worker asks whether this folder's builds walk;
-        // the replay check's workers do as it did.
+        // The build's own worker asks whether this folder's builds walk; the others do as it did.
+        let replay = match role {
+            Role::Build => None,
+            Role::Replay(boot) | Role::Apart(boot) => Some(boot),
+        };
         let memo = replay.is_none().then(|| Memo {
             key: walk_roots().key(node, root, run_mode, config),
             folder: walk_memo::folder(root),
@@ -1257,8 +1349,10 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
-        if replay.is_some() {
-            cmd.env("BRRRTY_ROLE", "replay");
+        match role {
+            Role::Build => {}
+            Role::Replay(_) => drop(cmd.env("BRRRTY_ROLE", "replay")),
+            Role::Apart(_) => drop(cmd.env("BRRRTY_ROLE", "apart")),
         }
         // Keep what V8 compiles, of the worker and of the site's code, for the next build:
         // compiling is most of what loading them costs. In the user's own cache folder, not Node's
@@ -1316,15 +1410,19 @@ impl Worker {
             })?;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail = stderr_tail.clone();
-        let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
+        // What another Node prints as it loads, the build's own printed already.
+        let quiet = Arc::new(AtomicBool::new(matches!(role, Role::Apart(_)) && !trace()));
+        let hushed = quiet.clone();
+        let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail, &hushed));
         // The replay check's Node starts now, while this one loads.
-        let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+        let boot = replay.is_none().then(|| crate::replay::Boot {
             node: node.to_path_buf(),
             root: root.to_path_buf(),
             run_mode,
             walk: walk.clone(),
         });
-        let replays = boot.as_ref().map(crate::replay::Handle::pair);
+        let checked = boot.as_ref().filter(|_| order_check);
+        let replays = checked.map(crate::replay::Handle::pair);
         Ok(Worker {
             _source: source,
             mux,
@@ -1335,6 +1433,7 @@ impl Worker {
             replies,
             stderr_tail,
             stderr_thread: Some(stderr_thread),
+            quiet,
             root: root.to_path_buf(),
             next_id: 0,
             next_page: 0,
@@ -1367,6 +1466,11 @@ impl Worker {
             starts: None,
             boot,
             loaded: None,
+            apart: None,
+            apart_files: Default::default(),
+            transforms_began: None,
+            first_transforms: Vec::new(),
+            apart_left: false,
             replays_started: false,
             order_check,
             serial: replay.is_none() && brrrty_js::serial::requested(root),
@@ -1638,6 +1742,9 @@ impl Worker {
                     r.line(line.text.clone());
                 }
             }
+            if let Some(apart) = &self.apart {
+                apart.line(&line.text);
+            }
         }
         Ok(())
     }
@@ -1728,6 +1835,23 @@ impl Worker {
         })
     }
 
+    /// [`Worker::send`], as an operation begun.
+    fn sent(
+        &mut self,
+        reqs: Vec<Request<'_>>,
+        what: &str,
+        shape: Shape,
+        page: Option<PageId>,
+    ) -> Begun {
+        match self.send(reqs, what, shape, page) {
+            Ok(ticket) => Begun::Sent(Box::new(ticket)),
+            Err(f) => Begun::Done(Finished::Results {
+                results: vec![JsResult::Failed(f)],
+                page: None,
+            }),
+        }
+    }
+
     /// What the replies to a ticket's requests mean: each is logged for
     /// the replay check, and the results shaped as the ticket asked.
     fn settle(&mut self, done: Done) -> Finished {
@@ -1740,7 +1864,12 @@ impl Worker {
             shape,
             page,
             waited,
+            apart,
         } = done;
+        if let Some(why) = apart {
+            self.leave_apart(&why);
+            return Finished::Again;
+        }
         self.slowest = self.slowest.max(waited);
         self.stats.waited += waited;
         {
@@ -3051,9 +3180,27 @@ impl Worker {
             return;
         }
         self.replays_started = true;
+        let loads = self.loads();
         let Some(replays) = &self.replays else {
             return;
         };
+        for r in replays {
+            r.loads(loads.clone());
+        }
+        for line in &self.table.lines {
+            if line.goes_ahead() {
+                for r in replays {
+                    r.line(line.text.clone());
+                }
+            }
+        }
+    }
+
+    /// How this worker loaded the data.
+    fn loads(&mut self) -> Arc<crate::replay::Loads> {
+        if let Some(loads) = &self.loaded {
+            return loads.clone();
+        }
         let loads = Arc::new(crate::replay::Loads {
             root: self.root.clone(),
             loads: std::mem::take(&mut self.load_log),
@@ -3065,17 +3212,127 @@ impl Worker {
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
-        for r in replays {
-            r.loads(loads.clone());
+        self.loaded = Some(loads.clone());
+        loads
+    }
+
+    /// Have `many` more Nodes load the site, to run transforms.
+    fn start_apart(&mut self, many: usize) {
+        if many == 0 || self.run_mode_serves() || self.seeded {
+            return;
         }
-        self.loaded = Some(loads);
+        let loads = self.loads();
+        let Some(boot) = &self.boot else {
+            return;
+        };
+        let apart = crate::apart::Apart::start(boot, &loads, many);
         for line in &self.table.lines {
-            if line.goes_ahead() {
-                for r in replays {
-                    r.line(line.text.clone());
-                }
-            }
+            apart.line(&line.text);
         }
+        self.apart = Some(apart);
+    }
+
+    /// `serve` goes by the files its own Node reads.
+    fn run_mode_serves(&self) -> bool {
+        (self.boot.as_ref()).is_none_or(|b| !matches!(b.run_mode, RunMode::Build))
+    }
+
+    /// `many` transforms are planned that the replays run too: have them made in another Node where
+    /// they take long, if it gives the same for the first ones.
+    fn plan_apart(&mut self, many: usize) {
+        let first = std::mem::take(&mut self.first_transforms);
+        let took = self.transforms_began.map(|t| t.elapsed());
+        let each = took.unwrap_or_default() / u32::try_from(first.len().max(1)).unwrap_or(1);
+        let all = each.saturating_mul(u32::try_from(many).unwrap_or(u32::MAX));
+        if first.is_empty()
+            || !crate::apart::worth(all)
+            || brrrty_js::order_check::in_one_node(&self.root)
+        {
+            return;
+        }
+        self.start_apart(crate::apart::room().min(1));
+        let Some(apart) = &mut self.apart else {
+            return;
+        };
+        let mut fit = apart.wait();
+        if fit.is_ok() {
+            let made: Vec<_> = (self.call_log.iter())
+                .filter(|r| first.contains(&r.at))
+                .map(|r| {
+                    let call = crate::apart::Call {
+                        text: (&*r.text).into(),
+                        now: None,
+                    };
+                    (r.body.clone(), apart.call(call))
+                })
+                .collect();
+            if made.len() < first.len() {
+                fit = Err("not every transform before was kept".into());
+            }
+            for (body, rx) in made {
+                let given = rx.recv().unwrap_or_else(|_| Err("it stopped".into()));
+                fit = fit.and(given.and_then(|f| {
+                    let same = crate::replay::same_body(&f.body, &body);
+                    same.then_some(())
+                        .ok_or_else(|| "a transform gives something else there".to_string())
+                }));
+            }
+            apart.calls = 0;
+        }
+        if let Err(why) = fit {
+            self.leave_apart(&why);
+        }
+    }
+
+    /// The transforms run here again.
+    fn leave_apart(&mut self, why: &str) {
+        let Some(apart) = &self.apart else {
+            return;
+        };
+        if trace() {
+            eprintln!("note: the transforms run in the build's own Node: {why}");
+        }
+        if apart.calls == 0 {
+            self.apart = None;
+        } else {
+            // What it made counts, if nothing speaks against it at the end.
+            self.apart_left = true;
+        }
+    }
+
+    /// The build's calls are made: whether the other Nodes made any that count.
+    fn end_apart(&mut self) -> Result<bool, String> {
+        let Some(apart) = self.apart.take() else {
+            return Ok(false);
+        };
+        if apart.calls == 0 {
+            return Ok(false);
+        }
+        self.apart_files = apart.end()?;
+        if trace() {
+            eprintln!(
+                "note: {} transforms ran in other Nodes ({})",
+                apart.calls,
+                apart.many()
+            );
+        }
+        Ok(true)
+    }
+
+    /// End this run and have the build made again without other Nodes for the transforms.
+    fn again_in_one_node(&mut self, why: &str) -> RuntimeFailure {
+        if trace() {
+            eprintln!(
+                "note: the build is made again with the transforms in the build's own Node: {why}"
+            );
+        }
+        brrrty_js::order_check::keep_in_one_node(&self.root);
+        let mut f = self.fail(&format!(
+            "{why}, so the transforms run in one Node with the rest"
+        ));
+        f.again = true;
+        self.failed = Some(f.clone());
+        f
     }
 
     /// End this run and have the build made again one page at a time, in 11ty's order:
@@ -3172,6 +3429,16 @@ impl Worker {
         };
         self.failed = Some(failure.clone());
         failure
+    }
+
+    /// Whether what Node prints is left out.
+    pub(crate) fn quiet(&self, on: bool) {
+        self.quiet.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether Node asked for a filter since this was last asked.
+    pub(crate) fn was_asked(&mut self) -> bool {
+        !std::mem::take(&mut self.asked).is_empty()
     }
 
     /// Stop Node at once (the replay check, at a difference).
@@ -3659,16 +3926,77 @@ impl JsRuntime for Worker {
                 shape,
                 page,
                 waited: Duration::ZERO,
+                apart: None,
             };
             return Begun::Done(self.shaped(done, results));
         }
-        match self.send(reqs, what, shape, page) {
-            Ok(ticket) => Begun::Sent(Box::new(ticket)),
-            Err(f) => Begun::Done(Finished::Results {
+        self.sent(reqs, what, shape, page)
+    }
+
+    fn begin_transforms(&mut self, op: Op<'_>, filters: &mut FilterCall<'_>) -> Begun {
+        self.transforms_began.get_or_insert_with(Instant::now);
+        let unit = brrrty_js::functions::unit();
+        let apart = (self.apart.as_ref()).filter(|a| !self.apart_left && a.ready());
+        let planned = |a: &Ahead| unit.as_ref().is_some_and(|u| a.calls.contains_key(&u.id));
+        // With the check, those that the replays run too: nothing else tells what they are worth.
+        let here = apart.is_none()
+            || self.dropped
+            || !self.table.dynamic.is_empty()
+            || self.order_check && !self.ahead.as_ref().is_some_and(planned);
+        if here {
+            if self.order_check && self.ahead.is_none() {
+                self.first_transforms.push(self.next_id + 1);
+            }
+            return self.begin(op, filters);
+        }
+        let (mut reqs, shape, page, what) = match self.op_requests(op) {
+            Ok(r) => r,
+            Err(why) => {
+                return Begun::Done(Finished::Results {
+                    results: vec![JsResult::Refused(Refusal::new(why))],
+                    page: None,
+                });
+            }
+        };
+        let plain = |r: &Request<'_>| !r.added.made && r.added.dynamic.is_empty();
+        if reqs.len() != 1 || !reqs.iter().all(plain) {
+            return self.sent(reqs, what, shape, page);
+        }
+        if let Err(f) = self.define(&reqs) {
+            return Begun::Done(Finished::Results {
                 results: vec![JsResult::Failed(f)],
                 page: None,
-            }),
+            });
         }
+        let (Some(req), Some(apart)) = (reqs.pop(), &mut self.apart) else {
+            return Begun::Done(Finished::Again);
+        };
+        // Its place among the build's calls.
+        self.next_id += 1;
+        let rx = apart.call(crate::apart::Call {
+            text: req.text.as_str().into(),
+            now: brrrty_js::clock::stopped(),
+        });
+        Begun::Sent(Box::new(ApartTicket {
+            rx,
+            sent: Sent {
+                id: self.next_id,
+                op: req.op,
+                handle: req.handle,
+                path: None,
+                one_way: false,
+                made: false,
+                dynamic: Vec::new(),
+                on_collection: req.on_collection,
+                lists: req.lists,
+                text: req.text,
+                stood: brrrty_js::traps::stood(),
+                nth: None,
+                link: req.link,
+            },
+            what: what.to_string(),
+            shape,
+        }))
     }
 
     fn finish(&mut self, waited: Waited) -> Finished {
@@ -3889,6 +4217,9 @@ impl JsRuntime for Worker {
             .any(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
         {
             self.start_replays();
+        }
+        if !self.order_check && !self.serial && brrrty_js::order_check::runs_apart(&self.root) {
+            self.start_apart(crate::apart::room());
         }
         JsResult::Ok(())
     }
@@ -4115,6 +4446,7 @@ impl JsRuntime for Worker {
                         order.len()
                     );
                 }
+                self.plan_apart(order.len());
                 Some(order.into_iter().map(|i| units[i]).collect())
             }
             Err(why) => {
@@ -4131,6 +4463,10 @@ impl JsRuntime for Worker {
         left: &[u64],
         names: &brrrty_js::runtime::WhoNames<'_>,
     ) -> JsResult<Vec<u64>> {
+        let ran_apart = match self.end_apart() {
+            Ok(ran) => ran,
+            Err(why) => return JsResult::Failed(self.again_in_one_node(&why)),
+        };
         // What the calls changed of the data files' values comes first: it
         // explains whatever the replay would find.
         let (images_held, added) = match self.request(
@@ -4330,12 +4666,19 @@ impl JsRuntime for Worker {
         });
         match found {
             Ok(found) => {
+                if ran_apart && unsure.is_none() && !self.apart_left {
+                    brrrty_js::order_check::ran_apart(&self.root);
+                }
                 other.extend(found);
                 JsResult::Ok(other)
             }
             Err(crate::replay::Failure::Differs(why, _)) if !self.serial => {
                 if trace() {
                     eprintln!("note: the replay check found {why}");
+                }
+                if ran_apart {
+                    let why = "a function's result depends on the calls before it";
+                    return JsResult::Failed(self.again_in_one_node(why));
                 }
                 JsResult::Failed(
                     self.again_serially(
@@ -4387,7 +4730,13 @@ impl JsRuntime for Worker {
             "the list of files read",
         ) {
             JsResult::Ok(d) => match strings(&d.value) {
-                Some(list) => JsResult::Ok(list.into_iter().map(PathBuf::from).collect()),
+                Some(list) => {
+                    let mut all: Vec<_> = list.into_iter().map(PathBuf::from).collect();
+                    let more = self.apart_files.reads.iter();
+                    let more: Vec<_> = more.filter(|f| !all.contains(f)).cloned().collect();
+                    all.extend(more);
+                    JsResult::Ok(all)
+                }
                 None => JsResult::Failed(self.fail(&format!("reads gave {:?}", d.value))),
             },
             JsResult::Thrown(e) => JsResult::Thrown(e),
@@ -4400,7 +4749,8 @@ impl JsRuntime for Worker {
         let text = op_text("loaded", |_| {});
         match self.request(Request::new("loaded", text), "the list of files loaded") {
             JsResult::Ok(d) => {
-                strings(&d.value).map(|l| l.into_iter().map(PathBuf::from).collect())
+                let own = strings(&d.value)?.into_iter().map(PathBuf::from);
+                Some(own.chain(self.apart_files.loaded.iter().cloned()).collect())
             }
             _ => None,
         }
@@ -4963,7 +5313,7 @@ fn exports_final(value: &Value) -> (bool, Vec<AddedMember>) {
 }
 
 /// A list of strings, as `reads` and `varsUsed` reply.
-fn strings(v: &Value) -> Option<Vec<String>> {
+pub(crate) fn strings(v: &Value) -> Option<Vec<String>> {
     match v {
         Value::Array(a) => a
             .iter()
@@ -5028,7 +5378,7 @@ fn parse_head(body: &[u8]) -> Result<Json, String> {
 
 /// Pass Node's stderr through to Brrrty's, as it comes, keeping the last
 /// lines for a failure report.
-fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>) {
+fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>, quiet: &AtomicBool) {
     let mut r = BufReader::new(stderr);
     let mut line = Vec::new();
     let mut err = std::io::stderr();
@@ -5037,7 +5387,9 @@ fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>) {
         match r.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {
-                let _ = err.write_all(&line);
+                if !quiet.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = err.write_all(&line);
+                }
                 if let Ok(mut t) = tail.lock() {
                     if t.len() == STDERR_TAIL {
                         t.pop_front();
