@@ -2607,6 +2607,17 @@ mod tests {
         assert_eq!(called.made(), 2);
     }
 
+    /// A layout that builds a list anew on every page (`reverse`, a slice) hands the same content
+    /// at another address each time.
+    #[test]
+    fn a_pure_function_given_equal_large_values_is_called_once() {
+        let called = Called::new(Purity::Proven);
+        for _ in 0..5 {
+            called.call(&[list(pages(&Value::Null))]);
+        }
+        assert_eq!(called.made(), 1);
+    }
+
     /// A list freed and another made in its place is another call, whatever its address.
     #[test]
     fn a_large_list_made_after_another_was_freed_is_another_call() {
