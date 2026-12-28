@@ -43,8 +43,8 @@ pub fn begin(root: &Path) {
 pub fn skip(root: &Path, serial: bool) {
     let key = key(root);
     if serial {
-        crate::serial::request(root);
-        crate::serial::request(&key);
+        crate::serial::request(root, crate::serial::Why::State);
+        crate::serial::request(&key, crate::serial::Why::State);
     }
     let build = Build {
         skips: true,
