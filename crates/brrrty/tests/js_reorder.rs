@@ -589,6 +589,32 @@ fn a_refused_sort_shows_in_the_list_the_config_keeps() {
     }
 }
 
+/// The list a filter gives is the collection's own in 11ty, so the next filter's sort of it shows on
+/// the pages that read the collection.
+#[test]
+fn a_sort_of_a_filters_result_that_is_a_collection_shows_in_the_collection() {
+    if !has_node() {
+        return;
+    }
+    let sort = "{{ 0 | peek | byRank | titles }}";
+    let reads = "{{ collections.kept | titles }}";
+    for pages in [
+        vec![("a.njk", sort), ("b.njk", reads)],
+        vec![("a.njk", sort), ("b.njk", sort), ("c.njk", reads)],
+        vec![
+            ("a.njk", "{{ collections.kept | trail | titles }}"),
+            ("b.njk", sort),
+            ("c.njk", reads),
+        ],
+    ] {
+        let (page, out) = built(KEEPS, &pages);
+        let last = pages[pages.len() - 1].0.trim_end_matches(".njk");
+        if let Some(got) = page(last) {
+            assert_eq!(got, "two,one,three", "{pages:?}: {out}");
+        }
+    }
+}
+
 /// A `tt` page is a JavaScript function of its data, compiled by the site's own extension.
 const TT: &str = "c.addTemplateFormats(\"tt\");
   const titles = (l) => l.map((p) => p.data.title).join();";
