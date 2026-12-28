@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.201 - 2026-12-27
+
+- `.ejs` templates with a loop or a callback can now run without ejs's `with`, which makes them much faster in Brrrty. One test site went from 1.65 to about 1.0 times 11ty's build time. One difference: an uncaught error about a property of the data now names it as `locals.title`, where 11ty says `title`, also on a page whose template catches and prints the message (#1175, #1289).
+- Long builds of sites with functions in the config look less often for changes to the data files' values, which makes them faster. One test site went from about 1.2 to 1.05 times 11ty's time after a content edit. A change that a later call undoes is now a little more likely to be missed, and the error for one that is found may name several functions (#909, #1288).
+- A custom template extension that changes the data files' values is now caught when another extension had already made many calls. Before, the build could miss it (#909, #1288).
+- An `eleventy.before` handler now starts after the file reads and writes the config started have ended, waiting at most 1 second. Before, it could overwrite a file a plugin was still reading, and one test site got different Vite asset hashes in some runs. The order check and `eleventy.after` handlers now also wait for the site's file changes, so they no longer leave or read a file empty (#1247, #1281).
+- `slugify` called from a JavaScript template now drops the same accents as Brrrty's other templates on a newer Node. A warning about a passthrough file that is not copied now names it from the project folder (#1090, #1287).
+
 ## 0.2.200 - 2026-12-27
 
 - A build after only content changed (Markdown, data files, copied files) no longer runs the order check, if the last full check passed. On most test sites this makes such builds much faster; a first build takes as long as before. A build that fails without the check is made again with it. `--order-check` or `config.set_order_check(true)` runs it every time. This needs Node 22.15 or newer (#1271, #1274).
