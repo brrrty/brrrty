@@ -1738,18 +1738,19 @@ function configRecorder() {
     // Notes what the collection returned, to see a later callback change a list in it.
     const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
-      // A page Brrrty can't date that a call would return makes its result unknowable: the
-      // error carries the page's path back to Brrrty, which refuses only what reads this.
-      const checkUndated = (keep, keepItem = () => true) => {
-        const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
-        if (i >= 0) throw new Error(`brrrty-undated:${undatedPaths[i]}`);
-      };
-      // The refusal of a call whose answer follows the unknown add order: it is the callback's
-      // result even when the callback catches it, or throws another error for it.
+      // The refusal of a call whose answer Brrrty can't give: it is the callback's result even when
+      // the callback catches it, or throws another error for it.
       let orderAsked = null;
       const refuseOrder = (why) => {
         orderAsked ??= new Error(why);
         throw orderAsked;
+      };
+      // A page Brrrty can't place (it has no date it can read, or its template makes one per name in
+      // `collections`) that a call would return makes its result unknowable: the error carries the
+      // page's number among them back to Brrrty, which refuses only what reads this.
+      const checkUndated = (keep, keepItem = () => true) => {
+        const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
+        if (i >= 0) refuseOrder(`brrrty-undated:${i}`);
       };
       const pick = (isSorted, keep, keepItem = () => true) => {
         checkUndated(keep, keepItem);

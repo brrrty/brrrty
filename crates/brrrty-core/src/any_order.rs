@@ -27,6 +27,7 @@ use brrrty_js::traps::{
 use indexmap::IndexMap;
 
 use crate::frontmatter::Data;
+use crate::item_links::Remade;
 use crate::problem::Problem;
 use crate::render::{Job, Output};
 
@@ -91,6 +92,14 @@ pub(crate) struct PagePlace {
     pagination: Value,
     /// The `page` of the template's first page.
     first: Value,
+}
+
+impl PagePlace {
+    /// Bring the collection items in it up to date, as those in the page's data are.
+    pub fn update(&mut self, remade: &mut Remade) {
+        remade.update(&mut self.pagination);
+        remade.update(&mut self.first);
+    }
 }
 
 /// One entry per order.

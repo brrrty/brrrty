@@ -1,0 +1,5 @@
+---
+eleventyExcludeFromCollections: true
+---
+{% for p in collections.all %}{{ p.url }} {{ p.data.prevPost.url }}
+{% endfor %}{% for p in collections.newest %}{{ p.url }} {% endfor %}

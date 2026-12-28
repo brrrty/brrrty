@@ -320,6 +320,11 @@ impl Paging {
         self.chunks.len()
     }
 
+    /// The top-level key `pagination.alias` sets.
+    pub fn alias_root(&self) -> Option<&str> {
+        self.alias.as_ref()?.first().map(String::as_str)
+    }
+
     /// The template's data with the `pagination` every page shares, for
     /// [`Paging::page_data`]. Built once: pages share its values.
     ///

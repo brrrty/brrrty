@@ -2285,7 +2285,7 @@ async function together(req) {
   }
   // A call that failed after it wrote made the worker forget the values it was sent.
   const dropShared = replies.some((r) => r.dropShared) || undefined;
-  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{${r.kept ? '"kept":true,' : ""}"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
 // How many of each kind of thing (a timer, a file, a socket) Node waits for.
@@ -8036,13 +8036,17 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
       writes = [];
     }
   }
+  // Whether it gave back the very list or object the key holds, which `lodash.set` then leaves.
+  let kept;
   if (typeof req.set === "string") {
+    const held = ownDescriptor(p.data, req.set);
+    if (isObject(r.value) && held !== undefined && "value" in held && unwrapProxy(held.value) === r.value) kept = true;
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
     ownPath(p.data, req.set);
     lodashSet(p.data, req.set, r.value);
   }
-  if (writes === null) return { okText: r.okText };
-  return { okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
+  if (writes === null) return { okText: r.okText, kept };
+  return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }
 
 async function handle(req) {
