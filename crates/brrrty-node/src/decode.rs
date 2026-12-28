@@ -19,7 +19,19 @@ pub(crate) type Pieces = std::collections::HashMap<u32, Piece>;
 /// See [`Pieces`].
 pub(crate) struct Piece {
     pub text: String,
-    pub json: Json,
+    json: Json,
+}
+
+impl Piece {
+    pub fn new(text: String, json: Json) -> Piece {
+        Piece { text, json }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a piece was read from its JSON.
+    static PIECES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `body` with the text of each piece it names in its place, which is what two runs of a call have
@@ -282,6 +294,8 @@ fn value(
                         .as_u64()
                         .and_then(|id| known.1.get(&u32::try_from(id).ok()?))
                         .ok_or_else(|| format!("not a value sent before: {json}"))?;
+                    #[cfg(test)]
+                    PIECES_READ.with(|n| n.set(n.get() + 1));
                     // Each value that holds it has one of its own.
                     value(&piece.json, path, d, in_array, known, seen)?
                 }
@@ -342,4 +356,77 @@ fn value(
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json(text: &str) -> Json {
+        serde_json::from_str(text).unwrap()
+    }
+
+    fn at<'v>(v: &'v Value, path: &[&str]) -> &'v Value {
+        path.iter().fold(v, |v, k| match v {
+            Value::Object(o) => &o[*k],
+            Value::Array(a) => &a[k.parse::<usize>().unwrap()],
+            other => panic!("{k} of {other:?}"),
+        })
+    }
+
+    fn address(v: &Value) -> usize {
+        match v {
+            Value::Object(o) => Arc::as_ptr(o) as usize,
+            Value::Array(a) => Arc::as_ptr(a) as usize,
+            other => panic!("no address: {other:?}"),
+        }
+    }
+
+    /// The graph of a site is in what each page's function gives: it is read once, and each page
+    /// has its own.
+    #[test]
+    fn a_piece_that_many_replies_name_is_read_once() {
+        let known = [decode(&json(r#"{"$o":[["title","one"]]}"#)).unwrap().value];
+        // Its lists and objects count for `$i` as if they were written out: the inner list is 0,
+        // the object 1, the outer list 2.
+        let text = r#"[{"$o":[["near",["a",1.5]],["item",{"$R":0}],["at",{"$d":5}]]},{"$u":1}]"#;
+        let pieces = Pieces::from([(3, Piece::new(text.to_string(), json(text)))]);
+        let reply =
+            json(r#"{"$o":[["first",{"$P":3}],["near",{"$i":0}],["own",[7]],["last",{"$i":3}]]}"#);
+        let plain = json(&whole(&reply.to_string(), &pieces).unwrap());
+
+        let read: Vec<Value> = (0..3)
+            .map(|_| decode_with(&reply, &known, &pieces).unwrap().value)
+            .collect();
+        assert_eq!(PIECES_READ.with(std::cell::Cell::get), 1);
+        let whole = decode_with(&plain, &known, &Pieces::default()).unwrap();
+        for v in &read {
+            assert_eq!(*v, whole.value);
+            // What refers to a part of it is that part, and what comes after it still counts right.
+            assert_eq!(
+                address(at(v, &["near"])),
+                address(at(v, &["first", "0", "near"]))
+            );
+            assert_eq!(address(at(v, &["last"])), address(at(v, &["own"])));
+            // An item is the one object every page has.
+            assert_eq!(address(at(v, &["first", "0", "item"])), address(&known[0]));
+        }
+        for path in [&["first"][..], &["first", "0"], &["first", "0", "near"]] {
+            assert_ne!(address(at(&read[0], path)), address(at(&read[1], path)));
+            assert_ne!(address(at(&read[1], path)), address(at(&read[2], path)));
+        }
+    }
+
+    /// A Map is no value that is copied: it is read each time.
+    #[test]
+    fn a_piece_that_cannot_be_copied_is_read_again() {
+        let text = r#"[[1],{"$m":[["k",[2]]]}]"#;
+        let pieces = Pieces::from([(0, Piece::new(text.to_string(), json(text)))]);
+        let reply = json(r#"[{"$P":0},[3],{"$i":4}]"#);
+        for _ in 0..3 {
+            let v = decode_with(&reply, &[], &pieces).unwrap().value;
+            assert_eq!(address(at(&v, &["2"])), address(at(&v, &["1"])));
+            assert!(matches!(at(&v, &["0", "1"]), Value::Map(_)));
+        }
+    }
 }

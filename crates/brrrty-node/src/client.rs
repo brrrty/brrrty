@@ -4591,7 +4591,7 @@ fn read_frames_to(
                 }
             };
             let text = body.to_string();
-            pieces.insert(id as u32, Piece { text, json });
+            pieces.insert(id as u32, Piece::new(text, json));
             continue;
         }
         let decode_ok = decoding.load(std::sync::atomic::Ordering::Relaxed);
