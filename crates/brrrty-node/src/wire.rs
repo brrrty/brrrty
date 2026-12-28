@@ -141,6 +141,8 @@ thread_local! {
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times [`Writer::held`] wrote the text of a large value.
     static WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many values [`same`] compared.
+    static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A line sent before the requests that need it.
@@ -691,6 +693,8 @@ fn plain<'v>(v: &'v Value, parts: &mut Vec<(usize, &'v Value)>) -> bool {
 
 /// Whether two [`plain`] values are the same in all that is written of them.
 fn same(a: &Value, b: &Value) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|c| c.set(c.get() + 1));
     match (a, b) {
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -1473,6 +1477,33 @@ mod tests {
                 assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
             }
         }
+    }
+
+    /// The reader of Node's replies knows which values are copies of one another.
+    #[test]
+    fn copies_of_one_large_value_are_not_compared_on_every_page() {
+        const PAGES: usize = 20;
+        let first = value(graph());
+        let of = brrrty_js::copies::Original::new();
+        let copy = || {
+            let v = value(graph());
+            brrrty_js::copies::note(&v, of);
+            v
+        };
+        let mut pages = vec![page_with(0, first)];
+        pages.extend((1..PAGES).map(|n| page_with(n, copy())));
+        let mut t = Table::default();
+        COMPARED.with(|c| c.set(0));
+        let lines = sent(&mut t, &Value::Array(Arc::new(pages)));
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), PAGES);
+        // The second page's with the first, which has 163 values in it.
+        assert_eq!(COMPARED.with(|c| c.get()), 163);
+        // One that is a copy of another value is compared.
+        let other = value(graph());
+        brrrty_js::copies::note(&other, brrrty_js::copies::Original::new());
+        let lines = sent(&mut t, &page_with(PAGES, other));
+        assert!(lines[0].contains("{\"$h\":[42,0]}"), "{}", lines[0]);
+        assert_eq!(COMPARED.with(|c| c.get()), 2 * 163);
     }
 
     #[test]
