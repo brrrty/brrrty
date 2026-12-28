@@ -3,7 +3,7 @@ title: Differences from 11ty
 order: 5
 summary: What Brrrty does differently from 11ty 3.1.8, what it doesn't do yet, and why.
 description: Where Brrrty and 11ty 3.1.8 differ.
-lead: Where Brrrty can't match 11ty 3.1.8 yet, and where it stops rather than guess.
+lead: What Brrrty does differently from 11ty 3.1.8, and where it stops rather than guess.
 ---
 
 ## It refuses instead of guessing
@@ -12,24 +12,25 @@ When Brrrty can't reproduce something exactly, it doesn't write an approximation
 
 The same goes for the places where 11ty stops the whole build: a data file that won't parse, two pages with one permalink, a loop in computed data, a filter that throws. Brrrty refuses the pages at fault and writes the others. `--strict` stops at the first error, as 11ty does.
 
-## The config is Rhai
+## The config
 
-Brrrty doesn't run your JavaScript config, so `eleventy.config.js` becomes `brrrty.config.rhai`; see [Getting started](/docs/getting-started/) and the [configuration reference](/docs/configuration/). Without a Rhai config, Brrrty builds with 11ty's defaults and warns that it isn't reading your JavaScript one. With one, the JavaScript file is ignored.
+Brrrty reads `brrrty.config.rhai`, which either [runs your JavaScript config in Node or holds a port of it](/docs/javascript-config/). Without it, Brrrty builds with 11ty's defaults and warns that it isn't reading your JavaScript one.
 
-What isn't there yet:
+What a Rhai port doesn't have yet, and the config in Node does:
 
-- `.11ty.js` templates and JavaScript data files without a `.rhai` port, unless `config.set_js_data("node")` runs them in your own Node.
-- Shortcodes, and plugins other than `rss` and `syntaxhighlight`.
-- 11ty's `getCollectionItem`, `getPreviousCollectionItem`, `getNextCollectionItem`, `getCollectionItemIndex` and `inputPathToUrl` filters.
-- `dir.data` other than `_data`, and `dir.includes` or `dir.layouts` outside the input folder.
-- Passthrough copy with a glob.
-- `addWatchTarget`, `setServerOptions` and `serverPassthroughCopyBehavior`.
+- Shortcodes.
+- Plugins other than `rss`, `syntaxhighlight`, `htmlbase`, `idattribute`, `inputpathtourl` and `render`.
+- `pathPrefix`.
 
-A plugin your JavaScript config adds and the Rhai port leaves out can't be noticed: Brrrty never sees the JavaScript. Port every `addPlugin` call.
+A plugin your JavaScript config adds and a Rhai-only port leaves out can't be noticed, since Brrrty doesn't read the JavaScript then. Port every `addPlugin` call.
+
+With the config in Node, a method Brrrty doesn't run yet stops every page, and names the method, file and line. Settings for 11ty's watcher and dev server are left out with a warning.
+
+Without any Node (no `set_js_config` or `set_js_data`), `.11ty.js` templates and JavaScript data files need a `.rhai` port.
 
 ## Filters don't share state
 
-11ty renders pages one after another, so a JavaScript filter can keep a counter or a cache between calls. Brrrty renders pages in parallel, where that could never give the same output, so a Rhai function can't capture outside variables and every argument is a copy. Collection items are read-only for the same reason. The [configuration reference](/docs/configuration/#rhai-is-not-javascript) shows how to pass fixed values in.
+This is about filters written in Rhai; for JavaScript in Node, see [below](#javascript-data-runs-only-when-you-turn-it-on). 11ty renders pages one after another, so a JavaScript filter can keep a counter or a cache between calls. Brrrty renders pages in parallel, where that could never give the same output, so a Rhai function can't capture outside variables and every argument is a copy. Collection items are read-only for the same reason. The [configuration reference](/docs/configuration/#rhai-is-not-javascript) shows how to pass fixed values in.
 
 ## Syntax highlighting has 41 languages
 
@@ -63,7 +64,7 @@ A filter that uses `Math.random`, ported with `config.add_random_filter`, gives 
 - A function that changes a list or object a data file exports stops the build, even where 11ty's output wouldn't show it (an object 11ty had already copied into every page). How Brrrty sees a change depends on the site's code:
   - Where every function that can run is in strict mode, Brrrty freezes those values while the pages' calls run. A change can't happen then, and an attempt at one can't pass unseen: it throws, and Brrrty sees every error Node throws, caught or not (through Node's inspector, from a thread of its own). An attempt sends the build back: it runs once more, with the walk below, which decides. A build that is never sent back made no attempt, and costs nothing per call. ES modules are strict, and so is a CommonJS file that starts with `"use strict"`.
   - A CommonJS file with no `"use strict"` is loaded as strict when that changes nothing in it without an error: it must not use `arguments`, `eval`, `this` as a value inside a function (`return this`, `typeof this`; `this.name` is fine), or a function declared inside a block, and it must compile in strict mode. What strict mode alone turns into an error there (an assignment to a name nothing declares, a write a frozen object drops, a property of `this` in a plain call) sends the build back too, and the next run loads every file as written. Positions are the file's own, in Brrrty's messages and in a stack trace the site's code reads (`new Error().stack`). A formatter of the site's own (`Error.prepareStackTrace`), `fn.caller` and `util.getCallSites()` see what a stack's text doesn't show (a frame's function is hidden in strict code), so each sends the build back as well.
-  - Otherwise Brrrty walks every data file's values after each call, as every build did before. A small site (up to 100 files that may be pages or data, 2 MB in all, not counting `node_modules` and what Brrrty wrote) is always walked, as finding out whether its values can be frozen would take longer; `BRRRTY_JS_EXPORTS=freeze` has it find out anyway. So is a site with any other CommonJS file that has no `"use strict"` (older libraries often are), `eval`, `new Function` (other than `Function("return this")` or a body that starts with `"use strict"`), `vm`, `v8` or `inspector` however the code came by them, a native addon, module hooks of the site's own, a Node preload, or a Node before 22.15 (which can't show Brrrty every file that loads). A site that throws more than 500 errors while its pages are built, or an error in each of 100 calls in a row, is walked too: Brrrty stops at every error to look at it, which costs more than the walk there. The walk costs what the data weighs, per call: 2,000 pages, each making five calls, next to a 30,000-item list take about 2 minutes that way, against under 2 seconds frozen. `BRRRTY_JS_TRACE=1` says which a build does, and why; `BRRRTY_JS_EXPORTS=walk` asks for the walk.
+  - Otherwise Brrrty walks every data file's values after each call, as every build did before. A small site (up to 100 files that may be pages or data, 2 MB in all, not counting `node_modules` and what Brrrty wrote) is always walked, as finding out whether its values can be frozen would take longer; `BRRRTY_JS_EXPORTS=freeze` has it find out anyway. So is a site with any other CommonJS file that has no `"use strict"` (older libraries often are), `eval`, `new Function` (other than `Function("return this")` or a body that starts with `"use strict"`), `vm`, `v8` or `inspector` however the code came by them, a native addon, module hooks of the site's own, a Node preload, or a Node before 22.15 (which can't show Brrrty every file that loads). A site that throws more than 500 errors while its pages are built, or an error in each of 100 calls in a row, is walked too: Brrrty stops at every error to look at it, which costs more than the walk there. The walk costs what the data weighs, on every call, so a large data set and many calls make it much slower than freezing. `BRRRTY_JS_TRACE=1` says which a build does, and why; `BRRRTY_JS_EXPORTS=walk` asks for the walk.
   - Frozen or walked, a getter's value, a `Proxy`, a `RegExp`'s `lastIndex`, a typed array and JavaScript's built-in prototypes are checked after each call. A change made with a symbol key by plain assignment is seen only by the walk at the end of the build when values are walked, so one undone before then goes unseen; templates can't read symbol keys.
 - Which object is which (`===`, a `Map` or `WeakMap` keyed by an object, `indexOf`) is as in 11ty where a JavaScript template or a computed data or permalink function reads its page's data:
   - Each page has its own copy of every plain object in its data, down to the first list: `data.site` is one object within a page and another on the next (`collections.all[0].data.site !== data.site`, unless that item is the page itself), while a list from a global data file, and everything in it, is the same object on every page. `eleventy` and `pkg` are frozen and shared. A list from a JSON template or directory data file, and a `tags` list, belong to one template.
@@ -79,7 +80,7 @@ It listens on `localhost` only, answers only requests that name this machine, an
 
 ## Small things
 
-- The summary line is Brrrty's own: `Wrote 9 files, copied 6 files in 0.01 seconds (brrrty 0.0.10)`. Problems print with a code, such as `liquid-unknown-filter`, and a hint.
+- The summary line is Brrrty's own: `Wrote 9 files, copied 6 files in 0.01 seconds (brrrty 0.2.203)`. Problems print with a code, such as `liquid-unknown-filter`, and a hint.
 - Template files that 11ty only reads through a plugin (`.webc`, `.pug`, `.mdx` and others) are skipped with a warning.
 - The live-reload script lives at `/.brrrty/` instead of `/.11ty/`.
 

@@ -2,9 +2,9 @@
 
 **Eleventy, but make it go brrr.**
 
-Brrrty is a fast, independent static site generator written in Rust that aims to build your existing 11ty site unchanged. Three Rs, like "go brrr".
+Brrrty is a fast, independent static site generator written in Rust that builds your existing 11ty site with byte-compatible output. Three Rs, like "go brrr".
 
-Early (0.0.x), and already building brrrty.com and a 2,272-file blog. See the [repository](https://github.com/brrrty/brrrty) for benchmarks and what works today.
+Try it on a copy of your site first; `npx brrrty doctor --verify` compares every file with your 11ty build. See the [repository](https://github.com/brrrty/brrrty) for benchmarks and [the docs](https://brrrty.com/docs/) for what works.
 
 ## Install
 
@@ -14,7 +14,7 @@ In your 11ty site's folder:
 npx brrrty init
 ```
 
-`brrrty init` adds `brrrty` to `devDependencies`, sets the `build` and `start` scripts, and writes `brrrty.config.rhai` from your 11ty config, with a `// TODO(brrrty):` for each part it can't port; Brrrty builds no pages until those are ported and deleted. It shows the changes as a diff and asks first. Then run `npm install` and `npm run build`. See [Getting started](https://brrrty.com/docs/getting-started/).
+`brrrty init` adds `brrrty` to `devDependencies`, sets the `build` and `start` scripts, and writes `brrrty.config.rhai` from your 11ty config. What it can't port to Rhai it leaves to your own Node ([Node or Rhai](https://brrrty.com/docs/javascript-config/)); what neither can do gets a `// TODO(brrrty):`, and Brrrty builds no pages until those are dealt with. It shows the changes as a diff and asks first. Then run `npm install` and `npm run build`. See [Getting started](https://brrrty.com/docs/getting-started/).
 
 To set it up by hand instead:
 
