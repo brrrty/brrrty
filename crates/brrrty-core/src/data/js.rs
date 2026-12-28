@@ -845,6 +845,11 @@ impl JsCalls {
         }
     }
 
+    /// See [`JsRuntime::item_write_seen`].
+    pub fn item_write_seen(&self, why: &str) {
+        self.with(|rt| rt.item_write_seen(why));
+    }
+
     /// See [`JsRuntime::contents_done`].
     pub fn contents_done(&self) {
         if let Some(rt) = lock(&self.runtime).as_mut() {

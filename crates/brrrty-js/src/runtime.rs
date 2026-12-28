@@ -769,6 +769,19 @@ pub trait JsRuntime: Send {
     /// The data of every page is computed, and no page has rendered: what comes after is never
     /// called before what came so far, in 11ty either. As [`JsRuntime::contents_done`].
     fn data_done(&mut self) {}
+    /// One of Brrrty's own templates looked at a property that a call set on a collection item
+    /// ([`crate::traps::item_write_seen`] says `why`): asks for the build to be run again with such
+    /// calls refused, which is the failure this gives.
+    fn item_write_seen(&mut self, _why: &str) -> JsResult<Decoded> {
+        JsResult::Ok(Decoded {
+            value: Value::Undefined,
+            functions: Vec::new(),
+            refused: Vec::new(),
+            safe: false,
+            buffer: false,
+            kept: false,
+        })
+    }
     /// The content of every page has rendered, and no layout has: what comes after is never
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.

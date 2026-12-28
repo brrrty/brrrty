@@ -139,6 +139,9 @@ pub(crate) struct Walk {
     /// Every render of a custom engine is given the same lists: one kept a list, so a render
     /// can't have its own (see `RenderScope` in the worker).
     pub shared_lists: bool,
+    /// A property a call sets on a collection item is refused: something else looks at it (see
+    /// `itemDrops` in the worker).
+    pub refuse_item_writes: bool,
 }
 
 impl Walk {
@@ -146,6 +149,7 @@ impl Walk {
         Walk {
             why: why.to_string(),
             shared_lists: false,
+            refuse_item_writes: false,
         }
     }
 
@@ -154,6 +158,7 @@ impl Walk {
         Walk {
             why: why.as_str().unwrap_or("").to_string(),
             shared_lists: reply.get("shared").is_some(),
+            refuse_item_writes: reply.get("noDrops").is_some(),
         }
     }
 }
@@ -166,7 +171,7 @@ impl Walk {
 ///
 /// The walk that a build sent back runs again with is apart from the entries: without it the
 /// build fails, so it is never read from a file, nor counted in one. Only that one has
-/// [`Walk::shared_lists`]: a reorder is refused there, so an entry that is out of date would cost
+/// [`Walk::shared_lists`] and [`Walk::refuse_item_writes`]: more is refused there, so an entry that is out of date would cost
 /// more than time.
 #[derive(Default)]
 pub(crate) struct WalkMemo {
@@ -274,6 +279,7 @@ impl WalkMemo {
         // Several of one build's requests may say so.
         if let Some(said) = self.reruns.get_mut(root) {
             said.shared_lists |= walk.shared_lists;
+            said.refuse_item_writes |= walk.refuse_item_writes;
             return;
         }
         let why = walk.why.clone();
@@ -432,13 +438,14 @@ mod tests {
         let mut m = WalkMemo::default();
         let shared = Walk {
             shared_lists: true,
+            refuse_item_writes: true,
             ..Walk::because("kept")
         };
         m.sent_back(root, 1, folder, Walk::because("why"));
         // Another request of the same build.
         m.sent_back(root, 1, folder, shared);
         let rerun = m.starting(root, 1, folder).unwrap();
-        assert!(rerun.shared_lists);
+        assert!(rerun.shared_lists && rerun.refuse_item_writes);
         m.walked(root, 1, folder, "walked".to_string());
         let next = WalkMemo::default().starting(root, 1, folder);
         assert_eq!(next, Some(Walk::because("walked")));

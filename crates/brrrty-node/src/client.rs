@@ -1261,6 +1261,9 @@ impl Worker {
             if walk.shared_lists {
                 cmd.env("BRRRTY_JS_LISTS", "shared");
             }
+            if walk.refuse_item_writes {
+                cmd.env("BRRRTY_JS_ITEM_WRITES", "refuse");
+            }
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
@@ -2855,6 +2858,16 @@ impl Worker {
                 }
             }
         }
+        for key in reply
+            .get("itemWrites")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_item_write(key);
+            }
+        }
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
@@ -4046,6 +4059,18 @@ impl JsRuntime for Worker {
             );
         }
         self.starts = Some(Arc::new(orders));
+    }
+
+    fn item_write_seen(&mut self, why: &str) -> JsResult<Decoded> {
+        let text = op_text("dropSeen", |t| {
+            let _ = write!(t, ",\"why\":{}", json!(why));
+        });
+        let what = "a property a function sets on a collection item";
+        // Not `request`, which has the replays make it too.
+        match self.exchange(&text, None, what) {
+            Ok(frame) => self.interpret(frame, what),
+            Err(f) => JsResult::Failed(f),
+        }
     }
 
     fn contents_done(&mut self) {

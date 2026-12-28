@@ -55,6 +55,8 @@ function freshState() {
     touchedDates: new Map(),
     liveRoot: null,
     liveOwn: null,
+    // What the running call sets on collection items (see `itemDrops`).
+    drops: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -659,6 +661,8 @@ let exportsMode = "walk";
 // The build that runs again is to give every render of a custom engine the same lists (see
 // `RenderScope`).
 let againShared = false;
+// It is to refuse every property a call sets on a collection item (see `itemDrops`).
+let againNoDrops = false;
 
 function cantVouch(why) {
   if (unprovable === null) unprovable = why;
@@ -672,7 +676,8 @@ function redo(why) {
 }
 
 function askAgain() {
-  return againShared ? { again, shared: true } : { again };
+  // What this build was already asked for holds for the next too.
+  return { again, ...(againShared || sharedLists ? { shared: true } : {}), ...(againNoDrops || !followsDrops ? { noDrops: true } : {}) };
 }
 
 // Set once something may tell strict code from sloppy: no file is loaded
@@ -756,6 +761,8 @@ if (walkOnly) cantVouch(process.env.BRRRTY_JS_WALK_WHY || "BRRRTY_JS_EXPORTS=wal
 delete process.env.BRRRTY_JS_EXPORTS;
 const sharedLists = process.env.BRRRTY_JS_LISTS === "shared";
 delete process.env.BRRRTY_JS_LISTS;
+const followsDrops = process.env.BRRRTY_JS_ITEM_WRITES !== "refuse";
+delete process.env.BRRRTY_JS_ITEM_WRITES;
 delete process.env.BRRRTY_JS_WALK_WHY;
 if (!loadHooks) cantVouch("this Node has no module load hooks (before 22.15), so the worker can't see every file that loads");
 if (/(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-(default-)?config-file|--inspect[\w-]*)([=\s]|$)/.test(`${process.execArgv.join(" ")} ${process.env.NODE_OPTIONS || ""}`)) {
@@ -1888,6 +1895,103 @@ function noteWrite() {
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
 
+// The keys an item has of its own: 11ty reads these to build and place the page, or Brrrty makes
+// them itself, so a write to one is refused (`outputPath` aside, in a collection callback). Any
+// other key is a property of the site's own, which only templates and functions read.
+const ITEMS_OWN = new Set([
+  "_templateContent", "content", "data", "date", "filePathStem", "fileSlug", "groupNumber",
+  "inputPath", "page", "pageNumber", "rawInput", "template", "templateContent", "url",
+]);
+
+// --- What a call sets on a collection item. ---
+//
+// A function a template calls may set a property of its own on the items it is given (`p.words =
+// 120`). 11ty's items are live, so whatever runs later sees it. Brrrty's pages render side by side,
+// so it lets the call have the property and takes it off again when the call returns. That is
+// right only where nothing else in the build looks at such a property. So each look at an item that
+// could tell is noted, by the property's name, here and in Brrrty's own templates
+// (`traps::note_item_miss`), whenever it comes: where one meets the name of a property that was
+// set, the build runs again, and refuses the call.
+
+// The names of the properties calls set, and those not yet told to Brrrty.
+const droppedKeys = new Set();
+let newlyDropped = [];
+// The names that were looked for on an item that lacked them, and whether one's names were listed.
+const missedKeys = new Set();
+let itemsListed = false;
+
+function dropSeen(what) {
+  againNoDrops = true;
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: a function sets a property on a collection item, and ${what}\n`);
+  redo(`a function sets a property on a collection item, and ${what}`);
+}
+
+// `k` was looked for on the item `t`, which may lack it. What a config collection callback looks
+// at, 11ty has it look at before any page renders.
+function noteItemMiss(t, k) {
+  if (typeof k !== "string" || !followsDrops || itemWrites !== null || missedKeys.has(k) || hasOwn.call(t, k)) return;
+  missedKeys.add(k);
+  if (droppedKeys.has(k)) dropSeen(`\`${k}\` is read where that call didn't set it`);
+}
+
+function noteItemListed() {
+  if (itemsListed || !followsDrops || itemWrites !== null) return;
+  itemsListed = true;
+  if (droppedKeys.size > 0) dropSeen("something lists the properties of an item");
+}
+
+// Whether a collection item can be reached from `values`, for what looks past the wrappers. Where
+// that can't be told, it is taken to be so.
+function holdsItem(values) {
+  if (itemsListed || !followsDrops || itemWrites !== null) return false;
+  const seen = new Set();
+  const left = values.filter(isObject);
+  while (left.length !== 0) {
+    let v = left.pop();
+    if (utilTypes.isProxy(v)) v = targetOf.get(v) ?? guardTarget.get(v);
+    if (seen.has(v)) continue;
+    seen.add(v);
+    if (v === undefined || utilTypes.isProxy(v) || utilTypes.isPromise(v) || utilTypes.isMapIterator(v) || utilTypes.isSetIterator(v)) return true;
+    if (isItem(v) || seen.size > 10000) return true;
+    if (ArrayBuffer.isView(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => left.push(...[k, x].filter(isObject)));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => isObject(x) && left.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (isObject(d.value)) left.push(d.value);
+    }
+  }
+  return false;
+}
+
+// What one call sets on items while it runs, and no later.
+function itemDrops() {
+  // The keys it set, by item.
+  const set = new Map();
+  return {
+    follows(t, k, v, r) {
+      // With stand-ins, not every look is seen: the write sends the build back.
+      if (plainReads || typeof k !== "string" || !isItem(t) || !idOf.has(t) || membraneOf.get(t) !== r) return false;
+      if (isObject(v) || !["undefined", "object", "boolean", "number", "string"].includes(typeof v)) return false;
+      const mine = set.get(t);
+      if (mine?.has(k)) return true;
+      if (hasOwn.call(t, k) || ITEMS_OWN.has(k) || k === "outputPath" || k.startsWith("_") || k in Object.prototype) return false;
+      if (mine === undefined) set.set(t, new Set([k]));
+      else mine.add(k);
+      if (!droppedKeys.has(k)) {
+        droppedKeys.add(k);
+        newlyDropped.push(k);
+        if (missedKeys.has(k)) dropSeen(`\`${k}\` is read where that call didn't set it`);
+        else if (itemsListed) dropSeen("something lists the properties of an item");
+      }
+      return true;
+    },
+    end() {
+      for (const [t, keys] of set) for (const k of keys) delete t[k];
+    },
+  };
+}
+
 // The keys of an item's `data` that 11ty reads again to build, place or collect the page: Brrrty
 // has already used them, so a write to one is refused.
 const REREAD = new Set([
@@ -2452,6 +2556,7 @@ function readThrough(t, k, r, see) {
   if (++readMeter.n > readMeter.max) throw readMeter.over();
   const v = Reflect.get(t, k, r);
   if (v === null || typeof v !== "object") {
+    if (v === undefined && isItem(t)) noteItemMiss(t, k);
     return typeof v === "function" && Array.isArray(t) ? listMethod(k, v, t, r, see) : v;
   }
   const d = reflectOwnDescriptor(t, k);
@@ -2470,9 +2575,9 @@ const membrane = {
     if (d && "value" in d && d.configurable) d.value = watch(d.value);
     return d;
   },
-  set(t, k, v) {
-    const follower = itemWrites ?? S().follower ?? null;
-    if (follower === null || !follower.follows(t, k, unwrapProxy(v))) noteWrite();
+  set(t, k, v, r) {
+    const follower = itemWrites ?? S().follower ?? S().drops;
+    if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) noteWrite();
     else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
@@ -2492,6 +2597,24 @@ const membrane = {
   preventExtensions(t) {
     noteWrite();
     return Reflect.preventExtensions(t);
+  },
+};
+
+// `membrane` for a collection item, whose every look that could tell of a property is noted (see
+// `itemDrops`; a read is in `readThrough`).
+const itemMembrane = {
+  ...membrane,
+  getOwnPropertyDescriptor(t, k) {
+    noteItemMiss(t, k);
+    return membrane.getOwnPropertyDescriptor(t, k);
+  },
+  has(t, k) {
+    noteItemMiss(t, k);
+    return Reflect.has(t, k);
+  },
+  ownKeys(t) {
+    noteItemListed();
+    return Reflect.ownKeys(t);
   },
 };
 
@@ -3239,7 +3362,7 @@ function watch(v) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = new Proxy(v, membrane);
+  const p = new Proxy(v, isItem(v) ? itemMembrane : membrane);
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;
@@ -3808,6 +3931,7 @@ function unwrapDeep(v, seen) {
 }
 if (typeof nativeStructuredClone === "function") {
   globalThis.structuredClone = function structuredClone(value, ...rest) {
+    if (holdsItem([value])) noteItemListed();
     try {
       return nativeStructuredClone(unwrapProxy(value), ...rest);
     } catch (e) {
@@ -4383,6 +4507,8 @@ for (const name of ["inspect", "format", "formatWithOptions"]) {
   const original = util[name];
   const standIn = new Proxy(original, {
     apply(t, self, args) {
+      // It looks past a wrapper.
+      if (holdsItem(args)) noteItemListed();
       return Reflect.apply(t, self, printed(args));
     },
   });
@@ -7366,10 +7492,15 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     let value;
     // A list it reorders while it runs, and no later: other calls run while it waits.
     const reordered = follows ? (S().reordered = new Map()) : null;
+    // Another call this one makes while it runs has its own.
+    const outer = S().drops;
+    const drops = page === null && followsDrops ? (S().drops = itemDrops()) : null;
     try {
       value = fn.apply(self, handed);
       S().follower?.returns(value);
     } finally {
+      S().drops = outer;
+      drops?.end();
       S().reordered = null;
       if (reordered !== null) {
         const waits = isObject(value) && typeof value.then === "function";
@@ -8496,6 +8627,11 @@ async function handle(req) {
       return pageFunction(req);
     case "together":
       return together(req);
+    // One of Brrrty's own templates looked at a property a call set on an item.
+    case "dropSeen": {
+      dropSeen(req.why);
+      return { okText: "null" };
+    }
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "pageSet":
@@ -8963,6 +9099,10 @@ function endRequest(req, run, reply) {
   if (newlyHeld.length) {
     if (!REPLAY_ROLE) reply.held = newlyHeld;
     newlyHeld = [];
+  }
+  if (newlyDropped.length) {
+    if (!REPLAY_ROLE) reply.itemWrites = newlyDropped;
+    newlyDropped = [];
   }
   // Only a plain result: what the proof says is about the function's own text, not a throw, a
   // refusal, or a clock, random value or item the call turned out to read.
