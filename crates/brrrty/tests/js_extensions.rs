@@ -1179,6 +1179,46 @@ fn an_uppercase_extension_stays_in_a_files_name() {
     );
 }
 
+/// A file or folder name that isn't valid UTF-8 (Latin-1 `é`) still names its page: it is never
+/// taken for an empty name, which would write the page over the home page. Its data file is
+/// found by its real name. Linux only: macOS can't hold such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_is_not_the_home_page() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let page = "{{ page.url }} [{{ page.fileSlug }}] {{ page.filePathStem }} {{ a }}\n";
+    let t = tempfile::tempdir().unwrap();
+    for (path, content) in [
+        (&b"src/index.md"[..], "home\n"),
+        (b"src/caf\xe9.md", page),
+        (b"src/caf\xe9.11tydata.json", r#"{"a": "own"}"#),
+        (b"src/sub/na\xefve.njk", page),
+        (b"src/d\xe9j\xe0/index.njk", page),
+    ] {
+        let path = t.path().join(OsStr::from_bytes(path));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .args(["--input", "src"])
+        .current_dir(t.path())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("index.html"), "<p>home</p>\n");
+    let cafe = read("caf\u{FFFD}/index.html");
+    assert!(cafe.contains("[caf\u{FFFD}] /caf\u{FFFD} own"), "{cafe}");
+    let naive = read("sub/na\u{FFFD}ve/index.html");
+    assert!(
+        naive.contains("[na\u{FFFD}ve] /sub/na\u{FFFD}ve"),
+        "{naive}"
+    );
+    let folder = read("d\u{FFFD}j\u{FFFD}/index.html");
+    assert!(folder.contains("[d\u{FFFD}j\u{FFFD}]"), "{folder}");
+}
+
 /// A virtual `.njk` template takes a `layout` from its data, and can be made in a loop.
 #[test]
 fn add_template_takes_a_layout_from_its_data() {
