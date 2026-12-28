@@ -262,15 +262,34 @@ function pureClose(tokens, open) {
   return -1;
 }
 
-// The names in a parameter list `tokens[open..close]` that is only names, commas, a rest `...` and,
-// with `reads`, patterns (see `patternNames`): no defaults, which could name something outside.
-// Null otherwise.
+// Where the default value at `at` ends (exclusive) when it is a literal, which runs and reads
+// nothing: a text, a number (or `-` one), `true`, `false` or `null`. -1 for anything else.
+// (`undefined` is a name like any other, and can be declared as something else.)
+function pastLiteral(tokens, at) {
+  let k = at;
+  const is = (t, v) => t !== undefined && t.t === "p" && t.v === v;
+  const minus = is(tokens[k], "-");
+  if (minus) k++;
+  const t = tokens[k];
+  const literal = t !== undefined && (t.t === "x" ? t.v === "n" || (!minus && t.v === "s") : !minus && t.t === "id" && ["true", "false", "null"].includes(t.v));
+  return literal && (is(tokens[k + 1], ",") || is(tokens[k + 1], ")")) ? k + 1 : -1;
+}
+
+// The names in a parameter list `tokens[open..close]` that is only names, each with a literal as its
+// default or none, commas, a rest `...` and, with `reads`, patterns (see `patternNames`): no other
+// defaults, which could name something outside. Null otherwise.
 function pureParams(tokens, open, close, reads = undefined) {
   const names = [];
   for (let k = open + 1; k < close; k++) {
     const t = tokens[k];
-    if (t.t === "id" && !PURE_KEYWORDS.has(t.v)) names.push(t.v);
-    else if (t.t === "p" && (t.v === "," || t.v === "...")) continue;
+    if (t.t === "id" && !PURE_KEYWORDS.has(t.v)) {
+      names.push(t.v);
+      if (tokens[k + 1].t === "p" && tokens[k + 1].v === "=") {
+        const past = pastLiteral(tokens, k + 2);
+        if (past < 0) return null;
+        k = past - 1;
+      }
+    } else if (t.t === "p" && (t.v === "," || t.v === "...")) continue;
     else if (reads && isPattern(t)) {
       const inside = patternNames(tokens, k, reads);
       if (inside === null) return null;
