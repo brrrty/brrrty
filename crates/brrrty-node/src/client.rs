@@ -4241,6 +4241,10 @@ impl JsRuntime for Worker {
                 return JsResult::Refused(Refusal { why, impure: true });
             }
         }
+        // With the order check, what its replays did is said beside it below.
+        if trace() && !self.order_check {
+            self.trace("the pages' calls ended");
+        }
         if trace() && self.stats.vars.1 > 0 {
             let (written, calls) = self.stats.vars;
             eprintln!(
