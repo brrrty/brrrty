@@ -346,7 +346,11 @@ mod tests {
         assert_eq!(file_slug(Path::new("jobs/list.11ty.js")), "list");
         assert_eq!(file_slug(Path::new("a.11ty.cjs")), "a");
         assert_eq!(file_slug(Path::new("blog/index.11ty.mjs")), "blog");
-        assert_eq!(file_path_stem(Path::new("jobs/List.11TY.JS")), "/jobs/List");
+        // Only in the extension's own case, as 11ty's `removeTemplateExtension`.
+        assert_eq!(
+            file_path_stem(Path::new("jobs/List.11TY.js")),
+            "/jobs/List.11TY.js"
+        );
         assert_eq!(file_slug(Path::new(".11ty.js")), ".11ty");
     }
 
