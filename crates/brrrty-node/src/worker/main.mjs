@@ -1140,6 +1140,11 @@ function pathHash(file) {
   return h | 0;
 }
 
+// Only for the functions the config gave as it loaded, before there was a page. One made later may
+// hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
+// then the same in every call of it, but it isn't the function the build should have.
+areConstants = (fn, names) => handleOf.get(fn) < configHandles && areOuterConstants(fn, names);
+
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
 // Sloppy CommonJS source as strict, from its syntax tree: the text, what was

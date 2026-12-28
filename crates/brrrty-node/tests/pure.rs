@@ -84,7 +84,50 @@ const CASES: &[(&str, bool)] = &[
         true,
     ),
     ("(a) => [a[0], a[1]]", true),
-    ("({ a }) => a", false),
+    // names taken out of an argument or a value by a pattern
+    ("({ a }) => a", true),
+    ("(u, { by, to: { x } }) => u + by + x", true),
+    (
+        "function (u, [a, , ...rest]) { return a + rest.length; }",
+        true,
+    ),
+    (
+        "(o) => Object.entries(o).map(([k, v]) => `${k}:${v}`).join(' ')",
+        true,
+    ),
+    (
+        "(d) => { const m = new Date(d).toDateString().match(/^(?<w>\\w+) (?<mo>\\w+)/); if (m) { const { mo, w: day } = m.groups; return `${mo}${day}`; } return d; }",
+        true,
+    ),
+    (
+        "(o) => { let s = ''; for (const [k, v] of Object.entries(o)) { s += k + v; } return s; }",
+        true,
+    ),
+    ("({ a }) => { a = a || 1; return a; }", true),
+    // a pattern that runs or reaches something else, or isn't followed
+    ("({ a = seen }) => a", false),
+    ("({ a = 1 }) => a", false),
+    ("({ [seen]: a }) => a", false),
+    ("({ 'constructor': c }) => c", false),
+    ("({ constructor: c }) => c('return seen')()", false),
+    ("({ a: { constructor: c } }) => c", false),
+    ("(u) => { const { constructor: c } = u; return c; }", false),
+    ("(u) => { const { now } = Date; return now() + u; }", false),
+    (
+        "(u) => { const { random } = Math; return random() + u; }",
+        false,
+    ),
+    ("(u) => { const { $1 } = RegExp; return $1 + u; }", false),
+    (
+        "(u) => { const { format } = new Intl.DateTimeFormat('en'); return format() + u; }",
+        false,
+    ),
+    ("({ a }) => { a.b = 1; return a; }", false),
+    ("({ a }) => a + b", false),
+    ("(u) => { { const { seen } = u; } return seen; }", false),
+    ("(u) => { const { a } = u, b = seen; return a + b; }", false),
+    ("(u) => { const { a } = u, b = 2; return a + b; }", true),
+    ("(u) => { ({ a: seen } = u); return u; }", false),
     ("(u, v = outer) => u", false),
     ("class A {}", false),
     ("function* (u) { yield u; }", false),
@@ -285,6 +328,23 @@ const CASES: &[(&str, bool)] = &[
         false,
     ),
     ("(v) => ({ map: (f) => f.n }).map(String) + v", false),
+    // a member read by a pattern's key counts as one read after a dot
+    (
+        "() => [new Intl.DateTimeFormat(\"en\")].map(({ format }) => format())",
+        false,
+    ),
+    (
+        "(u) => u + [new Intl.DateTimeFormat(\"en\", { second: \"numeric\" })].map(({ format: now }) => now())",
+        false,
+    ),
+    (
+        "(u) => u + [[new Intl.DateTimeFormat(\"en\")]].map(function ([{ formatToParts: now }]) { return now()[0].value; })",
+        false,
+    ),
+    (
+        "(v) => { const { lang } = v; return new Intl.DateTimeFormat(lang).format(new Date(v)); }",
+        true,
+    ),
 ];
 
 /// The date filter of brrrty#533's shape: dates built from its argument, and formatted.
@@ -328,13 +388,20 @@ console.log(JSON.stringify([
   ask((d) => { const f = d.setDate; return f.call(d, 1); }),
   ask((d, k) => { const f = d[k]; return f.call(d, 1); }),
   ask((d, k) => { const f = d[k]; return f(1); }),
+  ask((d) => { const { setFullYear: s } = d; [2000].map(s, d); return 1; }),
+  ask(({ setFullYear: s }) => s),
+  ask((d) => [d].map(({ setDate }) => [1].map(setDate, d))),
+  ask((d) => { const { call: c } = d.getTime; return c; }),
+  ask((d) => { const { length } = d.toISOString(); return length; }),
 ]));"#)
     else {
         return;
     };
     assert_eq!(
         got,
-        serde_json::json!([true, true, false, false, false, false])
+        serde_json::json!([
+            true, true, false, false, false, false, false, false, false, false, true
+        ])
     );
 }
 

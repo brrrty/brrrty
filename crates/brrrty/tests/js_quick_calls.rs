@@ -298,3 +298,89 @@ fn a_date_among_the_variables_that_a_later_call_changes_is_refused() {
     assert!(!o.status.success(), "{all}");
     assert!(all.contains("changes the data it is given"), "{all}");
 }
+
+/// How many calls reached Node, and the page, for a page that makes `calls`.
+fn calls_of(config: &str, page_text: &str) -> (u64, String) {
+    let t = site(config, &[("a.njk", page_text)]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    let (_, calls) = counts(&all, "built-in prototypes were compared");
+    (calls, page(t.path(), "a"))
+}
+
+/// A filter that reads a `const` from around it holding a text gives the same for the same
+/// arguments: nothing can change that `const`.
+#[test]
+fn a_filter_that_reads_an_outer_constant_is_called_once_per_argument() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"
+const { UNSET_BY_THE_TEST: unset } = process.env;
+module.exports = (c) => {
+  const prefix = ["/", "docs"].join("");
+  c.addFilter("link", function (u) { return unset ? u : `${prefix}/${u}`; });
+};
+"#;
+    let page_text = "{% for n in range(0, 400) %}{{ \"x\" | link }} {% endfor %}";
+    let (calls, html) = calls_of(config, page_text);
+    assert!(calls <= 10, "{calls} calls");
+    assert_eq!(html, "/docs/x ".repeat(400));
+}
+
+/// What isn't a `const` that holds a text or a number for good is read by a call each time.
+#[test]
+fn a_filter_that_reads_an_outer_name_that_can_change_is_called_every_time() {
+    if !has_node() {
+        return;
+    }
+    for (outer, body) in [
+        // Set again by the filter `next`.
+        ("let n = 0; const step = () => { n += 1; };", "u + n"),
+        ("var n = 0; const step = () => { n += 1; };", "u + n"),
+        // An object, whose members change.
+        (
+            "const o = { n: 0 }; const step = () => { o.n += 1; };",
+            "u + o.n",
+        ),
+        (
+            "const l = []; const step = () => { l.push(1); };",
+            "u + l.length",
+        ),
+        // The one it reads is the `let` nearest to it, not the `const` further out.
+        (
+            "const n = 0; let step; let f; { let n = 0; step = () => { n += 1; }; f = (u) => u + n; }",
+            "",
+        ),
+    ] {
+        let filter = if body.is_empty() {
+            "f".to_string()
+        } else {
+            format!("(u) => {body}")
+        };
+        let config = format!(
+            "{outer}\nmodule.exports = (c) => {{\n  c.addFilter(\"next\", () => {{ step(); return \"\"; }});\n  c.addFilter(\"show\", {filter});\n}};\n"
+        );
+        let page_text =
+            "{% for i in range(0, 3) %}{{ \"x\" | show }}{{ \"\" | next }} {% endfor %}";
+        let (_, html) = calls_of(&config, page_text);
+        assert_eq!(html, "x0 x1 x2 ", "{outer}");
+    }
+}
+
+#[test]
+fn a_filter_that_takes_its_argument_apart_is_called_once_per_argument() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"
+module.exports = (c) => {
+  c.addFilter("route", (slug, { by }) => (by === "added" ? `/${slug}/latest/` : `/${slug}/`));
+  c.addFilter("classes", (v) => Object.entries(v).map(([key, value]) => `${key}:${value}`).join(" "));
+};
+"#;
+    let page_text = "{% for n in range(0, 400) %}{{ \"x\" | route({ by: \"added\" }) }} {{ { sm: \"a\", md: \"b\" } | classes }} {% endfor %}";
+    let (calls, html) = calls_of(config, page_text);
+    assert!(calls <= 10, "{calls} calls");
+    assert_eq!(html, "/x/latest/ sm:a md:b ".repeat(400));
+}
