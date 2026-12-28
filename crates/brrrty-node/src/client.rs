@@ -801,8 +801,8 @@ pub struct Worker {
     /// When the first transforms were sent, and the requests of those before any were planned.
     transforms_began: Option<Instant>,
     first_transforms: Vec<u64>,
-    /// What the transforms were given ([`given`]): so far, in a build with the check, and else
-    /// what the last check held for.
+    /// What the transforms that another Node made too were given ([`given`]): so far, in a build
+    /// with the check, and else what the last check held for.
     given: HashSet<u64>,
     held_for: Arc<HashSet<u64>>,
     /// No more go there.
@@ -3948,9 +3948,6 @@ impl JsRuntime for Worker {
         // transform use what only this Node has.
         let given = (self.order_check || apart.is_some()).then(|| given(&op));
         let known = given.is_some_and(|g| self.order_check || self.held_for.contains(&g));
-        if self.order_check {
-            self.given.extend(given);
-        }
         // With the check, those that the replays run too: nothing else tells what they are worth.
         let here = apart.is_none()
             || !known
@@ -3960,6 +3957,7 @@ impl JsRuntime for Worker {
         if here {
             if self.order_check && self.ahead.is_none() {
                 self.first_transforms.push(self.next_id + 1);
+                self.given.extend(given);
             }
             return self.begin(op, filters);
         }
@@ -3985,6 +3983,9 @@ impl JsRuntime for Worker {
         let (Some(req), Some(apart)) = (reqs.pop(), &mut self.apart) else {
             return Begun::Done(Finished::Again);
         };
+        if self.order_check {
+            self.given.extend(given);
+        }
         // Its place among the build's calls.
         self.next_id += 1;
         let rx = apart.call(crate::apart::Call {
