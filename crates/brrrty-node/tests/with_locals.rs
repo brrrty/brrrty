@@ -9,7 +9,9 @@ import { types } from "node:util";
 const source = process.binding("natives")["internal/deps/acorn/acorn/dist/acorn"];
 const m = { exports: {} };
 new Function("exports", "module", source)(m.exports, m);
-const make = withLocalsCompiler(() => m.exports, Function, types.isProxy);
+// A page's data as the worker gives it: ejs hands the function that itself.
+const view = new Proxy({ title: "v", toString: undefined }, {});
+const make = withLocalsCompiler(() => m.exports, Function, (data) => data === view || (!types.isProxy(data) && Object.getPrototypeOf(data) === null));
 const PARAMS = "locals, escapeFn, include, rethrow";
 // The text ejs 3.1.10 makes of a template whose code is `body`.
 const text = (body) => `var __line = 1
@@ -27,7 +29,7 @@ try {
 }
 `;
 const rethrow = (e, lines, file, line) => { throw new Error(`${line}: ${e.name}: ${e.message}`); };
-const bare = (data) => Object.assign(Object.create(null), data);
+const bare = (data) => Object.create(null, Object.getOwnPropertyDescriptors(data));
 const call = (fn, data) => {
   const self = { me: "context" };
   try { return fn.call(self, data, String, () => "inc", rethrow); } catch (e) { return `threw ${e.message}`; }
@@ -76,49 +78,89 @@ const CASES: &[(&str, &str, bool)] = &[
         "{ list: [1] }",
         true,
     ),
+    (
+        "var n = 0; for (const i of list) n += i; __append(n)",
+        "{ list: [1, 2] }",
+        true,
+    ),
     // The data hides what is outside: a global, the template's own names.
     (
         "for (const i of list) __append(Math + __line + undefined)",
         "{ list: [1], Math: 'm', __line: 'l', undefined: 'u' }",
         true,
     ),
-    // The code's own names hide the data's.
     (
-        "for (const title of list) __append(title); { let title = 9; __append(title) } __append([3].map((title) => title)); __append(title)",
-        "{ list: [1], title: 'x' }",
+        "for (const i of list) { __append(let) }",
+        "{ list: [1], let: 1 }",
         true,
     ),
     (
-        "let title = 5; for (const i of list) __append(title)",
-        "{ list: [1], title: 'x' }",
+        "for (const i of list) __append(typeof toString)",
+        "{ list: [1], toString: 1 }",
         true,
     ),
-    // What is no name of the data.
+    // What is spelled like a name of the data and is none.
     (
-        "for (const i of list) __append(i.title + ({ title: 1 }).title + this.me)",
+        "for (const i of list) __append(i.title + ({ title: 1 }).title + ({ title() { return 2 } }).title() + this.me)",
         "{ list: [{ title: 2 }], title: 'x' }",
         true,
     ),
     (
-        "var n = 0; for (const i of list) n += i; __append(n)",
-        "{ list: [1, 2] }",
+        "title: for (const i of list) { for (;;) { if (i > 1) break title; continue title } }",
+        "{ list: [1, 2, 3], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(new (class { title = 3; static get list() { return 1 } })().title)",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    // Every place a name is read in.
+    (
+        "for (const i of list) __append(JSON.stringify({ title, list, [title]: title, a: { title } }))",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(`${title}${list[title.length - 1]}${title?.length}` + (title in { x: 1 }) + [...title, ...list])",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(((a = title, { b = title } = {}) => a + b)())",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) { const { [title]: b = title } = {}; __append(b) }",
+        "{ list: [1], title: 'x' }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(new title(i).a + (new title).a)",
+        "{ list: [1], title: function (a) { this.a = a } }",
+        true,
+    ),
+    (
+        "for (const i of list) { box.n = title; box[title]++; __append(JSON.stringify(box)) }",
+        "{ list: [1], title: 'x', box: { x: 1 } }",
+        true,
+    ),
+    (
+        "for (const i of list) __append(title\n/ 2 / i)",
+        "{ list: [1], title: 8 }",
         true,
     ),
     // The data's own functions get the data as `this`.
     (
-        "for (const i of list) __append(who(i))",
+        "for (const i of list) __append(who(i) + who?.(i) + who`a` + (who)(i) + (0, who)(i))",
         "{ list: [1], name: 'n', who() { return this && this.name } }",
-        false,
+        true,
     ),
     (
-        "for (const i of list) __append(who`a`)",
-        "{ list: [1], name: 'n', who() { return this && this.name } }",
-        false,
-    ),
-    (
-        "for (const i of list) __append(who?.(i))",
-        "{ list: [1], name: 'n', who() { return this && this.name } }",
-        false,
+        "for (const i of list) __append(title)",
+        "{ list: [1], n: 0, get title() { return ++this.n } }",
+        true,
     ),
     // A write, a declaration and a delete of a name of the data.
     (
@@ -161,6 +203,48 @@ const CASES: &[(&str, &str, bool)] = &[
         "{ list: [1], title: 'x' }",
         false,
     ),
+    // The code's own names hide the data's.
+    (
+        "for (const title of list) __append(title); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "let title = 5; for (const i of list) __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "__append(list.map((title) => title)); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "__append(list.map(({ a: { title = 2 } = {} }) => title)); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "__append(list.map((...title) => title.length)); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "__append(list.map(function title() { return typeof title })); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    (
+        "for (const i of list) __append(typeof class title { static t = typeof title }.t); __append(title)",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
+    // An error the code catches names the text that failed.
+    (
+        "for (const i of list) try { title() } catch (e) { __append(e.message) }",
+        "{ list: [1], title: 'x' }",
+        false,
+    ),
     // The data itself, and code that names nothing.
     (
         "for (const i of list) locals.later = i; __append(later)",
@@ -185,16 +269,6 @@ const CASES: &[(&str, &str, bool)] = &[
     (
         "for (const i of list) __append(typeof title)",
         "{ list: [1], title: 'x', [Symbol.unscopables]: { title: true } }",
-        false,
-    ),
-    (
-        "for (const i of list) __append(title)",
-        "{ list: [1], get title() { return 'x' } , let: 1 }",
-        true,
-    ),
-    (
-        "for (const i of list) { __append(let) }",
-        "{ list: [1], let: 1 }",
         false,
     ),
 ];
@@ -238,7 +312,7 @@ fn each_call_looks_at_its_own_data() {
 const code = "for (const i of [1, 2]) __append(typeof title === 'undefined' ? '-' : title)";
 const real = new Function(PARAMS, text(code));
 const made = make([PARAMS, text(code)], real);
-const locals = [bare({ title: "a" }), bare({}), bare({ title: "b" }), undefined, { title: "plain" }, new Proxy(bare({ title: "p" }), {})];
+const locals = [bare({ title: "a" }), bare({}), bare({ title: "b" }), undefined, { title: "plain" }, new Proxy(bare({ title: "p" }), {}), view];
 console.log(JSON.stringify(locals.map((l) => [call(real, l), call(made, l), made.without(l) !== null])));"#)
     else {
         return;
@@ -252,6 +326,7 @@ console.log(JSON.stringify(locals.map((l) => [call(real, l), call(made, l), made
             ["--", "--", false],
             ["plainplain", "plainplain", false],
             ["pp", "pp", false],
+            ["vv", "vv", true],
         ])
     );
 }

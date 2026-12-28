@@ -16,12 +16,7 @@ fn has_node() -> bool {
 }
 
 /// An engine that makes its functions the way ejs 3 does, from `<%` code `%>` and `<%=` values `%>`.
-const CONFIG: &str = r#"const copy = (data) => {
-  const to = Object.create(null);
-  for (const k of Object.keys(data)) to[k] = data[k];
-  return to;
-};
-module.exports = (eleventyConfig) => {
+const CONFIG: &str = r#"module.exports = (eleventyConfig) => {
   eleventyConfig.addTemplateFormats("tpl");
   eleventyConfig.addExtension("tpl", {
     compile(content) {
@@ -42,7 +37,7 @@ ${code}
 }
 `;
       const fn = new Function("locals, escapeFn, include, rethrow", text);
-      return (data) => fn.apply(undefined, [copy(data), String, () => "", (e) => { throw e; }]);
+      return (data) => fn.apply(undefined, [data, String, () => "", (e) => { throw e; }]);
     },
   });
 };
@@ -85,7 +80,7 @@ fn a_template_that_loops_over_the_posts_runs_without_its_with() {
         ("src/b.md", "---\ntags: post\ntitle: B\n---\nb\n"),
         (
             "src/count.tpl",
-            "---\ntitle: Count\n---\n<% rows = []; for (entry of collections.post) { rows.push({ name: entry.data.title }); at = rows.findIndex((r) => r.name === entry.data.title); %>[<%= at %> <%= entry.data.title %>]<% } %> <%= title %> <%= typeof nothing %>",
+            "---\ntitle: Count\n---\n<% rows = []; for (entry of collections.post) { rows.push({ name: entry.data.title }); at = rows.findIndex((r) => r.name === entry.data.title); %>[<%= at %> <%= entry.data.title %>]<% } %> <%= title %> <%= typeof nothing %> <%= [1].map(() => page.url)[0] %>",
         ),
     ] {
         let p = root.join(rel);
@@ -97,7 +92,7 @@ fn a_template_that_loops_over_the_posts_runs_without_its_with() {
         assert!(o.status.success(), "{text}");
         assert_eq!(
             fs::read_to_string(root.join("_site/count/index.html")).unwrap(),
-            "[0 A][1 B] Count undefined",
+            "[0 A][1 B] Count undefined /count/",
             "{text}"
         );
         assert!(
