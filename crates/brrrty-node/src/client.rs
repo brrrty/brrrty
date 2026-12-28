@@ -1961,6 +1961,7 @@ impl Worker {
                         refused: Vec::new(),
                         safe: false,
                         buffer: false,
+                        kept: false,
                     })
                 }));
             }
@@ -2881,7 +2882,10 @@ impl Worker {
             };
         }
         match ok {
-            Some(Ok(d)) => JsResult::Ok(d),
+            Some(Ok(d)) => JsResult::Ok(Decoded {
+                kept: reply.get("kept").is_some(),
+                ..d
+            }),
             Some(Err(e)) => JsResult::Failed(self.fail(&format!("a value Brrrty can't read: {e}"))),
             None => JsResult::Failed(self.fail(&format!("a reply with no value: {reply}"))),
         }
@@ -3834,6 +3838,7 @@ impl JsRuntime for Worker {
                         .collect(),
                     safe: false,
                     buffer: false,
+                    kept: false,
                 },
             ));
         }
@@ -4776,6 +4781,7 @@ impl Large {
                 refused: Vec::new(),
                 safe: false,
                 buffer: false,
+                kept: false,
             },
         ))
     }

@@ -1944,6 +1944,21 @@ impl JsCalls {
     }
 }
 
+/// What a computed entry gave.
+#[derive(Debug)]
+pub(crate) struct Gave {
+    pub value: Value,
+    /// It is the very list or object the key already held: only the runtime can tell.
+    pub kept: bool,
+}
+
+impl Gave {
+    /// A value Brrrty worked out: a list or object it made is a new one.
+    pub(crate) fn made(value: Value) -> Gave {
+        Gave { value, kept: false }
+    }
+}
+
 /// A page's data object in the runtime, while its computed values and
 /// permalink run. Forgotten when dropped.
 pub(crate) struct JsPage<'a> {
@@ -1960,6 +1975,7 @@ impl JsPage<'_> {
         self.run_steps(&[PageStep::Call(f, set)])
             .map_err(|(_, problem)| problem)?
             .pop()
+            .map(|gave| gave.value)
             .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
     }
 
@@ -1969,6 +1985,7 @@ impl JsPage<'_> {
         self.run_steps(&[PageStep::Permalink(f, hook)])
             .map_err(|(_, problem)| problem)?
             .pop()
+            .map(|gave| gave.value)
             .ok_or_else(|| worker_failed("a call gave no result").with_path(self.shown))
     }
 
@@ -1980,7 +1997,7 @@ impl JsPage<'_> {
     pub fn run(
         &mut self,
         calls: &[(FnHandle, Option<&str>)],
-    ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
+    ) -> Result<Vec<Gave>, (Option<usize>, Problem)> {
         let steps: Vec<PageStep<'_>> = calls
             .iter()
             .map(|(f, set)| PageStep::Call(*f, *set))
@@ -1992,7 +2009,7 @@ impl JsPage<'_> {
     pub fn run_steps(
         &mut self,
         calls: &[PageStep<'_>],
-    ) -> Result<Vec<Value>, (Option<usize>, Problem)> {
+    ) -> Result<Vec<Gave>, (Option<usize>, Problem)> {
         let id = self.id;
         let pending = std::mem::take(&mut self.pending);
         let mut steps: Vec<PageStep<'_>> = pending
@@ -2016,7 +2033,9 @@ impl JsPage<'_> {
                 .problem(r, self.shown)
                 .map_err(|problem| (which, problem))?;
             if which.is_some() {
-                values.push(returned_value(d, self.shown).map_err(|problem| (which, problem))?);
+                let kept = d.kept;
+                let value = returned_value(d, self.shown).map_err(|problem| (which, problem))?;
+                values.push(Gave { value, kept });
             }
         }
         if answered < steps.len() {
@@ -2437,6 +2456,7 @@ mod tests {
                 refused: Vec::new(),
                 safe: false,
                 buffer: false,
+                kept: false,
             })
         }
         fn set_argument(&mut self, _: &Value) -> JsResult<()> {

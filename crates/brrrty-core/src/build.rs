@@ -20,7 +20,7 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
 use crate::content::{self, ContentPage};
 use crate::data::{
-    Added, AfterCollections, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
+    Added, AfterCollections, Applied, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
     JsSession, JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global,
     frozen_keys, frozen_problem, is_js, js_help, js_object, key_line, load_global, merge,
     page_data, reserved_keys, reserved_problem, run_deferred,
@@ -185,6 +185,8 @@ struct Prepared {
     layouts: Option<Vec<Arc<LayoutFile>>>,
     /// Computed functions that read the collections, run once they exist.
     deferred: Vec<AfterCollections>,
+    /// Keys computed data set that Nunjucks doesn't see (11ty 2.x).
+    hidden: Vec<String>,
     /// Its place in each order of the names in `collections` its template
     /// paginates, when that order isn't known.
     places: Option<Places>,
@@ -412,6 +414,9 @@ struct Shared<'a> {
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
     before_gets_functions: bool,
+    /// Whether the site's 11ty hides from Nunjucks what computed data sets over the template's
+    /// data on a paginated page: 2.x.
+    computed_hides: bool,
     langs: &'a Langs<'a>,
     /// `markdownTemplateEngine` and `htmlTemplateEngine`.
     template_engines: TemplateEngines,
@@ -2391,10 +2396,15 @@ fn load_page_inner(
         let mut undefined = BTreeSet::new();
         let unit = UnitGuard::enter(format!("1 load {}", shown.display()));
         let draws = PageGuard::enter(&shown, format!("place {}", shown.display()));
-        let located = place.locate(values, &locator, &mut undefined);
+        let located = place.locate(values, &locator, &mut undefined, None);
         let drawn = draws.finish();
         drop(unit);
-        let (data, permalink, deferred) = located?;
+        let Applied {
+            data,
+            permalink,
+            deferred,
+            hidden,
+        } = located?;
         place.check_undefined(&undefined)?;
         let layouts = place.computed_layouts(&data)?;
         let output_rel = match permalink {
@@ -2410,6 +2420,7 @@ fn load_page_inner(
             drawn,
             layouts,
             deferred,
+            hidden,
             places: None,
         }]));
     };
@@ -2556,21 +2567,25 @@ impl Place<'_, '_> {
         values: Data,
         locator: &Locator<'_>,
         undefined: &mut BTreeSet<String>,
-    ) -> Result<(Data, Permalink, Vec<AfterCollections>), Problem> {
+        fallback: Option<&Data>,
+    ) -> Result<Applied, Problem> {
         match self.plan {
-            Some(plan) => {
-                let applied = plan.apply(
-                    self.shared.langs,
-                    locator.shown,
-                    &values,
-                    undefined,
-                    locator,
-                )?;
-                Ok((applied.data, applied.permalink, applied.deferred))
-            }
+            Some(plan) => plan.apply(
+                self.shared.langs,
+                locator.shown,
+                &values,
+                undefined,
+                locator,
+                fallback,
+            ),
             None => {
                 let found = locator.locate(&values, undefined)?;
-                Ok((with_location(values, &found), found.permalink, Vec::new()))
+                Ok(Applied {
+                    data: with_location(values, &found),
+                    permalink: found.permalink,
+                    deferred: Vec::new(),
+                    hidden: Vec::new(),
+                })
             }
         }
     }
@@ -2645,6 +2660,20 @@ impl Place<'_, '_> {
             }
         };
         let base = paging.base(values);
+        // What 11ty 2.x's paginated page has only from the template's data: not its own
+        // `pagination`, `page` and alias. A key Brrrty withholds is there too.
+        let fallback = (self.shared.computed_hides && self.plan.is_some()).then(|| {
+            let mut under = values.clone();
+            for (key, _) in &self.source.withheld {
+                under
+                    .entry(key.clone())
+                    .or_insert_with(|| Value::Refused("withheld".into()));
+            }
+            for own in [Some("pagination"), Some("page"), paging.alias_root()] {
+                under.shift_remove(own.unwrap_or_default());
+            }
+            under
+        });
         let on_page = |n: usize| {
             move |mut p: Problem| {
                 p.message = format!("{} (pagination page {n})", p.message);
@@ -2709,14 +2738,24 @@ impl Place<'_, '_> {
                 // location; computed data runs them again in its order.
                 let data = with_location(data, &found);
                 let mut undefined = BTreeSet::new();
-                let (data, permalink, deferred) = match self.plan {
-                    None => (data, found.permalink, Vec::new()),
+                let Applied {
+                    data,
+                    permalink,
+                    deferred,
+                    hidden,
+                } = match self.plan {
+                    None => Applied {
+                        data,
+                        permalink: found.permalink,
+                        deferred: Vec::new(),
+                        hidden: Vec::new(),
+                    },
                     Some(_) => {
                         let locator = Locator {
                             subdir: (n > 0 && !has_permalink).then_some(n),
                             ..self.locator.clone()
                         };
-                        self.locate(data, &locator, &mut undefined)
+                        self.locate(data, &locator, &mut undefined, fallback.as_ref())
                             .map_err(on_page(n))?
                     }
                 };
@@ -2739,6 +2778,7 @@ impl Place<'_, '_> {
                     drawn,
                     layouts,
                     deferred,
+                    hidden,
                     places: None,
                 });
                 Ok((page, undefined))
@@ -4926,6 +4966,7 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
         before_gets_functions: brrrty_js::eleventy_version(&root)
             .pagination_before_gets_functions(),
@@ -5648,6 +5689,7 @@ fn build_once(
                         true => FollowWrites::Note,
                     },
                     &mut writes,
+                    &mut p.hidden,
                 );
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
@@ -6128,6 +6170,7 @@ fn build_once(
                 body_line: p.source.body_line,
                 engines: p.source.engines,
                 data: &p.data,
+                hidden: &p.hidden,
                 layouts: p.layouts(),
                 feed: p.source.feed.as_deref(),
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),

@@ -182,6 +182,7 @@ fn empty() -> Decoded {
         refused: Vec::new(),
         safe: false,
         buffer: false,
+        kept: false,
     }
 }
 
