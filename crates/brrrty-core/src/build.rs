@@ -3305,6 +3305,176 @@ fn written_name(v: &Value) -> String {
     format!("{v:?}")
 }
 
+/// What computed functions wrote onto pages before one was refused, that one's own writes included.
+/// 11ty keeps it, so the pages lack it here, and what reads it is refused.
+#[derive(Default)]
+struct Losses {
+    by_name: Option<HashMap<[String; 3], Option<usize>>>,
+    seen: HashSet<(usize, bool, String)>,
+    /// The pages that lack something.
+    pages: BTreeSet<usize>,
+    /// Those whose collection items don't say so yet, and the keys of the item itself.
+    unseen: BTreeSet<usize>,
+    own: BTreeMap<usize, Vec<String>>,
+}
+
+impl Losses {
+    /// Takes `onto` out of the pages. `at`: the page whose function was refused. The keys that the
+    /// functions of the pages after it set are given back: those replace what was written, where
+    /// the order of the pages is known.
+    fn take(
+        &mut self,
+        pages: &mut [Prepared],
+        onto: Vec<brrrty_js::functions::WroteOnto>,
+        why: &str,
+        reasons: &mut BTreeMap<String, Withheld>,
+        at: Option<usize>,
+    ) -> Vec<brrrty_js::functions::WroteOnto> {
+        let mut later = Vec::new();
+        for w in onto {
+            if collections::keeps_lost(w.in_data, &w.key) {
+                continue;
+            }
+            let by_name = self.by_name.get_or_insert_with(|| pages_by_name(pages));
+            let named = by_name.get(&w.page.each_ref().map(written_name)).copied();
+            // Where it can't tell which page, it may be any.
+            let on = match named.flatten() {
+                Some(i) => i..i + 1,
+                None => 0..pages.len(),
+            };
+            let mut wait = false;
+            for i in on {
+                let p = &mut pages[i];
+                if w.in_data
+                    && at.is_some_and(|at| i > at)
+                    && p.deferred.iter().any(|d| d.root() == w.key)
+                {
+                    wait = true;
+                    continue;
+                }
+                if !self.seen.insert((i, w.in_data, w.key.clone())) {
+                    continue;
+                }
+                self.pages.insert(i);
+                self.unseen.insert(i);
+                if w.in_data {
+                    p.data.shift_remove(&w.key);
+                    p.lost
+                        .push((w.key.clone(), Withheld::Computed(why.to_string())));
+                } else {
+                    self.own.entry(i).or_default().push(w.key.clone());
+                }
+            }
+            reasons
+                .entry(w.key.clone())
+                .or_insert_with(|| Withheld::Computed(why.to_string()));
+            if wait {
+                later.push(w);
+            }
+        }
+        later
+    }
+}
+
+/// What [`remake_collections`] changes of the collections' items, by the index of their pages.
+struct ItemChanges<'a> {
+    /// Pages whose data did.
+    changed: &'a BTreeSet<usize>,
+    /// Those of them, in order, whose computed functions all ran. An item lacks what the others'
+    /// set.
+    computed: &'a [usize],
+    /// Keys whose value isn't known.
+    lacking: &'a BTreeMap<usize, Vec<String>>,
+    /// Keys of the item itself that it lacks from now on.
+    lost_own: BTreeMap<usize, Vec<String>>,
+}
+
+/// Makes the items of `changes` again from their pages' data, and gives every holder of one the new
+/// one: the collections (given back), the pages' data and `in_orders`. `items`: each page's item, by
+/// address and itself.
+fn remake_collections(
+    prepared: &mut [Prepared],
+    old: &IndexMap<String, Value>,
+    remade: &mut Remade,
+    withheld: &mut ItemsWithheld,
+    mut changes: ItemChanges<'_>,
+    items: (&mut [Option<usize>], &mut [Option<Value>]),
+    in_orders: &mut BTreeMap<String, any_order::Lists>,
+) -> Arc<IndexMap<String, Value>> {
+    let (page_item, page_items) = items;
+    let old_items: Vec<OldItem> = page_items
+        .iter()
+        .zip(&*prepared)
+        .enumerate()
+        .map(|(i, (item, p))| {
+            let changed = changes.changed.contains(&i);
+            let unset = match changes.computed.binary_search(&i) {
+                Ok(_) => &[][..],
+                Err(_) => &p.deferred,
+            };
+            OldItem {
+                versions: item.iter().cloned().collect(),
+                data: changed.then(|| {
+                    let mut data = p.data.clone();
+                    for d in unset {
+                        data.shift_remove(d.root());
+                    }
+                    // Left out, as `Page::new` does.
+                    data.insert("collections".to_string(), Value::Undefined);
+                    data
+                }),
+                output_path: None,
+                own: IndexMap::new(),
+                lost_data: Vec::new(),
+                lost_own: changes.lost_own.remove(&i).unwrap_or_default(),
+                lacks: changed.then(|| {
+                    let lacking = changes.lacking.get(&i).into_iter().flatten();
+                    let keys = p.withheld_keys().chain(lacking).cloned();
+                    keys.chain(unset.iter().map(|d| d.root().to_string()))
+                        .collect()
+                }),
+            }
+        })
+        .collect();
+    for (i, new) in remade.remake(&old_items).into_iter().enumerate() {
+        if let Some(Value::Object(o)) = &new {
+            page_item[i] = Some(traps::object_id(o));
+            page_items[i] = new;
+        }
+    }
+    let mut rebuilt = old.clone();
+    for v in rebuilt.values_mut() {
+        remade.update(v);
+    }
+    let rebuilt = Arc::new(rebuilt);
+    // An item made again is withheld from as the one before it.
+    for (p, item) in prepared.iter().zip(&*page_items) {
+        if let (Some(_), Some(item)) = (&p.places, item) {
+            withheld.add_page(item, p);
+        }
+    }
+    for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
+        remade.update(list);
+    }
+    for p in prepared {
+        // Every other holder of an item (`pagination.items`, data
+        // copied from them) takes the late one too.
+        for (k, v) in &mut p.data {
+            if k != "collections" {
+                remade.update(v);
+            }
+        }
+        for place in p.places.iter_mut().flatten() {
+            place.update(remade);
+        }
+        p.data
+            .insert("collections".to_string(), Value::Object(rebuilt.clone()));
+    }
+    // A call handed one of these is known to work on a collection, as before.
+    traps::set_collection_lists(&rebuilt);
+    rebuilt
+}
+
 /// Puts what a computed function wrote onto pages in their data, noting which in `written`.
 /// `Err`: why it can't be.
 fn apply_writes(
@@ -5856,6 +6026,7 @@ fn build_once(
         // What each function wrote onto pages, followed or not, and why the first that was refused was.
         let mut onto = Vec::new();
         let mut first_refused: Option<String> = None;
+        let mut losses = Losses::default();
         brrrty_js::functions::take_wrote_onto();
         // Where writes can't be followed they aren't at all: each function that writes is refused.
         // Where the order isn't known, that needs the replay check, which makes the calls all at
@@ -5875,6 +6046,31 @@ fn build_once(
         for i in 0..prepared.len() {
             if prepared[i].deferred.is_empty() {
                 continue;
+            }
+            // 11ty's later functions find what a refused one wrote.
+            if !lost
+                && let Some(old) = &page_collections
+                && !losses.unseen.is_empty()
+            {
+                let changed = std::mem::take(&mut losses.unseen);
+                let rebuilt = remake_collections(
+                    &mut prepared,
+                    old,
+                    &mut remade,
+                    &mut lock(&shared.items_withheld),
+                    ItemChanges {
+                        changed: &changed,
+                        computed: &[],
+                        lacking: &BTreeMap::new(),
+                        lost_own: std::mem::take(&mut losses.own),
+                    },
+                    (&mut page_item, &mut page_items),
+                    &mut in_orders,
+                );
+                _open = open_for(&rebuilt);
+                _unordered = unordered_for(&rebuilt);
+                _watched = Some(watched_for(&rebuilt));
+                page_collections = Some(rebuilt);
             }
             let mut writes = None;
             let page_traps = prepared[i].traps().into_owned();
@@ -5985,7 +6181,9 @@ fn build_once(
                 Ok(()) => late.push(i),
                 Err(e) => {
                     lost |= wrote;
-                    first_refused.get_or_insert_with(|| e.message.clone());
+                    let why = first_refused.get_or_insert_with(|| e.message.clone());
+                    let reasons = &mut lock(&shared.items_withheld).reasons;
+                    onto = losses.take(&mut prepared, onto, why, reasons, Some(i));
                     // The worker's copies are as they were before this call, or `lost`.
                     follow = false;
                     let p = &prepared[i];
@@ -6083,104 +6281,28 @@ fn build_once(
             }
         }
         // 11ty keeps what the functions wrote, the refused one too: what reads that is refused.
-        let mut lost_own: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         if let Some(why) = first_refused {
-            let by_name = pages_by_name(&prepared);
-            let mut seen = HashSet::new();
-            for w in onto {
-                if collections::keeps_lost(w.in_data, &w.key) {
-                    continue;
-                }
-                let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
-                // Where it can't tell which page, it may be any.
-                let pages = match at.flatten() {
-                    Some(i) => i..i + 1,
-                    None => 0..prepared.len(),
-                };
-                for i in pages {
-                    if !seen.insert((i, w.in_data, w.key.clone())) {
-                        continue;
-                    }
-                    written.insert(i);
-                    if w.in_data {
-                        let p = &mut prepared[i];
-                        p.data.shift_remove(&w.key);
-                        p.lost
-                            .push((w.key.clone(), Withheld::Computed(why.clone())));
-                    } else {
-                        lost_own.entry(i).or_default().push(w.key.clone());
-                    }
-                }
-                lock(&shared.items_withheld)
-                    .reasons
-                    .entry(w.key)
-                    .or_insert_with(|| Withheld::Computed(why.clone()));
-            }
+            let reasons = &mut lock(&shared.items_withheld).reasons;
+            losses.take(&mut prepared, onto, &why, reasons, None);
         }
-        if let Some(old) = &collections_value {
-            let old_items: Vec<OldItem> = page_items
-                .iter()
-                .zip(&prepared)
-                .enumerate()
-                .map(|(i, (item, p))| {
-                    let lacking = in_any_order.get(&i);
-                    let late =
-                        late.binary_search(&i).is_ok() || written.contains(&i) || lacking.is_some();
-                    OldItem {
-                        versions: item.iter().cloned().collect(),
-                        data: late.then(|| {
-                            let mut data = p.data.clone();
-                            // Left out, as `Page::new` does.
-                            data.insert("collections".to_string(), Value::Undefined);
-                            data
-                        }),
-                        output_path: None,
-                        own: IndexMap::new(),
-                        lost_data: Vec::new(),
-                        lost_own: lost_own.remove(&i).unwrap_or_default(),
-                        lacks: late.then(|| {
-                            let own = p.withheld_keys();
-                            own.chain(lacking.into_iter().flatten()).cloned().collect()
-                        }),
-                    }
-                })
-                .collect();
-            for (i, new) in remade.remake(&old_items).into_iter().enumerate() {
-                if let Some(Value::Object(o)) = &new {
-                    page_item[i] = Some(traps::object_id(o));
-                    page_items[i] = new;
-                }
-            }
-            let mut rebuilt = old.as_ref().clone();
-            for v in rebuilt.values_mut() {
-                remade.update(v);
-            }
-            let rebuilt = Arc::new(rebuilt);
-            // An item made again is withheld from as the one before it.
-            for (p, item) in prepared.iter().zip(&page_items) {
-                if let (Some(_), Some(item)) = (&p.places, item) {
-                    lock(&shared.items_withheld).add_page(item, p);
-                }
-            }
-            for list in in_orders.values_mut().flat_map(|l| &mut l.lists) {
-                remade.update(list);
-            }
-            for p in &mut prepared {
-                // Every other holder of an item (`pagination.items`, data
-                // copied from them) takes the late one too.
-                for (k, v) in &mut p.data {
-                    if k != "collections" {
-                        remade.update(v);
-                    }
-                }
-                for place in p.places.iter_mut().flatten() {
-                    place.update(&mut remade);
-                }
-                p.data
-                    .insert("collections".to_string(), Value::Object(rebuilt.clone()));
-            }
-            // A call handed one of these is known to work on a collection, as before.
-            traps::set_collection_lists(&rebuilt);
+        written.extend(losses.pages);
+        written.extend(&late);
+        written.extend(in_any_order.keys());
+        if let Some(old) = &page_collections {
+            let rebuilt = remake_collections(
+                &mut prepared,
+                old,
+                &mut remade,
+                &mut lock(&shared.items_withheld),
+                ItemChanges {
+                    changed: &written,
+                    computed: &late,
+                    lacking: &in_any_order,
+                    lost_own: losses.own,
+                },
+                (&mut page_item, &mut page_items),
+                &mut in_orders,
+            );
             _open = open_for(&rebuilt);
             _unordered = unordered_for(&rebuilt);
             _watched = Some(watched_for(&rebuilt));
@@ -6193,6 +6315,8 @@ fn build_once(
         page_template.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_item.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_items.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
@@ -7355,6 +7479,20 @@ fn build_once(
             }
         }
     };
+    // 11ty takes a page's layout from its data when it renders. Its content is as it was.
+    for r in ready.iter_mut() {
+        let Ok((i, _, _, shown, _)) = r else { continue };
+        if !prepared[*i].lost.iter().any(|(k, _)| k == "layout") {
+            continue;
+        }
+        let Some(problem) = check(*i, &BTreeSet::from(["layout".to_string()])) else {
+            continue;
+        };
+        if let Some(log) = log {
+            log.problem(shown, &problem);
+        }
+        *r = Err(Refused::Page(problem, None));
+    }
     // What a refused call wrote onto a page isn't there, and a function that read it wasn't told.
     if prepared.iter().any(|p| !p.lost.is_empty()) {
         let key_of = |i: usize| prepared[i].lost_key_read(i, false);

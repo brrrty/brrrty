@@ -2389,6 +2389,10 @@ impl Worker {
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
+                // A filter in a computed value's text: the worker says what it wrote onto pages.
+                if brrrty_js::traps::computed_page().is_some() {
+                    text.push_str(",\"computed\":true");
+                }
                 let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");

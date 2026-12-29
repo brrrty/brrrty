@@ -74,8 +74,8 @@ function freshState() {
     refusedInCall: null,
     // The items the running collection callback was given, and what it wrote (see `noteLost`).
     lost: null,
-    // The data of the page whose computed function that reads the collections runs, and what that
-    // wrote (see `wroteOnto`).
+    // The data of the page whose computed function that reads the collections runs, or for a filter
+    // in a computed text the values Brrrty sent, and what that wrote (see `wroteOnto`).
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
@@ -1934,7 +1934,19 @@ function noteLost(target, key, followed = false) {
 // The keys of pages' data that a computed function wrote, or tried to, as `[inputPath, url,
 // outputPath, in data, key]`. 11ty keeps all of it. Where that call or a later one is refused,
 // Brrrty takes none, and refuses what reads one of these.
-function wroteOnto({ own, log }) {
+function wroteOnto({ own, sent, log }) {
+  if (own === null) {
+    const objects = sent.filter((o) => isObject(o) && !Array.isArray(o));
+    const items = objects.filter(isItem);
+    // The filter may be handed the data alone, which has the same `page` as its item.
+    const known = new Set(items.map((o) => unwrapProxy(ownDescriptor(o, "data")?.value)));
+    for (const data of objects) {
+      const page = unwrapProxy(ownDescriptor(data, "page")?.value);
+      if (known.has(data) || isItem(data) || !isObject(page) || !hasOwn.call(page, "inputPath")) continue;
+      items.push({ inputPath: page.inputPath, url: page.url, page, data });
+    }
+    return lostWrites({ items, log }, false).map(([i, inData, key]) => [...pageNames(items[i]), inData, key]);
+  }
   const { items, byPage, told } = collectionPages(own);
   const me = dataKeyOf(own);
   const self = me === null ? undefined : byPage.get(me);
@@ -2429,6 +2441,8 @@ function pageAdds(own, by) {
       }
       const data = target === own ? self : target;
       if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+      // A key that page's own function sets later: Brrrty can't read what it holds.
+      if (trapGetters.has(reflectOwnDescriptor(data, key)?.get)) return false;
       let slots = addedSlots.get(data);
       if (slots === undefined) addedSlots.set(data, (slots = new Map()));
       let slot = slots.get(key);
@@ -9126,6 +9140,8 @@ function callFunction(req) {
   }
   // `this` isn't watched, so the function's text says whether it may read the date there.
   if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
+  // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
+  if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
@@ -9537,7 +9553,7 @@ function pageCall(req, follower = null, send = null) {
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false };
   state.computed = computed;
-  if (computed !== null && send === null) state.onto = { own: p.data, log: [] };
+  if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
