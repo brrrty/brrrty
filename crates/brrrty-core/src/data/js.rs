@@ -823,7 +823,10 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
     let This::Nunjucks(n) = this else {
         return None;
     };
-    let vars = n.vars.filter(|_| n.kind == VarsThis::NunjucksFilter)?;
+    let vars = n
+        .vars
+        .sent()
+        .filter(|_| n.kind == VarsThis::NunjucksFilter)?;
     let Some(Value::String(name)) = args.first() else {
         return None;
     };
@@ -1878,7 +1881,7 @@ impl JsCalls {
         safe_args: &[usize],
     ) -> Option<(SameCall, Vec<Value>)> {
         let base = match this {
-            This::Nunjucks(n) if n.vars.is_none() => n.base,
+            This::Nunjucks(n) if n.vars.sent().is_none() => n.base,
             This::Guarded(v, _) => v,
             This::Nunjucks(_) | This::Value(_) | This::JavascriptFunctions | This::Opaque(_) => {
                 return None;
@@ -1935,7 +1938,7 @@ impl JsCalls {
                     };
                     names.map(value).collect()
                 };
-                let vars = match n.vars {
+                let vars = match n.vars.sent() {
                     // The names a function reads are only known for `this.ctx.name`.
                     Some(_) if n.kind == VarsThis::LiquidFilter => return None,
                     Some(vars) => Some(read(vars)?),

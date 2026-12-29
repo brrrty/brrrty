@@ -906,7 +906,7 @@ fn add_filters(
     config: &mut ConfigOptions,
 ) {
     use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode, JsThis};
-    use brrrty_js::functions::{Settle, This, VarsThis};
+    use brrrty_js::functions::{Settle, This, Vars, VarsThis};
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
     };
@@ -1134,7 +1134,7 @@ fn add_filters(
                     brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match vars_this {
                     Some(kind) => {
-                        let call = |vars: Option<&std::sync::Arc<brrrty_js::TemplateVars>>| {
+                        let call = |vars: Vars<'_>| {
                             brrrty_js::functions::with_safe_args(safe_args.clone(), || {
                                 caller.call(
                                     h,
@@ -1149,29 +1149,21 @@ fn add_filters(
                                 )
                             })
                         };
-                        let build = || {
-                            match &fctx.vars {
-                            Some(vars) => Ok(vars.build()),
-                            None if kind == VarsThis::LiquidFilter => Err(
-                                "reads `this.context` where Brrrty doesn't have LiquidJS's `environments` (in a `{% render %}` partial, say)"
-                                    .to_string(),
-                            ),
-                            None => Ok(Default::default()),
-                        }
-                        };
                         // Most functions never read `this.ctx`: send the variables only to
                         // one that did. The first read answers `NEEDS_CTX`; call again with
                         // them, and from then on send them up front.
-                        if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) {
-                            build().and_then(|vars| call(Some(&vars)))
-                        } else {
-                            match call(None) {
+                        match &fctx.vars {
+                            None => call(Vars::Unavailable),
+                            Some(vars) if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) => {
+                                call(Vars::Sent(&vars.build()))
+                            }
+                            Some(vars) => match call(Vars::NotSent) {
                                 Err(why) if why.contains(brrrty_js::functions::NEEDS_CTX) => {
                                     reads_ctx.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    build().and_then(|vars| call(Some(&vars)))
+                                    call(Vars::Sent(&vars.build()))
                                 }
                                 other => other,
-                            }
+                            },
                         }
                     }
                     None => caller.call(h, This::Guarded(&this, guard), all, settle),

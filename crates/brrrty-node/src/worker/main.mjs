@@ -8210,12 +8210,15 @@ function nunjucksThis(target, sent, set, njk) {
   const failKey = (k) => {
     throw refuse(`reads \`${named}.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
-  if (njk.lazy) {
-    // Nothing was sent, as nothing in the function's source says it could get here (see
-    // `readsCtx`; `eval` can). The call is never repeated: refuse.
+  if (njk.lazy || njk.unavailable) {
+    // Nothing was sent: Brrrty doesn't have the variables here, or nothing in the function's
+    // source says it could get here (see `readsCtx`; `eval` can). The call is never repeated:
+    // refuse.
     const need = () => {
       throw refuse(
-        liquid
+        njk.unavailable
+          ? `reads \`${named}\` where Brrrty doesn't have it${liquid ? " (in a `{% render %}` partial, say)" : ""}`
+          : liquid
           ? "reads `this.context` without naming it in its own source, so Brrrty didn't send it (a function that mentions `context` gets it)"
           : "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
       );

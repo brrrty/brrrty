@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Link, VarsThis};
+use brrrty_js::functions::{Link, Vars, VarsThis};
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
     JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
@@ -2280,7 +2280,7 @@ impl Worker {
                             }
                             _ => text.push_str("{}"),
                         }
-                        if let Some(vars) = n.vars {
+                        if let Some(vars) = n.vars.sent() {
                             text.push_str(",\"ctx\":");
                             let start = text.len();
                             let forgotten = self.table.forgotten();
@@ -2311,10 +2311,17 @@ impl Worker {
                         }
                         guard = Some(n.guard);
                         match n.vars {
-                            None => {
+                            Vars::NotSent => {
                                 let _ = write!(text, ",\"njk\":\"{}\"", n.kind.name());
                             }
-                            Some(vars) => {
+                            Vars::Unavailable => {
+                                let _ = write!(
+                                    text,
+                                    ",\"njk\":{{\"kind\":\"{}\",\"unavailable\":true}}",
+                                    n.kind.name()
+                                );
+                            }
+                            Vars::Sent(vars) => {
                                 let _ = write!(
                                     text,
                                     ",\"njk\":{{\"kind\":\"{}\",\"withheld\":",
@@ -5702,7 +5709,7 @@ mod guard_once {
         let nunjucks = |guard| NunjucksThis {
             base: &base,
             guard,
-            vars: None,
+            vars: Vars::NotSent,
             kind: brrrty_js::functions::VarsThis::NunjucksFilter,
         };
         let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
@@ -5755,7 +5762,7 @@ mod guard_once {
             let this = NunjucksThis {
                 base: &base,
                 guard: &[],
-                vars: Some(&vars),
+                vars: Vars::Sent(&vars),
                 kind: brrrty_js::functions::VarsThis::NunjucksFilter,
             };
             let args = [Value::String("site".into())];
@@ -5807,7 +5814,7 @@ mod guard_once {
             let this = NunjucksThis {
                 base: &base,
                 guard: &[],
-                vars: Some(vars),
+                vars: Vars::Sent(vars),
                 kind: brrrty_js::functions::VarsThis::NunjucksFilter,
             };
             let JsResult::Ok(d) = w.call(

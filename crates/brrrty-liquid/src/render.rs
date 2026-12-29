@@ -344,9 +344,7 @@ impl<'a> Renderer<'a> {
                     if let Value::Object(o) = &data {
                         vars.values = o.as_ref().clone();
                     }
-                    let mut counters: Vec<_> = env.iter().collect();
-                    counters.sort_by(|a, b| a.0.cmp(b.0));
-                    for (k, v) in counters {
+                    for (k, v) in &env {
                         vars.values.insert(k.clone(), v.clone());
                     }
                     std::sync::Arc::new(vars)

@@ -693,7 +693,7 @@ fn calls_run_once_and_changing_their_arguments_is_refused() {
 #[test]
 fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
     use brrrty_js::TemplateVars;
-    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis, Vars};
     let Some(node) = node() else { return };
     let t = site(&[
         (
@@ -720,7 +720,7 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
         let this = NunjucksThis {
             base: &base,
             guard: &[],
-            vars,
+            vars: vars.map_or(Vars::NotSent, Vars::Sent),
             kind: brrrty_js::functions::VarsThis::NunjucksFilter,
         };
         w.call(
@@ -755,7 +755,7 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
 #[test]
 fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     use brrrty_js::TemplateVars;
-    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis, Vars};
     let Some(node) = node() else { return };
     let t = site(&[(
         "count.js",
@@ -772,7 +772,7 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
         let this = NunjucksThis {
             base: &base,
             guard: &[],
-            vars,
+            vars: vars.map_or(Vars::NotSent, Vars::Sent),
             kind: brrrty_js::functions::VarsThis::NunjucksShortcode,
         };
         w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)

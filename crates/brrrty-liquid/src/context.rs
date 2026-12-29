@@ -2,6 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+
+use indexmap::IndexMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -263,7 +265,7 @@ pub(crate) struct Context<'a> {
     /// What `increment` and `decrement` wrote into the data. LiquidJS
     /// writes into the data object itself; this keeps the caller's data
     /// unchanged.
-    pub env: HashMap<String, Value>,
+    pub env: IndexMap<String, Value>,
     /// `cycle` positions by fingerprint.
     pub cycles: HashMap<String, usize>,
     /// `offset: continue` positions by `continue-variable-collection`.
@@ -287,7 +289,7 @@ impl<'a> Context<'a> {
         Context {
             scopes: vec![HashMap::new()],
             data,
-            env: HashMap::new(),
+            env: IndexMap::new(),
             cycles: HashMap::new(),
             continues: HashMap::new(),
             has_environments: false,
