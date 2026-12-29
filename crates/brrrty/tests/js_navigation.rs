@@ -139,6 +139,121 @@ fn the_same_menu_on_every_page_is_made_once() {
     assert!(n >= 100, "{n} calls remembered\n{}", text(&o));
 }
 
+/// The config of a site whose data is walked after calls, and whose pages' data no tag writes to: a
+/// site with a preprocessor.
+fn walked_config() -> String {
+    CONFIG.replacen(
+        "  return {",
+        "  c.addPreprocessor(\"none\", \"njk\", () => {});\n  return {",
+        1,
+    )
+}
+
+/// Where the data can't be frozen (Node before 22.15, say), a menu is remembered as long as what it is
+/// made of is as it was.
+#[test]
+fn a_menu_is_made_once_where_the_data_is_walked_too() {
+    if !has_node() {
+        return;
+    }
+    let pages = |walk| {
+        let t = site(&walked_config(), NAVIGATION, 40);
+        let o = build(t.path(), walk);
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        assert_eq!(out.contains("values are walked"), walk, "{out}");
+        let n = remembered(&out);
+        let html = ["p7", "top", "first"]
+            .map(|p| fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap());
+        (n, html, out)
+    };
+    let (_, frozen, _) = pages(false);
+    let (n, walked, out) = pages(true);
+    assert_eq!(walked, frozen);
+    // 43 pages x 3 calls, of 2 different ones.
+    assert!(n >= 100, "{n} calls remembered\n{out}");
+}
+
+/// A Node before 22.15 has no hooks that see a module load. The published plugin is known there too,
+/// however the config gets it.
+#[test]
+fn a_menu_is_made_once_without_load_hooks() {
+    if !has_node() {
+        return;
+    }
+    let imported = r#"import nav from "@11ty/eleventy-navigation/eleventy-navigation.js";
+export default function (c) {
+  c.addFilter("eleventyNavigation", nav.findNavigationEntries);
+  c.addPreprocessor("none", "njk", () => {});
+  return { dir: { input: "src" } };
+}
+"#;
+    for (config, kind) in [
+        (walked_config(), "commonjs"),
+        (imported.to_string(), "module"),
+    ] {
+        let t = site(&config, NAVIGATION, 40);
+        fs::write(
+            t.path().join("package.json"),
+            format!("{{\"type\":\"{kind}\"}}"),
+        )
+        .unwrap();
+        let older = t.path().join("older.cjs");
+        fs::write(&older, "delete require('node:module').registerHooks;").unwrap();
+        let o = command(t.path(), false)
+            .env("NODE_OPTIONS", format!("--require {}", older.display()))
+            .output()
+            .expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        assert!(out.contains("no module load hooks"), "{out}");
+        let n = remembered(&out);
+        assert!(n >= 100, "{kind}: {n} calls remembered\n{out}");
+    }
+}
+
+/// The menu follows the data where it is walked: here a page's own is another one in each collection.
+#[test]
+fn a_walked_menu_is_the_one_of_its_own_collection() {
+    if !has_node() {
+        return;
+    }
+    let config = walked_config().replacen(
+        "  return {",
+        "  c.addCollection(\"some\", (api) => api.getAll().filter((p) => p.fileSlug !== \"first\"));\n  return {",
+        1,
+    );
+    let t = site(&config, NAVIGATION, 6);
+    fs::write(
+        t.path().join("src/_includes/l.njk"),
+        "{% for e in collections.all | eleventyNavigation %}{{ e.key }};{% endfor %}{% for e in collections.some | eleventyNavigation %}{{ e.key }};{% endfor %}{% for e in collections.some | eleventyNavigation('Top') %}{{ e.key }};{% endfor %}",
+    )
+    .unwrap();
+    let o = build(t.path(), true);
+    assert!(o.status.success(), "{}", text(&o));
+    for p in ["p0", "p5", "top"] {
+        let page = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap();
+        assert_eq!(page, "First;Top;Top;Sub;", "{p}");
+    }
+}
+
+/// Navigation data that holds more than texts and numbers isn't looked through again: the call is made.
+#[test]
+fn a_walked_menu_of_data_that_can_change_is_made_every_time() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&walked_config(), NAVIGATION, 4);
+    fs::write(
+        t.path().join("src/first.11tydata.js"),
+        "module.exports = { eleventyNavigation: { extra: new Map([['a', 1]]) } };",
+    )
+    .unwrap();
+    let out = text(&build(t.path(), true));
+    assert_eq!(remembered(&out), 0, "{out}");
+    assert!(out.contains("function #0: "), "not called\n{out}");
+}
+
 /// A plugin file that isn't a published one may keep state, as this one does.
 #[test]
 fn an_edited_plugin_is_called_every_time() {

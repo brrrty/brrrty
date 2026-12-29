@@ -57,6 +57,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/encoded.mjs"),
     "\n",
+    include_str!("worker/windows.mjs"),
+    "\n",
     include_str!("worker/with_locals.mjs"),
     "\n",
     include_str!("worker/main.mjs"),

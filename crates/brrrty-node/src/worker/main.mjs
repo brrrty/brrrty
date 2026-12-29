@@ -1488,6 +1488,51 @@ function withoutPool(file, source) {
   return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
 }
 
+{
+  // Every CommonJS file is compiled here: one that is imported, source compiled by hand
+  // (`module._compile`), and what a require hook gives.
+  // Under the walk every file runs as written, and nothing stands in.
+  const compile = nodeModule.prototype._compile;
+  if (typeof compile === "function" && !walkOnly && loadHooks) {
+    compileStandIn = function (content, ...rest) {
+      const written = content;
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
+        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
+        if (strict !== null) {
+          content = strict;
+        } else {
+          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
+        }
+      }
+      navigationText(rest[0], written, content);
+      imageText(rest[0], written, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  } else if (typeof compile === "function") {
+    // Under the walk, and on a Node without load hooks, nothing else is changed: the worker only learns
+    // which files ran.
+    compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
+      imageText(rest[0], content, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  }
+}
 if (loadHooks) {
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -1545,45 +1590,6 @@ if (loadHooks) {
       sawStrict("the site's code adds module hooks of its own");
       return original.apply(this, args);
     }, original);
-  }
-  // Source compiled by hand (`module._compile`), or by a require hook.
-  // Under the walk every file runs as written, and nothing stands in.
-  const compile = nodeModule.prototype._compile;
-  if (typeof compile === "function" && !walkOnly) {
-    compileStandIn = function (content, ...rest) {
-      const written = content;
-      // Node compiles an ES module that is required here too, and says so: it is strict.
-      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
-        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
-        if (strict !== null) {
-          content = strict;
-        } else {
-          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
-        }
-      }
-      navigationText(rest[0], written, content);
-      imageText(rest[0], written, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
-  } else if (typeof compile === "function") {
-    // Under the walk nothing else is changed: the worker only learns which files ran.
-    compileStandIn = function (content, ...rest) {
-      navigationText(rest[0], content, content);
-      imageText(rest[0], content, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
   }
   // The same modules reached without a `require` or an `import`.
   if (typeof process.getBuiltinModule === "function") {
@@ -2556,10 +2562,12 @@ async function together(req) {
   return { dropShared, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
-// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+// How many of each kind of thing (a timer, a file, a socket) Node waits for, without the timer of the
+// replies held back: it may be gone at the next count, and one of the site's would pass for it.
 function activeKinds() {
   const kinds = new Map();
   for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  if (heldTimer !== null) kinds.set("Timeout", (kinds.get("Timeout") ?? 0) - 1);
   return kinds;
 }
 
@@ -2567,9 +2575,9 @@ function activeKinds() {
 async function settledSince(before) {
   const until = rawNow() + 5000;
   await new Promise((r) => setImmediate(r));
-  // The wait's own timer is still listed while its callback runs.
-  for (let own = 0; ; own = 1) {
-    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+  // The wait's own timer is no longer listed when its promise goes on.
+  for (;;) {
+    const more = [...activeKinds()].some(([kind, n]) => n > (before.get(kind) ?? 0));
     if (!more) return true;
     if (rawNow() > until) return false;
     await new Promise((r) => realSetTimeout(r, 10));
@@ -8225,6 +8233,7 @@ function nunjucksThis(target, sent, set, njk) {
 // Where a function is defined, as `file:line:column` relative to the
 // project, found with the inspector (only when a message needs it).
 function fnPlace(fn) {
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the inspector was asked where a function is\n");
   let session;
   try {
     session = new InspectorSession();
@@ -8301,10 +8310,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   const linked = link !== null && (link.keep !== null || link.owned !== null);
   const menu = page === null && !linked ? navigationReply(fn, args) : null;
   const made = menu?.replies.get(menu.key);
-  if (made !== undefined) {
-    navigationHits++;
-    return { okText: made };
-  }
+  if (made !== undefined) return navigationAgain(made);
   let moved = null;
   // The lists of `moved`: where the call is refused for something else, 11ty still keeps their order.
   let movedLists = [];
@@ -8451,7 +8457,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
-    if (menu !== null) menu.replies.set(menu.key, text);
+    if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
     return { okText: text, value: result, moved, ...chained() };
   }
 }
@@ -9330,14 +9336,16 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
   if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
   let writes = null;
   if (follower !== null) {
-    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-    if (!follower.settle()) return without(cant);
+    // Worded only where it is needed: finding a function's place takes the inspector about a second
+    // where many files are loaded.
+    const cant = () => without({ refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` });
+    if (!follower.settle()) return cant();
     if (returnsWritten(r.value)) {
       return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
     }
     if (adds || req.writes === "all") {
       writes = follower.all();
-      if (writes === null) return without(cant);
+      if (writes === null) return cant();
       if (writes.length === 0) writes = null;
     } else if (follower.wrote) {
       writes = [];

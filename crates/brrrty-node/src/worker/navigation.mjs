@@ -4,10 +4,12 @@
 // Only for a function that is known to give the same every time: `findNavigationEntries` of a
 // published @11ty/eleventy-navigation, told by the hash of the file and recorded as it finishes
 // loading. It reads its arguments, JavaScript's own `Object`, `Boolean`, lists and texts, and
-// nothing else, and it changes only what it made. And only for a collection that can't change: one Brrrty keeps, given as a frozen
-// stand-in, whose items' navigation data is texts, numbers and the like. The reply holds the
-// items' `data` by its id, so it stands as long as the collection does: when the worker forgets
-// what Brrrty sent (`dropPersistent`), the next request brings another list.
+// nothing else, and it changes only what it made. And only while what it read is as it was: either the
+// collection can't change (one Brrrty keeps, given as a frozen stand-in), or, where the data isn't
+// frozen, what a version in `READS_KNOWN` reads of it is looked at again before each call
+// (`navigationRead`). In both, the items' navigation data is texts, numbers and the like. The reply
+// holds the items' `data` by its id, so it stands as long as the collection does: when the worker
+// forgets what Brrrty sent (`dropPersistent`), the next request brings another list.
 //
 // The order check needs nothing of this: its workers run every call too, and remember as this does.
 
@@ -30,7 +32,7 @@ const NAVIGATION_FILES = new Set([
   "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
 ]);
 
-// Those `callNavigation` knows what they read of an item.
+// Those `callNavigation` and `navigationRead` know what they read of an item.
 const READS_KNOWN = new Set([
   "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
 ]);
@@ -39,7 +41,8 @@ const READS_KNOWN = new Set([
 const navigationFns = new WeakMap();
 // What a published file is run as, with its hash: its text, or that text made strict (see `asStrict`).
 const navigationTexts = new Map();
-// By the list: whether its items are as above, and the reply for each key.
+// By the list: what was read of it (`navigationRead`), and the reply for each key, or null for those
+// where its items aren't as above.
 let navigationReplies = new WeakMap();
 let navigationHits = 0;
 
@@ -102,20 +105,73 @@ function navigationHeldStill(list) {
   }
 }
 
+// All that a version in `READS_KNOWN` reads of `list`, as one flat list, or null where it can't be told
+// without running the site's code. It looks past the wrappers, whose every read costs more.
+function navigationRead(list) {
+  const out = [idOf, list.length];
+  try {
+    for (const item of list) {
+      if (utilTypes.isProxy(item) || !isPlainObject11ty(item) || !isItem(item)) return null;
+      const data = heldValue(item, "data");
+      // The result refers to `data`, by the id Brrrty gave it.
+      if (utilTypes.isProxy(data) || !isPlainObject11ty(data) || !idOf.has(data)) return null;
+      const nav = heldValue(data, "eleventyNavigation");
+      out.push(data, nav);
+      if (!nav) continue;
+      if (utilTypes.isProxy(nav) || !isPlainObject11ty(nav)) return null;
+      const keys = Reflect.ownKeys(nav);
+      const page = heldValue(data, "page");
+      if (utilTypes.isProxy(page) || !isPlainObject11ty(page)) return null;
+      const url = heldValue(page, "url");
+      out.push(url, keys.length);
+      if (!isPlainValue(url)) return null;
+      for (const k of keys) {
+        const v = heldValue(nav, k);
+        if (typeof k !== "string" || !isPlainValue(v)) return null;
+        out.push(k, v);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return out;
+}
+
 // The replies for the collection this call is given and the key among them, or null where the
 // call must be made.
 function navigationReply(fn, args) {
-  if (!plainReads || S().liveRoot !== null || !navigationFns.has(fn)) return null;
+  if (S().liveRoot !== null || !navigationFns.has(fn)) return null;
   const [list, key] = args;
   if (args.length > 2 || (key !== undefined && typeof key !== "string")) return null;
   if (!Array.isArray(list) || !idOf.has(list) || !navigationBuiltIns()) return null;
-  let replies = navigationReplies.get(list);
-  if (replies === undefined) {
-    replies = plainStandIn(watch(list)) && navigationHeldStill(list) ? new Map() : null;
-    navigationReplies.set(list, replies);
-  }
   // No key and an empty one are the same to it.
-  return replies && { replies, key: key ?? "" };
+  const menu = (replies) => replies && { replies, key: key ?? "" };
+  let known = navigationReplies.get(list);
+  if (plainReads) {
+    if (known === undefined) {
+      known = { read: null, replies: plainStandIn(watch(list)) && navigationHeldStill(list) ? new Map() : null };
+      navigationReplies.set(list, known);
+    }
+    return menu(known.replies);
+  }
+  // Where tags may write to a page's data, more is noted of a read than `itemKeys`.
+  if (writesFollowed || S().itemKeys.size > 0 || !READS_KNOWN.has(navigationFns.get(fn))) return null;
+  const read = navigationRead(list);
+  if (read === null) return null;
+  if (known === undefined || !sameList(known.read, read)) {
+    known = { read, replies: new Map() };
+    navigationReplies.set(list, known);
+  }
+  return menu(known.replies);
+}
+
+// What `navigationReply` gives for `text`, the reply to the call that has just been made. Brrrty is told
+// what a call read of the items' data, which one answered from memory has read as well.
+const navigationMade = (text) => ({ text, itemKeys: [...S().itemKeys] });
+function navigationAgain({ text, itemKeys }) {
+  navigationHits++;
+  for (const k of itemKeys) S().itemKeys.add(k);
+  return { okText: text };
 }
 
 // An item as `callNavigation` hands it over: `data` is read from it once, and so are the two keys
