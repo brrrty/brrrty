@@ -964,6 +964,13 @@ impl JsCalls {
         lock(&self.runtime).as_mut()?.check_planned()
     }
 
+    /// See [`JsRuntime::order_unknown`].
+    pub fn order_unknown(&self) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.order_unknown();
+        }
+    }
+
     /// See [`JsRuntime::waited`].
     pub fn computed_waited(&self) -> bool {
         lock(&self.runtime)

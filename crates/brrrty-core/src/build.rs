@@ -5255,6 +5255,11 @@ fn build_once(
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
     let order_unknown = OrderUnknown::of(&templates);
+    if let Some(c) = &js_calls
+        && (order_unknown.pages.is_some() || order_unknown.names.is_some())
+    {
+        c.order_unknown();
+    }
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
     let placed = crate::order::entry_order_on_node(

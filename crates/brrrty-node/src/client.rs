@@ -766,6 +766,8 @@ pub struct Worker {
     starts: Option<Arc<Vec<Vec<usize>>>>,
     /// See [`JsRuntime::computed_waited`].
     computed_waited: bool,
+    /// See [`JsRuntime::order_unknown`].
+    order_unknown: bool,
     /// How to start one more replay, and what it is told of the loads.
     boot: Option<crate::replay::Boot>,
     loaded: Option<Arc<crate::replay::Loads>>,
@@ -1417,6 +1419,7 @@ impl Worker {
             starters: Vec::new(),
             starts: None,
             computed_waited: false,
+            order_unknown: false,
             boot,
             loaded: None,
             replays_started: false,
@@ -3542,10 +3545,14 @@ impl Worker {
         });
         let differs = noted.as_ref().and_then(|n| n.found());
         match found {
-            Ok(_) if differs.is_some() && !self.serial => JsResult::Failed(self.again_serially(
-                "what an `eleventy.after` handler reads depends on the order of the pages' calls",
-                brrrty_js::serial::Why::State,
-            )),
+            // Where 11ty's order isn't known, one page at a time isn't in it, and what counts on several
+            // orders would be refused: the handler isn't run, and the pages stay as they are.
+            Ok(_) if differs.is_some() && !self.serial && !self.order_unknown => {
+                JsResult::Failed(self.again_serially(
+                    "what an `eleventy.after` handler reads depends on the order of the pages' calls",
+                    brrrty_js::serial::Why::State,
+                ))
+            }
             Ok(found) => {
                 if let Some((handler, name, _)) = differs {
                     let text = op_text("refuseAfter", |t| {
@@ -4568,6 +4575,10 @@ impl JsRuntime for Worker {
 
     fn computed_waited(&self) -> bool {
         self.computed_waited
+    }
+
+    fn order_unknown(&mut self) {
+        self.order_unknown = true;
     }
 
     fn starts(&mut self, orders: Vec<Vec<usize>>) {

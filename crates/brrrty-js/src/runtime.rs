@@ -830,6 +830,9 @@ pub trait JsRuntime: Send {
     fn computed_waited(&self) -> bool {
         false
     }
+    /// 11ty adds the pages in an order that changes from build to build, so rendering them one at a
+    /// time wouldn't be in its order.
+    fn order_unknown(&mut self) {}
     /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data, or one of
     /// the computed functions waited ([`JsRuntime::computed_waited`]). 11ty starts them all at once, in
     /// an order of the pages like these: the check does too, in each. None, or more than

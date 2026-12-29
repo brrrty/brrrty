@@ -475,6 +475,8 @@ function noteHandlers(of = null) {
       const { found, url } = insides(fn);
       // eleventy-img's own handler only logs how many images it made.
       if (/\/node_modules\/(?:.*\/)?@11ty\/eleventy-img\//.test(url)) return hashes;
+      // The interlinker's prints the dead links it found, unless it is told to write them to a file.
+      if (/\/node_modules\/(?:.*\/)?@photogabble\/eleventy-plugin-interlinker\//.test(url) && ["console", "none"].includes(found.get("opts")?.deadLinkReport)) return hashes;
       const budget = { left: NOTED_VALUES };
       for (const [name, value] of found) {
         if (of !== null && !of.some(([at, n]) => at === i && n === name)) continue;
