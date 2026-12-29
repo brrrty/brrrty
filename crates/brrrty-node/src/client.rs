@@ -1913,6 +1913,20 @@ impl Worker {
             }
             if self.seeded && self.calls_begun && !left_out && logged(req.op) {
                 self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
+                // The corpus harness's seeded draws (see `seededStreams` in the worker) give
+                // each call the next number, so which page gets which follows the order of the
+                // calls, and 11ty's preload gives them in 11ty's. The replay check can't see this:
+                // it hands each call the numbers it drew the first time. Nothing this run does
+                // from here on is kept, so it ends at the first draw.
+                if self.drew_seeded && !self.serial {
+                    return Finished::Results {
+                        results: vec![JsResult::Failed(self.again_serially(
+                            "seeded random numbers were drawn",
+                            brrrty_js::serial::Why::SeededDraws,
+                        ))],
+                        page: None,
+                    };
+                }
             }
             if logged(req.op) && !self.calls_begun {
                 self.load_log.push(LoadRecord {
@@ -4300,16 +4314,6 @@ impl JsRuntime for Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        // The corpus harness's seeded draws (see `seededStreams` in the worker) give
-        // each call the next number, so which page gets which follows the order of the calls,
-        // and 11ty's preload gives them in 11ty's. The replay check can't see this: it hands
-        // each call the numbers it drew the first time.
-        if !self.serial && self.drew_seeded {
-            return JsResult::Failed(self.again_serially(
-                "seeded random numbers were drawn",
-                brrrty_js::serial::Why::SeededDraws,
-            ));
-        }
         match self.kept_lists_change() {
             Ok(false) => {}
             Ok(true) => {
