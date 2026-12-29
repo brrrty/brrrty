@@ -223,6 +223,12 @@ impl<'a> JsSession<'a> {
         self.runtime().is_some_and(|rt| rt.waited(&full))
     }
 
+    /// See [`JsRuntime::made_anew`].
+    pub fn made_anew(&mut self, full: &Path) -> bool {
+        let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
+        self.runtime().is_some_and(|rt| rt.made_anew(&full))
+    }
+
     /// Compare a ported file with the value of its port (doctor only).
     pub fn check_port(&mut self, full: &Path, shown: &Path, port: Option<&Value>) {
         if !self.check_ports || !self.on() {

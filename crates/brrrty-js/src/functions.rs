@@ -487,6 +487,8 @@ pub struct Unit {
     /// page's content or layouts: the order a serial build renders pages in
     /// (11ty's), which a name doesn't give (`page 10` sorts before `page 2`).
     pub page: Option<usize>,
+    /// It renders the page's layouts, not its content.
+    pub layouts: bool,
     /// The lists the config's filters gave it.
     pub lists: GivenLists,
 }
@@ -527,6 +529,7 @@ impl Unit {
             id: NEXT_UNIT.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             label: label.into(),
             page: None,
+            layouts: false,
             lists: GivenLists::default(),
         }
     }
@@ -542,10 +545,18 @@ impl UnitGuard {
         Self::start(label.into(), None)
     }
 
-    /// The render of the content or layouts of the page at `page` in the
-    /// build's list of pages.
+    /// The render of the content of the page at `page` in the build's list of pages.
     pub fn enter_page(label: impl Into<Arc<str>>, page: usize) -> UnitGuard {
         Self::start(label.into(), Some(page))
+    }
+
+    /// The render of the layouts of the page at `page`.
+    pub fn enter_layouts(label: impl Into<Arc<str>>, page: usize) -> UnitGuard {
+        Self::resume(&Unit {
+            page: Some(page),
+            layouts: true,
+            ..Unit::new(label)
+        })
     }
 
     /// More calls of `unit`: they keep their order among all of its calls.
