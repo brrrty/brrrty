@@ -87,6 +87,92 @@ pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
     })
 }
 
+/// Up to this many sets, [`real_orders`] can tell which pairs of pages 11ty never swaps.
+const MOST_SETS: usize = 6;
+
+/// Orders 11ty may really add the templates in, to tell which of two pages always comes first after
+/// its graph. [`load_orders`] can't tell that: it has orders 11ty never gives, and with a tag on
+/// pages of many sets it can still miss two pages one way round. `None`: some template has no place
+/// that is known, or there are more than [`MOST_SETS`]. A sample was seen to miss some there.
+pub(crate) fn real_orders(site: &Site) -> Option<Vec<Vec<usize>>> {
+    let known = |t: &OrderTemplate| t.unplaced.is_none() && !t.waits(site.timing);
+    if !site.templates.iter().all(known) {
+        return None;
+    }
+    let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
+    for (i, set) in site.sets.iter().enumerate() {
+        sets.entry(*set).or_default().push(i);
+    }
+    let first = sets.remove(&SetOf::NoFiles).unwrap_or_default();
+    let sets: Vec<Vec<usize>> = sets.into_values().collect();
+    if sets.len() > MOST_SETS {
+        return None;
+    }
+    Some(once_each(some_orders(site, &first, &sets)?))
+}
+
+/// Some of [`every_order`]. The graph starts at the first template and follows its tags, and those of
+/// what it finds, each to its pages in the order they were added. So any two sets are the first ones,
+/// with any two others both ways round after them, and any number of them early. And each set comes
+/// late after what can change the order of its own pages ([`ways_before`]). `None`: that is too much.
+fn some_orders(site: &Site, first: &[usize], sets: &[Vec<usize>]) -> Option<Vec<Vec<usize>>> {
+    let n = sets.len();
+    // Each with how many of its sets load early.
+    let mut rows: Vec<(Vec<usize>, usize)> = Vec::new();
+    let mut start = |with: &[usize]| {
+        let rest = (0..n).filter(|s| !with.contains(s));
+        let row: Vec<usize> = with.iter().copied().chain(rest.clone()).collect();
+        let back: Vec<usize> = with.iter().copied().chain(rest.rev()).collect();
+        for row in [row, back] {
+            rows.extend((0..=n).map(|early| (row.clone(), early)));
+        }
+    };
+    for a in 0..n {
+        start(&[a]);
+        (0..n).filter(|b| *b != a).for_each(|b| start(&[a, b]));
+    }
+    let has_first = !first.is_empty();
+    let own = std::iter::once(first).filter(|_| has_first);
+    let blocks: Vec<Vec<Block>> = own
+        .chain(sets.iter().map(|s| &s[..]))
+        .map(|s| blocks(site, s))
+        .collect();
+    let ways: Vec<Vec<Vec<usize>>> = (0..n)
+        .into_par_iter()
+        .map(|s| match blocks[s + usize::from(has_first)].len() {
+            // Its own pages have one order.
+            0 | 1 => Some(Vec::new()),
+            _ => ways_before(site, &blocks, s + usize::from(has_first), has_first),
+        })
+        .collect::<Option<_>>()?;
+    for (s, ways) in ways.iter().enumerate() {
+        for by in ways {
+            let by = by.iter().filter(|b| !has_first || **b > 0);
+            let by: Vec<usize> = by.map(|b| b - usize::from(has_first)).collect();
+            let with: Vec<usize> = by.iter().copied().chain([s]).collect();
+            start(&with);
+        }
+    }
+    for row in neighbour_rows(n).into_iter().chain(set_orders(n)) {
+        rows.extend((0..=n).map(|early| (row.clone(), early)));
+    }
+    let mut seen = HashSet::new();
+    rows.retain(|row| seen.insert(row.clone()));
+    let uneven = sets.iter().any(|s| uneven(site, s));
+    let run = |(row, early): &(Vec<usize>, usize)| -> Vec<Vec<usize>> {
+        let (now, late) = row.split_at(*early);
+        let run = |apart: bool| {
+            let batch = early_batch(site, first, now.iter().map(|&s| &sets[s]), !apart);
+            let late = late.iter().map(|&s| started(site, &sets[s]));
+            let batches: Vec<_> = std::iter::once(batch).chain(late).collect();
+            added(site, &batches, apart)
+        };
+        let apart = [false, true].into_iter().filter(|a| !a || uneven);
+        apart.map(run).collect()
+    };
+    Some(rows.par_iter().flat_map_iter(run).collect())
+}
+
 fn once_each(mut orders: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
     let mut seen = HashSet::new();
     orders.retain(|o| seen.insert(o.clone()));
@@ -261,31 +347,25 @@ fn blocks(site: &Site, set: &[usize]) -> Vec<Block> {
     blocks.into_iter().map(|(_, block)| block).collect()
 }
 
-/// The orders in which set `s` mixes its blocks when it loads late. That is decided by which of the
-/// things it needs are loaded by then: what each of the sets before it left, together.
-fn late_orders(
+/// Which sets to have before set `s` when it loads late, for each of the things that can decide how it
+/// mixes its blocks: which of what it needs is loaded by then, by all that came before it together.
+/// `None`: more than [`MOST_WAYS`].
+fn ways_before(
     site: &Site,
     sets: &[Vec<Block>],
     s: usize,
     has_first: bool,
 ) -> Option<Vec<Vec<usize>>> {
-    // A set with no JavaScript data file never loads late.
-    if sets[s].len() < 2 || has_first && s == 0 {
-        return Some(Vec::new());
-    }
-    let one_of_each = |set: &Vec<Block>| -> Vec<usize> { set.iter().map(|b| b[0]).collect() };
-    let run = |batches: &[Vec<usize>], apart: bool| {
-        add_batches(
+    let loads = |set: &Vec<Block>| -> BTreeSet<Loads> {
+        let run = add_batches(
             &site.templates,
             &site.layouts,
             &site.input_dir,
             site.timing,
-            batches,
-            apart,
-        )
-    };
-    let loads = |set: &Vec<Block>| -> BTreeSet<Loads> {
-        run(&[one_of_each(set)], false).loads.into_iter().collect()
+            &[one_of_each(set)],
+            false,
+        );
+        run.loads.into_iter().collect()
     };
     let needs = loads(&sets[s]);
     // What can be loaded, with sets that load it.
@@ -314,9 +394,28 @@ fn late_orders(
             return None;
         }
     }
+    Some(found.into_values().collect())
+}
+
+/// The first template of each block of `set`.
+fn one_of_each(set: &[Block]) -> Vec<usize> {
+    set.iter().map(|b| b[0]).collect()
+}
+
+/// The orders in which set `s` mixes its blocks when it loads late (see [`ways_before`]).
+fn late_orders(
+    site: &Site,
+    sets: &[Vec<Block>],
+    s: usize,
+    has_first: bool,
+) -> Option<Vec<Vec<usize>>> {
+    // A set with no JavaScript data file never loads late.
+    if sets[s].len() < 2 || has_first && s == 0 {
+        return Some(Vec::new());
+    }
     let set = started(site, &sets[s].concat());
     let mut orders: Vec<Vec<usize>> = Vec::new();
-    for by in found.values() {
+    for by in ways_before(site, sets, s, has_first)? {
         let before: Vec<usize> = by.iter().flat_map(|&o| one_of_each(&sets[o])).collect();
         let batches = [before, set.clone()];
         for apart in [false, true] {
@@ -603,6 +702,12 @@ pub(crate) mod tests {
         (real, covering_orders(site, first, sets).expect("orders"))
     }
 
+    /// The sample that tells which pairs are kept.
+    pub(crate) fn sampled(site: &Site) -> Vec<Vec<usize>> {
+        let (first, sets) = split(site);
+        some_orders(site, &first, &sets).expect("few ways")
+    }
+
     /// What can be told of the pages kept: `[a, b]` one right after the other, `[a, b, c]` in that
     /// order, `[a]` first, and `[a, a]` last.
     pub(crate) fn told(orders: &[Vec<usize>], kept: &[bool]) -> BTreeSet<Vec<usize>> {
@@ -624,15 +729,20 @@ pub(crate) mod tests {
 
     /// Two to four sets, and maybe pages without data files, of any language, layout and depth.
     pub(crate) fn some_site(any: &mut impl FnMut(usize) -> usize) -> Site {
+        some_site_of(4, any)
+    }
+
+    /// The same, of up to so many sets.
+    pub(crate) fn some_site_of(most: usize, any: &mut impl FnMut(usize) -> usize) -> Site {
         let layouts = [
             ("base.njk", ""),
             ("post.liquid", "base.njk"),
             ("other.md", "base.njk"),
             ("deep.html", "post.liquid"),
         ];
-        let folders = ["", "s0/", "s1/", "s2/", "s3/"];
+        let folders = ["", "s0/", "s1/", "s2/", "s3/", "s4/", "s5/"];
         let mut pages: Vec<(String, &str)> = Vec::new();
-        for folder in &folders[any(2)..3 + any(3)] {
+        for folder in &folders[any(2)..most - 1 + any(3)] {
             for i in 0..1 + any(3) {
                 let language = ["md", "njk", "liquid", "html"][any(4)];
                 let layout = ["", "", "base.njk", "post.liquid", "other.md", "deep.html"][any(6)];
