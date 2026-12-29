@@ -1137,7 +1137,9 @@ function configRecorder() {
     surveySafe = onlyLoads(fn);
     try {
       // Its `on` calls are all made before it returns.
-      return runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+      const result = runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+      linkerRan(fn, options, values.globalData);
+      return result;
     } finally {
       surveySafe = was;
     }
@@ -2616,7 +2618,9 @@ function configRecorder() {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns
       // (a function stays a function: computed data is one).
       for (const [name, data] of Object.entries(values.globalData || {})) {
-        if (typeof data === "function") values.globalData[name] = await writeWrapper.globalData(() => data());
+        if (typeof data !== "function") continue;
+        values.globalData[name] = await writeWrapper.globalData(() => data());
+        linkerGave(data, values.globalData[name]);
       }
       values.ignores = [...ignores];
       await findWrappedWrite(returned);

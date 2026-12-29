@@ -1098,6 +1098,14 @@ impl Calls {
         page[..end.unwrap_or(page.len())].parse().ok()
     }
 
+    /// The functions that 11ty starts at once.
+    pub(crate) fn started(&self) -> BTreeSet<Option<u32>> {
+        (0..self.records.len())
+            .filter(|&i| self.adds(i).is_some())
+            .map(|i| self.records[i].handle)
+            .collect()
+    }
+
     /// The functions calls made that request `i` names: in itself, and in
     /// the dynamic definitions it needs.
     fn uses(&self, i: usize) -> Vec<u64> {
