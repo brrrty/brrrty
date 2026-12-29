@@ -61,6 +61,7 @@ fn engine(config: &[ConfigFilter], rss: bool) -> Engine {
         rss.then_some(Default::default()),
         None,
         None,
+        &Default::default(),
     );
     e
 }

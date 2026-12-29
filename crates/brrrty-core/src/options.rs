@@ -1,5 +1,6 @@
 use crate::frontmatter::Data;
 use crate::problem::{Problem, codes};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 /// Options for one build.
@@ -354,6 +355,8 @@ pub struct ConfigOptions {
     pub nunjucks_globals: Vec<(String, brrrty_js::Value)>,
     /// Filters from the JS config, in the order added.
     pub js_filters: Vec<JsConfigFilter>,
+    /// Plugin filters the config's own replaced.
+    pub replaced_filters: ReplacedFilters,
     /// Every function the JS config put on a JavaScript template's `this` (`addFilter`,
     /// `addShortcode`, `addPairedShortcode` and their async forms, and `addJavaScriptFunction`,
     /// `addJavaScriptFilter`, `addJavaScriptShortcode`, `addPairedJavaScriptShortcode`), as
@@ -793,6 +796,17 @@ impl std::fmt::Debug for JsConfigFilter {
             .field("engine", &self.engine)
             .finish_non_exhaustive()
     }
+}
+
+/// The names of the filters Brrrty runs for a plugin that the JS config added a filter of its own
+/// over, after the plugin, by the engine it did that in: the config's runs there, as the last
+/// registration does in 11ty.
+#[derive(Debug, Clone, Default)]
+pub struct ReplacedFilters {
+    pub nunjucks: HashSet<String>,
+    pub liquid: HashSet<String>,
+    /// On a JavaScript template's `this`.
+    pub javascript: HashSet<String>,
 }
 
 /// A shortcode the JS config added (`addShortcode`, `addPairedShortcode` and their async and

@@ -1168,9 +1168,28 @@ function configRecorder() {
   // own table. 11ty adds a plugin of its own once, so a second time changes nothing.
   const HTML_BASE_FILTERS = ["addPathPrefixToFullUrl", "htmlBaseUrl", "transformWithHtmlBase"];
   const nativeFiltersOf = new Set();
+  // Where in `functions` each of Brrrty's own plugin filters was added: a filter of the config's
+  // after that replaces it, in the engines it is added to (`replacedFilters`).
+  const nativeAt = new Map();
+  const noteNative = (names) => {
+    for (const name of names) nativeAt.set(name, functions.length);
+  };
+  const replacedFilters = () => {
+    const out = { nunjucks: new Set(), liquid: new Set(), javascript: new Set() };
+    for (const [name, at] of nativeAt) {
+      for (const f of functions.slice(at)) {
+        if (f.kind !== "filter" || f.name !== name) continue;
+        for (const engine of f.engine === "all" ? Object.keys(out) : [f.engine]) out[engine].add(name);
+      }
+    }
+    return Object.fromEntries(Object.entries(out).map(([engine, names]) => [engine, [...names]]));
+  };
+  // What the RSS plugin adds besides the HTML `<base>` plugin's (`plugins/rss` in brrrty-core).
+  const RSS_FILTERS = ["eleventyFeedHasUrl", "eleventyFeedSortByDate", "eleventyFeedHead", "getNewestCollectionItemDate", "dateToRfc3339", "dateToRfc822", "absoluteUrl", "htmlToAbsoluteUrls", "rssLastUpdatedDate", "rssDate"];
   const addNativeFilters = (plugin, names) => {
     if (nativeFiltersOf.has(plugin)) return;
     nativeFiltersOf.add(plugin);
+    noteNative(names);
     for (const name of names) functions.push({ kind: "nativeFilter", name: namespaced(name), engine: "all", fn: builtInWrapper(name) });
   };
   // Runs one plugin: Brrrty's own version when it has one, else the plugin itself (`top`: from a
@@ -1231,7 +1250,10 @@ function configRecorder() {
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
         // The RSS plugin adds the HTML `<base>` plugin.
-        if (pkg.native === "rss") addNativeFilters("htmlbase", HTML_BASE_FILTERS);
+        if (pkg.native === "rss") {
+          addNativeFilters("htmlbase", HTML_BASE_FILTERS);
+          noteNative(RSS_FILTERS);
+        }
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
@@ -2625,6 +2647,7 @@ function configRecorder() {
         linkerGave(data, values.globalData[name]);
       }
       values.ignores = [...ignores];
+      values.replacedFilters = replacedFilters();
       await findWrappedWrite(returned);
       // With nothing to run yet, a page's call may still add an `after` handler: its runner
       // goes apart from the functions the config made.

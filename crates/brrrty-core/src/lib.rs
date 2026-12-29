@@ -68,7 +68,7 @@ pub use options::{
     JsLiquidShortcode, JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions, JsPosthtml,
     JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis, JsUnsupported, JsUrlTransforms,
     LateEventsFn, LateProblems, LiquidFn, ListInOrders, MarkdownFn, MarkdownRules, NjkFn,
-    NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, RunMode,
+    NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, ReplacedFilters, RunMode,
     SERVE_STAGING_DIR, StartedJs, TemplateEngines, TemplateLanguage, TransformPage, TransformStage,
     UndatedPage, UrlTransformFn, VirtualTemplate,
 };

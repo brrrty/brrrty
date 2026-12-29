@@ -254,6 +254,16 @@ pub fn apply(
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
 
+    if let Some(replaced) = val("replacedFilters") {
+        for (engine, names) in [
+            ("nunjucks", &mut config.replaced_filters.nunjucks),
+            ("liquid", &mut config.replaced_filters.liquid),
+            ("javascript", &mut config.replaced_filters.javascript),
+        ] {
+            names.extend(strings(get(replaced, engine)));
+        }
+    }
+
     if let Some(Value::Bool(on)) = val("useGitIgnore") {
         // The Rhai config's call comes after, so it wins.
         config.use_gitignore.get_or_insert(*on);

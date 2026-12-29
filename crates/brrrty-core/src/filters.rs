@@ -5,6 +5,7 @@
 //! gives a Nunjucks engine the same set the Liquid engine gets in
 //! `build`, plus the Nunjucks-only ones.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use brrrty_js::FilterFn;
@@ -52,7 +53,8 @@ pub(crate) fn shared(name: &str, f: brrrty_liquid::ArgsFilterFn, takes_safe: boo
 /// the config's filters, and, when the RSS plugin is on (`rss`), its
 /// filters for every engine and those for Nunjucks alone. A later filter
 /// replaces an earlier one of the same name, so a plugin's win over the
-/// config's, as in 11ty.
+/// config's, as in 11ty, except those in `replaced`, which the config added
+/// after the plugin.
 pub fn register_nunjucks_filters(
     engine: &mut Engine,
     js: &[JsConfigFilter],
@@ -60,6 +62,7 @@ pub fn register_nunjucks_filters(
     rss: Option<rss::RssVersion>,
     html_base: Option<rss::HtmlBase>,
     path_prefix: Option<&str>,
+    replaced: &HashSet<String>,
 ) {
     engine.register_eleventy_filters_with(path_prefix);
     for f in js {
@@ -75,9 +78,15 @@ pub fn register_nunjucks_filters(
     }
     if let Some(version) = rss {
         for (name, f) in rss::universal_filters() {
+            if replaced.contains(name) {
+                continue;
+            }
             engine.register_filter(name, shared(name, f, false));
         }
         for (name, f) in rss::nunjucks_filters(version) {
+            if replaced.contains(name) {
+                continue;
+            }
             engine.register_filter(name, f);
             if name == "htmlToAbsoluteUrls" {
                 engine.mark_async_filter(name);
@@ -85,10 +94,13 @@ pub fn register_nunjucks_filters(
         }
     } else if let Some(plugin) = html_base {
         for (name, f) in rss::html_base_filters(plugin, path_prefix.unwrap_or("/")) {
+            if replaced.contains(name) {
+                continue;
+            }
             engine.register_filter(name, shared(name, f, false));
         }
     }
-    if rss.is_some() || html_base.is_some() {
+    if (rss.is_some() || html_base.is_some()) && !replaced.contains("transformWithHtmlBase") {
         // `addAsyncFilter` in 11ty's HTML `<base>` plugin.
         engine.mark_async_filter("transformWithHtmlBase");
     }
