@@ -320,7 +320,7 @@ fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::Tem
     out
 }
 
-/// The context's object `name`, if it has one.
+/// The object the context has under `name`, if it has one.
 pub(crate) fn top_object(scope: &Rc<Scope>, name: &str) -> Option<Value> {
     let vars = scope.tpl.context.vars.borrow();
     match vars.get_own(name) {

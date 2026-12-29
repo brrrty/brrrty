@@ -7614,7 +7614,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     const outer = S().drops;
     const drops = page === null && followsDrops ? (S().drops = itemDrops()) : null;
     try {
-      value = fn.apply(self, handed);
+      value = navigationFns.has(fn) ? callNavigation(fn, self, handed) : fn.apply(self, handed);
       S().follower?.returns(value);
       // Only ever set: a filter the function calls after a wait comes through here too.
       if (S().computed && stillWaits(value)) S().computed.waits = true;
