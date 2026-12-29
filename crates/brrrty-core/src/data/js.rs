@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
-use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, in_turn};
+use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, VarsThis, in_turn};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
@@ -823,7 +823,7 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
     let This::Nunjucks(n) = this else {
         return None;
     };
-    let vars = n.vars.filter(|_| n.filter)?;
+    let vars = n.vars.filter(|_| n.kind == VarsThis::NunjucksFilter)?;
     let Some(Value::String(name)) = args.first() else {
         return None;
     };
@@ -1936,11 +1936,12 @@ impl JsCalls {
                     names.map(value).collect()
                 };
                 let vars = match n.vars {
+                    // The names a function reads are only known for `this.ctx.name`.
+                    Some(_) if n.kind == VarsThis::LiquidFilter => return None,
                     Some(vars) => Some(read(vars)?),
                     None => None,
                 };
-                let kind = if n.filter { "filter" } else { "shortcode" };
-                ((kind, n.base.clone()), vars)
+                ((n.kind.name(), n.base.clone()), vars)
             }
             This::Guarded(v, _) => (("guarded", v.clone()), None),
             This::Value(v) => (("value", v.clone()), None),

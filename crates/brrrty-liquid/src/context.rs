@@ -268,6 +268,12 @@ pub(crate) struct Context<'a> {
     pub cycles: HashMap<String, usize>,
     /// `offset: continue` positions by `continue-variable-collection`.
     pub continues: HashMap<String, Value>,
+    /// Whether `data` and `env` are LiquidJS's `environments` here. Not in a `{% render %}`
+    /// partial, whose parameters Brrrty keeps with its `assign`s, nor in an evaluation over one
+    /// item.
+    pub has_environments: bool,
+    /// The environments as a JavaScript filter is given them, kept until a counter changes.
+    pub environments: std::rc::Rc<RefCell<Option<std::sync::Arc<brrrty_js::TemplateVars>>>>,
     pub break_called: bool,
     pub continue_called: bool,
     /// Bytes written so far, captures included.
@@ -284,6 +290,8 @@ impl<'a> Context<'a> {
             env: HashMap::new(),
             cycles: HashMap::new(),
             continues: HashMap::new(),
+            has_environments: false,
+            environments: Default::default(),
             break_called: false,
             continue_called: false,
             written: 0,

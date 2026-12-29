@@ -721,7 +721,7 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
             base: &base,
             guard: &[],
             vars,
-            filter: true,
+            kind: brrrty_js::functions::VarsThis::NunjucksFilter,
         };
         w.call(
             f,
@@ -773,7 +773,7 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
             base: &base,
             guard: &[],
             vars,
-            filter: false,
+            kind: brrrty_js::functions::VarsThis::NunjucksShortcode,
         };
         w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)
     };

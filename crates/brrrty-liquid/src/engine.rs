@@ -42,7 +42,8 @@ pub struct FilterCtx {
     pub page: Option<Value>,
     /// The data's `eleventy`.
     pub eleventy: Option<Value>,
-    /// A Nunjucks template's variables (`this.ctx`); Liquid has none.
+    /// A Nunjucks template's variables (`this.ctx`), or a Liquid render's data
+    /// (`this.context.environments`).
     pub vars: Option<brrrty_js::VarsSource>,
     /// The positions, input first, of the call's values that are Nunjucks `SafeString`s.
     pub safe: Vec<usize>,

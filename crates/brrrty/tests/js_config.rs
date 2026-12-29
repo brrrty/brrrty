@@ -995,6 +995,64 @@ fn a_liquid_filter_reads_the_pages_data_from_this_context() {
     );
 }
 
+/// What a Liquid filter can't be given of `this.context` refuses the page by name.
+#[test]
+fn a_liquid_filter_is_refused_what_brrrty_lacks_of_this_context() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("scopes", function () { return this.context.scopes.length; });
+  c.addFilter("write", function () { this.context.environments.title = "x"; return ""; });
+  c.addFilter("title", function () { return this.context.environments.title; });
+};
+"#;
+    for (template, why) in [
+        ("{{ 1 | scopes }}", "this.context.scopes"),
+        ("{{ 1 | write }}", "this.context.environments"),
+        ("{% render \"part\" %}", "partial"),
+    ] {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("index.liquid", template),
+                ("_includes/part.liquid", "{{ 1 | title }}"),
+            ],
+            &[],
+        );
+        assert!(!o.status.success(), "{template}: {}", text(&o));
+        assert!(text(&o).contains(why), "{template}: {}", text(&o));
+        assert!(!t.path().join("_site/index.html").exists(), "{template}");
+    }
+}
+
+/// The data is still there after an await, and each page's filter gets its own.
+#[test]
+fn an_async_liquid_filter_reads_each_pages_data_after_an_await() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addAsyncFilter("later", async function (s) {
+    await new Promise((r) => setTimeout(r, 5));
+    return `${s}:${this.context.environments.title}:${"title" in this.context.environments}`;
+  });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("a.liquid", "---\ntitle: A\n---\n{{ 1 | later }}"),
+            ("b.liquid", "---\ntitle: B\n---\n{{ 1 | later }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(page("_site/a/index.html"), "1:A:true");
+    assert_eq!(page("_site/b/index.html"), "1:B:true");
+}
+
 const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("where", function () {
     return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;

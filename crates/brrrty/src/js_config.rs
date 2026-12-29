@@ -868,7 +868,7 @@ fn filter_this(eleventy: &Value) -> Value {
 
 /// The parts of a filter's `this` Brrrty can't give, per engine. Nunjucks's filter `this` is
 /// its render `Context`: `ctx` (the template's variables) and `env` (the `Environment`).
-/// LiquidJS's is its filter context: `context` and `liquid`.
+/// LiquidJS's is its filter context: `context`, of which Brrrty has `environments`, and `liquid`.
 /// `this.ctx` and `this.getVariables()` it does give (see [`brrrty_js::functions::NunjucksThis`]).
 const NUNJUCKS_FILTER_THIS: &[(&str, &str)] = &[
     ("env", "the Nunjucks environment"),
@@ -884,10 +884,7 @@ const NUNJUCKS_FILTER_THIS: &[(&str, &str)] = &[
 ];
 /// A shortcode's `this` is `{ ctx, env, page, eleventy }`.
 const NUNJUCKS_SHORTCODE_THIS: &[(&str, &str)] = &[("env", "the Nunjucks environment")];
-const LIQUID_THIS: &[(&str, &str)] = &[
-    ("context", "LiquidJS's variable scope"),
-    ("liquid", "the LiquidJS engine"),
-];
+const LIQUID_FILTER_THIS: &[(&str, &str)] = &[("liquid", "the LiquidJS engine")];
 
 /// A Liquid shortcode's `this` is `{ ctx, page, eleventy }`. A template whose shortcode names `ctx`
 /// renders in Node, which has it; a read from Brrrty's own Liquid is by another way.
@@ -909,7 +906,7 @@ fn add_filters(
     config: &mut ConfigOptions,
 ) {
     use brrrty_core::{FilterEngine, JsConfigFilter, JsConfigShortcode, JsLiquidShortcode, JsThis};
-    use brrrty_js::functions::{Settle, This};
+    use brrrty_js::functions::{Settle, This, VarsThis};
     let Some(Value::Array(fns)) = get(v, "functions") else {
         return;
     };
@@ -1108,10 +1105,10 @@ fn add_filters(
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
-        // `Some(filter)` for Nunjucks, where `this` carries the template's variables.
+        // `Some(kind)` where `this` may carry the template's variables.
         let make = |settle: Settle,
                     guard: &'static [(&'static str, &'static str)],
-                    nunjucks: Option<bool>|
+                    vars_this: Option<VarsThis>|
          -> brrrty_liquid::ShortcodeFn {
             let (h, n, eleventy, shown, what, stats) = (
                 *h,
@@ -1135,8 +1132,8 @@ fn add_filters(
                 let safe_args = fctx.safe.clone();
                 let _calling =
                     brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
-                let result = match nunjucks {
-                    Some(filter) => {
+                let result = match vars_this {
+                    Some(kind) => {
                         let call = |vars: Option<&std::sync::Arc<brrrty_js::TemplateVars>>| {
                             brrrty_js::functions::with_safe_args(safe_args.clone(), || {
                                 caller.call(
@@ -1145,7 +1142,7 @@ fn add_filters(
                                         base: &this,
                                         guard,
                                         vars,
-                                        filter,
+                                        kind,
                                     }),
                                     all,
                                     settle,
@@ -1153,21 +1150,25 @@ fn add_filters(
                             })
                         };
                         let build = || {
-                            fctx.vars
-                                .as_ref()
-                                .map(brrrty_js::VarsSource::build)
-                                .unwrap_or_default()
+                            match &fctx.vars {
+                            Some(vars) => Ok(vars.build()),
+                            None if kind == VarsThis::LiquidFilter => Err(
+                                "reads `this.context` where Brrrty doesn't have LiquidJS's `environments` (in a `{% render %}` partial, say)"
+                                    .to_string(),
+                            ),
+                            None => Ok(Default::default()),
+                        }
                         };
                         // Most functions never read `this.ctx`: send the variables only to
                         // one that did. The first read answers `NEEDS_CTX`; call again with
                         // them, and from then on send them up front.
                         if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) {
-                            call(Some(&build()))
+                            build().and_then(|vars| call(Some(&vars)))
                         } else {
                             match call(None) {
                                 Err(why) if why.contains(brrrty_js::functions::NEEDS_CTX) => {
                                     reads_ctx.store(true, std::sync::atomic::Ordering::Relaxed);
-                                    call(Some(&build()))
+                                    build().and_then(|vars| call(Some(&vars)))
                                 }
                                 other => other,
                             }
@@ -1178,7 +1179,7 @@ fn add_filters(
                 stats.record(started.elapsed());
                 let safe = brrrty_js::functions::take_safe_result();
                 // Only Nunjucks keeps a `SafeString` safe; Liquid writes its text.
-                if safe && nunjucks.is_some() {
+                if safe && vars_this.is_some_and(|k| k != VarsThis::LiquidFilter) {
                     fctx.returns_safe();
                 }
                 result.map_err(|why| {
@@ -1213,7 +1214,11 @@ fn add_filters(
                 } else {
                     NUNJUCKS_FILTER_THIS
                 },
-                Some(shortcode.is_none()),
+                Some(if shortcode.is_some() {
+                    VarsThis::NunjucksShortcode
+                } else {
+                    VarsThis::NunjucksFilter
+                }),
             );
             match shortcode {
                 // Nunjucks calls a shortcode as a filter of its input and arguments.
@@ -1238,9 +1243,9 @@ fn add_filters(
                 if shortcode.is_some() {
                     LIQUID_SHORTCODE_THIS
                 } else {
-                    LIQUID_THIS
+                    LIQUID_FILTER_THIS
                 },
-                None,
+                shortcode.is_none().then_some(VarsThis::LiquidFilter),
             );
             match shortcode {
                 Some(paired) => {

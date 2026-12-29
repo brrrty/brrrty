@@ -101,7 +101,11 @@ impl<'a> Renderer<'a> {
             engine,
             template: Rc::from(template),
             loader,
-            ctx: Context::new(data),
+            ctx: {
+                let mut ctx = Context::new(data);
+                ctx.has_environments = true;
+                ctx
+            },
             partials: HashMap::new(),
             stack: Vec::new(),
         }
@@ -298,7 +302,8 @@ impl<'a> Renderer<'a> {
                                 _ => None,
                             })),
                     );
-                    let ctx = self.filter_ctx();
+                    let mut ctx = self.filter_ctx();
+                    ctx.vars = self.environments();
                     let out = run(&input, &argv, &ctx)
                         .map_err(|message| RenderErr::new(ErrorKind::Render, message))?;
                     self.check_size(&out)?;
@@ -322,6 +327,32 @@ impl<'a> Renderer<'a> {
         ctx.page = self.ctx.data_get("page");
         ctx.eleventy = self.ctx.data_get("eleventy");
         ctx
+    }
+
+    /// The data a JavaScript filter reads as `this.context.environments`, where Brrrty has
+    /// it exactly.
+    fn environments(&self) -> Option<brrrty_js::VarsSource> {
+        if !self.ctx.has_environments {
+            return None;
+        }
+        let (data, env) = (self.ctx.data.clone(), self.ctx.env.clone());
+        let kept = self.ctx.environments.clone();
+        Some(brrrty_js::VarsSource::new(move || {
+            kept.borrow_mut()
+                .get_or_insert_with(|| {
+                    let mut vars = brrrty_js::TemplateVars::default();
+                    if let Value::Object(o) = &data {
+                        vars.values = o.as_ref().clone();
+                    }
+                    let mut counters: Vec<_> = env.iter().collect();
+                    counters.sort_by(|a, b| a.0.cmp(b.0));
+                    for (k, v) in counters {
+                        vars.values.insert(k.clone(), v.clone());
+                    }
+                    std::sync::Arc::new(vars)
+                })
+                .clone()
+        }))
     }
 
     /// Keeps a filter's result under the output limit, so a loop that

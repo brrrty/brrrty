@@ -8102,16 +8102,20 @@ const NEEDS_CTX = "\u0001needs-ctx";
 // call, so a call never runs twice.
 const MAY_READ_CTX = /\b(ctx|getVariables)\b|\bthis\b(?!\s*\??\.\s*[\p{ID_Start}_$#\\])/u;
 const readsCtxCache = new WeakMap();
-function readsCtx(fn) {
+// The same for a Liquid filter's `this.context`.
+const MAY_READ_CONTEXT = /\bcontext\b|\bthis\b(?!\s*\??\.\s*[\p{ID_Start}_$#\\])/u;
+const readsContextCache = new WeakMap();
+function readsCtx(fn, liquid) {
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
-  let r = readsCtxCache.get(fn);
+  const cache = liquid ? readsContextCache : readsCtxCache;
+  let r = cache.get(fn);
   if (r === undefined) {
     let src = "";
     try {
       src = Function.prototype.toString.call(fn);
     } catch {}
-    r = MAY_READ_CTX.test(src);
-    readsCtxCache.set(fn, r);
+    r = (liquid ? MAY_READ_CONTEXT : MAY_READ_CTX).test(src);
+    cache.set(fn, r);
   }
   return r;
 }
@@ -8169,27 +8173,57 @@ function builtInFilter(name) {
 let builtInPathPrefix = "/";
 const earlyWrappers = new Map();
 let templateSetupDone = false;
+// A Liquid filter's `this.context`, of which Brrrty has `environments`.
+function liquidContext(environments) {
+  const no = (k) => {
+    throw refuse(`reads \`this.context.${String(k)}\`, a part of LiquidJS's variable scope Brrrty doesn't have (it has \`environments\`)`);
+  };
+  const readOnly = () => {
+    throw refuse("writes to `this.context`, which Brrrty gives a filter read-only");
+  };
+  return new Proxy(
+    {},
+    {
+      get: (t, k) => (k === "environments" ? environments() : typeof k === "symbol" ? undefined : no(k)),
+      has: (t, k) => k === "environments" || no(k),
+      getOwnPropertyDescriptor: (t, k) => no(k),
+      ownKeys: () => no("*"),
+      set: readOnly,
+      deleteProperty: readOnly,
+      defineProperty: readOnly,
+      setPrototypeOf: readOnly,
+    },
+  );
+}
+
 function nunjucksThis(target, sent, set, njk) {
-  const base = guardedThis(sent === null ? target : { ...target, ctx: sent.vars }, set);
+  const liquid = njk.kind === "liquid";
+  const filter = njk.kind === "filter";
+  // Where the variables are on `this`, and what a message calls them.
+  const key = liquid ? "context" : "ctx";
+  const named = liquid ? "this.context.environments" : "this.ctx";
+  const base = guardedThis(sent === null ? target : { ...target, [key]: sent.vars }, set);
   const withheld = new Map(njk.withheld);
   const readOnly = (what) => () => {
-    throw refuse(`${what} \`this.ctx\`, which Brrrty gives a function read-only`);
+    throw refuse(`${what} \`${named}\`, which Brrrty gives a function read-only`);
   };
   const failKey = (k) => {
-    throw refuse(`reads \`this.ctx.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
+    throw refuse(`reads \`${named}.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
   };
   if (njk.lazy) {
     // Nothing was sent, as nothing in the function's source says it could get here (see
     // `readsCtx`; `eval` can). The call is never repeated: refuse.
     const need = () => {
       throw refuse(
-        "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
+        liquid
+          ? "reads `this.context` without naming it in its own source, so Brrrty didn't send it (a function that mentions `context` gets it)"
+          : "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
       );
     };
     const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
     return new Proxy(base, {
-      get: (t, k, r) => (k === "ctx" ? absent : njk.filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
-      has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+      get: (t, k, r) => (k === key ? (liquid ? liquidContext(need) : absent) : filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
+      has: (t, k) => k === key || (filter && k === "getVariables") || Reflect.has(t, k),
     });
   }
   // Where a variable is (see `templateVars`).
@@ -8218,13 +8252,14 @@ function nunjucksThis(target, sent, set, njk) {
   const getVariables = function getVariables() {
     return ctx;
   };
+  const given = liquid ? liquidContext(() => ctx) : ctx;
   return new Proxy(base, {
-    get: (t, k, r) => (k === "ctx" ? ctx : njk.filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
-    has: (t, k) => k === "ctx" || (njk.filter && k === "getVariables") || Reflect.has(t, k),
+    get: (t, k, r) => (k === key ? given : filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
+    has: (t, k) => k === key || (filter && k === "getVariables") || Reflect.has(t, k),
     // Not `sent.vars`, which other calls have too.
     getOwnPropertyDescriptor: (t, k) => {
       const d = reflectOwnDescriptor(t, k);
-      if (d && k === "ctx") d.value = ctx;
+      if (d && k === key) d.value = given;
       return d;
     },
   });
@@ -8830,8 +8865,9 @@ function sameForAll(x) {
 
 // `njk` of a request that sends none of the template's variables, by what is called.
 const NJK_WITHOUT_CTX = {
-  filter: { filter: true, lazy: true, withheld: [] },
-  shortcode: { filter: false, lazy: true, withheld: [] },
+  filter: { kind: "filter", lazy: true, withheld: [] },
+  shortcode: { kind: "shortcode", lazy: true, withheld: [] },
+  liquid: { kind: "liquid", lazy: true, withheld: [] },
 };
 
 // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: the class of
@@ -8860,7 +8896,7 @@ function callFunction(req) {
   const set = req.guard !== undefined ? guardFor(fromWire(req.guard)) : null;
   // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
   const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
-  if (njk !== undefined && njk.lazy && readsCtx(fn)) return { refused: NEEDS_CTX };
+  if (njk !== undefined && njk.lazy && readsCtx(fn, njk.kind === "liquid")) return { refused: NEEDS_CTX };
   const thisArg =
     req.javascriptFunctions !== undefined
       ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
