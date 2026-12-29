@@ -78,8 +78,15 @@ fn an_after_handler_added_by_a_page_call_that_throws_fails_the_build() {
     if !node() {
         return;
     }
-    let t = site("on", "eleventy.after", "() => { throw new Error('late boom'); }");
+    let t = site(
+        "on",
+        "eleventy.after",
+        "() => { throw new Error('late boom'); }",
+    );
     let (o, out) = build(&t);
     assert!(!o.status.success(), "{out}");
-    assert!(out.contains("eleventy.after handler threw Error: late boom"), "{out}");
+    assert!(
+        out.contains("eleventy.after handler threw Error: late boom"),
+        "{out}"
+    );
 }

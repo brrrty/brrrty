@@ -389,6 +389,8 @@ pub struct ConfigOptions {
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
     /// run in Node around the build.
     pub js_events: Option<JsEvents>,
+    /// Set where the config registered no handler as it loaded (`js_events` is `None`).
+    pub js_late_events: Option<JsLateEvents>,
     /// The Node that loaded the JS config, when it did.
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
@@ -978,6 +980,23 @@ pub type EventsFn = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// The `after` handlers a page's call may add while pages render. 11ty emits those events once
+/// the pages are written, with the handlers it has by then. A `before` event has passed.
+#[derive(Clone)]
+pub struct JsLateEvents {
+    /// Whether one has been added. Asked once the last page's calls are done.
+    pub added: LateEventsFn,
+    pub events: JsEvents,
+}
+
+pub type LateEventsFn = std::sync::Arc<dyn Fn() -> Result<bool, String> + Send + Sync>;
+
+impl std::fmt::Debug for JsLateEvents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsLateEvents").finish_non_exhaustive()
+    }
+}
 
 impl std::fmt::Debug for JsEvents {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
