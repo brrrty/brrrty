@@ -88,6 +88,7 @@ fn every_line_the_client_strips_is_a_comment() {
         include_str!("../src/worker/twins.mjs"),
         "\n",
         include_str!("../src/worker/windows.mjs"),
+        "\n",
         include_str!("../src/worker/with_locals.mjs"),
         "\n",
         include_str!("../src/worker/main.mjs"),
