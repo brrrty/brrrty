@@ -1183,6 +1183,81 @@ fn a_filter_is_refused_data_that_cant_cross_from_the_templates_variables() {
     );
 }
 
+/// What a template or a computed value sets over data that can't cross. The output is 11ty 3.1.8's.
+/// Set whole it is known, but not where 11ty lists it; set inside, the rest is still lacking.
+#[test]
+fn a_filter_reads_what_was_set_over_data_that_cant_cross() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const vars = (self) => (self.context ? self.context.environments : self.ctx);
+  c.addFilter("get", function (k) { return typeof vars(this)[k]; });
+  c.addFilter("keys", function () { return Object.keys(vars(this)).join(","); });
+};
+"#;
+    let whole = "---\neleventyComputed:\n  fn: whole\n---\n";
+    let nested = "---\neleventyComputed:\n  fn:\n    x: nested\n---\n";
+    let (get, keys) = (r#"{{ "fn" | get }}"#, r#"{{ "" | keys }}"#);
+    let set = r#"{% set fn = "mine" %}"#;
+    let pages = [
+        ("whole.liquid", format!("{whole}{get}"), Some("string")),
+        ("whole.njk", format!("{whole}{get}"), Some("string")),
+        ("set.njk", format!("{set}{get}"), Some("string")),
+        ("nested.liquid", format!("{nested}{get}"), None),
+        ("nested.njk", format!("{nested}{get}"), None),
+        ("whole.liquid", format!("{whole}{keys}"), None),
+        ("whole.njk", format!("{whole}{keys}"), None),
+        ("set.njk", format!("{set}{keys}"), None),
+    ];
+    let mut wrong = Vec::new();
+    for (name, page, expected) in &pages {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("_data/fn.js", "module.exports = () => () => 1;"),
+                (name, page),
+            ],
+            &[],
+        );
+        let stem = name.split('.').next().unwrap();
+        let got = fs::read_to_string(t.path().join(format!("_site/{stem}/index.html"))).ok();
+        if got.as_deref() != *expected || o.status.success() != expected.is_some() {
+            wrong.push(format!("{name}: {page}\n{got:?}\n{}", text(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// `this.ctx` lists what the template set in the order it did, and a key the data has in its place.
+/// The order is 11ty 3.1.8's.
+#[test]
+fn a_nunjucks_filter_lists_variables_in_the_order_they_were_set() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("keys", function () { return Object.keys(this.ctx).join(","); });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_data/ok.json", "\"fine\""),
+            (
+                "index.njk",
+                r#"{% set ok = "mine" %}{% set zz = 1 %}{% set aa = 1 %}{% set zz = 2 %}{{ "" | keys }}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "ok,eleventy,pkg,page,collections,zz,aa"
+    );
+}
+
 /// A permalink and a computed value are rendered with the data too.
 #[test]
 fn a_filter_in_a_permalink_or_computed_value_is_refused_data_that_cant_cross() {
