@@ -2556,10 +2556,12 @@ async function together(req) {
   return { dropShared, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
-// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+// How many of each kind of thing (a timer, a file, a socket) Node waits for, without the timer of the
+// replies held back: it may be gone at the next count, and one of the site's would pass for it.
 function activeKinds() {
   const kinds = new Map();
   for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  if (heldTimer !== null) kinds.set("Timeout", (kinds.get("Timeout") ?? 0) - 1);
   return kinds;
 }
 
@@ -2567,9 +2569,9 @@ function activeKinds() {
 async function settledSince(before) {
   const until = rawNow() + 5000;
   await new Promise((r) => setImmediate(r));
-  // The wait's own timer is still listed while its callback runs.
-  for (let own = 0; ; own = 1) {
-    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+  // The wait's own timer is no longer listed when its promise goes on.
+  for (;;) {
+    const more = [...activeKinds()].some(([kind, n]) => n > (before.get(kind) ?? 0));
     if (!more) return true;
     if (rawNow() > until) return false;
     await new Promise((r) => realSetTimeout(r, 10));
