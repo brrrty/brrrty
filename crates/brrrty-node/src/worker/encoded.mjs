@@ -52,9 +52,12 @@ function encodedKey(addon, options) {
     const { fileOut, input } = options;
     if (typeof fileOut !== "string" || !ENCODED_FILE.test(fileOut) || !isObject(input)) return null;
     let source;
-    if (Buffer.isBuffer(input.buffer)) {
-      if (input.file || !isPicture(input.buffer)) return null;
-      source = sha256(input.buffer);
+    // Sharp's `clone()` leaves a plain `Uint8Array` of a `Buffer`.
+    if (input.buffer instanceof Uint8Array) {
+      const { buffer, byteOffset, byteLength } = input.buffer;
+      const bytes = Buffer.from(buffer, byteOffset, byteLength);
+      if (input.file || !isPicture(bytes)) return null;
+      source = sha256(bytes);
     } else {
       if (typeof input.file !== "string" || input.file === "") return null;
       const file = path.resolve(input.file);
