@@ -319,6 +319,20 @@ fn a_list_added_to_after_the_call_returned_is_refused() {
     );
 }
 
+/// The worker holds replies back for 50 ms at most, by a timer of its own. One that ran out during the
+/// calls was taken for the site's, whose late write nothing waited for then.
+#[test]
+fn a_late_write_after_a_call_that_took_long_is_refused() {
+    refused_in_the_middle(
+        "",
+        "if (slug === 'b1') {
+      const l = on('a1').seen = [];
+      for (const end = performance.now() + 120; performance.now() < end; );
+      (async () => { await wait(300); l.push(slug); })();
+    }",
+    );
+}
+
 /// With three folders there are more orders than the check's two workers take: the others try the rest.
 #[test]
 fn a_function_that_gives_the_same_in_every_order_is_followed_with_three_folders() {
