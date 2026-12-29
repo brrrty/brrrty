@@ -337,6 +337,65 @@ fn a_page_that_reads_what_a_failed_callback_set_inside_a_value_is_refused() {
     assert!(page("y").is_some(), "{out}");
 }
 
+/// 11ty counts the key, so a Liquid page that shows or tests the count is refused (it wrote 2 for 3).
+#[test]
+fn a_liquid_size_of_what_a_failed_callback_added_to_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const SET: &str = "p.data.origin.data.settings.iso.number = 3;";
+    const ASSIGN: &str = "{% assign i = collections.post[0].data.origin.data.settings.iso %}";
+    let printed = format!("{ASSIGN}[{{{{ i.size }}}}]");
+    let tested = format!("{ASSIGN}{{% if i.size > 2 %}}y{{% else %}}n{{% endif %}}");
+    // Nothing was added to the other post's, nor to what is beside it.
+    let other = "[{{ collections.post[1].data.origin.data.settings.iso.size }}]";
+    let beside = "[{{ collections.post[0].data.origin.data.settings.size }}]";
+    let (page, out) = built_origin(
+        SET,
+        &[
+            ("printed.liquid", &printed),
+            ("tested.liquid", &tested),
+            ("other.liquid", other),
+            ("beside.liquid", beside),
+        ],
+    );
+    assert_eq!((page("printed"), page("tested")), (None, None), "{out}");
+    assert!(
+        out.contains("printed.liquid") && out.contains("tested.liquid"),
+        "{out}"
+    );
+    assert!(out.contains("collection `a` failed"), "{out}");
+    assert_eq!(page("other").as_deref(), Some("[2]"), "{out}");
+    assert_eq!(page("beside").as_deref(), Some("[1]"), "{out}");
+    // The page's own data, in its layout.
+    let (page, out) = built_origin(
+        SET,
+        &[
+            ("p/p.json", "{\"layout\":\"own.liquid\"}"),
+            (
+                "_includes/own.liquid",
+                "[{{ origin.data.settings.iso.size }}]",
+            ),
+        ],
+    );
+    assert_eq!(page("p/one"), None, "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("[2]"), "{out}");
+}
+
+/// The same for a key added to an item's `data`.
+#[test]
+fn a_liquid_size_of_an_items_data_a_failed_callback_added_to_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "p.data.k = 1; p.fn = () => 1;",
+        &[("z.liquid", "[{{ collections.post[0].data.size }}]"), URLS],
+    );
+    assert_eq!(page("z"), None, "{out}");
+    assert!(page("y").is_some(), "{out}");
+}
+
 /// What else the callback may do inside the value. The page that shows it is refused.
 #[test]
 fn other_changes_inside_a_value_are_withheld_too() {
