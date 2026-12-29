@@ -147,31 +147,22 @@ fn with_lost(keys: Option<Arc<[String]>>, lost: &[String]) -> Option<Arc<[String
     (!all.is_empty()).then(|| all.into())
 }
 
-/// The [`traps::object_id`] of every version of the items of `versions`, and of their `data`.
-fn ids_of<'a>(versions: impl Iterator<Item = &'a Value>) -> HashSet<usize> {
-    versions
-        .flat_map(|v| [object(v), data_of(v)])
-        .flatten()
-        .map(|o| traps::object_id(o))
-        .collect()
-}
+/// What was made of a value, by its address and the paths left out. Holds the value too, so that no
+/// other takes its address.
+type Carved = HashMap<(usize, Vec<Vec<String>>), (Value, Option<Value>)>;
 
 /// Makes values that lack some keys inside them, each once: pages may have one object, and have one
 /// after it too.
 pub(crate) struct Carver {
     holders: Holders,
-    /// By address and the paths left out. Holds what it was made of, so no other takes its address.
-    made: HashMap<(usize, Vec<Vec<String>>), (Value, Option<Value>)>,
+    made: Carved,
 }
 
 impl Carver {
     /// `versions`: every version of every collection item.
     pub fn new<'a>(versions: impl Iterator<Item = &'a Value>) -> Carver {
         Carver {
-            holders: Holders {
-                items: ids_of(versions),
-                ..Holders::default()
-            },
+            holders: Holders::of(versions),
             made: HashMap::new(),
         }
     }
@@ -259,8 +250,7 @@ impl Remade {
     /// Make anew the items of `old` whose data changed, and those whose own data holds items (a
     /// page that paginates a collection). The new item of each, if it has one.
     pub fn remake(&mut self, old: &[OldItem]) -> Vec<Option<Value>> {
-        let mut holders = Holders::default();
-        holders.items = ids_of(old.iter().flat_map(|item| &item.versions));
+        let mut holders = Holders::of(old.iter().flat_map(|item| &item.versions));
         self.swaps.clear();
         self.looked_at = self.looked_at();
         self.seen = SwapMemo::default();
@@ -414,6 +404,15 @@ struct Holders {
 }
 
 impl Holders {
+    /// `versions`: every version of every item.
+    fn of<'a>(versions: impl Iterator<Item = &'a Value>) -> Holders {
+        let objects = versions.flat_map(|v| [object(v), data_of(v)]).flatten();
+        Holders {
+            items: objects.map(|o| traps::object_id(o)).collect(),
+            ..Holders::default()
+        }
+    }
+
     fn holds_item(&mut self, v: &Value) -> bool {
         self.visits += 1;
         let at = if let Value::Object(o) = v {
