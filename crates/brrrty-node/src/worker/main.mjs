@@ -8329,23 +8329,29 @@ function gotten(o, get) {
   }
 }
 
-// What `o` holds now, as a flat list.
-function heldBy(o) {
-  if (utilTypes.isDate(o)) return [Date.prototype.getTime.call(o)];
+// What `o` holds now, as a flat list, and how to compare it (see `stillHolds`).
+function look(o) {
+  if (Array.isArray(o)) {
+    const held = [];
+    for (let i = 0; i < o.length; i++) held.push(o[i]);
+    return { kind: "list", held };
+  }
+  if (utilTypes.isDate(o)) return { kind: "other", held: [Date.prototype.getTime.call(o)] };
   const held = [];
   if (utilTypes.isMap(o)) {
     for (const [k, v] of Map.prototype.entries.call(o)) held.push(k, v);
-    return held;
+    return { kind: "other", held };
   }
-  if (Array.isArray(o)) {
-    for (let i = 0; i < o.length; i++) held.push(o[i]);
-    return held;
-  }
+  let kind = "plain";
   for (const key of Object.keys(o)) {
     const d = Object.getOwnPropertyDescriptor(o, key);
-    held.push(key, "value" in d ? d.value : gotten(o, d.get));
+    if ("value" in d) held.push(key, d.value);
+    else {
+      kind = "other";
+      held.push(key, gotten(o, d.get));
+    }
   }
-  return held;
+  return { kind, held };
 }
 
 // The worker's view of an item is the item: `lentCall` may put one where the other was.
@@ -8372,15 +8378,8 @@ function stillHolds({ o, kind }, held) {
     for (let i = 0; i < keys.length; i++) if (keys[i] !== held[2 * i] || !isStill(o[keys[i]], held[2 * i + 1])) return false;
     return true;
   }
-  const now = heldBy(o);
+  const now = look(o).held;
   return now.length === held.length && now.every((x, i) => isStillGotten(x, held[i]));
-}
-
-function kindOf(o) {
-  if (utilTypes.isDate(o) || utilTypes.isMap(o)) return "other";
-  if (Array.isArray(o)) return "list";
-  for (const key of Object.keys(o)) if (!("value" in Object.getOwnPropertyDescriptor(o, key))) return "other";
-  return "plain";
 }
 
 // Notes that the render `unit` was given `value`, with the lists and objects inside it. Whether that
@@ -8392,10 +8391,9 @@ function noteGiven(unit, value) {
   if (first) {
     given = {
       // By list or object: what it held when the render was given it (`held`) and when it was last
-      // compared (`before`).
-      parts: new WeakMap(),
-      // Those, for as long as the render's record holds on to them, and after that.
-      holds: [],
+      // compared (`before`). `looseParts` has those the render's record no longer holds on to.
+      parts: new Map(),
+      looseParts: new WeakMap(),
       loose: [],
       // How many values they hold, and how many may be compared by now.
       size: 0,
@@ -8413,28 +8411,29 @@ function noteGiven(unit, value) {
   const todo = [value];
   while (todo.length > 0) {
     const o = todo.pop();
-    let part = given.parts.get(o);
+    let part = given.parts.get(o) ?? given.looseParts.get(o);
     let held;
     if (part === undefined) {
-      held = heldBy(o);
-      const kind = kindOf(o);
-      part = { o, kind, held, before: held, walk };
-      given.parts.set(o, part);
+      const { kind, held: now } = look(o);
+      held = now;
       // What a frozen list or object holds stays; what is inside that may not.
-      if (kind === "other" || !objectIsFrozen(o)) {
-        given.holds.push(part);
-        given.size += held.length + 1;
-      }
+      const fixed = kind !== "other" && objectIsFrozen(o);
+      part = { o, kind, fixed, held, before: held, walk };
+      given.parts.set(o, part);
+      if (!fixed) given.size += held.length + 1;
     } else {
       if (part.walk === walk) continue;
       part.walk = walk;
-      held = stillHolds(part, part.held) ? part.held : heldBy(o);
+      held = stillHolds(part, part.held) ? part.held : look(o).held;
     }
     for (const x of held) if (mayBeKept(x)) todo.push(x);
   }
-  if (given.holds.length > HELD_PARTS) {
-    for (const part of given.holds) given.loose.push(new WeakRef(part.o));
-    given.holds = [];
+  if (given.parts.size > HELD_PARTS) {
+    for (const [o, part] of given.parts) {
+      given.looseParts.set(o, part);
+      if (!part.fixed) given.loose.push(new WeakRef(o));
+    }
+    given.parts = new Map();
   }
   return first;
 }
@@ -8509,15 +8508,19 @@ function compareGiven(given) {
     // `lentCall` puts a list back in the order the page was given it in.
     if (!stillHolds(part, part.held)) changed = true;
   };
-  for (const part of given.holds) compare(part);
+  for (const part of given.parts.values()) if (!part.fixed) compare(part);
   given.loose = given.loose.filter((ref) => {
     const o = ref.deref();
-    if (o !== undefined) compare(given.parts.get(o));
+    if (o !== undefined) compare(given.looseParts.get(o));
     return o !== undefined;
   });
   given.credit = Math.max(0, given.credit - given.size);
   given.size = size;
-  for (const part of moved) part.before = heldBy(part.o);
+  for (const part of moved) {
+    const { kind, held } = look(part.o);
+    part.kind = kind;
+    part.before = held;
+  }
   return changed;
 }
 
