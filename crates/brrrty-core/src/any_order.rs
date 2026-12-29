@@ -264,14 +264,30 @@ fn same(a: &Value, b: &Value) -> bool {
 pub(crate) struct Lists {
     /// The different ones.
     pub lists: Vec<Value>,
-    /// Which of them each order gives.
-    pub by_order: Vec<usize>,
+    /// The same as the numbers of their pages, and which of them each order gives.
+    pub found: crate::ListInOrders,
+}
+
+impl Lists {
+    fn orders(&self) -> crate::list_pairs::Orders<'_> {
+        crate::list_pairs::Orders {
+            lists: &self.found.lists,
+            by_order: &self.found.by_order,
+            made_up: self.found.made_up,
+        }
+    }
 }
 
 type Collections = Arc<IndexMap<String, Value>>;
 
-/// More orders than this, and a page that depends on them is refused untried.
-const MAX_TRIES: usize = 128;
+/// More orders than this, and a page that depends on them is refused untried, however few pages the
+/// site has.
+pub(crate) const MOST_TRIES: usize = 256;
+
+/// The same for a site of `pages` pages. Each try is a render, so a large site has fewer.
+pub(crate) fn max_tries(pages: usize) -> usize {
+    (100_000 / pages.max(1)).clamp(128, MOST_TRIES)
+}
 
 /// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
 /// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
@@ -279,6 +295,10 @@ const MAX_TRIES: usize = 128;
 pub(crate) fn max_calls(pages: usize) -> usize {
     (100_000 / pages.max(1)).clamp(200, 20_000)
 }
+
+/// How many times as many calls a page may take to functions known to keep nothing. One such call is
+/// made once for all the pages that ask it, and pages that read one list mostly ask the same.
+const KNOWN_CALLS: usize = 10;
 
 /// The collections whose list follows the order 11ty adds the pages in, and
 /// `collections` with their lists in each order.
@@ -288,6 +308,8 @@ pub(crate) struct Unsettled<'a> {
     pub lists: BTreeMap<String, Lists>,
     /// See [`max_calls`].
     pub max_calls: usize,
+    /// See [`max_tries`].
+    pub max_tries: usize,
     /// The trap a read of each of them is.
     pub traps: Arc<BTreeSet<String>>,
     /// Sets the traps of a `collections` made here, for as long as the build
@@ -328,19 +350,9 @@ impl Unsettled<'_> {
             .iter()
             .filter(|(name, _)| asked.names || asked.lists.contains(*name))
             .collect();
-        let orders = read.first().map_or(1, |(_, l)| l.by_order.len());
-        // Made when 11ty had added other pages: which order of the one goes
-        // with which of the other isn't known.
-        if read.iter().any(|(_, l)| l.by_order.len() != orders) {
-            return None;
-        }
-        let mut seen = HashSet::new();
+        let orders: Vec<_> = read.iter().map(|(_, l)| l.orders()).collect();
         let mut tries: Vec<IndexMap<String, Value>> = Vec::new();
-        for n in 0..orders {
-            let which: Vec<usize> = read.iter().map(|(_, l)| l.by_order[n]).collect();
-            if !seen.insert(which.clone()) {
-                continue;
-            }
+        for which in crate::list_pairs::together(&orders, self.max_tries)? {
             let mut c = self.base.as_ref().clone();
             for ((name, l), at) in read.iter().zip(which) {
                 c.insert((*name).clone(), l.lists[at].clone());
@@ -358,7 +370,7 @@ impl Unsettled<'_> {
         } else {
             tries.into_iter().map(Arc::new).collect()
         };
-        if tries.len() > MAX_TRIES {
+        if tries.len() > self.max_tries {
             return None;
         }
         tries.shrink_to_fit();
@@ -514,6 +526,7 @@ fn in_every_order<T>(
     // The render, and whether it hit a trap that asks for one more of them.
     let shared = Arc::new(Mutex::new(Shared::default()));
     let new_calls = std::cell::Cell::new(0);
+    let known_calls = std::cell::Cell::new(0);
     let strayed = std::cell::Cell::new(false);
     let kept_calls = std::cell::Cell::new(0);
     let forget_last = || {
@@ -529,6 +542,7 @@ fn in_every_order<T>(
             asked.lists.insert(name.to_string());
         }
         new_calls.set(guard.new_calls());
+        known_calls.set(guard.known_calls());
         strayed.set(guard.strayed());
         if how == Trying::Kept {
             kept_calls.set(guard.kept_calls());
@@ -588,7 +602,8 @@ fn in_every_order<T>(
                 return tried;
             }
             // Told by the calls of one page alone, so it's the same in every build.
-            if compared && new_calls.get().saturating_mul(tries.len()) > unsettled.max_calls {
+            let calls = new_calls.get().max(known_calls.get() / KNOWN_CALLS);
+            if compared && calls.saturating_mul(tries.len()) > unsettled.max_calls {
                 return refuse_reads(first, &asked, MANY_CALLS);
             }
             match &kept {

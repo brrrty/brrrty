@@ -1156,11 +1156,15 @@ const NOT_NAMES = new Set(["this", "arguments", "super", "import", "class", "awa
 //
 // `page.data.key.deeper` reads an object of the site's, where a getter would run its code with the
 // page's own object: `held(paths)` says whether each of those paths, on every page, is plain values.
+//
+// Gives "all" when there is no `slice`: which pages are in the list doesn't follow their order then,
+// and it has them in that order (or its reverse). "some" when there is one.
 function onlyListsPages(fn, held = () => false) {
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
   const tokens = pureTokens(Function.prototype.toString.call(fn));
   if (tokens === null) return false;
   let at = 0;
+  let cut = false;
   const deep = [];
   const is = (v, t = "p") => tokens[at] !== undefined && tokens[at].t === t && tokens[at].v === v;
   const take = (v, t) => is(v, t) && ++at > 0;
@@ -1268,13 +1272,14 @@ function onlyListsPages(fn, held = () => false) {
         if (!lambda(test, constants)) return false;
         take(",");
       } else if (method === "slice") {
+        cut = true;
         while (take("-") || take("n", "x") || take(","));
       }
       if (!take(")")) return false;
     }
     return true;
   };
-  return lambda(list) && at === tokens.length && (deep.length === 0 || held(deep));
+  return lambda(list) && at === tokens.length && (deep.length === 0 || held(deep)) && (cut ? "some" : "all");
 }
 
 // Whether a collection callback's result follows the order of the pages only through one sort:

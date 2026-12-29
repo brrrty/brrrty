@@ -1778,8 +1778,7 @@ pub(crate) fn build(
             for list in &mut lists {
                 writes.remade.update(list);
             }
-            let by_order = found.by_order;
-            (name, crate::any_order::Lists { lists, by_order })
+            (name, crate::any_order::Lists { lists, found })
         })
         .collect();
     Built {
@@ -1938,6 +1937,33 @@ mod tests {
         assert!(missed.is_empty(), "{missed:#?} of {tried:#?}");
     }
 
+    /// What can be told of two lists read together: which pages are in the same place, from the start
+    /// (0) or the end (1), and which is in a place before (2) or after (3) one of the other list.
+    fn told_together<'a>(
+        tries: impl Iterator<Item = (&'a Vec<usize>, &'a Vec<usize>)>,
+    ) -> BTreeSet<(usize, usize, usize)> {
+        let mut told = BTreeSet::new();
+        for (x, y) in tries {
+            for (i, &a) in x.iter().enumerate() {
+                for (j, &b) in y.iter().enumerate() {
+                    told.insert((
+                        a,
+                        b,
+                        match i.cmp(&j) {
+                            std::cmp::Ordering::Less => 2,
+                            std::cmp::Ordering::Equal => 0,
+                            std::cmp::Ordering::Greater => 3,
+                        },
+                    ));
+                    if x.len() - i == y.len() - j {
+                        told.insert((a, b, 1));
+                    }
+                }
+            }
+        }
+        told
+    }
+
     /// The orders put together for many sets, after 11ty's graph, checked against every order there is,
     /// on random sites with tags and templates that paginate one. Where they can't tell all that 11ty
     /// may give, they must say so, and still have any two pages both ways round.
@@ -1945,7 +1971,10 @@ mod tests {
     fn what_tags_do_to_a_list_is_covered_or_refused() {
         use load_orders::tests::{numbers, real_and_tried, some_site, told};
         let mut any = numbers(4404);
+        // Its own, so that the sites are the same with and without a second list.
+        let mut more = numbers(1142);
         let (mut covered, mut pairs_only) = (0, 0);
+        let mut together = [0; 2];
         for nth in 0..300 {
             let site = some_site(&mut any);
             let tagged = 1 + any(4);
@@ -2015,9 +2044,11 @@ mod tests {
                 let tried = pages(&tried);
                 let list: BTreeSet<usize> = (0..of.len()).filter(|p| kept[*p]).collect();
                 let cover = tried.cover(&list);
-                let Some(tried) = tried.of_pages() else {
+                let tried_pages = tried;
+                let Some(tried) = tried_pages.of_pages() else {
                     continue;
                 };
+                let tried_orders = tried.clone();
                 let real = pages(&real)
                     .of_pages()
                     .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
@@ -2033,7 +2064,8 @@ mod tests {
                     }
                 };
                 *(if cover { &mut covered } else { &mut pairs_only }) += 1;
-                let (real, tried) = (what(&real), what(&tried));
+                let all_real = real;
+                let (real, tried) = (what(&all_real), what(&tried));
                 let missed: Vec<_> = real.difference(&tried).collect();
                 let shown: Vec<_> = of
                     .iter()
@@ -2042,9 +2074,55 @@ mod tests {
                     .map(|&t| (&all.entries[t].input_path, &all.entries[t].membership.tags))
                     .collect();
                 assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+                // Those made up for the list miss nothing that can be told of it, covered or not.
+                let list: Vec<usize> = list.into_iter().collect();
+                let any = ListInOrders::any(&list).expect("a short list").lists;
+                let (all, any) = (told(&all_real, &kept), told(&any, &kept));
+                let missed: Vec<_> = all.difference(&any).collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+                // A page may read another list too, with its own made-up orders or 11ty's.
+                let most = more(4);
+                let other: Vec<bool> = of.iter().map(|_| more(4) >= most).collect();
+                let own = |orders: &[Vec<usize>], kept: &[bool]| -> Vec<Vec<usize>> {
+                    let own = |o: &Vec<usize>| o.iter().copied().filter(|p| kept[*p]).collect();
+                    orders.iter().map(own).collect()
+                };
+                let lists = [&kept, &other].map(|kept| own(&all_real, kept));
+                let real = told_together(lists[0].iter().zip(&lists[1]));
+                let second: Vec<usize> = (0..of.len()).filter(|p| other[*p]).collect();
+                let other_cover = tried_pages.cover(&second.iter().copied().collect());
+                let theirs = |kept: &[bool]| ListInOrders {
+                    lists: own(&tried_orders, kept),
+                    by_order: (0..tried_orders.len()).collect(),
+                    made_up: false,
+                };
+                let any = |list: &[usize]| ListInOrders::any(list).expect("a short list");
+                for (made_up, read) in [
+                    (2, [any(&list), any(&second)]),
+                    (1, [any(&list), theirs(&other)]),
+                ] {
+                    // 11ty's are given only where they cover the list.
+                    if made_up == 1 && !other_cover {
+                        continue;
+                    }
+                    let orders = read.each_ref().map(|l| crate::list_pairs::Orders {
+                        lists: &l.lists,
+                        by_order: &l.by_order,
+                        made_up: l.made_up,
+                    });
+                    let tries = crate::list_pairs::together(&orders, 10_000).expect("tries");
+                    let tried = tries
+                        .iter()
+                        .map(|t| (&read[0].lists[t[0]], &read[1].lists[t[1]]));
+                    let tried = told_together(tried);
+                    let missed: Vec<_> = real.difference(&tried).collect();
+                    assert!(missed.is_empty(), "{nth}: {missed:?} of {made_up} made up");
+                    together[made_up - 1] += 1;
+                }
             }
         }
         assert!(covered > 300 && pairs_only > 100, "{covered}, {pairs_only}");
+        assert!(together.iter().all(|n| *n > 1000), "{together:?}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its

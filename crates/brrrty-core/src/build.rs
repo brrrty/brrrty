@@ -6267,6 +6267,7 @@ fn build_once(
                 .map(|c| any_order::Unsettled {
                     base: c.clone(),
                     max_calls: any_order::max_calls(prepared.len()),
+                    max_tries: any_order::max_tries(prepared.len()),
                     traps: Arc::new(
                         known_lists
                             .iter()

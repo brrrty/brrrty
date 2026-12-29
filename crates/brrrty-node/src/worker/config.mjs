@@ -1348,8 +1348,9 @@ function configRecorder() {
     markdownHighlighter = fn;
   };
   const rendering = { source: "" };
-  const findHighlighter = () => {
-    if (markdownHighlighter) return markdownHighlighter;
+  // The last one given, as 11ty's `eleventyConfig.markdownHighlighter` holds it.
+  const findHighlighter = () => markdownHighlighter || pluginHighlighter();
+  const pluginHighlighter = () => {
     if (!highlighterSource) return undefined;
     let found;
     const stub = new Proxy({}, {
@@ -1827,7 +1828,8 @@ function configRecorder() {
     // doesn't depend on the order. Trying them here takes one request however many there are.
     // When they don't agree, and the callback does nothing but list pages, Brrrty gets every list:
     // the pages that read the collection are then tried with each. `lists` holds the different
-    // ones, as indexes into `items`, and `byOrder` which one each order gives, the usual one first.
+    // ones, as indexes into `items`, and `byOrder` which one each order gives, the usual one first
+    // (nothing when there are too many).
     const inEveryOrder = async (orders, items, sorted, tags, unordered, byDate, ...rest) => {
       // What the trial costs beyond the callback's own work, for the trace: each read of the item
       // list goes through Brrrty's view of it, so it should be read once, not once per order.
@@ -1886,7 +1888,8 @@ function configRecorder() {
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
         // page that reads the collection can show it.
-        if (!onlyListsPages(fn, heldIn(items))) throw new Error("the result follows the order the pages were added in");
+        const keeps = onlyListsPages(fn, heldIn(items));
+        if (!keeps) throw new Error("the result follows the order the pages were added in");
         const at = new Map(items.map((item, i) => [item, i]));
         const lists = [];
         const byOrder = [];
@@ -1900,9 +1903,12 @@ function configRecorder() {
         add(firstResult);
         for (const o of orders) {
           add(await inOrder(o));
-          if (lists.length > MAX_LISTS) throw new Error("brrrty-only-the-result");
+          if (lists.length <= MAX_LISTS) continue;
+          // The usual list says which pages there are in all of them.
+          if (keeps === "all") return { "brrrty:lists": lists.slice(0, 1), "brrrty:by-order": [], "brrrty:keeps": keeps };
+          throw new Error("brrrty-only-the-result");
         }
-        return { "brrrty:lists": lists, "brrrty:by-order": byOrder };
+        return { "brrrty:lists": lists, "brrrty:by-order": byOrder, "brrrty:keeps": keeps };
       }
       record(result);
       if (trace) {
@@ -2546,6 +2552,8 @@ function configRecorder() {
     // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
     watchIgnores: () => watchIgnores,
     dataFilterSelectors: () => dataFilterSelectors,
+    // A site's own highlighter may wrap the one before it.
+    markdownHighlighter: () => findHighlighter() ?? null,
     // 11ty keeps a flat array of every format added with `addTemplateFormats`.
     templateFormatsAdded: () => values.templateFormatsAdded || [],
   };
