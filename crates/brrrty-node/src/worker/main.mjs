@@ -4088,15 +4088,24 @@ function dataKeyOf(data) {
   return `${key}\0${typeof at === "number" ? at : ""}`;
 }
 
+// Whether `dataKeyOf(data)` is `key`, which isn't put together for that where its first part tells: a
+// function that looks a page up in a collection asks this of every item, for every link of every page.
+function hasDataKey(data, key) {
+  const page = ownDescriptor(data, "page");
+  const which = page && "value" in page ? pageKeyOf(unwrapProxy(page.value)) : null;
+  return which !== null && which.length < key.length && key.startsWith(which) && key === dataKeyOf(data);
+}
+
 // A collection item's `data`: the data of the page being built when it
 // is that page's, and one view of it otherwise.
 function dataOfItem(v) {
-  if (targetOf.has(v) || utilTypes.isProxy(v) || Array.isArray(v) || !isPlainObject11ty(v)) return watch(v);
+  // One that has a view is a plain object.
+  const known = rootOfData.get(v);
+  if (known === undefined && (targetOf.has(v) || utilTypes.isProxy(v) || Array.isArray(v) || !isPlainObject11ty(v))) return watch(v);
   const lr = S().liveRoot;
-  if (lr !== null && lr.key !== null && lr.key === dataKeyOf(v)) return lr.view;
-  let p = rootOfData.get(v);
-  if (p) return p;
-  p = rootView(v, null, plainReads, true);
+  if (lr !== null && lr.key !== null && hasDataKey(v, lr.key)) return lr.view;
+  if (known !== undefined) return known;
+  const p = rootView(v, null, plainReads, true);
   rootOfData.set(v, p);
   return p;
 }

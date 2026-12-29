@@ -889,6 +889,18 @@ impl AddOrders {
         orders.filter(|o| seen.insert(o.clone())).collect()
     }
 
+    /// Those of [`AddOrders::page_orders`] to start the pages' computed functions in: all there are, or
+    /// of orders made up to cover them, no more than that takes.
+    pub fn start_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
+        let orders = self.page_orders(pages, of);
+        let every = self.found().is_none_or(|f| f.every);
+        // With more than the check tries, it fails.
+        if every || orders.len() > brrrty_js::runtime::MOST_STARTS {
+            return orders;
+        }
+        crate::start_orders::telling(orders)
+    }
+
     /// Two of [`AddOrders::page_orders`], the ones most unlike each other that have the first: as
     /// many as the order check's two replays take, however many there are. `pages` when they can't be
     /// told.
