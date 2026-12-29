@@ -69,7 +69,14 @@ pub fn filter(hook: Hook) -> brrrty_liquid::ArgsFilterFn {
             Value::Null => Some("null"),
             Value::Bool(_) => Some("a boolean"),
             Value::Number(_) => Some("a number"),
-            _ => Some("an object"),
+            Value::Function(_) => Some("a function"),
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Date(_)
+            | Value::Map(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_) => Some("an object"),
         };
         if let Some(what) = what {
             return Err(format!(
