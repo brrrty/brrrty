@@ -1836,3 +1836,28 @@ fn a_data_files_list_a_computed_text_changes() {
         assert_eq!(w[1].as_deref(), Some("7,5,6"), "{what}");
     }
 }
+
+/// What later calls of a refused page answer is on no page, so one that follows the order of the
+/// calls is no reason to refuse the others.
+#[test]
+fn a_later_call_that_follows_the_order_refuses_no_other_page() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = build_with(
+        r#"let n = 0;
+  c.addFilter("pushCounted", (l) => { n++; l.push(9); return ""; });
+  c.addFilter("counted", () => n);"#,
+        &[
+            TWO_LISTS,
+            (
+                "src/a.njk",
+                "{{ nums.list | pushCounted }}{{ 1 | counted }}",
+            ),
+            ("src/b.njk", "{{ nums.rows }}"),
+        ],
+        &["a", "b"],
+    );
+    assert_eq!(w[0], None, "{err}");
+    assert_eq!(w[1].as_deref(), Some("7,5,6"), "{err}");
+}

@@ -377,8 +377,8 @@ fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
     out
 }
 
-/// The input paths of the items with `date` that the render of `page` may have it from. The date
-/// itself doesn't say: they are those in the page's data, and those of the collections it read. Any,
+/// The input paths of the items with `date` that the call made `by` this may have it from. The date
+/// itself doesn't say: for a page they are those in its data, and those of the collections it read. Any,
 /// where it is in none of these nor the page's own, or is in the data by itself.
 fn items_of(date: &ChangedDate, by: Writer, shared: &Shared<'_>) -> HashSet<Arc<str>> {
     let path_of = |item: &Value| {

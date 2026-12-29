@@ -292,6 +292,13 @@ pub fn take_wrote_onto() -> Vec<WroteOnto> {
 
 thread_local! {
     static CALL_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GOING_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the render on this thread goes on after a refused call ([`GoneOn`]). No page shows what
+/// a call gives from then on, so it can't differ from 11ty's.
+pub fn going_on() -> bool {
+    GOING_ON.get()
 }
 
 /// The call that just ended is refused, but 11ty goes on after it. So does the render, for what its
@@ -321,6 +328,8 @@ struct Refused<E> {
     undefined: BTreeSet<String>,
     /// How many reads of other pages' content were noted: the later ones aren't the page's.
     item_reads: usize,
+    /// What [`going_on`] was: the render may be made by a call of another.
+    going_on: bool,
 }
 
 impl<E> Default for GoneOn<E> {
@@ -354,6 +363,7 @@ impl<E> GoneOn<E> {
                 error,
                 undefined,
                 item_reads: crate::traps::recorded().0,
+                going_on: GOING_ON.replace(true),
             });
         }
         Ok(())
@@ -363,6 +373,7 @@ impl<E> GoneOn<E> {
     /// then that isn't there.
     pub fn end(self) -> Option<(E, Vec<String>)> {
         let first = self.first?;
+        GOING_ON.set(first.going_on);
         crate::traps::forget_item_reads_after(first.item_reads);
         Some((first.error, first.undefined.into_iter().collect()))
     }

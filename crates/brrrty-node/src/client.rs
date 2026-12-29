@@ -2024,6 +2024,7 @@ impl Worker {
                     // the page renders again, and a replay's worker, which
                     // has the content by then, gives another reply.
                     unchecked: unchecked
+                        || brrrty_js::functions::going_on()
                         || frame
                             .as_ref()
                             .is_some_and(|f| f.head.get("itemTraps").is_some()),

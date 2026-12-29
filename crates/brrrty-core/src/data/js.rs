@@ -2087,7 +2087,10 @@ impl JsCalls {
                 ))
             }
             JsResult::Refused(r) => {
-                self.note_refusal(&r);
+                // The page is refused already, and this says nothing of the others.
+                if !brrrty_js::functions::going_on() {
+                    self.note_refusal(&r);
+                }
                 // A render that is only tried is given up at the first refusal.
                 if !r.impure
                     && !r.why.contains(brrrty_js::functions::NEEDS_CTX)
