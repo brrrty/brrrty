@@ -49,6 +49,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/outer.mjs"),
     "\n",
+    include_str!("worker/noted.mjs"),
+    "\n",
     include_str!("worker/plain.mjs"),
     "\n",
     include_str!("worker/navigation.mjs"),
@@ -136,6 +138,8 @@ fn logged(op: &str) -> bool {
             | "exportsFinal"
             | "describe"
             | "isPure"
+            | "noted"
+            | "unsureAfter"
             | "renderOver"
     )
 }
@@ -3259,6 +3263,7 @@ impl Worker {
             serial: self.serial,
             starts: self.starts.clone(),
             planned: None,
+            noted: None,
         };
         let leaves = !planned.is_empty();
         let made = calls.records.clone();
@@ -3509,7 +3514,16 @@ impl Worker {
             Err(f) => return JsResult::Failed(f),
         }
         let Some(replays) = self.replays.take() else {
-            return JsResult::Ok(left.to_vec());
+            // Nothing to compare with: what the last check found still holds.
+            let unsure = brrrty_js::order_check::unsure_after(&self.root);
+            return match self.warn_after(&unsure) {
+                Ok(()) => JsResult::Ok(left.to_vec()),
+                Err(f) => JsResult::Failed(f),
+            };
+        };
+        let noted = match self.noted_by_renders() {
+            Ok(n) => n,
+            Err(f) => return JsResult::Failed(f),
         };
         if images_held {
             let all = self.call_log.len();
@@ -3561,6 +3575,7 @@ impl Worker {
                 serial: w.serial,
                 starts: w.starts.clone(),
                 planned: None,
+                noted: noted.clone(),
             });
             (calls, other)
         };
@@ -3659,6 +3674,11 @@ impl Worker {
         });
         match found {
             Ok(found) => {
+                let unsure = noted.map_or_else(Vec::new, |n| n.unlike());
+                if let Err(f) = self.warn_after(&unsure) {
+                    return JsResult::Failed(f);
+                }
+                brrrty_js::order_check::set_unsure_after(&self.root, unsure);
                 other.extend(found);
                 JsResult::Ok(other)
             }
@@ -3736,6 +3756,28 @@ impl Worker {
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
         Ok(matches!(frame.value(), Some(Value::Bool(true))))
+    }
+
+    /// What the config's `eleventy.after` handlers read that the renders changed, if anything.
+    fn noted_by_renders(&mut self) -> Result<Option<Arc<crate::replay::Noted>>, RuntimeFailure> {
+        // Not `request`, which has the replays make it too.
+        let what = "what the `eleventy.after` handlers read";
+        let frame = self.exchange(&op_text("noted", |_| {}), None, what)?;
+        let noted = crate::replay::Noted::new(&frame.body);
+        Ok((!noted.names.is_empty()).then(|| Arc::new(noted)))
+    }
+
+    /// Have the `eleventy.after` handlers run with a warning that names what they read: the handler's
+    /// number and the name, each.
+    fn warn_after(&mut self, of: &[(u64, String)]) -> Result<(), RuntimeFailure> {
+        if of.is_empty() {
+            return Ok(());
+        }
+        let text = op_text("unsureAfter", |t| {
+            let _ = write!(t, ",\"of\":{}", json!(of));
+        });
+        self.exchange(&text, None, "an `eleventy.after` handler")?;
+        Ok(())
     }
 
     /// The build left the order check out and needs it: it has to be made again.
@@ -4477,7 +4519,11 @@ impl JsRuntime for Worker {
             Ok((m, _)) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        let frame = match self.exchange(&op_text("callsBegin", |_| {}), None, "the data files") {
+        // Without the check there are no replays to compare the `eleventy.after` handlers' state with.
+        let begin = op_text("callsBegin", |t| {
+            let _ = write!(t, ",\"compares\":{}", self.order_check);
+        });
+        let frame = match self.exchange(&begin, None, "the data files") {
             Ok(f) => f,
             Err(f) => return JsResult::Failed(f),
         };

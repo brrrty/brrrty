@@ -2161,7 +2161,12 @@ fn events_run(
                     field("error")
                 ));
             }
-            Ok(())
+            // They ran, and one reads what may be otherwise in 11ty.
+            Ok(text(get(&reply, "unsure")).map(|what| {
+                format!(
+                    "{what}, which the pages' renders change: pages render in another order than in 11ty, so it may not hold what it does there"
+                )
+            }))
         },
     )
 }

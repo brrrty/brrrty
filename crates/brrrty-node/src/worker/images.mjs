@@ -66,6 +66,10 @@ function imageText(file, written, text) {
   imageFiles.get(dir).set(file.slice(dir.length).split(path.sep).join("/"), hash);
 }
 
+// By function of Brrrty's that only the build's worker puts in a package: the package's own, which a
+// replay has there.
+const standsFor = new WeakMap();
+
 // By output path: the source that was first to write it, and whether it has been warned about.
 const imageOutputs = new Map();
 
@@ -82,6 +86,7 @@ function watchImageOutputs(Image) {
     if (!options.dryRun) result.then(async (stats) => noteImageOutputs(src, input || (await this.rawInput), stats)).catch(() => {});
     return result;
   };
+  standsFor.set(Image.prototype.resize, resize);
 }
 function noteImageOutputs(src, input, stats) {
   try {

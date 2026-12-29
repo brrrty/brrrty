@@ -7969,11 +7969,17 @@ fn build_once(
     if let Some(e) = events {
         if !report.has_errors() {
             let results = event_results(&report.pages, &out, &root, &shared.output_shown);
-            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
-                report.problems.push(
+            match (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
+                Ok(None) => {}
+                Ok(Some(unsure)) => report.problems.push(
+                    Problem::warning(codes::CONFIG_ERROR, unsure).with_help(
+                        "If the handler writes this to a file, the file's order may not be 11ty's. A sorted copy (`[...list].sort()`) is the same in any order and doesn't give this warning.",
+                    ),
+                ),
+                Err(why) => report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
                         .with_help("The pages were written before the handler failed."),
-                );
+                ),
             }
             // The handlers may read what the pages' tags wrote, and got it as it was before.
             for (i, keys) in &inside_writes {

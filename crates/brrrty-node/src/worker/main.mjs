@@ -10015,6 +10015,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
+      if (req.compares === true) noteBeforeRenders();
       beginImages();
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }
@@ -10138,6 +10139,11 @@ async function handle(req) {
       dropSeen(req.why);
       return { okText: "null" };
     }
+    case "noted":
+      return { ok: await notedNow(req.of) };
+    case "unsureAfter":
+      unsureAfter(req.of);
+      return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "keptListsChange":

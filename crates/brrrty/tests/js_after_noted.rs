@@ -163,6 +163,11 @@ fn a_log_reached_by_another_way_is_warned_about() {
             "require(\"./store.js\")",
         ),
         (
+            r#"c.on("eleventy.after", () => fs.writeFileSync("_site/n", require("./list.js").join("|")));"#,
+            "require(\"./list.js\").push(d.page.url);",
+            "require(\"./list.js\")",
+        ),
+        (
             r#"const o = { get all() { return log.join("|"); } }; c.on("eleventy.after", () => fs.writeFileSync("_site/n", o.all));"#,
             NOTES,
             "o",
@@ -180,7 +185,11 @@ fn a_log_reached_by_another_way_is_warned_about() {
     ] {
         let setup = format!("const log = [];\n  {setup}");
         let store = "const seen = new Set();\nexports.add = (u) => seen.add(u);\nexports.all = () => [...seen].join(\"|\");\n";
-        let (t, o) = build(&setup, render, &[("store.js", store)]);
+        let (t, o) = build(
+            &setup,
+            render,
+            &[("store.js", store), ("list.js", "module.exports = [];\n")],
+        );
         assert_eq!(wrote(&t, &o).split('|').count(), 8, "{setup}");
         warned(&o, name);
     }
