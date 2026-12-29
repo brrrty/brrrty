@@ -8672,6 +8672,7 @@ async function handle(req) {
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
+        process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
