@@ -1,0 +1,8 @@
+<script webc:setup>
+const seen = ['title' in this, 'nope' in this, 'Math' in this, this.title].join();
+loose = 4;
+const after = [loose, this.loose, 'loose' in this].join();
+</script>
+<p @text="seen"></p>
+<p @text="after"></p>
+<p @text="['label' in this, 'nope' in this, Object.keys(this).includes('label'), this.label].join()"></p>

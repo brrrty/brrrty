@@ -1527,13 +1527,13 @@ impl JsCalls {
     pub fn eval_expression(
         &self,
         id: u64,
-        page_data: bool,
+        mode: brrrty_js::runtime::ExprMode,
         code: &str,
         local: &Value,
         under: &Value,
         setup: Option<&str>,
     ) -> Result<Value, String> {
-        match self.with(|rt| rt.eval_expression(id, page_data, code, local, under, setup)) {
+        match self.with(|rt| rt.eval_expression(id, mode, code, local, under, setup)) {
             JsResult::Ok(d) => match returned_problem(&d) {
                 Some(why) => Err(why),
                 None => Ok(d.value),

@@ -12,6 +12,7 @@ use crate::dom::{self, Attr, Element, Node};
 use crate::graph::DepGraph;
 use crate::scoped;
 use brrrty_js::Value;
+use brrrty_js::runtime::ExprMode;
 use indexmap::IndexMap;
 
 use crate::{Components, PageScope, WebcError};
@@ -188,11 +189,11 @@ struct Component {
 }
 
 /// What an expression reads besides the page's data (see
-/// [`crate::ExprScope`]): the `bool` is whether the page's data is visible.
+/// [`crate::ExprScope`]): the mode says whether the page's data is visible.
 struct Scope {
     local: Value,
     under: Value,
-    page_data: bool,
+    mode: ExprMode,
 }
 
 #[derive(Default)]
@@ -330,7 +331,10 @@ impl<'a> Renderer<'a> {
         Scope {
             local: Value::Object(std::sync::Arc::new(scope)),
             under: Value::Object(std::sync::Arc::new(under)),
-            page_data: use_global,
+            mode: ExprMode {
+                page_data: use_global,
+                type_js: false,
+            },
         }
     }
 
@@ -358,7 +362,8 @@ impl<'a> Renderer<'a> {
             .as_ref()
             .map_err(|why| {
                 WebcError::Invalid(format!(
-                    "could not evaluate {what}=\"{code}\"{}: {why}",
+                    "could not evaluate {what}=\"{}\"{}: {why}",
+                    shown_script(code),
                     at()
                 ))
             })?;
@@ -378,14 +383,15 @@ impl<'a> Renderer<'a> {
             None => None,
         };
         let expr = crate::ExprScope {
-            page_data: scope.page_data,
+            mode: scope.mode,
             local: &scope.local,
             under: &scope.under,
             setup: setup.as_deref(),
         };
         session.eval(code, &expr).map_err(|why| {
             WebcError::Invalid(format!(
-                "could not evaluate {what}=\"{code}\"{}: {why}",
+                "could not evaluate {what}=\"{}\"{}: {why}",
+                shown_script(code),
                 at()
             ))
         })
@@ -409,7 +415,35 @@ impl<'a> Renderer<'a> {
 fn tag_name(el: &Element) -> &str {
     match el.attr("webc:is") {
         Some(is) if !is.is_empty() => is,
+        // `addImpliedWebCAttributes`: such an element is a `webc:is="template"`.
+        None if is_type_js(el) => "template",
         _ => &el.tag,
+    }
+}
+
+/// An element whose text is a script that makes its content.
+fn is_type_js(el: &Element) -> bool {
+    el.attr("webc:type") == Some("js")
+}
+
+/// Whether the script `code` names `name` as a variable or as `this.<name>`. A look at the text:
+/// a name in a string counts too.
+fn script_names(code: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    code.match_indices(name).any(|(at, _)| {
+        let before = &code[..at];
+        !code[at + name.len()..].starts_with(word)
+            && !before.ends_with(word)
+            && (!before.ends_with('.') || before.ends_with("this.") || before.ends_with("..."))
+    })
+}
+
+/// A script as a message shows it: its first line.
+fn shown_script(code: &str) -> String {
+    let code = code.trim();
+    match code.split_once('\n') {
+        Some((line, _)) => format!("{} ...", line.trim_end()),
+        None => code.to_string(),
     }
 }
 
@@ -794,22 +828,67 @@ impl Renderer<'_> {
         }
     }
 
-    /// `<template webc:type="css:scoped">` is the only `webc:type` written:
-    /// `render` and `js` run JavaScript, and a type on any other element
-    /// transforms its text nodes.
-    fn check_type_css_scoped(
-        &self,
-        el: &Element,
-        types: &str,
-        opts: &Options,
-    ) -> Result<(), WebcError> {
+    /// `<template webc:type="css:scoped">` and `<script webc:type="js">` are the only `webc:type`s
+    /// written: `render` runs a module, and a type on any other element transforms its text nodes.
+    fn check_type(&self, el: &Element, types: &str, opts: &Options) -> Result<(), WebcError> {
+        if is_type_js(el) {
+            // Its other attributes would be variables of the script.
+            let known = |name: &str| {
+                let flow = ["webc:if", "webc:elseif", "webc:else", "webc:for"];
+                flow.contains(&name) || matches!(name, "webc:type" | "webc:nokeep")
+            };
+            return match el.attrs.iter().find(|(name, _)| !known(name)) {
+                _ if el.tag != "script" => Err(self.unsupported(
+                    &format!("`webc:type=\"js\"` on a <{}>", el.tag),
+                    &opts.closest_parent,
+                )),
+                Some((name, _)) => Err(self.unsupported(
+                    &format!("`{name}` on a `<script webc:type=\"js\">`"),
+                    &opts.closest_parent,
+                )),
+                None => Ok(()),
+            };
+        }
         if types != "css:scoped" || el.template.is_none() || el.has_attr("webc:raw") {
             return Err(self.unsupported(
-                &format!("`webc:type=\"{types}\"` (only `<template webc:type=\"css:scoped\">`)"),
+                &format!("`webc:type=\"{types}\"` (only `<template webc:type=\"css:scoped\">` and `<script webc:type=\"js\">`)"),
                 &opts.closest_parent,
             ));
         }
         Ok(())
+    }
+
+    /// The `js` transform: the script's value, as text, is the element's content, and WebC too.
+    fn type_js(
+        &self,
+        el: &Element,
+        slots: &Rc<Slots>,
+        opts: &mut Options,
+    ) -> Result<String, WebcError> {
+        let mut code = String::new();
+        for node in &el.children {
+            if let Node::Text(t) = &**node {
+                code.push_str(t);
+            }
+        }
+        // An element with no text has nothing to transform.
+        if code.is_empty() {
+            return Ok(code);
+        }
+        // What `transformContent` adds to the data, over the page's.
+        if let Some(name) = ["slots", "helpers", "filePath"]
+            .into_iter()
+            .find(|name| script_names(&code, name))
+        {
+            return Err(self.unsupported(
+                &format!("`{name}` in a `<script webc:type=\"js\">`"),
+                &opts.closest_parent,
+            ));
+        }
+        let mut scope = self.local_scope(opts, false);
+        scope.mode.type_js = true;
+        let value = self.evaluate("`webc:type=\"js\"`", &code, opts, &scope)?;
+        self.compile_string(&value.to_js_string(), el, slots, opts)
     }
 
     /// The `css:scoped` transform of a template's raw text. The text is
@@ -1171,7 +1250,7 @@ impl Renderer<'_> {
             return Ok(Meta::default());
         }
         if let Some(types) = el.attr("webc:type") {
-            self.check_type_css_scoped(el, types, &opts)?;
+            self.check_type(el, types, &opts)?;
         }
         if el.has_attr("webc:scoped")
             && (tag_name(el) != "style" || el.has_attr("webc:keep") || el.has_attr("webc:nobundle"))
@@ -1203,6 +1282,11 @@ impl Renderer<'_> {
 
         let (meta, skip) = self.run_flow_control(el, &opts, previous)?;
         if skip {
+            return Ok(meta);
+        }
+        if is_type_js(el) {
+            // Its own tag is never written (the implied `webc:nokeep`).
+            out.push_str(&self.type_js(el, slots, &mut opts)?);
             return Ok(meta);
         }
 
@@ -1917,7 +2001,7 @@ mod tests {
         }
 
         fn eval(&self, code: &str, scope: &crate::ExprScope<'_>) -> Result<Value, String> {
-            let (page_data, local) = (scope.page_data, scope.local);
+            let (page_data, local) = (scope.mode.page_data, scope.local);
             if code == "$data" {
                 return Ok(self.0.clone());
             }
@@ -1982,7 +2066,7 @@ mod tests {
                 &Scope {
                     local: Value::Undefined,
                     under: Value::Undefined,
-                    page_data: true
+                    mode: ExprMode::default()
                 }
             ),
             Err(WebcError::NoRuntime { .. })
