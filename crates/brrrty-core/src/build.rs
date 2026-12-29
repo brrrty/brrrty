@@ -330,6 +330,26 @@ struct Templ {
     date_problem: Option<Problem>,
 }
 
+impl Templ {
+    /// Why Brrrty can't say where 11ty adds it, if that can change what a page reads.
+    ///
+    /// A config extension's page that stays out of `collections.all`, with no tags, pagination,
+    /// imports or layout, changes nothing wherever it is added: it names no collection, and loads
+    /// nothing another template waits for. eleventy-sass's `getData` pages are like that
+    /// (`probes/1210-*` in brrrty/corpus: the same names with and without them).
+    fn unplaced_matters(&self) -> Option<&str> {
+        let inert = matches!(self.order.engine, OrderEngine::Unmeasured(_))
+            && self.order.layout.is_none()
+            && self.all_excluded
+            && !self.computed_tags
+            && self.membership.tags.is_empty()
+            && self.membership.pagination.is_none()
+            && self.membership.imports.is_empty()
+            && !self.membership.unknown_import;
+        self.order.unplaced.as_deref().filter(|_| !inert)
+    }
+}
+
 /// Two JavaScript data files that cover different templates, neither
 /// covering all the other's: 11ty adds each one's templates when its file
 /// has loaded, so the order of their templates changes from build to build.
@@ -5178,7 +5198,7 @@ fn build_once(
     // whose pages Brrrty can't place.
     let unplaced: Vec<&str> = templates
         .iter()
-        .filter_map(|t| t.order.unplaced.as_deref())
+        .filter_map(Templ::unplaced_matters)
         .collect();
     let unplaced = unplaced
         .iter()
