@@ -5224,6 +5224,49 @@ fn a_seeded_draw_stops_the_run_that_is_made_again() {
     assert!(made < 200, "the first run made {made} of its 400 calls");
 }
 
+/// The pages are written by the time an `eleventy.after` handler runs, so what it draws makes no
+/// build again: 11ty runs the handler once (brrrty#1142).
+#[test]
+fn a_seeded_draw_in_an_after_handler_makes_no_build_again() {
+    if !has_node() {
+        return;
+    }
+    let on = format!("{ON}config.set_js_config(\"node\");\n");
+    for draw in ["Math.random()", "require('crypto').randomUUID()"] {
+        let config = format!(
+            "const fs = require('fs');\n\
+            module.exports = (c) => {{\n\
+            c.addFilter('up', (s) => String(s).toUpperCase());\n\
+            c.on('eleventy.after', () => {{ {draw}; fs.appendFileSync(process.env.AFTER, 'after\\n'); }});\n\
+            return {{ dir: {{ input: 'src' }} }};\n\
+            }};\n"
+        );
+        for page in ["{{ 'a' | up }}", "no call"] {
+            let t = site(&[
+                ("brrrty.config.rhai", on.as_str()),
+                ("eleventy.config.js", config.as_str()),
+                ("src/a.njk", page),
+                ("src/b.njk", page),
+                ("src/c.njk", page),
+            ]);
+            // Outside the project: a run made again starts without the files the one before it wrote.
+            let log = tempfile::tempdir().unwrap();
+            let log = log.path().join("after.txt");
+            let env = [
+                ("BRRRTY_JS_RANDOM_SEED", "1"),
+                ("AFTER", log.to_str().unwrap()),
+                TRACE,
+            ];
+            let o = build(t.path(), &[], &env);
+            let out = text(&o);
+            assert!(o.status.success(), "{out}");
+            let ran = std::fs::read_to_string(&log).unwrap();
+            assert_eq!(ran, "after\n", "{draw}, {page}: {out}");
+            assert!(!out.contains("the build is made again"), "{out}");
+        }
+    }
+}
+
 /// The same for `crypto`'s draws (brrrty#1198), as nanoid makes its ids.
 #[test]
 fn a_seeded_crypto_draws_the_same_bytes_as_11tys_in_page_order() {
