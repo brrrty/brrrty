@@ -1622,7 +1622,7 @@ pub(crate) fn build(
                         }
                         CollectionFailure::Undated(by) => {
                             let reason = format!(
-                                "collection `{key}` would hold {by}, whose date Brrrty can't tell"
+                                "collection `{key}` would hold {by}, a page Brrrty couldn't build"
                             );
                             poisoned.insert(key, by);
                             reason

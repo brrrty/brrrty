@@ -10330,7 +10330,7 @@ fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
     );
     let said = text(&o);
     assert!(!t.path().join("_site/list.txt").exists(), "{said}");
-    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+    assert!(said.contains("a page Brrrty couldn't build"), "{said}");
 }
 
 /// A paginator of a collection that failed is left out, and so is every list it would be in. Its

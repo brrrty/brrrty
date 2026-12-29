@@ -3243,14 +3243,16 @@ fn broken_problem(what: String, problem: &Problem) -> Problem {
 }
 
 /// The problem for a read of a collection that holds `by`, a page Brrrty
-/// can't date.
+/// left out: it can't date it, or it paginates a collection that failed.
 fn poisoned_problem(what: String, by: &str) -> Problem {
     let by = by.strip_prefix("./").unwrap_or(by);
     Problem::error(
         codes::DATA_UNSUPPORTED,
-        format!("{what}, which holds {by}, a page whose date Brrrty can't read, so it can't tell the order"),
+        format!(
+            "{what}, which holds {by}, a page Brrrty couldn't build, so it can't tell the order"
+        ),
     )
-    .with_help("Fix the date problem reported for that page.")
+    .with_help("Fix the problem reported for that page.")
 }
 
 /// The problem for a page that read collection data Brrrty can't give.
