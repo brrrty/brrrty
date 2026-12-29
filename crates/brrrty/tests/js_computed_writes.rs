@@ -3,6 +3,7 @@
 //! 3.1.8; these are the cases around it.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 fn has_node() -> bool {
@@ -17,8 +18,8 @@ fn has_node() -> bool {
 const LIST: &str = "{% for p in collections.post %}{% if p.data.seen %}{{ p.data.seen | join(' ') }}{% endif %};{% endfor %}";
 
 /// Two posts and a page that lists their `seen`, with `computed` as the site's global computed
-/// values. Returns that page, or what the build printed when it failed.
-fn build(computed: &str) -> Result<String, String> {
+/// values.
+fn site(computed: &str) -> tempfile::TempDir {
     let t = tempfile::tempdir().unwrap();
     let config = format!(
         "module.exports = (c) => {{\n{computed}\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
@@ -37,12 +38,19 @@ fn build(computed: &str) -> Result<String, String> {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
-        .current_dir(t.path())
-        .arg("build")
-        .env_remove("BRRRTY_NODE")
-        .output()
-        .expect("run brrrty");
+    t
+}
+
+fn command(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    c.current_dir(dir).arg("build").env_remove("BRRRTY_NODE");
+    c
+}
+
+/// Builds [`site`]. Returns its list, or what the build printed when it failed.
+fn build(computed: &str) -> Result<String, String> {
+    let t = site(computed);
+    let out = command(t.path()).output().expect("run brrrty");
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr)
             .split_whitespace()
@@ -248,4 +256,31 @@ fn a_list_returned_first_and_written_later_is_refused() {
         "  const kept = [];\n  c.addGlobalData(\"eleventyComputed.a\", () => (data) => {\n    const p = data.collections.post?.[0];\n    if (!p) return [];\n    kept.push(data.page.fileSlug);\n    if (data.page.fileSlug === \"a\") {\n      p.data.seen = kept;\n      return [];\n    }\n    return kept;\n  });",
         "changes the data it is given",
     );
+}
+
+/// To name a function in a message, its place is asked of Node's inspector, which first goes over all
+/// the code that is loaded: a second and more where the config loads much. So not for a call that is fine.
+#[test]
+fn no_function_is_looked_up_for_a_message_that_isnt_given() {
+    if !has_node() {
+        return;
+    }
+    let trace = |body: &str| {
+        let t = site(&one_value(body));
+        let out = command(t.path())
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    const LOOKED_UP: &str = "note: the inspector was asked where a function is";
+    let (built, out) = trace("(p.data.seen ??= []).push(data.page.fileSlug);");
+    assert!(built, "{out}");
+    assert!(!out.contains(LOOKED_UP), "{out}");
+    let (built, out) = trace("p.data.title = 'mine';p.data.page.url = 'x';");
+    assert!(!built, "{out}");
+    assert!(out.contains(LOOKED_UP), "{out}");
 }

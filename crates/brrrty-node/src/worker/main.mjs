@@ -8215,6 +8215,7 @@ function nunjucksThis(target, sent, set, njk) {
 // Where a function is defined, as `file:line:column` relative to the
 // project, found with the inspector (only when a message needs it).
 function fnPlace(fn) {
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the inspector was asked where a function is\n");
   let session;
   try {
     session = new InspectorSession();
