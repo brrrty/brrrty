@@ -1631,3 +1631,50 @@ fn a_list_of_pages_no_tag_moves_is_tried_beside_a_tag_on_many_sets() {
     let (all, out) = built(LISTS);
     assert_eq!(all, None, "{out}");
 }
+
+/// Beside a `.11ty.js` template an unsorted `getAll()` list comes out differently from one 11ty
+/// build to the next, so there is no order to copy. Brrrty says so and why, and writes the other
+/// pages.
+#[test]
+fn an_unsorted_get_all_list_beside_a_javascript_template_is_warned_about() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (
+            "eleventy.config.js",
+            "module.exports = function (c) {\n  c.addCollection('shown', (api) => api.getAll().filter((i) => i.data.title));\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        ("src/one.md", "---\ntitle: One\n---\n1\n"),
+        ("src/two.md", "---\ntitle: Two\n---\n2\n"),
+        (
+            "src/x.11ty.js",
+            "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+        ),
+        (
+            "src/list.njk",
+            "---\npermalink: /list.json\n---\n[{% for p in collections.shown %}\"{{ p.data.title }}\",{% endfor %}]\n",
+        ),
+    ] {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = text(&brrrty(&t, &["build"]));
+    assert!(out.contains(REFUSED), "{out}");
+    // The terminal wraps the message, so look at it in `doctor`, which doesn't.
+    let doctor = text(&brrrty(&t, &["doctor"]));
+    for said in [
+        "it adds a JavaScript template (.11ty.js) to its template map when the file has loaded",
+        "changes from build to build in 11ty. Sort it",
+        "3 of 4 pages will build",
+    ] {
+        assert!(doctor.contains(said), "{said}: {doctor}");
+    }
+    assert!(!t.path().join("_site/list.json").exists(), "{out}");
+}
