@@ -227,19 +227,20 @@ pub fn eleventy_version(root: &std::path::Path) -> EleventyVersion {
 /// own `require` finds: the nearest `node_modules/nunjucks` from where 11ty is installed. With
 /// no 11ty or no `nunjucks` installed, or a version that can't be read, it is taken as current.
 pub fn nunjucks_escapes_backslash(root: &std::path::Path) -> bool {
-    installed_nunjucks(root)
-        .and_then(|v| {
-            let mut parts = v
-                .split(['-', '+'])
-                .next()?
-                .split('.')
-                .map(|p| p.parse::<u64>().ok());
-            Some([parts.next()??, parts.next()??, parts.next()??])
-        })
-        .is_none_or(|v| v >= [3, 2, 4])
+    installed_for_eleventy(root, "nunjucks").is_none_or(|v| v >= [3, 2, 4])
 }
 
-fn installed_nunjucks(root: &std::path::Path) -> Option<String> {
+/// Whether the `liquidjs` a build of `root` renders with takes the reason a filter's promise
+/// rejected with as what the filter gave. Only 9.42.0 to 10.9.0 do: `Filter.render` became a
+/// generator in 9.42.0, and stopped ending in the filter's bare promise in 10.9.1. Probed on
+/// 9.32.0, 9.41.0, 9.42.0, 9.43.0, 10.8.3, 10.9.0 and 10.9.1. Found as
+/// [`nunjucks_escapes_backslash`] finds `nunjucks`.
+pub fn liquidjs_keeps_rejections(root: &std::path::Path) -> bool {
+    installed_for_eleventy(root, "liquidjs").is_some_and(|v| ([9, 42, 0]..[10, 9, 1]).contains(&v))
+}
+
+/// The version of `package` that 11ty's own `require` finds, without any prerelease part.
+fn installed_for_eleventy(root: &std::path::Path, package: &str) -> Option<[u64; 3]> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
     let eleventy = root
         .ancestors()
@@ -247,12 +248,21 @@ fn installed_nunjucks(root: &std::path::Path) -> Option<String> {
         .find(|dir| dir.join("package.json").is_file())?;
     // pnpm links the package in from its store, and Node resolves from the store.
     let eleventy = eleventy.canonicalize().unwrap_or(eleventy);
-    let package = eleventy
+    let manifest = eleventy
         .ancestors()
         .filter(|dir| !dir.ends_with("node_modules"))
-        .find_map(|dir| std::fs::read(dir.join("node_modules/nunjucks/package.json")).ok())?;
-    let package = serde_json::from_slice::<serde_json::Value>(&package).ok()?;
-    Some(package.get("version")?.as_str()?.to_owned())
+        .find_map(|dir| {
+            std::fs::read(dir.join("node_modules").join(package).join("package.json")).ok()
+        })?;
+    let manifest = serde_json::from_slice::<serde_json::Value>(&manifest).ok()?;
+    let mut parts = manifest
+        .get("version")?
+        .as_str()?
+        .split(['-', '+'])
+        .next()?
+        .split('.')
+        .map(|p| p.parse::<u64>().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
 #[cfg(test)]

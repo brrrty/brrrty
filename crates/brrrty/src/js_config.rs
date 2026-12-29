@@ -914,6 +914,12 @@ fn add_filters(
         return;
     };
     let version = brrrty_js::eleventy_version(root);
+    // LiquidJS awaits what a filter returns; an older one takes a rejection's reason as the value.
+    let liquid_filter = if brrrty_js::liquidjs_keeps_rejections(root) {
+        Settle::AwaitOrReason
+    } else {
+        Settle::Await
+    };
     let mut eleventy = Value::from_json(&serde_json::json!({
         "version": version.coerced(),
         "generator": version.generator(),
@@ -1234,7 +1240,11 @@ fn add_filters(
         }
         if engine != FilterEngine::Nunjucks {
             let run = make(
-                Settle::Await,
+                if shortcode.is_some() {
+                    Settle::Await
+                } else {
+                    liquid_filter
+                },
                 if shortcode.is_some() {
                     LIQUID_SHORTCODE_THIS
                 } else {
@@ -1817,7 +1827,7 @@ fn transform_call(content: &str, on: &TransformPage, buffer: bool) -> (Value, Ve
     o.insert("outputPath".to_string(), output.clone());
     o.insert("url".to_string(), url);
     o.insert("page".to_string(), page.clone());
-    o.insert("baseHref".to_string(), Value::Undefined);
+    o.insert("baseHref".to_string(), on.base_href.clone());
     let mut args = vec![Value::String(content.into()), output];
     // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
     if buffer {
@@ -1853,7 +1863,7 @@ fn posthtml_run(
         o.insert("outputPath".to_string(), on.output_path.clone());
         o.insert("url".to_string(), field("url"));
         o.insert("page".to_string(), page.clone());
-        o.insert("baseHref".to_string(), Value::Undefined);
+        o.insert("baseHref".to_string(), on.base_href.clone());
         let context = Value::Object(std::sync::Arc::new(o));
         let entries: Vec<Value> = picked
             .iter()

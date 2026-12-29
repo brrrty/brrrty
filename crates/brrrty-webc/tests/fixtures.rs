@@ -24,7 +24,7 @@ struct PathsSession(Value);
 
 impl Session for PathsSession {
     fn eval(&self, code: &str, scope: &ExprScope<'_>) -> Result<Value, String> {
-        let (page_data, local) = (scope.page_data, scope.local);
+        let (page_data, local) = (scope.mode.page_data, scope.local);
         let mut vars = match (page_data, &self.0) {
             (true, Value::Object(o)) => (**o).clone(),
             // value-wildcard-ok: only an object has keys to read
@@ -182,6 +182,21 @@ fn unsupported_constructs_name_themselves() {
         (
             "<link rel=\"stylesheet\" href=\"a.css\" webc:scoped>",
             "`webc:scoped`",
+        ),
+        ("<script webc:type='js'>1</script>", "`webc:type=\"js\"`"),
+        ("<p webc:type='js'>1</p>", "`webc:type=\"js\"` on a <p>"),
+        (
+            "<script webc:type='js' webc:keep>1</script>",
+            "`webc:keep` on a",
+        ),
+        ("<script webc:type='js' :a='1'>a</script>", "`:a` on a"),
+        (
+            "<script webc:type='js'>slots.text.default</script>",
+            "`slots` in a",
+        ),
+        (
+            "<script webc:type='js'>[...this.helpers]</script>",
+            "`helpers` in a",
         ),
     ];
     for (source, construct) in cases {

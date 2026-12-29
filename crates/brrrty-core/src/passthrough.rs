@@ -217,15 +217,7 @@ pub(crate) fn copy_passthrough_avoiding(
         }
         // 11ty treats an empty target like no target.
         let mapped = to.filter(|t| !t.is_empty());
-        let dest = match mapped {
-            // A target is relative to the output folder, with any leading
-            // slash dropped; `/` is the output folder itself.
-            Some(t) => crate::options::normalize(&out.join(t.trim_start_matches('/'))),
-            None => match source.strip_prefix(&input) {
-                Ok(rel) => out.join(rel),
-                Err(_) => out.join(&clean),
-            },
-        };
+        let dest = destination(&source, &clean, mapped, &input, &out);
         if dest == out && (mapped.is_none() || !source.is_dir()) {
             let p = if mapped.is_none() {
                 Problem::error(
@@ -290,6 +282,64 @@ pub(crate) fn copy_passthrough_avoiding(
         unchanged: c.unchanged,
         files: c.files,
         problems: c.problems,
+    }
+}
+
+/// Where the entry at `source`, `clean` relative to the project, is copied to.
+fn destination(source: &Path, clean: &Path, to: Option<&str>, input: &Path, out: &Path) -> PathBuf {
+    match to {
+        // A target is relative to the output folder, with any leading
+        // slash dropped; `/` is the output folder itself.
+        Some(t) => crate::options::normalize(&out.join(t.trim_start_matches('/'))),
+        None => match source.strip_prefix(input) {
+            Ok(rel) => out.join(rel),
+            Err(_) => out.join(clean),
+        },
+    }
+}
+
+/// Makes the folders 11ty's passthrough copy has made by the time pages render: it starts first,
+/// and each entry that names a file or folder begins by making the folder its target is in. So
+/// code that writes into the output folder finds it there. The target itself, what is inside it,
+/// and what globs and `templateFormats` copy come while 11ty renders, in no fixed order: none of
+/// those is made here. Nor is anything for a target that is the output folder.
+///
+/// An entry the copy will refuse or can't make a folder for is left to the copy to report.
+pub(crate) fn make_target_parents(opts: &BuildOptions) {
+    let (Ok(root), Ok(input), Ok(out)) = (opts.root_dir(), opts.input_dir(), opts.write_dir())
+    else {
+        return;
+    };
+    let entries = opts
+        .config
+        .passthrough
+        .iter()
+        .map(|e| (Path::new(&e.from), e.to.as_deref(), true))
+        .chain(opts.passthrough.iter().map(|p| (p.as_path(), None, false)));
+    for (entry, to, from_config) in entries {
+        if from_config && is_glob(&entry.to_string_lossy()) {
+            continue;
+        }
+        if !entry
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            continue;
+        }
+        let clean: PathBuf = entry
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .collect();
+        let source = root.join(&clean);
+        if !source.exists() {
+            continue;
+        }
+        let dest = destination(&source, &clean, to.filter(|t| !t.is_empty()), &input, &out);
+        if crate::build::is_inside(&out, &dest)
+            && let Some(parent) = dest.parent()
+        {
+            let _ = fs::create_dir_all(parent);
+        }
     }
 }
 

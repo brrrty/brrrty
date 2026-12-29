@@ -1115,6 +1115,15 @@ const KEPT_DATA_KEYS: [&str; 7] = [
     "templateEngineOverride",
 ];
 
+/// Whether a lost write to `key`, of an item or (`in_data`) of its data, leaves it as it was.
+pub(crate) fn keeps_lost(in_data: bool, key: &str) -> bool {
+    if in_data {
+        KEPT_DATA_KEYS.contains(&key)
+    } else {
+        KEPT_ITEM_KEYS.contains(&key)
+    }
+}
+
 impl ItemWrites {
     /// Take `writes`, made to the items of `added`. `Err`: the key and page of one Brrrty can't
     /// take, as it lacks that page's own value of the key (a computed function may still set it).
@@ -1167,12 +1176,7 @@ impl ItemWrites {
         note: &mut impl FnMut(&str, &str),
     ) {
         for w in lost {
-            let kept: &[&str] = if w.in_data {
-                &KEPT_DATA_KEYS
-            } else {
-                &KEPT_ITEM_KEYS
-            };
-            if w.page >= added.len() || kept.contains(&w.key.as_str()) {
+            if w.page >= added.len() || keeps_lost(w.in_data, &w.key) {
                 continue;
             }
             self.stale = true;

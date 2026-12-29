@@ -110,18 +110,24 @@ fn a_computed_string_that_reads_the_collections_is_refused() {
     );
 }
 
-/// Where writes can't be followed, only the pages that write are refused: a page that only reads
-/// the collections is still written.
+/// Where writes can't be followed, only the pages that write, and those that show what they wrote, are
+/// refused: a page that only reads the collections is still written.
 #[test]
 fn only_the_pages_that_write_are_refused_where_writes_cant_be_followed() {
     if !has_node() {
         return;
     }
     // Two values that read `collections`, so writes aren't followed; only page `one`'s writes.
-    refused(
+    let t = site(
         "  c.addGlobalData(\"eleventyComputed.a\", () => (data) => {\n    const posts = data.collections.post ?? [];\n    if (data.page.fileSlug === \"one\" && posts[0]) posts[0].data.seen = [1];\n    return posts.length;\n  });\n  c.addGlobalData(\"eleventyComputed.b\", () => (data) => data.collections.post.length);",
-        "1 error,",
     );
+    let out = command(t.path()).output().expect("run brrrty");
+    let err = String::from_utf8_lossy(&out.stderr);
+    let written = |page: &str| t.path().join(format!("_site/{page}/index.html")).exists();
+    let pages = [written("p/one"), written("a"), written("p/two")];
+    // `a` lists each post's `seen`.
+    assert_eq!(pages, [false, false, true], "{err}");
+    assert!(err.contains("2 errors,"), "{err}");
 }
 
 #[test]

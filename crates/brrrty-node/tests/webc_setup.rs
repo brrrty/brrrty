@@ -7,11 +7,16 @@ use std::fs;
 use std::path::Path;
 
 use brrrty_js::Value;
-use brrrty_js::runtime::{JsResult, JsRuntime};
+use brrrty_js::runtime::{ExprMode, JsResult, JsRuntime};
 use brrrty_node::{RunMode, Worker, find_node};
 use brrrty_webc::{Components, Evaluator, ExprScope, PageScope, Session, Webc};
 
 mod watch;
+
+const PAGE: ExprMode = ExprMode {
+    page_data: true,
+    type_js: false,
+};
 
 fn worker(dir: &Path) -> Option<RefCell<Worker>> {
     watch::started();
@@ -62,14 +67,11 @@ impl Evaluator for Live<'_> {
 
 impl Session for LiveSession<'_> {
     fn eval(&self, code: &str, s: &ExprScope<'_>) -> Result<Value, String> {
-        match self.0.borrow_mut().eval_expression(
-            self.1,
-            s.page_data,
-            code,
-            s.local,
-            s.under,
-            s.setup,
-        ) {
+        match self
+            .0
+            .borrow_mut()
+            .eval_expression(self.1, s.mode, code, s.local, s.under, s.setup)
+        {
             JsResult::Ok(d) => Ok(d.value),
             JsResult::Refused(r) => Err(r.why),
             other => Err(format!("{other:?}")),
@@ -108,7 +110,9 @@ fn setup_fixtures_match_webc() {
         count += 1;
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let mut components = Components::new();
-        components.add_dir(&dir.join("components")).unwrap();
+        if dir.join("components").exists() {
+            components.add_dir(&dir.join("components")).unwrap();
+        }
         let input = dir.join("input.webc");
         let source = fs::read_to_string(&input).unwrap();
         let data = fs::read_to_string(dir.join("data.json")).unwrap();
@@ -134,7 +138,7 @@ fn setup_runs_once_per_build_and_refuses_a_later_page_when_it_read_the_first() {
     let none = Value::from_json(&serde_json::json!({}));
     let page = |title: &str| Value::from_json(&serde_json::json!({ "title": title }));
     let eval = |w: &mut Worker, sid: u64, code: &str, setup: &str| {
-        w.eval_expression(sid, true, code, &none, &none, Some(setup))
+        w.eval_expression(sid, PAGE, code, &none, &none, Some(setup))
     };
     // A setup that reads no page data: page 2 reuses page 1's run.
     ok(w.scope_open(1, &page("A")));
@@ -171,4 +175,46 @@ fn a_throwing_setup_is_refused_with_its_message() {
         refused.contains("failed") && refused.contains("nope"),
         "{refused}"
     );
+}
+
+/// What a script's `this` says of its keys is 11ty's answer (the `script-this` fixture) or a
+/// refusal. In a setup script and a `webc:type="js"`, 11ty's `Object.keys` leaves the data out and a
+/// spread has it, and `hasOwn` says no where a descriptor is there: Brrrty can't tell them apart.
+#[test]
+fn a_look_at_the_keys_of_this_is_refused_where_brrrty_cannot_answer_it() {
+    let t = tempfile::tempdir().unwrap();
+    let Some(w) = worker(t.path()) else { return };
+    let live = Live(&w, Default::default());
+    let data = Value::from_json(&serde_json::json!({ "title": "Hi" }));
+    let render = |source: &str| {
+        let page = PageScope {
+            data: &data,
+            evaluator: &live,
+        };
+        Webc::new(t.path(), Components::new())
+            .render(source, Some(&t.path().join("input.webc")), Some(page))
+            .map(|r| r.html)
+            .map_err(|e| e.to_string())
+    };
+    for look in [
+        "({...this}).title",
+        "Object.keys(this).includes('title')",
+        "(({ title, ...rest }) => title)(this)",
+        "Object.hasOwn(this, 'title')",
+        "delete this.title",
+        "Object.freeze(this)",
+    ] {
+        for source in [
+            format!("<p><script webc:type=\"js\">{look};</script></p>"),
+            format!("<script webc:setup>const a = {look};</script><p @text=\"a\"></p>"),
+        ] {
+            let e = render(&source).expect_err(&source);
+            assert!(e.contains("`this`"), "{source}: {e}");
+        }
+    }
+    // A function the script declares is on 11ty's `this`.
+    for look in ["this.f", "'f' in this", "Object.keys(this)"] {
+        let e = render(&format!("<p @text=\"function f() {{}} {look}\"></p>")).expect_err(look);
+        assert!(e.contains("`this`"), "{look}: {e}");
+    }
 }

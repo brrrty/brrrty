@@ -179,11 +179,13 @@ fn indent_quoted_continuations(text: &str, line: usize, column: usize) -> Option
     let mut out = String::with_capacity(text.len() + 8);
     out.push_str(&text[..start]);
     let mut changed = false;
+    let last = body.matches('\n').count();
     for (n, l) in body.split('\n').enumerate() {
         if n > 0 {
             out.push('\n');
             let lead = l.bytes().take_while(|b| *b == b' ').count();
-            let blank = l.trim_matches([' ', '\r']).is_empty();
+            // The closing quote is on the last line, so that one isn't blank.
+            let blank = n < last && l.trim_matches([' ', '\r']).is_empty();
             if !blank && !l.starts_with('\t') && lead < column {
                 out.extend(std::iter::repeat_n(' ', column - lead));
                 changed = true;

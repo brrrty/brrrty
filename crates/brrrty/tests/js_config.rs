@@ -123,6 +123,7 @@ fn doctor_lists_unsupported_methods_with_file_and_line() {
     }
     let t = fixture("config.set_js_config(\"node\");\n");
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(s.contains("setQuietMode"), "{s}");
     assert!(s.contains("eleventy.config.js:4"), "{s}");
@@ -2779,6 +2780,7 @@ export default function (eleventyConfig) {
         ("index.md", "# hi\n"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(!s.contains("config-error"), "{s}");
     assert!(!s.contains("threw"), "{s}");
@@ -5277,6 +5279,201 @@ fn a_throwing_webc_setup_is_refused_naming_the_component() {
     );
 }
 
+const SETUP_HELPERS_CONFIG: &str = r#"export default function (config) {
+  config.addTemplateFormats("webc");
+  config.addBundle("css");
+  config.addGlobalData("site", { name: "Demo" });
+  // Pages have data of the same name as this filter.
+  config.addFilter("menu", (items) => items.map((i) => i.url).sort());
+  config.addFilter("here", function () { return this.page.url; });
+  config.addShortcode("badge", (s) => `[${s}]`);
+  config.addFilter("leak", () => { globalThis.page = { url: "/leaked/" }; });
+  config.addNunjucksFilter("njkOnly", (s) => s);
+  return { dir: { input: "src" }, htmlTemplateEngine: "webc", markdownTemplateEngine: "webc" };
+}
+"#;
+
+/// Three pages, two with data called `menu` as the config's filter is, in the layout `base`.
+fn setup_helpers_site(base: &str, more: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut files = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{ \"type\": \"module\" }\n"),
+        ("eleventy.config.js", SETUP_HELPERS_CONFIG),
+        ("src/_includes/base.webc", base),
+        (
+            "src/a.md",
+            "---\nlayout: base.webc\nmenu:\n  key: a\nnjkOnly: data\n---\nA page.\n",
+        ),
+        (
+            "src/b.md",
+            "---\nlayout: base.webc\nmenu:\n  key: b\n  order: 2\nnjkOnly: data\n---\nB page.\n",
+        ),
+        (
+            "src/c.html",
+            "---\nlayout: base.webc\nnjkOnly: data\n---\n<p>C page.</p>\n",
+        ),
+    ];
+    files.extend_from_slice(more);
+    site(&files)
+}
+
+/// brrrty#1352: a `webc:setup` script calls the config's filters and shortcodes by name, and a
+/// helper wins over page data of its name, in expressions too. The script runs once per build, and
+/// what it read (`site`, `collections`) is the same for every page, so they all share the run. The
+/// expected bytes are 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/webc-setup-helpers`).
+#[test]
+fn webc_setup_calls_the_configs_filters_over_page_data_of_their_name() {
+    if !has_node() {
+        return;
+    }
+    let base = r#"<!doctype html>
+<html>
+<head>
+<script webc:setup>
+  const { name } = site,
+    links = menu(collections.all),
+    mark = badge(name),
+    kind = typeof menu + "," + typeof njkOnly;
+</script>
+<title @text="name"></title>
+</head>
+<body><p @text="links.join(' ')"></p><i @text="mark"></i><b @text="kind"></b><u @text="typeof menu"></u><s @text="typeof njkOnly"></s><my-note></my-note><main @html="content"></main></body>
+</html>
+"#;
+    let note = r#"<script webc:setup>
+  const count = menu(collections.all).length;
+</script>
+<em @text="count + ' ' + typeof menu"></em>
+"#;
+    // One with a `.11ty.js` template too, whose site has its `collections` guarded.
+    let js = (
+        "src/d.11ty.js",
+        "export const data = { eleventyExcludeFromCollections: true };\nexport default () => 'js';\n",
+    );
+    for more in [&[][..], &[js][..]] {
+        let mut files = vec![("_components/my-note.webc", note)];
+        files.extend_from_slice(more);
+        let t = setup_helpers_site(base, &files);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        for (page, letter) in [("a", "A"), ("b", "B"), ("c", "C")] {
+            assert_eq!(
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+                format!(
+                    "<!doctype html>\n<html>\n<head>\n\n<title>Demo</title>\n</head>\n\
+                     <body><p>/a/ /b/ /c/</p><i>[Demo]</i><b>function,string</b><u>function</u>\
+                     <s>string</s>\n<em>3 function</em>\n<main><p>{letter} page.</p>\n</main>\n\n\
+                     </body>\n</html>"
+                )
+            );
+        }
+    }
+}
+
+/// A setup whose result follows the page is still refused: 11ty gives every page the first one's
+/// (corpus `probes/webc-setup-page` wrote `/c/` on all three), whether the script reads the page's
+/// data itself, a filter it calls reads `this.page`, or it adds to the page's bundle.
+#[test]
+fn a_webc_setup_that_follows_the_page_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (script, expr) in [
+        ("const url = here();", "url"),
+        ("const url = page.url;", "url"),
+        ("const url = () => here();", "url()"),
+        ("const url = css('p{}', 'default', page.url);", "typeof url"),
+    ] {
+        let base = format!(
+            "<!doctype html>\n<html><head><script webc:setup>{script}</script></head><body><p @text=\"{expr}\"></p></body></html>\n"
+        );
+        let t = setup_helpers_site(&base, &[]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{script}: {out}");
+        assert!(
+            out.contains("base.webc") && out.contains("(`page`)") && out.contains("once per build"),
+            "{script}: {out}"
+        );
+    }
+}
+
+/// brrrty#1352: a filter called `type` is that, not the transform's own `type`, in a
+/// `webc:type="js"`, and a helper called on `this` reads the script's data there. The expected bytes
+/// are 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/webc-this`).
+#[test]
+fn webc_type_js_reads_a_filter_called_type_and_calls_helpers_on_this() {
+    if !has_node() {
+        return;
+    }
+    let page = r#"---
+title: Hi
+---
+<p><script webc:type="js">typeof type + type("x");</script></p>
+<p @text="typeof type"></p>
+<p @text="this.told()"></p>
+<p @text="told()"></p>
+<p><script webc:type="js">this.told();</script></p>
+"#;
+    let config = r#"export default function (config) {
+  config.addTemplateFormats("webc");
+  config.addFilter("type", (s) => `T${s}`);
+  config.addFilter("told", function () { return [this.title, this.page.url, "title" in this].join(); });
+  return { dir: { input: "src" }, htmlTemplateEngine: "webc" };
+}
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{ \"type\": \"module\" }\n"),
+        ("eleventy.config.js", config),
+        ("src/a.webc", page),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>functionTx</p>\n<p>function</p>\n<p>Hi,/a/,false</p>\n<p>,/a/,false</p>\n<p>Hi,/a/,false</p>\n"
+    );
+}
+
+/// `page` in a component that isn't given it is, in 11ty, that of whichever page called a filter
+/// last: plugin-webc's helpers write it on the global object. Six pages with one such component all
+/// got `/f/` (corpus `probes/webc-global-page`), so it is refused, and `$data.page` is the page's.
+#[test]
+fn a_component_that_reads_page_without_being_given_it_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let build = |component: &str| {
+        let base = "<!doctype html>\n<html><body><my-foot></my-foot></body></html>\n";
+        let t = setup_helpers_site(base, &[("_components/my-foot.webc", component)]);
+        let o = run(t.path(), "build", &[]);
+        (t, o)
+    };
+    for component in [
+        "<i @text=\"page.url\"></i>",
+        "<i @text=\"typeof page === `undefined` ? `none` : page.url\"></i>",
+        "<i><script webc:type=\"js\">this.page.url;</script></i>",
+        "<i @text=\"eleventy.generator\"></i>",
+        // As plugin-webc's own code may, where Brrrty runs it.
+        "<i @text=\"leak() || page.url\"></i>",
+    ] {
+        let (_t, o) = build(component);
+        let out = text(&o);
+        assert!(!o.status.success(), "{component}: {out}");
+        assert!(
+            out.contains("my-foot.webc") && out.contains("`$data."),
+            "{component}: {out}"
+        );
+    }
+    let (t, o) = build("<i @text=\"$data.page.url\"></i>");
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["a", "b", "c"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert!(html.contains(&format!("<i>/{page}/</i>")), "{html}");
+    }
+}
+
 /// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
 /// see the page's data.
 #[test]
@@ -6534,6 +6731,7 @@ fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
     let mut before = Vec::new();
     files_outside_node_modules(t.path(), Path::new(""), &mut before);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     let mut after = Vec::new();
@@ -15164,6 +15362,7 @@ fn doctor_loads_webc_as_the_plugin_does() {
         ("b.njk", "{{ 1 | count }}"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     assert!(!s.contains("not a constructor"), "{s}");
@@ -16398,4 +16597,178 @@ module.exports = (c) => {
             "1xyxk"
         );
     }
+}
+
+/// 11ty's `renderTransforms` without a base URL, or with one that isn't a full URL, runs the
+/// site's transforms, and the HTML `<base>` step as on a written page: with the plugin's own base,
+/// if there is one (#1353). Every line is real 11ty 3.1.8's.
+#[test]
+fn render_transforms_without_a_base_url_uses_the_html_base_plugins_own() {
+    if !has_node() {
+        return;
+    }
+    let plugin = |options: &str| {
+        format!("  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"){options});\n")
+    };
+    // The plugin, what the config returns, and the first link with: no base, `""`, `/`, `/x/`.
+    let cases = [
+        (String::new(), "", ["/a//b/", "/a//b/", "/a//b/", "/a//b/"]),
+        (plugin(""), "", ["/a//b/", "/a//b/", "/a/b/", "/x/a/b/"]),
+        (
+            plugin(""),
+            "pathPrefix: \"/blog/\", ",
+            ["/blog/a/b/", "/blog/a/b/", "/a/b/", "/x/a/b/"],
+        ),
+        (
+            plugin(", { baseHref: \"\" }"),
+            "",
+            ["/a/b/", "/a/b/", "/a/b/", "/x/a/b/"],
+        ),
+    ];
+    for (plugin, returned, links) in cases {
+        let config = format!(
+            "module.exports = (c) => {{\n{plugin}  c.addTransform(\"where\", function (content) {{\n    return `${{content}}|${{this.page.url}}|${{typeof this.baseHref}} ${{this.baseHref}}`;\n  }});\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                (
+                    "src/post.html",
+                    "---\ntags: post\n---\n<a href=\"/a//b/\">a</a>",
+                ),
+                (
+                    "src/feed.njk",
+                    "---\npermalink: /feed.xml\neleventyExcludeFromCollections: true\n---\n{% for post in collections.post %}{% set page2 = post.data.page %}{{ post.content | renderTransforms(page2) | safe }}\n{{ post.content | renderTransforms(page2, \"\") | safe }}\n{{ post.content | renderTransforms(page2, \"/\") | safe }}\n{{ post.content | renderTransforms(page2, \"/x/\") | safe }}\n{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(o.status.success(), "{plugin}{returned}: {s}");
+        let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+        let bases = ["undefined undefined", "string ", "string /", "string /x/"];
+        let mut want: Vec<String> = links
+            .iter()
+            .zip(bases)
+            .map(|(link, base)| format!("<a href=\"{link}\">a</a>|/post/|{base}"))
+            .collect();
+        // The feed's own page goes through the transform too.
+        want.push("|/feed.xml|undefined undefined".to_string());
+        assert_eq!(feed, want.join("\n"), "{plugin}{returned}");
+    }
+}
+
+/// 11ty hands the transforms what the filter was given as it is, `undefined` too. Brrrty's take
+/// text, so anything else is refused, not turned into the word "undefined".
+#[test]
+fn render_transforms_on_what_is_not_text_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (given, named) in [
+        ("undefined", "undefined"),
+        ("null", "null"),
+        ("5", "a number"),
+    ] {
+        let page = format!(
+            "module.exports = class {{\n  data() {{ return {{ permalink: \"/x.html\" }}; }}\n  async render() {{ return \"r:\" + (await this.renderTransforms({given})); }}\n}};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                (
+                    "eleventy.config.js",
+                    "module.exports = (c) => {\n  c.addTransform(\"t\", (content) => `[${typeof content}]`);\n};\n",
+                ),
+                ("x.11ty.js", &page),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(!o.status.success(), "{given}: {s}");
+        assert!(
+            s.contains("renderTransforms") && s.contains(&format!("given {named}")),
+            "{given}: {s}"
+        );
+        assert!(!t.path().join("_site/x.html").exists(), "{given}");
+    }
+}
+
+/// A site whose shortcode makes a folder in the output folder without `recursive`, built from a
+/// clean output folder. What it throws is the page's text.
+fn makes_a_folder(passthrough: &str, folder: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"const fs = require('fs');
+module.exports = function (c) {{
+  {passthrough}
+  c.on('eleventy.before', () => fs.writeFileSync('before.txt', String(fs.existsSync('_site'))));
+  c.addShortcode('makes', () => {{
+    try {{ fs.mkdirSync('{folder}'); return 'made'; }} catch (e) {{ return e.code; }}
+  }});
+}};
+"#
+    );
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", &config),
+        ("index.njk", "{% makes %}"),
+        ("public/a.txt", "a"),
+    ])
+}
+
+#[test]
+fn a_passthrough_target_has_its_parent_folder_before_pages_render() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8 makes these before any template renders (corpus probes `mkdir*-1280-*`).
+    for (passthrough, folder) in [
+        ("c.addPassthroughCopy('public');", "_site/made"),
+        (
+            "c.addPassthroughCopy({ 'public/a.txt': 'img/a.txt' });",
+            "_site/img/made",
+        ),
+        (
+            "c.addPassthroughCopy({ public: 'one/two' });",
+            "_site/one/made",
+        ),
+    ] {
+        let t = makes_a_folder(passthrough, folder);
+        let o = run(t.path(), "build", &["--no-order-check"]);
+        assert!(o.status.success(), "{passthrough}: {}", text(&o));
+        let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(page, "made", "{passthrough}");
+        // 11ty makes none of them before its `eleventy.before` handlers.
+        let before = fs::read_to_string(t.path().join("before.txt")).unwrap();
+        assert_eq!(before, "false", "{passthrough}");
+    }
+}
+
+#[test]
+fn no_folder_is_made_where_11ty_has_none_when_pages_render() {
+    if !has_node() {
+        return;
+    }
+    for passthrough in [
+        "",
+        "c.addPassthroughCopy({ public: '/' });",
+        "c.addPassthroughCopy('public/*.txt');",
+        "c.addPassthroughCopy('nothere');",
+    ] {
+        let t = makes_a_folder(passthrough, "_site/made");
+        let o = run(t.path(), "build", &["--no-order-check"]);
+        assert!(o.status.success(), "{passthrough}: {}", text(&o));
+        let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(page, "ENOENT", "{passthrough}");
+    }
+}
+
+#[test]
+fn doctor_makes_no_folder_for_passthrough_targets() {
+    if !has_node() {
+        return;
+    }
+    let t = makes_a_folder("c.addPassthroughCopy('public');", "_site/made");
+    let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site").exists());
 }

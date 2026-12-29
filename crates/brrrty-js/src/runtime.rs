@@ -9,6 +9,15 @@ pub use crate::functions::{Settle, This};
 
 pub use crate::value::FnHandle;
 
+/// How [`JsRuntime::eval_expression`] runs its code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExprMode {
+    /// The keys of the page's data are variables.
+    pub page_data: bool,
+    /// The code is a `<script webc:type="js">`'s: `type` is `"js"` where nothing else has the name.
+    pub type_js: bool,
+}
+
 /// One step of a path inside a data file's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathPart {
@@ -412,12 +421,12 @@ pub trait JsRuntime: Send {
     /// Evaluate the JavaScript expression `code` for page `id`, with the keys of the object
     /// `local` as its variables, over what the component `setup` declared (see
     /// [`JsRuntime::eval_setup`]), the keys of `under`, and the page's data (its keys too when
-    /// `page_data`; `$data` is always the page's data) (WebC's `@text`, `:attr`, `webc:if` and
+    /// [`ExprMode::page_data`]; `$data` is always the page's data) (WebC's `@text`, `:attr`, `webc:if` and
     /// `webc:for` read data this way). A throw refuses, naming the expression.
     fn eval_expression(
         &mut self,
         _id: u64,
-        _page_data: bool,
+        _mode: ExprMode,
         _code: &str,
         _local: &Value,
         _under: &Value,

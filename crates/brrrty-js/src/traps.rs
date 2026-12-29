@@ -386,6 +386,10 @@ pub fn note_vars_read(key: &str) {
     }
 }
 
+/// For [`note_vars_read`], a read of `this.page.date`: all else that `this.page` has is text, which
+/// no call can change.
+pub const PAGE_DATE: &str = "\0page.date";
+
 /// What the functions called by the render of the page's content (or, with `layouts`, of its
 /// layouts) read of its data.
 pub fn vars_read(page: usize, layouts: bool) -> Reads {
@@ -1178,7 +1182,7 @@ pub struct Noted {
 #[derive(Clone)]
 pub struct Asked {
     pub f: FnHandle,
-    pub awaits: bool,
+    pub settle: crate::functions::Settle,
     pub safe_args: Vec<usize>,
     /// Whether it keeps its result for another call, and whether it takes one.
     pub linked: (bool, bool),
@@ -1206,7 +1210,7 @@ impl Asked {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| identical(x, y))
         };
         self.f == made.f
-            && self.awaits == made.awaits
+            && self.settle == made.settle
             && self.safe_args == made.safe_args
             && self.linked == made.linked
             && self.this.0 == made.this.0

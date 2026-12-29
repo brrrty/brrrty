@@ -69,10 +69,14 @@ pub struct NunjucksThis<'a> {
 }
 
 /// How a call's result is used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Settle {
     /// Await a promise, as Liquid and 11ty's computed data do.
     Await,
+    /// Await a promise, and where it rejects take the reason as the result, as Liquid filters do
+    /// in LiquidJS 9.42.0 to 10.9.0 (see [`crate::liquidjs_keeps_rejections`]). A
+    /// function that throws before it returns still fails.
+    AwaitOrReason,
     /// Take the result as it is, as Nunjucks does: a promise can't cross.
     AsIs,
 }
@@ -219,6 +223,30 @@ pub fn note_lost_writes(lost: Vec<LostWrite>) {
 /// What the collection callbacks called on this thread wrote since this was last asked.
 pub fn take_lost_writes() -> Vec<LostWrite> {
     LOST_WRITES.take()
+}
+
+/// A key of a page that a computed function wrote, or tried to. 11ty keeps it, and Brrrty takes it
+/// only where every such function's call can be followed.
+#[derive(Debug, Clone)]
+pub struct WroteOnto {
+    /// The item's `inputPath`, `url` and `outputPath`.
+    pub page: [crate::Value; 3],
+    /// A key of the item's `data`, not of the item.
+    pub in_data: bool,
+    pub key: String,
+}
+
+thread_local! {
+    static WROTE_ONTO: RefCell<Vec<WroteOnto>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn note_wrote_onto(wrote: impl IntoIterator<Item = WroteOnto>) {
+    WROTE_ONTO.with_borrow_mut(|w| w.extend(wrote));
+}
+
+/// What the computed functions called on this thread wrote onto pages since this was last asked.
+pub fn take_wrote_onto() -> Vec<WroteOnto> {
+    WROTE_ONTO.take()
 }
 
 /// The call that just returned gave the text of a Nunjucks `SafeString`: its caller says so

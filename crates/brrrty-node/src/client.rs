@@ -15,9 +15,9 @@ use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::Link;
 use brrrty_js::runtime::{
-    AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
-    JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
-    RuntimeFailure, Settle, TemplateId, This, Waited,
+    AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
+    JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity,
+    Refusal, RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
@@ -2254,7 +2254,11 @@ impl Worker {
                     text,
                     "{{\"op\":\"call\",\"handle\":{},\"await\":{}",
                     f.0,
-                    settle == Settle::Await
+                    match settle {
+                        Settle::Await => "true",
+                        Settle::AwaitOrReason => "\"orReason\"",
+                        Settle::AsIs => "false",
+                    }
                 );
                 // What a SafeString the function returns becomes: Nunjucks keeps it safe,
                 // Liquid writes its text, any other caller refuses it.
@@ -2962,6 +2966,23 @@ impl Worker {
             });
             let lost: Vec<_> = lost.collect();
             brrrty_js::functions::note_lost_writes(lost);
+        }
+        if let Some(wrote) = reply.get("wroteOnto").and_then(Json::as_array) {
+            // What the item lacks came as `null`.
+            let name = |v: &Json| match v {
+                Json::Null => Value::Undefined,
+                v => Value::from_json(v),
+            };
+            brrrty_js::functions::note_wrote_onto(wrote.iter().filter_map(|w| {
+                let [input, url, output, in_data, key] = w.as_array()?.as_slice() else {
+                    return None;
+                };
+                Some(brrrty_js::functions::WroteOnto {
+                    page: [name(input), name(url), name(output)],
+                    in_data: in_data.as_bool()?,
+                    key: key.as_str()?.to_string(),
+                })
+            }));
         }
         if reply.get("changedArgument").is_some() {
             return JsResult::Failed(self.fail(&format!(
@@ -4075,7 +4096,7 @@ impl JsRuntime for Worker {
     fn eval_expression(
         &mut self,
         id: u64,
-        page_data: bool,
+        mode: ExprMode,
         code: &str,
         local: &Value,
         under: &Value,
@@ -4085,7 +4106,8 @@ impl JsRuntime for Worker {
         let mut text = String::with_capacity(256);
         let _ = write!(
             text,
-            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{page_data},\"code\":"
+            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{},\"typeJs\":{},\"code\":",
+            mode.page_data, mode.type_js
         );
         crate::wire::string(&mut text, code);
         text.push_str(",\"scope\":");
