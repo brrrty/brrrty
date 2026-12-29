@@ -493,11 +493,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
       leaving.beside ??= "a native addon";
     } else if (typeof module.exports?.pipeline === "function") {
-      const { pipeline } = module.exports;
-      module.exports.pipeline = function (options, ...more) {
-        if (options?.fileOut) changes("sharp");
-        return pipeline.call(this, options, ...more);
-      };
+      watchEncoder(module.exports, String(file), (what) => changes(what));
     }
     return out;
   };
@@ -9228,7 +9224,7 @@ async function handle(req) {
       });
       fileMisses.counts.clear();
       fileMisses.wrote = false;
-      return { ok: null, missed, wrote };
+      return { ok: null, missed, wrote, encoded: encodedSoFar() };
     }
     case "filesWritten": {
       await filesWritten();
@@ -9236,6 +9232,7 @@ async function handle(req) {
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
+      for (const [key, made] of req.encoded ?? []) encodedImages.set(key, made);
       return { ok: null };
     }
     case "leaveFiles": {
