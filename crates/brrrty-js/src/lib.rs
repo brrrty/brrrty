@@ -197,6 +197,19 @@ impl EleventyVersion {
         format!("{name} v{}", self.coerced)
     }
 
+    /// Whether 11ty runs LiquidJS with `jsTruthy`, so that `""`, `0` and `NaN` are false in
+    /// `if`, `unless`, `and`, `or`, `default` and `where`: from 4.0.0-alpha.5 (read in the
+    /// published `src/Engines/Liquid.js` of each version; output probed on 3.1.8 and
+    /// 4.0.0-alpha.10).
+    pub fn liquid_uses_js_truthiness(&self) -> bool {
+        let alpha = self
+            .raw
+            .strip_prefix("4.0.0-alpha.")
+            .and_then(|n| n.split('.').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 4 && alpha.is_none_or(|n| n >= 5)
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw

@@ -282,11 +282,16 @@ const leaving = { on: false, why: null, beside: null };
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
 const filesChanging = new Set();
+// How long one is waited for. (The tests can't wait as long.)
+const FILES_WAIT = Number(process.env.BRRRTY_JS_FILES_WAIT_MS) || 15000;
 // Until there are none. A write empties its file first, so before that a file may be read empty.
-// Bounded, as `settled` is: one may write what never ends.
+// Bounded, as `settled` is: one may write what never ends. What was given up on is forgotten, so
+// that the next wait doesn't wait for it again.
 async function filesWritten() {
-  const until = rawNow() + 15000;
+  const before = [...filesChanging];
+  const until = rawNow() + FILES_WAIT;
   while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
+  if (filesChanging.size > 0) for (const change of before) filesChanging.delete(change);
 }
 // Until the file work that the site's code started, and what it goes on to, has ended: none is left
 // for a few turns. 11ty has work of its own between loading the config and its first event, in which
@@ -10312,6 +10317,29 @@ function handleLine(line) {
 // A line that brings a value to hold as text: the text isn't read.
 const HELD_LINE = /^\{"op":"held","key":(\d+),"v":/;
 
+// The replay check needs nothing more (`Worker::over`): the lines not yet run are left out. What
+// runs goes on to its end, as it may be writing a file.
+function leaveOut() {
+  lines = [];
+  nextLine = 0;
+  queued = 0;
+}
+
+// The replay check sends its requests ahead of their replies. Those that never wait would run one
+// after another without a look at stdin, where Brrrty may say that they are of no use any more. So
+// from time to time Node takes a turn between two of them, as the build's own does after each.
+const TURN_MS = 20;
+let turnedAt = 0;
+function turnIsDue() {
+  return REPLAY_ROLE && rawNow() - turnedAt > TURN_MS;
+}
+function takeTurn() {
+  realSetImmediate(() => {
+    turnedAt = rawNow();
+    runNext();
+  });
+}
+
 // Runs the next line. Each has a turn of its own, after everything the one before it left ready
 // to run has run: a request that runs beside others has then started.
 function runNext() {
@@ -10319,6 +10347,10 @@ function runNext() {
     lines = [];
     nextLine = 0;
     running = false;
+    return;
+  }
+  if (turnIsDue()) {
+    takeTurn();
     return;
   }
   const line = lines[nextLine];
@@ -10722,6 +10754,7 @@ recordImageBuiltIns();
       from = nl + 1;
       // An answer is for a request that is running: it doesn't queue.
       if (line.startsWith('{"op":"answer",')) takeLaterAnswer(line);
+      else if (line === '{"op":"over"}') leaveOut();
       else if (line.length) handleLine(line);
     }
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));

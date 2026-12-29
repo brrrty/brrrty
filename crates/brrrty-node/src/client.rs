@@ -372,10 +372,7 @@ type Planned = (Vec<Request<'static>>, Shape, Option<PageId>, &'static str);
 /// What a worker's threads share: Node itself, and where its frames go.
 pub(crate) struct Mux {
     child: Mutex<Child>,
-    stdin: Mutex<Option<ChildStdin>>,
-    /// Where lines for stdin go while another thread holds it (the replay check, which writes
-    /// its requests ahead).
-    stdin_lines: Mutex<Option<mpsc::Sender<String>>>,
+    stdin: Mutex<Option<Requests>>,
     /// Where Brrrty answers the worker's questions (a filter a JavaScript
     /// template calls on `this`).
     answers: Mutex<Option<Box<dyn Write + Send>>>,
@@ -388,6 +385,93 @@ pub(crate) struct Mux {
     notes: Mutex<Notes>,
     /// When the first note comes, and then how often.
     note_times: Mutex<(Duration, Duration)>,
+}
+
+/// Node's stdin.
+enum Requests {
+    /// The build's own Node: a line is written when the call returns.
+    Now(ChildStdin),
+    /// A replay's: a thread that lives as long as its Node writes the lines. Node may stop reading
+    /// requests while it waits for an answer to a question of its own, so who reads its frames
+    /// must never wait for a request to be written.
+    Queued {
+        lines: mpsc::Sender<QueuedLine>,
+        /// Nothing more is wanted of Node but what is [`Requests::keep`]t.
+        over: Arc<AtomicBool>,
+    },
+}
+
+struct QueuedLine {
+    text: Arc<str>,
+    /// Written even when the replay is over.
+    keep: bool,
+}
+
+impl Requests {
+    fn queued(mut stdin: ChildStdin) -> std::io::Result<Requests> {
+        let (lines, rx) = mpsc::channel::<QueuedLine>();
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = over.clone();
+        std::thread::Builder::new()
+            .name("brrrty-node-requests".into())
+            .spawn(move || {
+                for line in rx {
+                    if !line.keep && is_over.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let sent = stdin
+                        .write_all(line.text.as_bytes())
+                        .and_then(|()| stdin.write_all(b"\n"));
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Requests::Queued { lines, over })
+    }
+
+    /// Send a line. `Err`: Node reads no more.
+    fn send(&mut self, text: Arc<str>) -> std::io::Result<()> {
+        self.put(text, false)
+    }
+
+    /// Send a line that Node needs even when the replay is over.
+    fn keep(&mut self, text: Arc<str>) -> std::io::Result<()> {
+        self.put(text, true)
+    }
+
+    fn put(&mut self, text: Arc<str>, keep: bool) -> std::io::Result<()> {
+        match self {
+            Requests::Now(stdin) => {
+                let mut bytes = Vec::with_capacity(text.len() + 1);
+                bytes.extend_from_slice(text.as_bytes());
+                bytes.push(b'\n');
+                stdin.write_all(&bytes).and_then(|()| stdin.flush())
+            }
+            Requests::Queued { lines, .. } => lines
+                .send(QueuedLine { text, keep })
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    /// Send several lines, each with its line end.
+    fn send_all(&mut self, text: &str) -> std::io::Result<()> {
+        match self {
+            Requests::Now(stdin) => stdin
+                .write_all(text.as_bytes())
+                .and_then(|()| stdin.flush()),
+            Requests::Queued { .. } => self.send(text.trim_end_matches('\n').into()),
+        }
+    }
+}
+
+impl Drop for Requests {
+    /// Node's stdin closes, once what is being written is.
+    fn drop(&mut self) {
+        if let Requests::Queued { over, .. } = self {
+            over.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -531,16 +615,9 @@ impl Mux {
             frame.id,
             reply.strip_prefix('{').unwrap_or(reply)
         );
-        if let Some(lines) = locked(&self.stdin_lines).as_ref() {
-            return lines
-                .send(line)
-                .map_err(|_| "Node stopped reading requests".to_string());
-        }
         match locked(&self.stdin).as_mut() {
             Some(s) => s
-                .write_all(line.as_bytes())
-                .and_then(|_| s.write_all(b"\n"))
-                .and_then(|_| s.flush())
+                .keep(line.into())
                 .map_err(|e| format!("cannot answer Node: {e}")),
             None => Err("Node stopped reading requests".to_string()),
         }
@@ -792,7 +869,7 @@ pub struct Worker {
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
-    replays: Option<[crate::replay::Handle; 2]>,
+    replays: Option<crate::replay::Replays>,
     /// Those that only start the calls of [`JsRuntime::starts`] in the orders the two don't.
     starters: Vec<crate::replay::Handle>,
     /// See [`JsRuntime::starts`].
@@ -1322,6 +1399,11 @@ impl Worker {
         } else {
             cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
         }
+        if brrrty_js::eleventy_version(root).liquid_uses_js_truthiness() {
+            cmd.env("BRRRTY_LIQUID_JS_TRUTHY", "1");
+        } else {
+            cmd.env_remove("BRRRTY_LIQUID_JS_TRUTHY");
+        }
         if let Some(walk) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
             cmd.env("BRRRTY_JS_WALK_WHY", &walk.why);
@@ -1371,11 +1453,13 @@ impl Worker {
         let decoding = decode.clone();
         let refs = Refs::default();
         let reader_refs = refs.clone();
-        let stdin = child.stdin.take();
+        let stdin = match child.stdin.take() {
+            Some(stdin) if replay.is_some() => Some(Requests::queued(stdin).map_err(cannot)?),
+            stdin => stdin.map(Requests::Now),
+        };
         let mux = Arc::new(Mux {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
-            stdin_lines: Mutex::new(None),
             answers: Mutex::new(answers),
             writes: Mutex::new(None),
             routes: Mutex::new(HashMap::new()),
@@ -1406,7 +1490,10 @@ impl Worker {
             run_mode,
             walk: walk.clone(),
         });
-        let replays = boot.as_ref().map(crate::replay::Handle::pair);
+        let serial = replay.is_none() && brrrty_js::serial::requested(root);
+        let replays = boot
+            .as_ref()
+            .map(|b| crate::replay::Handle::pair(b, serial));
         Ok(Worker {
             _source: source,
             mux,
@@ -1457,7 +1544,7 @@ impl Worker {
             loaded: None,
             replays_started: false,
             order_check,
-            serial: replay.is_none() && brrrty_js::serial::requested(root),
+            serial,
             replay_exempt: HashSet::new(),
             drew_seeded: false,
             seeded: std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some(),
@@ -1726,12 +1813,12 @@ impl Worker {
         for line in lines.chain(&changed.lines) {
             self.stats.definitions += 1;
             self.stats.defined += line.text.len() as u64;
-            self.write_line(&line.text)?;
+            self.write_line(line.text.clone())?;
             if line.goes_ahead()
                 && !handed
                 && let Some(replays) = &self.replays
             {
-                for r in replays {
+                for r in crate::replay::each(replays) {
                     r.line(line.text.clone());
                 }
             }
@@ -1808,9 +1895,7 @@ impl Worker {
             }
         }
         self.stats.sent += lines.len() as u64;
-        let written = locked(&self.mux.stdin)
-            .as_mut()
-            .map(|s| s.write_all(lines.as_bytes()).and_then(|_| s.flush()));
+        let written = locked(&self.mux.stdin).as_mut().map(|s| s.send_all(&lines));
         if !matches!(written, Some(Ok(()))) {
             return Err(self.fail("Node stopped reading requests"));
         }
@@ -2746,38 +2831,38 @@ impl Worker {
         ))]
     }
 
-    /// Write one line to Node's stdin.
-    pub(crate) fn write_line(&mut self, line: &str) -> Result<(), RuntimeFailure> {
+    /// Write one line to Node's stdin, or have it written ([`Requests`]).
+    pub(crate) fn write_line(&mut self, line: impl Into<Arc<str>>) -> Result<(), RuntimeFailure> {
+        self.put_line(|s| s.send(line.into()))
+    }
+
+    /// [`Worker::write_line`], for a line that Node gets even after [`Worker::over`].
+    pub(crate) fn keep_line(&mut self, line: impl Into<Arc<str>>) -> Result<(), RuntimeFailure> {
+        self.put_line(|s| s.keep(line.into()))
+    }
+
+    fn put_line(
+        &mut self,
+        put: impl FnOnce(&mut Requests) -> std::io::Result<()>,
+    ) -> Result<(), RuntimeFailure> {
         if let Some(f) = &self.failed {
             return Err(f.clone());
         }
-        let mut bytes = Vec::with_capacity(line.len() + 1);
-        bytes.extend_from_slice(line.as_bytes());
-        bytes.push(b'\n');
-        let sent = locked(&self.mux.stdin)
-            .as_mut()
-            .map(|s| s.write_all(&bytes).and_then(|_| s.flush()));
+        let sent = locked(&self.mux.stdin).as_mut().map(put);
         if !matches!(sent, Some(Ok(()))) {
             return Err(self.fail("Node stopped reading requests"));
         }
         Ok(())
     }
 
-    /// Node's stdin, for a thread that writes requests ahead of their
-    /// replies.
-    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
-        locked(&self.mux.stdin).take()
-    }
-
-    /// Give back what [`Worker::take_stdin`] took.
-    pub(crate) fn put_stdin(&mut self, stdin: ChildStdin) {
-        *locked(&self.mux.stdin) = Some(stdin);
-    }
-
-    /// Where an answer that goes on stdin is sent while the caller holds it
-    /// ([`Worker::take_stdin`]); `None` when it no longer does.
-    pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
-        *locked(&self.mux.stdin_lines) = lines;
+    /// The replay needs none of the requests it has sent ahead any more: those Node hasn't
+    /// started are left out, and get no reply.
+    pub(crate) fn over(&mut self) {
+        if let Some(Requests::Queued { over, .. }) = locked(&self.mux.stdin).as_ref() {
+            over.store(true, Ordering::SeqCst);
+        }
+        // One that is gone runs none of them either.
+        let _ = self.keep_line(r#"{"op":"over"}"#);
     }
 
     /// The next request id, and the line that sends `text` under it, with
@@ -2850,7 +2935,7 @@ impl Worker {
         filters: &mut FilterCall<'_>,
     ) -> Result<Frame, RuntimeFailure> {
         let (id, line) = self.line_for(text, feed);
-        self.write_line(&line)?;
+        self.write_line(&*line)?;
         let mut wait = self.wait();
         let frame = loop {
             match self.next_frame(what, &mut wait) {
@@ -3258,7 +3343,7 @@ impl Worker {
             self.ahead = Some(ahead);
         }
         let calls = Arc::new(calls);
-        for r in self.replays.iter().flatten() {
+        for r in self.replays.iter().flat_map(crate::replay::each) {
             r.run(calls.clone());
         }
         // The computed functions that start together are all among the first calls sent.
@@ -3291,14 +3376,14 @@ impl Worker {
         Some(why.to_string())
     }
 
-    /// Two replays that begin now.
-    fn afresh(&self, why: &str) -> Option<[crate::replay::Handle; 2]> {
+    /// Replays that begin now: both, or a serial build's one.
+    fn afresh(&self, why: &str) -> Option<crate::replay::Replays> {
         if trace() {
             eprintln!("note: the order check starts afresh: {why}");
         }
         let (boot, loads) = (self.boot.as_ref()?, self.loaded.as_ref()?);
-        let replays = crate::replay::Handle::pair(boot);
-        for r in &replays {
+        let replays = crate::replay::Handle::pair(boot, self.serial);
+        for r in crate::replay::each(&replays) {
             r.loads(loads.clone());
             for line in self.table.lines.iter().filter(|l| l.goes_ahead()) {
                 r.line(line.text.clone());
@@ -3366,13 +3451,13 @@ impl Worker {
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
-        for r in replays {
+        for r in crate::replay::each(replays) {
             r.loads(loads.clone());
         }
         self.loaded = Some(loads);
         for line in &self.table.lines {
             if line.goes_ahead() {
-                for r in replays {
+                for r in crate::replay::each(replays) {
                     r.line(line.text.clone());
                 }
             }
@@ -3558,74 +3643,82 @@ impl Worker {
             }
         }
         let checking = Instant::now();
-        let [a, b] = replays;
-        // A serial build made the calls in 11ty's order: a replay in another
-        // would only find what 11ty's own order hides. But what an `eleventy.after` handler reads
-        // must not follow how 11ty's layouts take turns (see [`crate::replay::Orders::reverse`]).
-        let (a, b) = if self.serial {
-            let turns = noted.as_ref().map(|noted| (a, noted));
-            if let Some((a, _)) = &turns {
-                a.run(calls.clone());
-            }
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
-            }
-            self.list_loaded();
-            let mut a = Ok(Vec::new());
-            for r in self.starters.drain(..) {
-                a = a.and_then(|a| r.finish().map(|_| a));
-            }
-            let b = b.finish();
-            if let (Some((turns, noted)), Ok(_)) = (turns, &b) {
-                use crate::replay::Failure::{Differs, Unsure};
-                match turns.finish() {
-                    // Its replies are of no account, but it didn't get to the end.
-                    Err(Differs(why, _) | Unsure(why)) => {
-                        if trace() {
-                            eprintln!("note: the layouts' calls can't be taken in turn: {why}");
-                        }
-                        noted.untold();
-                    }
-                    Ok(_) => {}
-                    Err(f) => a = a.and(Err(f)),
+        let (a, b) = replays;
+        // A serial build made the calls in 11ty's order, and has only the replay in that order. But what
+        // an `eleventy.after` handler reads must not follow how 11ty's layouts take turns either (see
+        // [`crate::replay::Orders::reverse`]): one more tells.
+        let (a, b) = match a {
+            None => {
+                let turns = noted.as_ref().map(|noted| {
+                    let turns = self.boot.as_ref().zip(self.loaded.as_ref());
+                    let turns = turns.map(|(boot, loads)| {
+                        let all = calls_left(self, true, every.clone()).0;
+                        crate::replay::Handle::fresh(boot, loads, &all, false)
+                    });
+                    (noted, turns)
+                });
+                b.run(calls.clone());
+                if self.replayed == 0 {
+                    self.start_others(&calls);
                 }
+                self.list_loaded();
+                let mut a = Ok(Vec::new());
+                for r in self.starters.drain(..) {
+                    a = a.and_then(|a| r.finish().map(|_| a));
+                }
+                let b = b.finish();
+                if let (Some((noted, turns)), Ok(_)) = (turns, &b) {
+                    use crate::replay::Failure::{Differs, Unsure};
+                    match turns.map(|t| t.finish()) {
+                        Some(Ok(_)) => {}
+                        // Its replies are of no account, but it didn't get to the end.
+                        Some(Err(Differs(why, _) | Unsure(why))) => {
+                            if trace() {
+                                eprintln!("note: the layouts' calls can't be taken in turn: {why}");
+                            }
+                            noted.untold();
+                        }
+                        Some(Err(f)) => a = a.and(Err(f)),
+                        None => noted.untold(),
+                    }
+                }
+                (a, b)
             }
-            (a, b)
-        } else {
-            a.run(calls.clone());
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
+            Some(a) => {
+                a.run(calls.clone());
+                b.run(calls.clone());
+                if self.replayed == 0 {
+                    self.start_others(&calls);
+                }
+                self.list_loaded();
+                let mut a = a.finish();
+                for r in self.starters.drain(..) {
+                    // They make none of the renders `left` is about.
+                    a = a.and_then(|a| r.finish().map(|_| a));
+                }
+                let doubt = |r: &Result<_, crate::replay::Failure>| match r {
+                    Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
+                    _ => None,
+                };
+                let mut why = doubt(&a);
+                let mut last = Ok(Vec::new());
+                if why.is_some() {
+                    drop(b);
+                } else {
+                    last = b.finish();
+                    why = doubt(&last);
+                }
+                if let Some(why) = why
+                    && let Some((Some(again), too)) = self.afresh(&why)
+                {
+                    let (calls, others) = calls_left(self, true, every.clone());
+                    other = others;
+                    again.run(calls.clone());
+                    too.run(calls);
+                    (a, last) = (again.finish(), too.finish());
+                }
+                (a, last)
             }
-            self.list_loaded();
-            let mut a = a.finish();
-            for r in self.starters.drain(..) {
-                // They make none of the renders `left` is about.
-                a = a.and_then(|a| r.finish().map(|_| a));
-            }
-            let doubt = |r: &Result<_, crate::replay::Failure>| match r {
-                Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
-                _ => None,
-            };
-            let mut why = doubt(&a);
-            let mut last = Ok(Vec::new());
-            if why.is_some() {
-                drop(b);
-            } else {
-                last = b.finish();
-                why = doubt(&last);
-            }
-            if let Some(why) = why
-                && let Some([again, too]) = self.afresh(&why)
-            {
-                let (calls, others) = calls_left(self, true, every.clone());
-                other = others;
-                again.run(calls.clone());
-                too.run(calls);
-                (a, last) = (again.finish(), too.finish());
-            }
-            (a, last)
         };
         if trace() {
             eprintln!(
@@ -3785,7 +3878,8 @@ impl Worker {
             eprintln!("note: two more replays, in one order, tell whether that is the calls'");
         }
         let calls = calls(self);
-        for control in crate::replay::Handle::controls(boot, loads, &calls) {
+        let controls = [(); 2].map(|()| crate::replay::Handle::fresh(boot, loads, &calls, true));
+        for control in controls {
             match control.finish() {
                 // The other replays passed: these can't tell.
                 Err(Failure::Differs(why, _) | Failure::Unsure(why)) => {
@@ -4898,8 +4992,17 @@ impl JsRuntime for Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // All at once, so that what they are still writing is waited for together.
+        if let Some((a, b)) = &mut self.replays {
+            a.iter_mut()
+                .chain([b])
+                .for_each(crate::replay::Handle::stop);
+        }
+        self.starters
+            .iter_mut()
+            .for_each(crate::replay::Handle::stop);
         if let Some(mut stdin) = locked(&self.mux.stdin).take() {
-            let _ = stdin.write_all(b"{\"op\":\"bye\"}\n");
+            let _ = stdin.keep(r#"{"op":"bye"}"#.into());
         }
         // Node finishes what a plugin left running (see the worker's `settled`) before it exits.
         let deadline = Instant::now() + Duration::from_secs(20);
