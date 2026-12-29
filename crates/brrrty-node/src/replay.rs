@@ -63,7 +63,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use brrrty_js::runtime::RuntimeFailure;
+use brrrty_js::runtime::{MOST_STARTS, RuntimeFailure};
 use serde_json::{Value as Json, json};
 
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
@@ -73,9 +73,6 @@ use crate::wire::{DynamicDef, Line};
 /// pages' (see [`brrrty_js::traps::computed_page`]). A string can't hold it: its quotes would be
 /// escaped there.
 pub(crate) const AT: &str = r#","at":"#;
-
-/// With more orders than this to start them in, they aren't checked, and the check fails.
-const MOST_STARTS: usize = 32;
 
 /// How many of them are tried at the same time, beside the two replays.
 const STARTERS: usize = 3;

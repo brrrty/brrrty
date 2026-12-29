@@ -5924,7 +5924,7 @@ fn build_once(
                 (Some(orders), Some(_)) if added.is_empty() => {
                     c.starts(orders.two_page_orders(pages, &page_entry));
                 }
-                (Some(orders), Some(_)) => c.starts(orders.page_orders(&pages, &page_entry)),
+                (Some(orders), Some(_)) => c.starts(orders.start_orders(&pages, &page_entry)),
                 // Known: these calls were made in it.
                 _ => c.starts(vec![pages]),
             }

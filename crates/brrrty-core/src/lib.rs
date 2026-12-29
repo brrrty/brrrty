@@ -39,6 +39,7 @@ mod render;
 mod reorders;
 mod scan;
 pub mod serve_lock;
+mod start_orders;
 mod survey;
 mod templates;
 mod texts;
