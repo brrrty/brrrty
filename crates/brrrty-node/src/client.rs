@@ -707,6 +707,8 @@ pub struct Worker {
     last_fixed: bool,
     /// The data files with a function that waited (see [`JsRuntime::waited`]).
     waited: HashSet<PathBuf>,
+    /// See [`JsRuntime::made_anew`].
+    made_anew: HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
     table: Table,
     /// The guard lists the worker has been sent, by id (see [`Worker::guard_value`]).
@@ -1382,6 +1384,7 @@ impl Worker {
             fixed: HashSet::new(),
             last_fixed: false,
             waited: HashSet::new(),
+            made_anew: HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
             decode,
@@ -1878,6 +1881,11 @@ impl Worker {
                 {
                     self.waited.insert(PathBuf::from(path));
                 }
+                if let (Some(f), Some(path)) = (&frame, &req.path)
+                    && f.head.get("anew").is_some()
+                {
+                    self.made_anew.insert(PathBuf::from(path));
+                }
             }
             let body = frame
                 .as_mut()
@@ -2037,12 +2045,11 @@ impl Worker {
                     })
                 }));
             }
-            let frame_dropped = frame.head.get("dropShared").is_some();
+            let wrote = frame.head.get("wrote").cloned();
             let render = (req.op == "render").then(|| {
                 (
                     frame.head.get("names").cloned(),
                     frame.head.get("moves").cloned(),
-                    frame.head.get("changed").cloned(),
                 )
             });
             let moved = frame.head.get("reordered").cloned();
@@ -2069,26 +2076,13 @@ impl Worker {
                     None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
                 }
             }
-            if let Some((names, moves, changed)) = render {
+            if let Some((names, moves)) = render {
                 match names.as_ref().and_then(Json::as_array) {
                     Some(names) => brrrty_js::traps::note_reads(
                         names.iter().filter_map(Json::as_str).map(str::to_string),
                         false,
                     ),
                     None => brrrty_js::traps::note_unnamed(),
-                }
-                let changed: Vec<String> = changed
-                    .as_ref()
-                    .and_then(Json::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|n| n.as_str().map(str::to_string))
-                    .collect();
-                if !changed.is_empty()
-                    && let JsResult::Refused(Refusal { why, .. }) = &r
-                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
-                {
-                    brrrty_js::traps::note_shared_write(page, why, changed, None);
                 }
                 for moved in moves
                     .as_ref()
@@ -2111,17 +2105,22 @@ impl Worker {
                     }
                 }
             }
-            if !on_collection.is_empty()
-                && frame_dropped
+            // The call changed data 11ty shares, and was refused: the pages that could show the
+            // change are refused too (see `build_once`). A computed function's call has no page
+            // here: its writes are followed, or refused, on their own.
+            if let Some(wrote) = wrote
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
-                brrrty_js::traps::note_shared_write(
+                let (values, other) = self.wrote_to(&wrote);
+                brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
                     page,
-                    why,
-                    on_collection,
-                    brrrty_js::functions::calling(),
-                );
+                    why: why.clone(),
+                    function: brrrty_js::functions::calling().filter(|_| req.op != "render"),
+                    handed: on_collection,
+                    values,
+                    other,
+                });
             }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
@@ -2561,6 +2560,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut text = String::with_capacity(1024);
+                brrrty_js::traps::note_vars_read(brrrty_js::traps::EVERY_KEY);
                 text.push_str("{\"op\":\"renderString\",\"ext\":");
                 crate::wire::string(&mut text, ext);
                 text.push_str(",\"path\":");
@@ -2588,6 +2588,23 @@ impl Worker {
                 (vec![req], Shape::List, None, "a custom extension's compile")
             }
         })
+    }
+
+    /// What a refused call wrote to, as its reply's `wrote` tells, and whether that isn't all.
+    fn wrote_to(&self, wrote: &Json) -> (Vec<Value>, bool) {
+        let ids = wrote.get("ids").and_then(Json::as_array);
+        let (mut values, mut other) = (Vec::new(), ids.is_none());
+        for id in ids.into_iter().flatten() {
+            let id = id.as_u64().and_then(|id| u32::try_from(id).ok());
+            match id.and_then(|id| self.table.object_at(id)) {
+                Some(v) => values.push(v),
+                None => other = true,
+            }
+        }
+        (
+            values,
+            other || wrote.get("other").and_then(Json::as_bool) != Some(false),
+        )
     }
 
     /// The list one of a render's `moves` is about, and the same in its new order.
@@ -2915,6 +2932,16 @@ impl Worker {
         {
             if let Some(key) = key.as_str() {
                 brrrty_js::traps::note_item_key(key);
+            }
+        }
+        for key in reply
+            .get("varKeys")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_vars_read(key);
             }
         }
         note_kept_writes(&reply);
@@ -3828,6 +3855,10 @@ impl JsRuntime for Worker {
 
     fn waited(&self, file: &Path) -> bool {
         self.waited.contains(file)
+    }
+
+    fn made_anew(&self, file: &Path) -> bool {
+        self.made_anew.contains(file)
     }
 
     /// Evaluate the `---js` front matter `code` of `file` the way 11ty 3 does.

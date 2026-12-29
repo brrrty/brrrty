@@ -889,6 +889,18 @@ impl AddOrders {
         orders.filter(|o| seen.insert(o.clone())).collect()
     }
 
+    /// Those of [`AddOrders::page_orders`] to start the pages' computed functions in: all there are, or
+    /// of orders made up to cover them, no more than that takes.
+    pub fn start_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
+        let orders = self.page_orders(pages, of);
+        let every = self.found().is_none_or(|f| f.every);
+        // With more than the check tries, it fails.
+        if every || orders.len() > brrrty_js::runtime::MOST_STARTS {
+            return orders;
+        }
+        crate::start_orders::telling(orders)
+    }
+
     /// Two of [`AddOrders::page_orders`], the ones most unlike each other that have the first: as
     /// many as the order check's two replays take, however many there are. `pages` when they can't be
     /// told.
@@ -1984,6 +1996,7 @@ mod tests {
         let mut any = numbers(4404);
         // Its own, so that the sites are the same with and without a second list.
         let mut more = numbers(1142);
+        let mut several = numbers(1400);
         let (mut covered, mut pairs_only) = (0, 0);
         let mut together = [0; 2];
         for nth in 0..300 {
@@ -2001,7 +2014,13 @@ mod tests {
                     let own = folder.unwrap_or_default();
                     // `listed` is the name of the config's collection too.
                     let tag = ["t", "u", &own, &own, &own, "listed"][any(6)];
-                    let tags: &[&str] = if any(4) < tagged { &[tag] } else { &[] };
+                    // Pages of one folder often share some tags and not others.
+                    let second = ["t", "u", "v", "w", &own][several(5)];
+                    let tags: &[&str] = match any(4) < tagged {
+                        true if several(2) == 0 && second != tag => &[tag, second],
+                        true => &[tag],
+                        false => &[],
+                    };
                     let from = ["t", "u", &own][any(3)];
                     entry(
                         &t.rel.to_string_lossy(),

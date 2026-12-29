@@ -1797,6 +1797,67 @@ fn two_menus_paired_by_position_are_refused_where_a_tag_joins_many_sets() {
     }
 }
 
+/// A section's menu of 181 pages beside a main menu of 6, on a site of 400 pages. The orders to try
+/// both in are few enough for that, and still show a page that depends on them.
+#[test]
+fn a_very_long_menu_is_tried_beside_a_short_one() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for dir in 0..6 {
+        files.push((
+            format!("src/s{dir}/s{dir}.11tydata.js"),
+            "module.exports = { menu: true };\n".to_string(),
+        ));
+    }
+    for n in 0..400 {
+        let nav = match n {
+            0..181 => format!("order: {n}\n"),
+            181..187 => format!("main: {n}\n"),
+            _ => String::new(),
+        };
+        let tag = if n % 3 == 0 { "tags: t\n" } else { "" };
+        files.push((
+            format!("src/s{}/{n}.njk", n % 6),
+            format!("---\ndate: 2024-01-01\n{nav}{tag}---\nx"),
+        ));
+    }
+    for (page, body) in [
+        (
+            "sorted",
+            "{{ collections.listed | by('order') | first }} {{ collections.main | by('main') | join(' ') }}",
+        ),
+        (
+            "neighbour",
+            "{{ collections.main | by('main') | first }}{% for p in collections.listed %}{% if p.data.order == 90 %}{{ collections.listed[loop.index].url }}{% endif %}{% endfor %}",
+        ),
+        (
+            "beside",
+            "{% for p in collections.main %}{% if p.data.main == 183 %}{{ collections.listed[loop.index0].url }}{% endif %}{% endfor %}",
+        ),
+        (
+            "before",
+            "{% set seen = 'after' %}{% for p in collections.main %}{% if p.data.main == 184 and collections.listed[loop.index].data.order == 90 %}{% set seen = 'right after' %}{% endif %}{% endfor %}{{ seen }}",
+        ),
+    ] {
+        files.push((
+            format!("src/{page}.njk"),
+            format!("---\ndate: 2024-01-01\n---\n[{body}]"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let two = "(api) => api.getAll().filter((p) => p.data.order !== undefined));\n  c.addCollection('main', (api) => api.getAll().filter((p) => p.data.main)";
+    let by = "c.addFilter('by', (list, key) => [...list].sort((a, b) => a.data[key] - b.data[key]).map((p) => p.url));";
+    let t = site(two, by, &files);
+    let out = text(&brrrty(&t, &["build"]));
+    let want = "/s0/0/ /s1/181/ /s2/182/ /s3/183/ /s4/184/ /s5/185/ /s0/186/";
+    assert_eq!(shown(&t, "sorted").as_deref(), Some(want), "{out}");
+    for page in ["neighbour", "beside", "before"] {
+        assert_eq!(shown(&t, page), None, "{page}: {out}");
+    }
+}
+
 /// On a large site a page may make few calls in all of its tries. Those that all pages share are made
 /// once, so they count for less.
 #[test]

@@ -354,6 +354,10 @@ pub enum Purity {
     LooksUp,
 }
 
+/// With more orders than this to start the computed functions in, they aren't checked (see
+/// [`JsRuntime::starts`]).
+pub const MOST_STARTS: usize = 32;
+
 pub trait JsRuntime: Send {
     /// The data 11ty hands an exported function (`addGlobalData` values and
     /// `eleventy`), sent once before any file loads.
@@ -364,6 +368,11 @@ pub trait JsRuntime: Send {
     /// Whether a call of the function `file` exports gave a promise that waited for more than other
     /// promises (a timer, the disk), in any [`JsRuntime::load`] so far.
     fn waited(&self, _file: &Path) -> bool {
+        false
+    }
+    /// Whether the function `file` exports gave other lists and objects on a second
+    /// [`JsRuntime::load`], equal or not.
+    fn made_anew(&self, _file: &Path) -> bool {
         false
     }
     /// Evaluate the `---js` front matter `code` of `file` as 11ty 3 does: top-level
@@ -812,8 +821,8 @@ pub trait JsRuntime: Send {
     }
     /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data, or one of
     /// the computed functions waited ([`JsRuntime::computed_waited`]). 11ty starts them all at once, in
-    /// an order of the pages like these: the check does too, in each. None: the orders can't be
-    /// told, and the check fails.
+    /// an order of the pages like these: the check does too, in each. None, or more than
+    /// [`MOST_STARTS`]: the orders can't be told, or tried, and the check fails.
     fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and

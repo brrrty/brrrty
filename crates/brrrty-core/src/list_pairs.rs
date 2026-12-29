@@ -35,6 +35,12 @@ pub(crate) fn together(read: &[Orders<'_>], most: usize) -> Option<Vec<Vec<usize
     let mut unused: Vec<Vec<bool>> = units.iter().map(|u| vec![true; u.rows.len()]).collect();
     let mut tries: Vec<Vec<usize>> = Vec::new();
     let mut had = HashSet::new();
+    // A long list has each page in each place once as its orders go by. So another list that stays as
+    // it is meanwhile has each of its own beside each of them, and only its other orders are left.
+    let longest = (0..units.len())
+        .rev()
+        .max_by_key(|&u| units[u].rows.len())?;
+    let mut held: Vec<Option<usize>> = vec![None; units.len()];
     loop {
         // Every order of every list first, then what they left out.
         let mut chosen: Vec<Option<usize>> = vec![None; units.len()];
@@ -44,6 +50,22 @@ pub(crate) fn together(read: &[Orders<'_>], most: usize) -> Option<Vec<Vec<usize
             };
             chosen[a.0] = Some(a.1);
             chosen[b.0] = Some(b.1);
+        } else if let Some(row) = unused[longest].iter().position(|u| *u) {
+            chosen[longest] = Some(row);
+            for u in 0..units.len() {
+                if u == longest || unused[u].contains(&true) {
+                    continue;
+                }
+                if held[u].is_none() {
+                    let left: Vec<usize> = (0..units[longest].rows.len())
+                        .filter(|&r| unused[longest][r])
+                        .collect();
+                    let new = |&row: &usize| newly_beside(&pairs, &units, (u, row), longest, &left);
+                    let rows = 0..units[u].rows.len();
+                    held[u] = rows.max_by_key(|r| (new(r), std::cmp::Reverse(*r)));
+                }
+                chosen[u] = held[u];
+            }
         }
         for u in 0..units.len() {
             if chosen[u].is_some() {
@@ -81,6 +103,32 @@ pub(crate) fn together(read: &[Orders<'_>], most: usize) -> Option<Vec<Vec<usize
     }
 }
 
+/// How many are seen for the first time when unit `u` stays in the order `row` while `other` goes
+/// through `rows`.
+fn newly_beside(
+    pairs: &[Pair],
+    units: &[Unit<'_>],
+    (u, row): (usize, usize),
+    other: usize,
+    rows: &[usize],
+) -> usize {
+    let mut new = HashSet::new();
+    let mut chosen = vec![None; units.len()];
+    for &r in rows {
+        chosen[other] = Some(r);
+        for (n, p) in pairs.iter().enumerate() {
+            let Some((p, x, y)) = p.rows(u, row, &chosen) else {
+                continue;
+            };
+            for (end, at) in p.beside(units, x, y).into_iter().enumerate() {
+                let at = at.filter(|&at| p.missing[end][at]);
+                new.extend(at.map(|at| (n, end, at)));
+            }
+        }
+    }
+    new.len()
+}
+
 /// Lists whose orders go together.
 struct Unit<'a> {
     /// Which of those read.
@@ -95,6 +143,24 @@ impl Unit<'_> {
     fn list(&self, l: usize, row: usize) -> &[usize] {
         let at = self.of.iter().position(|o| *o == l).unwrap_or(0);
         &self.read[l].lists[self.rows[row][at]]
+    }
+
+    /// The place each of `pages` has in list `l`, by order.
+    fn places(
+        &self,
+        l: usize,
+        pages: impl Iterator<Item = usize> + Clone,
+    ) -> Vec<Vec<Option<usize>>> {
+        let places = |row: usize| {
+            let list = self.list(l, row);
+            let mut places = vec![None; list.iter().max().map_or(0, |m| m + 1)];
+            for (i, &page) in list.iter().enumerate() {
+                places[page] = Some(i);
+            }
+            let place = |page: usize| places.get(page).copied().flatten();
+            pages.clone().map(place).collect()
+        };
+        (0..self.rows.len()).map(places).collect()
     }
 }
 
@@ -281,13 +347,26 @@ impl Pair {
             (None, 0) => i < j,
             (None, _) => i > j,
         };
-        let mut both = xs.iter().flat_map(|&(i, x)| {
+        let both = xs.iter().flat_map(|&(i, x)| {
             let ys = ys.iter().filter(move |(j, _)| shows(i, *j));
             ys.map(move |&(_, y)| (x, y))
         });
         let (x, y) = match beside {
             Some(_) => both.max_by_key(|&(x, y)| self.newly(units, x, y)),
-            None => both.next(),
+            // There are few left by now, so counting the first of them is enough to tell the best.
+            None => {
+                let left: Vec<usize> = (0..self.apart[which].len())
+                    .filter(|&at| self.apart[which][at])
+                    .take(256)
+                    .collect();
+                let of_a = units[self.a.0].places(self.a.1, left.iter().map(|at| at / self.width));
+                let of_b = units[self.b.0].places(self.b.1, left.iter().map(|at| at % self.width));
+                both.max_by_key(|&(x, y)| {
+                    let both = of_a[x].iter().zip(&of_b[y]);
+                    both.filter(|(i, j)| matches!((i, j), (Some(i), Some(j)) if shows(*i, *j)))
+                        .count()
+                })
+            }
         }?;
         Some(((self.a.0, x), (self.b.0, y)))
     }
@@ -340,6 +419,22 @@ mod tests {
                 let had: HashSet<usize> = tries.iter().map(|t| t[l]).collect();
                 assert_eq!(had.len(), list.lists.len(), "every order of each");
             }
+        }
+    }
+
+    /// A section's menu beside the main one takes few more tries than the long menu does alone, which
+    /// a page has to be rendered in anyway.
+    #[test]
+    fn a_short_list_adds_few_tries_to_a_long_one() {
+        for (n, m, most) in [(181, 6, 245), (6, 181, 245), (107, 6, 160), (100, 100, 145)] {
+            let lists = [n, m].map(|n| ListInOrders::any(&(0..n).collect::<Vec<_>>()).unwrap());
+            let read = lists.each_ref().map(|l| Orders {
+                lists: &l.lists,
+                by_order: &l.by_order,
+                made_up: true,
+            });
+            let tries = together(&read, 10_000).unwrap().len();
+            assert!(tries <= most, "{n} and {m}: {tries} tries");
         }
     }
 }
