@@ -767,3 +767,44 @@ fn a_log_the_handler_requires_is_in_11tys_order() {
     );
     wrote(&t, &o, URLS);
 }
+
+/// A list beside or under what is the process's: a key with a pid, a package's object with a child.
+#[test]
+fn a_log_held_by_what_is_the_processs_still_counts() {
+    if !has_node() {
+        return;
+    }
+    let setup = r#"const by = {};
+  c.on("eleventy.after", () => fs.writeFileSync("n", Object.values(by)[0].join("|")));"#;
+    let render = "(by[process.pid] ??= []).push(d.page.url);";
+    let (t, o) = build(setup, render, &[]);
+    wrote(&t, &o, URLS);
+
+    let setup = r#"const store = require("store").open(); c.addFilter("note", (u, at) => { store.start(); store.urls.push(at + u); return u; });
+  c.on("eleventy.after", () => { store.child.kill(); fs.writeFileSync("n", store.urls.join("|")); });"#;
+    let page = "---\nlayout: in.njk\n---\nx";
+    let files = [
+        (
+            "node_modules/store/package.json",
+            r#"{"name":"store","version":"1.0.0","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/store/index.js",
+            r#"class Store { constructor() { this.urls = []; } start() { this.child ??= require("child_process").spawn("sleep", ["5"]); this.pid = this.child.pid; } }
+exports.open = () => new Store();
+"#,
+        ),
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{{ page.url | note('in') }}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{{ page.url | note('out') }}{{ content | safe }}",
+        ),
+    ];
+    let (_t, o) = build(setup, "", &files);
+    refused(&o, "store");
+}
