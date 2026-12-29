@@ -34,6 +34,7 @@
 //! made again because its page's data changed (see [`stand_for`]). A runtime
 //! that was given an earlier one keeps it, as it is now.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -1062,7 +1063,21 @@ pub struct Shared {
     seen: HashSet<u64>,
     /// Those of them that the last render was the first to make.
     newly: Vec<u64>,
+    /// What parts of the kept render gave and read, for the engine that rendered them, by an address
+    /// in its template: see [`part_begins`].
+    parts: HashMap<usize, Vec<Part>>,
 }
+
+/// A part of the kept render.
+#[derive(Clone)]
+struct Part {
+    /// Where its calls are in [`Shared::log`].
+    calls: std::ops::Range<usize>,
+    what: Arc<dyn Any + Send + Sync>,
+}
+
+/// The most parts kept of one place in a template (a loop in a loop or in an include runs often).
+const MOST_PARTS: usize = 16;
 
 /// A call the render that is kept made, and what it gave.
 pub struct Noted {
@@ -1189,6 +1204,8 @@ struct Try {
     strayed: bool,
     /// How many calls of each function there were.
     calls: HashMap<(&'static str, u64), usize>,
+    /// A function was handed the template's variables since [`part_begins`].
+    vars_handed: bool,
     /// How many calls it asked for that have to be made each time.
     new_calls: usize,
     /// How many calls it asked of functions known to keep nothing that the page hadn't.
@@ -1225,6 +1242,7 @@ impl TryGuard {
             if matches!(how, Trying::First | Trying::Kept) {
                 shared.draws.clear();
                 shared.log.clear();
+                shared.parts.clear();
             }
         }
         let new = Try {
@@ -1236,6 +1254,7 @@ impl TryGuard {
             followed: 0,
             strayed: false,
             calls: HashMap::new(),
+            vars_handed: false,
             new_calls: 0,
             known_calls: 0,
         };
@@ -1344,6 +1363,78 @@ pub fn note_asked(noted: Option<Noted>) {
                 Trying::Follows => t.strayed = true,
                 Trying::First | Trying::Compared | Trying::CallsAll => {}
             }
+        }
+    });
+}
+
+/// A part of the kept render begins, such as a loop, that an engine can tell all the inputs of.
+/// `None` when this isn't the kept render. The renders compared with it needn't run a part whose
+/// inputs are what they were: it would write the same ([`kept_parts`]).
+pub fn part_begins() -> Option<usize> {
+    TRY.with(|t| {
+        let mut t = t.borrow_mut();
+        let t = t.as_mut().filter(|t| t.how == Trying::Kept)?;
+        t.vars_handed = false;
+        Some(t.shared().log.len())
+    })
+}
+
+/// Note that a function is handed all of the template's variables: what it reads of them can't be
+/// told here.
+pub fn note_vars_handed() {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            t.vars_handed = true;
+        }
+    });
+}
+
+/// Keep `what` a part gave that began at `from` ([`part_begins`]), under the address `at`. Not when
+/// it made a call that a render which follows this one couldn't be answered, or one that was handed
+/// the template's variables.
+pub fn keep_part(at: usize, from: usize, what: Arc<dyn Any + Send + Sync>) {
+    TRY.with(|t| {
+        if let Some(t) = t
+            .borrow()
+            .as_ref()
+            .filter(|t| t.how == Trying::Kept && !t.vars_handed)
+        {
+            let mut shared = t.shared();
+            let calls = from..shared.log.len();
+            if shared.log[calls.clone()].iter().all(Option::is_some) {
+                let parts = shared.parts.entry(at).or_default();
+                if parts.len() < MOST_PARTS {
+                    parts.push(Part { calls, what });
+                }
+            }
+        }
+    });
+}
+
+/// What the kept render gave for the part at `at`, each time it ran, where the render that runs now
+/// may take one instead of running it. With each, what to hand [`take_part`].
+pub fn kept_parts(at: usize) -> Vec<(std::ops::Range<usize>, Arc<dyn Any + Send + Sync>)> {
+    TRY.with(|t| {
+        let t = t.borrow();
+        let Some(t) = t.as_ref().filter(|t| t.met.is_empty() && !t.strayed) else {
+            return Vec::new();
+        };
+        let fits = |p: &&Part| match t.how {
+            Trying::Follows => p.calls.is_empty() || p.calls.start == t.followed,
+            Trying::Compared => p.calls.is_empty(),
+            Trying::First | Trying::Kept | Trying::CallsAll => false,
+        };
+        let shared = t.shared();
+        let parts = shared.parts.get(&at).into_iter().flatten().filter(fits);
+        parts.map(|p| (p.calls.clone(), p.what.clone())).collect()
+    })
+}
+
+/// The render that runs now takes a part of the kept one, with the `calls` it made.
+pub fn take_part(calls: &std::ops::Range<usize>) {
+    TRY.with(|t| {
+        if let Some(t) = &mut *t.borrow_mut() {
+            t.followed += calls.len();
         }
     });
 }
@@ -1478,6 +1569,11 @@ pub fn clear() {
 /// The traps recorded on this thread since the last [`clear`], sorted.
 pub fn take() -> Vec<String> {
     HITS.with(|h| std::mem::take(&mut *h.borrow_mut()).into_iter().collect())
+}
+
+/// Put back traps that [`take`] took.
+pub fn put_back(traps: impl IntoIterator<Item = String>) {
+    HITS.with(|h| h.borrow_mut().extend(traps));
 }
 
 /// Installs a content source on this thread until it is dropped, and

@@ -175,6 +175,7 @@ fn run_user(
     scope: &Rc<Scope>,
 ) -> R<Val> {
     let ops = r.ops();
+    r.note_filter(name, scope);
     // A shortcode: its result is a `SafeString` of the text, and its errors say so.
     let shortcode = name.strip_prefix(crate::parser::SHORTCODE_PREFIX);
     let paired = shortcode.is_some_and(|n| {
@@ -216,6 +217,7 @@ fn run_user(
     {
         let (scope, name) = (scope.clone(), name.to_string());
         env.vars = Some(brrrty_js::VarsSource::new(move || {
+            brrrty_js::traps::note_vars_handed();
             let vars = scope.tpl.context.vars.borrow();
             vars.handed(|vars| template_vars(vars, &name))
         }));
@@ -318,8 +320,8 @@ fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::Tem
     out
 }
 
-/// The context's object `name`, if it has one.
-fn top_object(scope: &Rc<Scope>, name: &str) -> Option<Value> {
+/// The object the context has under `name`, if it has one.
+pub(crate) fn top_object(scope: &Rc<Scope>, name: &str) -> Option<Value> {
     let vars = scope.tpl.context.vars.borrow();
     match vars.get_own(name) {
         Some(Val::V(v @ Value::Object(_))) => Some(v),

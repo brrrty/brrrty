@@ -8205,7 +8205,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     const outer = S().drops;
     const drops = page === null && followsDrops ? (S().drops = itemDrops()) : null;
     try {
-      value = fn.apply(self, handed);
+      value = navigationFns.has(fn) ? callNavigation(fn, self, handed) : fn.apply(self, handed);
       S().follower?.returns(value);
       // Only ever set: a filter the function calls after a wait comes through here too.
       if (S().computed && stillWaits(value)) S().computed.waits = true;
@@ -9273,6 +9273,7 @@ async function handle(req) {
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
+        process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();

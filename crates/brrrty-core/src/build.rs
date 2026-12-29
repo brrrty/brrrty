@@ -4440,6 +4440,8 @@ fn build_once(
     }
     for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
         nunjucks.register_filter(&name, crate::filters::shared(&name, f, false));
+        // They read the content map, which is made before any page renders.
+        nunjucks.mark_steady_filter(&name);
     }
     crate::filters::register_nunjucks_filters(
         &mut nunjucks,
