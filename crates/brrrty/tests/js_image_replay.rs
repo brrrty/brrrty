@@ -1,0 +1,215 @@
+//! The order check runs the build's calls again, and a shortcode that makes images would encode
+//! each of them once more in every replay (#1142). sharp's encoder keeps nothing: what it writes
+//! follows its options and the source. So a replay is handed what the build's encoder said, where
+//! the source and the file written are still as they were, and encodes again everywhere else.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+/// Runs a `.node` file as JavaScript, with the file functions as Node made them: an addon's own
+/// writes aren't seen by the worker.
+const PRELOAD: &str = r#"const fs = { ...require("fs") };
+process.dlopen = (module, file) => {
+  new Function("module", "fs", fs.readFileSync(file, "utf8"))(module, fs);
+};
+"#;
+
+/// Stands in for sharp's addon: "encodes" by copying, and adds a line to `encoded.log`.
+const ADDON: &str = r#"module.exports = {
+  concurrency: () => 1, simd: () => true, block: () => {},
+  pipeline(options, done) {
+    const bytes = options.input.buffer ?? fs.readFileSync(options.input.file);
+    if (options.warns) options.debuglog("a warning");
+    setTimeout(() => {
+      fs.appendFileSync("encoded.log", options.fileOut + "\n");
+      const out = Buffer.concat([Buffer.from(String(options.width)), bytes]);
+      fs.writeFileSync(options.fileOut, out);
+      done(null, { format: "webp", width: options.width, size: out.length });
+    }, 5);
+  },
+};
+"#;
+
+const SHARP: &str = r#"const addon = require("@img/sharp-test/sharp.node");
+module.exports = (input, more) => ({
+  toFile: (fileOut) => new Promise((yes, no) => addon.pipeline({
+    input: Buffer.isBuffer(input) ? { buffer: input } : { file: input },
+    fileOut, width: 40, composite: [], withIccProfile: "", tileId: "https://example.com/iiif",
+    debuglog: () => {}, queueListener: () => {}, ...more,
+  }, (e, info) => (e ? no(e) : yes(info)))),
+});
+module.exports.simd = addon.simd;
+"#;
+
+fn write(root: &Path, rel: &str, body: impl AsRef<[u8]>) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+const PAGES: usize = 6;
+
+/// Pages that each call the shortcode `image` with their number; `body` is its code.
+fn site(body: &str) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "preload.cjs", PRELOAD);
+    write(root, "node_modules/@img/sharp-test/sharp.node", ADDON);
+    write(root, "node_modules/sharp/index.js", SHARP);
+    write(root, "package.json", r#"{"type":"commonjs"}"#);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        format!(
+            r#"const fs = require("fs");
+const sharp = require("sharp");
+let total = 0;
+module.exports = function (c) {{
+  c.addAsyncShortcode("image", async function (n) {{
+    fs.mkdirSync("_site/img", {{ recursive: true }});
+    const src = `src/i${{n}}.png`, out = `_site/img/${{n}}.webp`;
+    {body}
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        ),
+    );
+    for i in 0..PAGES {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend(vec![b'x'; 10 * (i + 1)]);
+        write(root, &format!("src/i{i}.png"), png);
+        write(root, &format!("src/p{i}.njk"), format!("{{% image {i} %}}"));
+    }
+    t
+}
+
+/// What the build said, and how many images it encoded, replays and all.
+fn build(dir: &Path) -> (bool, String, usize) {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .arg("build")
+        .env("BRRRTY_JS_TRACE", "1")
+        .env("NODE_OPTIONS", "--require ./preload.cjs")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let encoded = fs::read_to_string(dir.join("encoded.log")).unwrap_or_default();
+    (o.status.success(), all, encoded.lines().count())
+}
+
+fn page(dir: &Path, i: usize) -> String {
+    fs::read_to_string(dir.join(format!("_site/p{i}/index.html"))).unwrap()
+}
+
+#[test]
+fn the_order_check_encodes_no_image_again() {
+    if !has_node() {
+        return;
+    }
+    for src in ["src", "fs.readFileSync(src)"] {
+        let t = site(&format!(
+            "const info = await sharp({src}).toFile(out); return `${{info.width}} ${{info.size}}`;"
+        ));
+        let (ok, all, encoded) = build(t.path());
+        assert!(ok, "{all}");
+        assert!(all.contains("the replay check took"), "{all}");
+        assert_eq!(encoded, PAGES, "{src}: {all}");
+        for i in 0..PAGES {
+            let size = 2 + 8 + 10 * (i + 1);
+            assert_eq!(page(t.path(), i), format!("40 {size}"));
+            let made = fs::read(t.path().join(format!("_site/img/{i}.webp"))).unwrap();
+            assert_eq!(made.len(), size);
+        }
+    }
+}
+
+/// The images aren't made again, but what the function does with them still is.
+#[test]
+fn a_function_that_adds_up_its_images_is_still_found() {
+    if !has_node() {
+        return;
+    }
+    let t = site("total += (await sharp(src).toFile(out)).size; return String(total);");
+    let (_, all, _) = build(t.path());
+    assert!(all.contains("the replay check found"), "{all}");
+}
+
+#[test]
+fn an_image_that_may_come_out_another_way_is_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    for (what, body) in [
+        (
+            "a source that can name other files",
+            "await sharp(Buffer.from('<svg/>' + n)).toFile(out);",
+        ),
+        (
+            "a second image laid over it",
+            "await sharp(src, { composite: [{ input: { file: 'src/i0.png' } }] }).toFile(out);",
+        ),
+        (
+            "a colour profile read from a file",
+            "await sharp(src, { withIccProfile: 'a.icc' }).toFile(out);",
+        ),
+        (
+            "a warning someone may listen to",
+            "await sharp(src, { warns: true }).toFile(out);",
+        ),
+        (
+            "a source the build wrote",
+            "fs.copyFileSync(src, `_site/${n}.png`); await sharp(`_site/${n}.png`).toFile(out);",
+        ),
+        (
+            "a file changed after it was encoded",
+            "await sharp(src).toFile(out); fs.appendFileSync(out, 'more');",
+        ),
+        (
+            "an option Brrrty can't read",
+            "await sharp(src, { odd: new Map() }).toFile(out);",
+        ),
+        (
+            "another way to encode for the whole process",
+            "sharp.simd(n % 2 === 0); await sharp(src).toFile(out);",
+        ),
+    ] {
+        let t = site(&format!("{body} return 'made';"));
+        let (ok, all, encoded) = build(t.path());
+        assert!(ok, "{what}: {all}");
+        assert!(encoded > PAGES, "{what}: {encoded} encoded\n{all}");
+        assert_eq!(page(t.path(), 1), "made");
+    }
+}
+
+/// Which of the two is kept isn't known, so neither is taken as made.
+#[test]
+fn two_images_written_to_one_file_are_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    let t = site("await sharp(src).toFile('_site/img/same.webp'); return 'made';");
+    let (ok, all, encoded) = build(t.path());
+    assert!(ok, "{all}");
+    assert_eq!(encoded, 3 * PAGES, "{all}");
+}
