@@ -6073,12 +6073,7 @@ fn build_once(
             let by_name = pages_by_name(&prepared);
             let mut seen = HashSet::new();
             for w in onto {
-                let kept: &[&str] = if w.in_data {
-                    &collections::KEPT_DATA_KEYS
-                } else {
-                    &collections::KEPT_ITEM_KEYS
-                };
-                if kept.contains(&w.key.as_str()) {
+                if collections::keeps_lost(w.in_data, &w.key) {
                     continue;
                 }
                 let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
