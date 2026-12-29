@@ -878,6 +878,29 @@ impl AddOrders {
         orders.filter(|o| seen.insert(o.clone())).collect()
     }
 
+    /// Two of [`AddOrders::page_orders`], the ones most unlike each other that have the first: as
+    /// many as the order check's two replays take, however many there are. `pages` when they can't be
+    /// told.
+    pub fn two_page_orders(&self, pages: Vec<usize>, of: &[usize]) -> Vec<Vec<usize>> {
+        let mut orders = self.page_orders(&pages, of).into_iter();
+        let Some(first) = orders.next() else {
+            return vec![pages];
+        };
+        let place: HashMap<usize, usize> = first.iter().enumerate().map(|(n, &p)| (p, n)).collect();
+        // How far the pages are from where the first has them. The last page is the one whose
+        // variable the others find, so an order that ends with another one goes before the rest.
+        let unlike = |o: &Vec<usize>| {
+            let far: usize = o
+                .iter()
+                .enumerate()
+                .map(|(n, p)| n.abs_diff(place[p]))
+                .sum();
+            (o.last() != first.last(), far)
+        };
+        let other = orders.max_by_key(unlike);
+        std::iter::once(first).chain(other).collect()
+    }
+
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
     /// of another set.
     fn moved(&self, v: &Visits, entries: &[usize]) -> bool {

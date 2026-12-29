@@ -2408,8 +2408,9 @@ async function together(req) {
     if (s.wrote) baseState.wrote = true;
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
-  // One may still add to a list it made, which 11ty shows: the pages render later.
-  const running = !(await settledSince(before));
+  // One may still add to a list it made, which 11ty shows: the pages render later. Where none wrote,
+  // what they leave running (a socket kept open) is no matter.
+  const running = written.size > 0 && !(await settledSince(before));
   const left = [];
   for (const [data, { item, names }] of written) {
     for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);

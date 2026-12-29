@@ -5802,7 +5802,8 @@ fn build_once(
             return finish(report, strict, start);
         }
         // 11ty starts every page's function at once, so what one that waits finds afterwards is
-        // what all of them left: the order check starts them so too, in each order 11ty may.
+        // what all of them left: the order check starts them so too. Where they wrote, in each order
+        // 11ty may; where they only waited, in two, which its replays take with no more loads.
         if !lost
             && let Some(c) = js_calls
                 .as_ref()
@@ -5812,6 +5813,9 @@ fn build_once(
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();
             match (&add_orders, &order_unknown) {
+                (Some(orders), Some(_)) if added.is_empty() => {
+                    c.starts(orders.two_page_orders(pages, &page_entry));
+                }
                 (Some(orders), Some(_)) => c.starts(orders.page_orders(&pages, &page_entry)),
                 // Known: these calls were made in it.
                 _ => c.starts(vec![pages]),

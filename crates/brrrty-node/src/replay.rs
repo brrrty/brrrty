@@ -863,7 +863,12 @@ fn compare_together(
     mut same: impl FnMut(&Json, &Json) -> bool,
 ) -> Result<(), Failure> {
     let mut got = parse(got);
-    if got["ok"]["running"] == true {
+    let firsts = order.iter().map(|&i| result(&calls.records[i].body));
+    let firsts: Vec<Json> = firsts.collect();
+    // Then no call that wrote was kept (the build follows none after one that failed), so what they
+    // left on the pages here is only what the build has refused already.
+    let failed = firsts.iter().any(|first| first.get("ok").is_none());
+    if !failed && got["ok"]["running"] == true {
         return Err(Failure::Differs(
             "a computed function leaves something running that may still add to other pages' data"
                 .into(),
@@ -876,9 +881,14 @@ fn compare_together(
         return Err(runtime("the replay check got a reply it can't read"));
     }
     let mut added = Vec::with_capacity(order.len());
-    for (&i, reply) in order.iter().zip(replies) {
+    for ((&i, first), reply) in order.iter().zip(firsts).zip(replies) {
         let r = &calls.records[i];
-        let (first, adds) = apart(result(&r.body));
+        // Its page isn't written, for a reason the build gives. Here it ran on, for the others to
+        // find what it leaves.
+        if first.get("refused").is_some() {
+            continue;
+        }
+        let (first, adds) = apart(first);
         added.push(adds);
         if !r.unchecked && !same(&first, reply) {
             return Err(Failure::Differs(
@@ -886,6 +896,9 @@ fn compare_together(
                 r.handle.map(u64::from),
             ));
         }
+    }
+    if failed {
+        return Ok(());
     }
     let (mut left, unordered) = left_by(added);
     let mut now = Left::new();
@@ -1207,7 +1220,7 @@ fn replay(
         && (starts.is_empty() || starts.len() > MOST_STARTS)
     {
         return Err(Failure::Differs(
-            "computed functions wait, or write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
+            "computed functions write onto other pages' data, and 11ty may run the pages in too many orders to try each".into(),
             None,
         ));
     }
