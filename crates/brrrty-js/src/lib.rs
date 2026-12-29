@@ -231,11 +231,12 @@ pub fn nunjucks_escapes_backslash(root: &std::path::Path) -> bool {
 }
 
 /// Whether the `liquidjs` a build of `root` renders with takes the reason a filter's promise
-/// rejected with as what the filter gave, which it does before 10.9.1 (`src/template/filter.ts` at
-/// the v10.9.0 and v10.9.1 tags; probed on 9.x, 10.8.3, 10.9.0 and 10.9.1). Found as
+/// rejected with as what the filter gave. Only 9.42.0 to 10.9.0 do: `Filter.render` became a
+/// generator in 9.42.0, and stopped ending in the filter's bare promise in 10.9.1. Probed on
+/// 9.32.0, 9.41.0, 9.42.0, 9.43.0, 10.8.3, 10.9.0 and 10.9.1. Found as
 /// [`nunjucks_escapes_backslash`] finds `nunjucks`.
 pub fn liquidjs_keeps_rejections(root: &std::path::Path) -> bool {
-    installed_for_eleventy(root, "liquidjs").is_some_and(|v| v < [10, 9, 1])
+    installed_for_eleventy(root, "liquidjs").is_some_and(|v| ([9, 42, 0]..[10, 9, 1]).contains(&v))
 }
 
 /// The version of `package` that 11ty's own `require` finds, without any prerelease part.

@@ -8330,9 +8330,9 @@ function describeFn(fn) {
   return text;
 }
 
-// What a Liquid filter's promise gives before LiquidJS 10.9.1: its `toPromise` takes the reason of
-// a rejection on a generator's last step as the value. (An async function returns it, so a reason
-// that is itself a promise is awaited, and fails if it rejects.)
+// What a Liquid filter's promise gives in LiquidJS 9.42.0 to 10.9.0: its `toPromise` takes the
+// reason of a rejection on a generator's last step as the value. (An async function returns it, so
+// a reason that is itself a promise is awaited, and fails if it rejects.)
 async function orReason(promise) {
   try {
     return await promise;
