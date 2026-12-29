@@ -1735,11 +1735,35 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
+    // `init` adds Brrrty to `package.json`, which a site can print. 11ty read the
+    // site's own, so Brrrty's build gets that back: the same file, as a second link
+    // to it, which `init` replaces and doesn't write into.
+    let (package, kept) = (host.join("package.json"), d.work.join("package.json.site"));
+    let _ = fs::remove_file(&kept);
+    let had_package = package.symlink_metadata().is_ok();
+    if had_package && let Err(e) = fs::hard_link(&package, &kept) {
+        r.init = Some(failed(format!("cannot keep the site's package.json: {e}")));
+        return;
+    }
     let step = step_as_project(d, &host_root, |p| {
         let mut c = Command::new(&ctx.brrrty);
         c.args(["init", "--yes", "--dir"]).arg(p.root.join(&d.sub));
         p.run(&mut c, left(deadline), &d.logs.join("init.log"), None)
     });
+    let restored = if had_package {
+        // A rename onto the same file, when `init` left it alone, does nothing.
+        fs::rename(&kept, &package)
+    } else if package.exists() {
+        fs::remove_file(&package)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = restored {
+        r.init = Some(failed(format!(
+            "cannot restore the site's package.json: {e}"
+        )));
+        return;
+    }
     keep_going(r, "init", &step);
     r.init = Some(step);
     if let Ok(cfg) = fs::read_to_string(host.join("brrrty.config.rhai")) {
