@@ -468,7 +468,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     // Decided once, here: only a by-reference occurrence is recorded in `seen`
     // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
     const plainObject = proto === Object.prototype || proto === null;
-    const byReference = !plainObject || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    const frozen = plainObject && objectIsFrozen(v) && !frozenByUs.has(v);
+    if (frozen && clockPhase === "load") frozenData = true;
+    const byReference = !plainObject || shared || frozen;
     const before = byReference ? seen.get(v) : undefined;
     if (before) return { $i: before.id };
     const given = sendApart === null || stack.length === 0 ? undefined : givenValues.get(v);

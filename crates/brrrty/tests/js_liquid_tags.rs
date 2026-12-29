@@ -240,7 +240,7 @@ fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
         c.addCollection("k", (api) => { kept = api.getFilteredByTag("t")[0].data.box; return []; });
         c.addFilter("kept", () => String(kept.seen));"#;
     let titles = r#"c.addFilter("seen", (l) => l.map((p) => p.data.box.seen).join());"#;
-    let computed = "---js\n{ eleventyComputed: { got: (d) => d.collections.t[0].data.box } }\n---\n{{ got.seen }}";
+    let computed = "---js\n{ eleventyComputed: { got: (d) => d.collections.t?.[0]?.data.box } }\n---\n{{ got.seen }}";
     let in_layout = "---\nlayout: r.liquid\n---\n";
     for (more, name, reader) in [
         (

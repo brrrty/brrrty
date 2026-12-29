@@ -68,6 +68,8 @@ function freshState() {
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
     noteChanges: null,
+    // What such a render wrote to objects in that data (see `objectWrites`).
+    objectWrites: null,
     // The keys of the lists and objects the request read from collection items' data.
     itemKeys: new Set(),
     closed: false,
@@ -2668,6 +2670,217 @@ const membrane = {
   },
 };
 
+// --- What a render writes to an object in its page's data. ---
+//
+// 11ty merges the data files, the layouts' front matter and the page's into new objects for each
+// page. So a page's plain object, reached through plain objects only, is that page's own: a tag that
+// writes to it changes it for the rest of the page and for its layouts. Lists are passed as they are,
+// so an object in one is the same on every page.
+//
+// Here pages share one of each, and render side by side. So the writes of a render (`liquidRunner`)
+// go to copies that only it reads: `objectMembrane` looks them up by the object they are of. When
+// the render ends, `end` says what is left under the top-level keys, and refuses what 11ty shows in
+// more places than that.
+
+// How many renders have such copies: with none, a read needn't ask.
+let writtenRenders = 0;
+// The keys whose value 11ty itself goes by, or gives every page.
+const NOT_THE_PAGES = new Set(["page", "collections", "content", "layout", "pagination", "pkg"]);
+// A data file gave an object it froze, which 11ty's merge doesn't copy.
+let frozenData = false;
+// Whether a render of this site may write to such an object at all.
+let writesFollowed = false;
+const SHARED_OBJECT = "writes to an object in the page's data that";
+
+// `o` as the running render has it.
+function asWritten(o) {
+  if (writtenRenders === 0) return o;
+  return S().objectWrites?.copies.get(o) ?? o;
+}
+
+// Refuses `what` with values that hold an object the running render wrote to: what looks past the
+// wrappers would find it as it was.
+function refuseWritten(values, what) {
+  if (writtenRenders === 0) return;
+  const { copies = null } = S().objectWrites ?? {};
+  if (copies !== null && copies.size !== 0 && values.some((v) => holdsAny(v, copies))) {
+    throw refuse(`${what} an object in the page's data that it wrote to`);
+  }
+}
+
+// A collection item, or its `data`, among `values` is read whole by what looks past the wrappers.
+function noteDataPassed(values) {
+  if (writesFollowed && values.some((v) => isObject(v) && (rootOfData.has(unwrapProxy(v)) || walkObjects(v, isItem)))) S().itemKeys.add("\0every");
+}
+
+// What is in `v`, itself first, not going into collection items. `each` may return true to stop.
+function walkObjects(v, each) {
+  const seen = new Set();
+  const todo = [v];
+  while (todo.length !== 0) {
+    const o = unwrapProxy(todo.pop());
+    if (!isObject(o) || seen.has(o) || utilTypes.isProxy(o)) continue;
+    seen.add(o);
+    if (each(o) === true) return true;
+    if (isItem(o)) continue;
+    for (const k of Reflect.ownKeys(o)) {
+      const d = openDescriptor(o, k);
+      if (d !== undefined && "value" in d && isObject(d.value)) todo.push(d.value);
+    }
+  }
+  return false;
+}
+
+function holdsAny(v, objects) {
+  return walkObjects(v, (o) => objects.has(o));
+}
+
+// Each object in `root`, a value of a page's data, with the object and key it is under; null for one
+// that 11ty doesn't copy for the page (it is in a list), or that is in two places. Kept: the values
+// pages share don't change.
+const placesIn = new WeakMap();
+function objectPlaces(root) {
+  let places = placesIn.get(root);
+  if (places !== undefined) return places;
+  places = new Map();
+  const todo = [[root, { of: null, key: null }]];
+  while (todo.length !== 0) {
+    const [o, place] = todo.pop();
+    const known = places.get(o);
+    if (known === null) continue;
+    const own = known === undefined ? place : null;
+    places.set(o, own);
+    if (isItem(o)) continue;
+    const copied = own !== null && isPlainObject11ty(o);
+    for (const key of Reflect.ownKeys(o)) {
+      const d = openDescriptor(o, key);
+      const v = d !== undefined && "value" in d ? unwrapProxy(d.value) : null;
+      if (isObject(v) && !utilTypes.isProxy(v)) todo.push([v, copied ? { of: o, key } : null]);
+    }
+  }
+  placesIn.set(root, places);
+  return places;
+}
+
+// The writes of one render to the objects in its data.
+function objectWrites() {
+  // The render's own copy of each object it wrote to.
+  const copies = new Map();
+
+  // The top-level key of `data` that each of them is under, as its values were `before`.
+  const keysOf = (before) => {
+    const keyOf = new Map();
+    for (const [key, d] of before) {
+      const root = "value" in d && key !== "collections" ? unwrapProxy(d.value) : null;
+      if (!isObject(root) || utilTypes.isProxy(root)) continue;
+      const places = objectPlaces(root);
+      for (const o of copies.keys()) {
+        if (!places.has(o)) continue;
+        if (keyOf.has(o) || places.get(o) === null) throw refuse(`${SHARED_OBJECT} is in more than one place there, or in a list, which 11ty's pages share`);
+        keyOf.set(o, key);
+      }
+    }
+    return keyOf;
+  };
+
+  const check = (data, keyOf) => {
+    const valueOf = (key) => {
+      const d = reflectOwnDescriptor(data, key);
+      const v = d !== undefined && "value" in d ? unwrapProxy(d.value) : null;
+      return isObject(v) ? v : {};
+    };
+    const paged = valueOf("pagination");
+    if (Array.isArray(unwrapProxy(paged.items))) throw refuse(`${SHARED_OBJECT} 11ty gives every page of its pagination`);
+    const computed = new Set(Object.keys(valueOf("eleventyComputed")).map((k) => k.split(".")[0]));
+    for (const o of copies.keys()) {
+      const key = keyOf.get(o);
+      if (key === undefined) throw refuse(`${SHARED_OBJECT} didn't come with it, which 11ty may show on other pages`);
+      if (NOT_THE_PAGES.has(key) || key.startsWith("eleventy")) throw refuse(`${SHARED_OBJECT} 11ty goes by, or gives every page (\`${key}\`)`);
+      if (computed.has(key)) throw refuse(`${SHARED_OBJECT} a computed value gave (\`${key}\`), which 11ty may show on other pages`);
+    }
+  };
+
+  return {
+    copies,
+    // Whether the write to `t`, through `r`, is to an object that may be the page's own. It then
+    // has a copy, to write to.
+    follows(t, key, r) {
+      if (typeof key !== "string" || key === "__proto__" || membraneOf.get(t) !== r) return false;
+      if (copies.has(t)) return true;
+      if (!isPlainObject11ty(t) || isItem(t) || iced.has(t) || sitesOwn.has(t) || !Object.isExtensible(t)) return false;
+      const keys = Reflect.ownKeys(t);
+      // Values still held as text are opened first.
+      if (!keys.every((k) => openDescriptor(t, k).configurable)) return false;
+      if (copies.size === 0) writtenRenders++;
+      copies.set(t, Object.create(Object.getPrototypeOf(t), ownDescriptors(t)));
+      return true;
+    },
+    // The render ended. `before` is each property of its `data` as it was, `top` the values it set
+    // at the top level. Gives `{ inside, made }`: the new value of each key it wrote inside, as
+    // `[key, value]`, and whether it put an object of the site's own anywhere in the data, which
+    // the site's code may hold too.
+    end(data, before, top) {
+      let made = false;
+      const ownObject = (o) => !idOf.has(o) && !Array.isArray(o);
+      const inside = [];
+      if (copies.size !== 0) {
+        const keyOf = keysOf(before);
+        check(data, keyOf);
+        // Those, and the objects they are in.
+        const changed = new Set();
+        for (const [o, key] of keyOf) {
+          const places = objectPlaces(unwrapProxy(before.get(key).value));
+          for (let at = o; at !== null; at = places.get(at).of) changed.add(at);
+        }
+        const moved = (v) => {
+          if (holdsAny(v, changed)) throw refuse(`${SHARED_OBJECT} it also puts in another place there`);
+          made ||= walkObjects(v, ownObject);
+        };
+        for (const v of top) if (isObject(v)) moved(v);
+        // `o` with every change in it.
+        const now = (o) => {
+          const all = ownDescriptors(copies.get(o) ?? o);
+          for (const key of Reflect.ownKeys(all)) {
+            const d = all[key];
+            const v = "value" in d ? unwrapProxy(d.value) : null;
+            if (!isObject(v)) continue;
+            const was = reflectOwnDescriptor(o, key);
+            if (was === undefined || !("value" in was) || unwrapProxy(was.value) !== v) moved(v);
+            else if (changed.has(v)) d.value = now(v);
+          }
+          return Object.create(Object.getPrototypeOf(o), all);
+        };
+        for (const key of new Set(keyOf.values())) inside.push([key, now(unwrapProxy(before.get(key).value))]);
+      } else {
+        made = top.some((v) => isObject(v) && walkObjects(v, ownObject));
+      }
+      return { inside, made };
+    },
+    close() {
+      if (copies.size !== 0) writtenRenders--;
+    },
+  };
+}
+
+// `membrane` for a plain object, which a render may have a copy of.
+const objectMembrane = {
+  ...membrane,
+  get: (t, k, r) => readThrough(asWritten(t), k, r, watch),
+  has: (t, k) => Reflect.has(asWritten(t), k),
+  ownKeys: (t) => Reflect.ownKeys(asWritten(t)),
+  getOwnPropertyDescriptor: (t, k) => membrane.getOwnPropertyDescriptor(asWritten(t), k),
+  set(t, k, v, r) {
+    const own = S().objectWrites;
+    if (own === null || !own.follows(t, k, r)) return membrane.set(t, k, v, r);
+    return Reflect.set(own.copies.get(t), k, unwrapProxy(v));
+  },
+  deleteProperty(t, k) {
+    const own = S().objectWrites;
+    if (own === null || !own.follows(t, k, membraneOf.get(t))) return membrane.deleteProperty(t, k);
+    return Reflect.deleteProperty(own.copies.get(t), k);
+  },
+};
+
 // `membrane` for a collection item, whose every look that could tell of a property is noted (see
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
@@ -3436,7 +3649,7 @@ function watch(v) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = new Proxy(v, isItem(v) ? itemMembrane : membrane);
+  const p = new Proxy(v, isItem(v) ? itemMembrane : Array.isArray(v) ? membrane : objectMembrane);
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;
@@ -4020,6 +4233,8 @@ if (typeof nativeStructuredClone === "function") {
   globalThis.structuredClone = function structuredClone(value, ...rest) {
     if (holdsItem([value])) noteItemListed();
     try {
+      refuseWritten([value], "clones");
+      noteDataPassed([value]);
       return nativeStructuredClone(unwrapProxy(value), ...rest);
     } catch (e) {
       if (e && e.name === "DataCloneError") return nativeStructuredClone(unwrapDeep(value, new Map()), ...rest);
@@ -4589,6 +4804,8 @@ function forPrinting(v, seen = new Map()) {
 // What to print for `args`: it goes by an object's properties, not by reading them.
 function printed(args) {
   if (heldIn.length !== 0) openFor(args);
+  refuseWritten(args, "prints");
+  noteDataPassed(args);
   return plainReads ? args.map((x) => forPrinting(x)) : args;
 }
 for (const name of ["inspect", "format", "formatWithOptions"]) {
@@ -6780,6 +6997,7 @@ function askFilter(name, args, caller = {}) {
     throw refuse(`calls \`this.${name}\`, one of the filters 11ty gives a JavaScript template, which Brrrty can't run here`);
   }
   S().noteChanges?.();
+  refuseWritten(args, `gives \`${name}\`, which Brrrty runs itself,`);
   let text;
   try {
     text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));

@@ -235,7 +235,7 @@ pub(crate) struct Rendered {
     pub writes: Writes,
 }
 
-/// What a render changed at the top level of its data. 11ty renders a page's content with the
+/// What a render changed in its data. 11ty renders a page's content with the
 /// page's own data object, so a change stays there for what renders or reads that data later. A
 /// render here never changes its data: whoever asks for one has to say where its `Writes` go.
 #[derive(Debug, Clone, Default)]
@@ -246,17 +246,72 @@ pub(crate) struct Writes {
     /// A key it changed and put back, when it read another page's content or asked Brrrty something
     /// in between.
     passing: Option<String>,
+    /// Each key whose object it wrote inside, where that is the page's own (`objectWrites` in the
+    /// worker), with the object as it left it.
+    inside: Vec<(String, Value)>,
+    /// It put an object there that the site's code may hold too.
+    made: bool,
 }
 
 impl Writes {
-    pub fn is_empty(&self) -> bool {
-        self.left.is_empty()
-    }
-
     /// A key it changed, if it did, whether or not it put it back.
     pub fn changed(&self) -> Option<&str> {
+        self.changed_top().or_else(|| self.inside().next())
+    }
+
+    /// As [`Writes::changed`], but not one it only wrote inside.
+    pub fn changed_top(&self) -> Option<&str> {
         let left = self.left.first().map(|(k, _)| k.as_str());
         left.or(self.passing.as_deref())
+    }
+
+    /// The keys whose object it wrote inside.
+    pub fn inside(&self) -> impl Iterator<Item = &str> {
+        self.inside.iter().map(|(k, _)| k.as_str())
+    }
+
+    /// Only what it wrote inside objects: what the next layout has of a layout's writes.
+    pub fn only_inside(self) -> Writes {
+        Writes {
+            inside: self.inside,
+            made: self.made,
+            ..Writes::default()
+        }
+    }
+
+    /// Adds what a `later` layout, which started from these, wrote inside objects.
+    pub fn add_inside(&mut self, later: Writes) {
+        for (key, value) in later.inside {
+            self.inside.retain(|(k, _)| *k != key);
+            self.inside.push((key, value));
+        }
+        self.made |= later.made;
+    }
+
+    /// Whether an object the site's code may hold is in the data after them.
+    pub fn made(&self) -> bool {
+        self.made
+    }
+
+    /// Whether both leave the data the same, by `same`.
+    pub fn agree(&self, other: &Writes, same: impl Fn(&Value, &Value) -> bool) -> bool {
+        self.changed() == other.changed()
+            && self.made == other.made
+            && self.left.len() == other.left.len()
+            && self.left.iter().zip(&other.left).all(|((k, x), (l, y))| {
+                k == l
+                    && match (x, y) {
+                        (None, None) => true,
+                        (Some(x), Some(y)) => same(x, y),
+                        _ => false,
+                    }
+            })
+            && self.inside.len() == other.inside.len()
+            && self
+                .inside
+                .iter()
+                .zip(&other.inside)
+                .all(|((k, x), (l, y))| k == l && same(x, y))
     }
 
     /// Each key it changed, with its new value, or `None` for one it deleted.
@@ -267,6 +322,9 @@ impl Writes {
     /// `data` as it is after them.
     pub fn over<'d>(&self, data: &'d IndexMap<String, Value>) -> Cow<'d, IndexMap<String, Value>> {
         let mut data = Cow::Borrowed(data);
+        for (key, value) in &self.inside {
+            data.to_mut().insert(key.clone(), value.clone());
+        }
         for (key, value) in &self.left {
             match value {
                 Some(v) => {
@@ -610,16 +668,24 @@ impl Langs<'_> {
                     matches!(out.get("readAll"), Value::Bool(true)),
                 );
             }
-            let mut writes = Vec::new();
-            if let Value::Array(set) = out.get("set") {
-                for pair in set.iter() {
-                    if let Value::Array(pair) = pair
-                        && let [key, value] = pair.as_slice()
-                    {
-                        writes.push((key.to_js_string(), Some(value.clone())));
-                    }
-                }
-            }
+            let pairs = |name: &str| -> Vec<(String, Value)> {
+                let Value::Array(pairs) = out.get(name) else {
+                    return Vec::new();
+                };
+                let pair = |pair: &Value| match pair {
+                    Value::Array(pair) => match pair.as_slice() {
+                        [key, value] => Some((key.to_js_string(), value.clone())),
+                        _ => None,
+                    },
+                    // value-wildcard-ok: the worker always sends pairs
+                    _ => None,
+                };
+                pairs.iter().filter_map(pair).collect()
+            };
+            let mut writes: Vec<_> = pairs("set")
+                .into_iter()
+                .map(|(k, v)| (k, Some(v)))
+                .collect();
             if let Value::Array(removed) = out.get("removed") {
                 writes.extend(removed.iter().map(|k| (k.to_js_string(), None)));
             }
@@ -634,6 +700,8 @@ impl Langs<'_> {
                         // value-wildcard-ok: nothing was changed by then
                         _ => None,
                     },
+                    inside: pairs("inside"),
+                    made: matches!(out.get("made"), Value::Bool(true)),
                 },
             });
         }

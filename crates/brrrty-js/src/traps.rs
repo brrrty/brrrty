@@ -418,9 +418,73 @@ pub fn swap_item_data(noted: bool) -> Reads {
         .unwrap_or_default()
 }
 
+/// What the site's code is said to have read of a collection item's `data` where that may be
+/// anything (see [`note_item_key`]).
+const EVERY_ITEM_KEY: &str = "\0every";
+
+/// Which build [`item_key_read`] is about, 0 for none.
+static KEYS_BUILD: AtomicUsize = AtomicUsize::new(0);
+static KEYS_READ: RwLock<Option<Reads>> = RwLock::new(None);
+
+thread_local! {
+    /// What this thread noted in [`KEYS_READ`], for the build it is of.
+    static KEYS_NOTED: RefCell<(usize, Reads)> = RefCell::new((0, Reads::default()));
+}
+
+/// Note from now on what anything in the build reads from collection items' `data`, for
+/// [`item_key_read`] (`false`: don't). A build starts.
+pub fn follow_item_keys(on: bool) {
+    static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    let mut read = KEYS_READ.write().unwrap_or_else(|e| e.into_inner());
+    *read = on.then(Reads::default);
+    let build = BUILDS.fetch_add(1, Ordering::Relaxed) + 1;
+    KEYS_BUILD.store(if on { build } else { 0 }, Ordering::Relaxed);
+}
+
+/// Whether anything in the build read `key` from a collection item's `data`, at any time since
+/// [`follow_item_keys`]: a template, a function, a config collection.
+pub fn item_key_read(key: &str) -> bool {
+    let read = KEYS_READ.read().unwrap_or_else(|e| e.into_inner());
+    read.as_ref().is_none_or(|r| r.reads(key))
+}
+
+/// Note a read of `key`, or (`None`) of every key, for [`item_key_read`].
+fn note_build_key(key: Option<&str>) {
+    let build = KEYS_BUILD.load(Ordering::Relaxed);
+    if build == 0 {
+        return;
+    }
+    KEYS_NOTED.with(|n| {
+        let mut n = n.borrow_mut();
+        if n.0 != build {
+            *n = (build, Reads::default());
+        }
+        let known = match key {
+            Some(k) => n.1.names.contains(k),
+            None => n.1.all,
+        };
+        if known {
+            return;
+        }
+        let mut one = Reads::default();
+        match key {
+            Some(k) => {
+                one.names.insert(k.to_string());
+            }
+            None => one.all = true,
+        }
+        n.1.add(one.clone());
+        let mut read = KEYS_READ.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(read) = read.as_mut() {
+            read.add(one);
+        }
+    });
+}
+
 /// Note that the site's code read the list or object `key` of a collection item's `data`, for the
 /// render on this thread.
 pub fn note_item_key(key: &str) {
+    note_build_key(Some(key).filter(|k| *k != EVERY_ITEM_KEY));
     ITEM_DATA.with(|d| {
         if let Some(d) = d.borrow_mut().as_mut()
             && !d.names.contains(key)
@@ -437,6 +501,9 @@ pub fn is_item_data(o: &IndexMap<String, Value>) -> bool {
 
 /// A read of `key` from `o`, or of all it holds, when `o` may be a collection item's `data`.
 fn note_item_data(o: &IndexMap<String, Value>, key: Option<&str>) {
+    if KEYS_BUILD.load(Ordering::Relaxed) != 0 && is_item_data(o) {
+        note_build_key(key);
+    }
     ITEM_DATA.with(|d| {
         let mut d = d.borrow_mut();
         let Some(d) = d.as_mut() else { return };

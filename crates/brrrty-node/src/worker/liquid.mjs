@@ -196,9 +196,11 @@ function refusalIn(e) {
 // Gives `{ html, undefined, set, removed, readAll, reads }`: the variables read that nothing defined,
 // what of `collections` was read (`notingReads`), what the render changed at the top level of its
 // data, as `[key, value]` pairs and names, and `changed`, a key it had changed when it read content,
-// also when it put it back; or
+// also when it put it back, and what it wrote inside its data's objects (`objectWrites`); or
 // `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
-function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
+//
+// `copiesObjects` says whether 11ty gives each page its own copy of the plain objects in its data.
+function liquidRunner(lib, tags, functions, directories, major, timezoneOffset, copiesObjects) {
   let engine = null;
 
   const addFilter = (name, fn) => {
@@ -378,6 +380,9 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     const state = S();
     const outer = state.noteChanges;
     state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
+    const written = copiesObjects && !frozenData ? objectWrites() : null;
+    const outerWrites = state.objectWrites;
+    state.objectWrites = written;
     try {
       if (engine === null) {
         try {
@@ -390,7 +395,8 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       }
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
       const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
-      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...topLevelChanges(env, before) };
+      const top = topLevelChanges(env, before);
+      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...top, ...written?.end(data, before, top.set.map(([, v]) => v)) };
     } catch (e) {
       const refused = refusalIn(e);
       if (refused) throw refused;
@@ -398,6 +404,8 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       return { brrrtyThrew: String(e?.originalError?.message ?? e?.message ?? e), line, column, file: e?.token?.file };
     } finally {
       state.noteChanges = outer;
+      state.objectWrites = outerWrites;
+      written?.close();
     }
   };
   // What a refusal says was running: a template of the site's, not this function.

@@ -2635,7 +2635,10 @@ function configRecorder() {
           values.liquidTags = [...liquidTags.map((t) => t.name), ...ctxShortcodes];
           // 11ty 4's `setDateTimeZone` is LiquidJS's zone too, unless `timezoneOffset` is set.
           const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
-          functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
+          // A preprocessor may put an object of its own in each page's data, after 11ty's merge.
+          const copiesObjects = major >= 3 && preprocessors === 0;
+          writesFollowed = copiesObjects;
+          functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone, copiesObjects) });
         }
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });

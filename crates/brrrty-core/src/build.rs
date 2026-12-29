@@ -4059,6 +4059,7 @@ fn build_once(
     (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
+    brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -6667,6 +6668,10 @@ fn build_once(
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
                     .collect(),
+                inside: match &rendered {
+                    Ok(r) => r.writes.inside().map(str::to_string).collect(),
+                    Err(_) => Vec::new(),
+                },
             };
             if let Some(j) = reads
                 .iter()
@@ -7075,6 +7080,41 @@ fn build_once(
             *r = Err(Refused::Page(problem, None));
         }
     }
+    // What a tag wrote inside an object of its page's data is there in the collections too, for
+    // whatever reads that page's data after it. Which page wrote it is known here, and not who read
+    // it when: so a key that anything read from an item's data is refused, as a write to the key
+    // itself always is.
+    let mut unwritten_refusals: Vec<Problem> = Vec::new();
+    for i in (0..prepared.len()).filter(|&i| page_in_collections[i]) {
+        let in_layouts = layout_drawn[i].iter().flat_map(|l| &l.inside);
+        let mut keys = contents
+            .writes(i)
+            .into_iter()
+            .flat_map(|w| w.inside())
+            .chain(in_layouts.map(String::as_str));
+        let Some(key) = keys.find(|k| traps::item_key_read(k)) else {
+            continue;
+        };
+        let shown = &prepared[i].source.shown;
+        let problem = Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "a tag here writes inside `{key}` in the page's data, which is read through `collections` in this site"
+            ),
+        )
+        .with_path(shown)
+        .with_help(crate::render::WRITES_INSIDE_HELP);
+        if let Some(log) = log {
+            log.problem(shown, &problem);
+        }
+        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if *j == i);
+        match ready.iter_mut().find(of) {
+            Some(r) => *r = Err(Refused::Page(problem, None)),
+            // 11ty renders a page without output too.
+            None if !writes(&prepared[i]) => unwritten_refusals.push(problem),
+            None => {}
+        }
+    }
     let shared_calls = brrrty_js::traps::shared_writes();
     if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
@@ -7243,6 +7283,9 @@ fn build_once(
             report_problem(&mut report, p);
             pointed.extend(other);
         }
+    }
+    for p in unwritten_refusals {
+        report_problem(&mut report, p);
     }
     if strict && has_error(&report) {
         return finish(report, strict, start);
@@ -7450,6 +7493,8 @@ struct LayoutDrawn {
     /// The lists and objects they read from collection items' data.
     through: traps::Reads,
     reads: Vec<usize>,
+    /// The keys of the page's data whose object their tags wrote inside.
+    inside: Vec<String>,
 }
 
 impl LayoutDrawn {
