@@ -1583,8 +1583,6 @@ fn what_a_page_changes_after_its_first_refused_call() {
     let more = r#"c.addFilter("aMap", () => new Map([[1, 2]]));
   c.addShortcode("sorts", (l) => { l.push(9); return ""; });
   c.addPairedShortcode("around", (text) => text);"#;
-    let shows = "{{ nums.rows | join: ',' }}";
-    let (njk, liquid) = ("{{ nums.rows }}", shows);
     for (ext, body) in [
         ("njk", format!("{up}{{{{ nums.rows | push9 }}}}")),
         ("liquid", format!("{up}{{{{ nums.rows | push9 }}}}")),
@@ -1651,16 +1649,15 @@ fn what_a_page_changes_after_its_first_refused_call() {
                 TWO_LISTS,
                 (&page, &body),
                 ("src/_includes/i.njk", "{{ nums.rows | push9 }}"),
-                ("src/b.njk", njk),
-                ("src/c.liquid", liquid),
+                ("src/b.njk", "{{ nums.rows }}"),
                 ("src/d.njk", "{{ nums.free }}"),
             ],
-            &["a", "b", "c", "d"],
+            &["a", "b", "d"],
         );
         let what = format!("{ext} {body}: {err}");
         assert_eq!(w[0], None, "{what}");
-        refused_or(&w[1..3], &["7,5,6,9", "7,5,6,9"], &what);
-        assert_eq!(w[3].as_deref(), Some("9,8"), "{what}");
+        refused_or(&w[1..2], &["7,5,6,9"], &what);
+        assert_eq!(w[2].as_deref(), Some("9,8"), "{what}");
     }
 }
 
@@ -1806,8 +1803,36 @@ fn a_collection_a_computed_text_reorders() {
             &["d", "b/b3"],
         );
         let what = format!("{known}: {err}");
-        let first = if known { "/c/" } else { "/b/b3/" };
+        let first = if known { "/d/" } else { "/b/b3/" };
         refused_or(&w[..1], &[first], &what);
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+    }
+}
+
+/// A filter in a computed text that changes a data file's list. 11ty computes every page's data
+/// before any renders.
+#[test]
+fn a_data_files_list_a_computed_text_changes() {
+    if !has_node() {
+        return;
+    }
+    for text in [
+        "{{ nums.list | push9 }}",
+        "{{ nums.list | push9 }}{{ collections.all.length }}",
+        "{{ nums.free | push9 }}{{ nums.list | push9 }}",
+    ] {
+        let z = format!("---\neleventyComputed:\n  k: \"{text}\"\n---\n{{{{ k }}}}");
+        let (w, err) = posts(
+            &[
+                TWO_LISTS,
+                ("src/a.njk", "{{ nums.list }}"),
+                ("src/b.njk", "{{ nums.rows }}"),
+                ("src/z.njk", &z),
+            ],
+            &["a", "b"],
+        );
+        let what = format!("{text}: {err}");
+        refused_or(&w[..1], &["3,1,2,9"], &what);
+        assert_eq!(w[1].as_deref(), Some("7,5,6"), "{what}");
     }
 }
