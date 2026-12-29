@@ -442,6 +442,11 @@ impl CustomExtension {
 }
 
 impl ConfigOptions {
+    /// Whether 11ty's HTML `<base>` plugin is on. The RSS plugin adds it.
+    pub fn has_html_base(&self) -> bool {
+        self.html_base.is_some() || self.rss_filters || !self.feeds.is_empty()
+    }
+
     /// Whether `.gitignore` ignores files (11ty's default is yes).
     pub fn uses_gitignore(&self) -> bool {
         self.use_gitignore.unwrap_or(true)
@@ -819,6 +824,9 @@ pub struct TransformPage<'a> {
     /// `this.outputPath`, and a transform's second argument. It isn't always `page.outputPath`:
     /// see `EleventyVersion::transforms_get_the_items_output_path`.
     pub output_path: brrrty_js::Value,
+    /// `this.baseHref`: the base URL a call of `renderTransforms` gave, as it was given.
+    /// `undefined` for a written page.
+    pub base_href: brrrty_js::Value,
 }
 
 /// Where a config transform runs among Brrrty's native passes, in 11ty's order.

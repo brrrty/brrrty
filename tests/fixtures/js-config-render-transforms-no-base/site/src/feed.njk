@@ -1,0 +1,12 @@
+---
+permalink: /njk.xml
+eleventyExcludeFromCollections: true
+---
+{%- for post in collections.post %}
+page: {{ post.content | renderTransforms(post.data.page) | safe }}
+none: {{ post.content | renderTransforms | safe }}
+empty: {{ post.content | renderTransforms(post.data.page, "") | safe }}
+undefined: {{ post.content | renderTransforms(post.data.page, missing) | safe }}
+slash: {{ post.content | renderTransforms(post.data.page, "/") | safe }}
+dir: {{ post.content | renderTransforms(post.data.page, "/x/") | safe }}
+{%- endfor %}
