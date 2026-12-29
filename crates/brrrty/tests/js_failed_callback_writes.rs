@@ -162,7 +162,7 @@ fn what_a_callback_wrote_is_withheld_however_it_fails() {
                 ),
                 (
                     "p/late.njk",
-                    "---\ntags: post\neleventyComputed:\n  late: \"{{ collections.post.length }}\"\n---\nlate\n",
+                    "---\ntags: post\neleventyComputed:\n  late:\n    n: \"{{ collections.post.length }}\"\n---\nlate\n",
                 ),
                 URLS,
             ],
