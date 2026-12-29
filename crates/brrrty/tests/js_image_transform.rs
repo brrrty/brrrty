@@ -253,6 +253,33 @@ fn the_image_transform_runs_once_a_page() {
     }
 }
 
+/// The pass's own lookups don't hide its images from a later function once it is left out (#1275).
+#[test]
+fn a_later_transform_finds_the_images_of_a_pass_left_out() {
+    if !has_node() {
+        return;
+    }
+    for (read, want) in [
+        ("fs.statSync('_site' + m[1]).size", "9"),
+        ("fs.existsSync('_site' + m[1])", "true"),
+    ] {
+        let t = site(
+            "",
+            "",
+            &format!(
+                "c.addTransform('z', function (s) {{ return s + 'z:' + [...s.matchAll(/src=\"([^\"]+)\"/g)].map((m) => {read}).join(); }});"
+            ),
+        );
+        let (o, all) = build(t.path(), false);
+        assert!(o.status.success(), "{read}\n{all}");
+        assert_eq!(left_out(&all), PAGES, "{read}\n{all}");
+        for i in 0..PAGES {
+            let html = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+            assert!(html.ends_with(&format!("z:{want}")), "{read}\n{html}");
+        }
+    }
+}
+
 /// Anything that could make the transform's result, or another function's, follow the order of
 /// the pages: every pass is run again.
 #[test]
