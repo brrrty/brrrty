@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.205 - 2026-12-28
+
+- A filter, shortcode or other function that returns a promise nothing can ever settle no longer makes `build` and `doctor` wait for ever. The build ends with an error (#1074, #1380).
+- A computed function that keeps a variable of its own across a wait now gets the value 11ty gives it, or the page is refused. Before, it could be silently written with another value (#1246, #1350).
+- A function that keeps a date it was given and changes it in a later call, or that changes `this.page.date`, is now refused. Before, the page could be silently written with another date than 11ty's (#1258, #1358).
+- A page that reads what a failed collection callback had set on an item is now refused, with the callback's error named. Before, it was silently written without it (#1235, #1345).
+- A collection callback can now copy an item's data (`{ ...item.data }`) when it holds a computed value that reads `collections` (#1021, #1370).
+- Menus made with `getAll().filter(...)` and then sorted are now built on sites where a tag joins pages from more than 4 sets of JavaScript data files. One test site went from 2,008 to 2,213 identical files, and another from 87 to 267. The first one's build takes longer, as more of it is now rendered and tried (#1142, #1379).
+- `eleventyConfig.markdownHighlighter` now holds the highlighter set before, as in 11ty, so a highlighter that wraps it works. Before, code could be silently written without highlighting (#1142, #1379).
+- A JavaScript filter given a Nunjucks `SafeString` now works when `nunjucks` is only installed beside `@11ty/eleventy`, as with pnpm (#1156, #1389).
+- First builds that run the order check are faster for sites with functions in the config. On 28 test sites the median went from 1.83 to 1.67 times 11ty's build time (#1322, #1385).
+- Errors now name the real cause more often: a value that can't cross from JavaScript, not the function that threw on it (#1010, #1362), and a page Brrrty couldn't build, not its date, when it is missing from a collection (#1128, #1372).
+- A collection callback whose `for ... of` or `for ... in` loop sets an outer variable is now tried in every page order it needs (#1256, #1357).
+- There is now a page on what stays stable from 1.0: https://brrrty.com/docs/stability/ (#1321, #1378).
+
 ## 0.2.204 - 2026-12-28
 
 - A layout added with `addTemplate` is now found and used as a layout, as in 11ty. Before, the build stopped with `layout-missing`, and a virtual template in the includes or layouts folder could be written as a page. Such a layout may hold `---js` front matter. A virtual layout in WebC, `.11ty.js` or a custom extension is refused (#1227, #1339).
