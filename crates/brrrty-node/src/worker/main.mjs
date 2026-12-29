@@ -2722,14 +2722,14 @@ const membrane = {
 let writtenRenders = 0;
 // The keys whose value 11ty itself goes by, or gives every page.
 const NOT_THE_PAGES = new Set(["page", "collections", "content", "layout", "pagination", "pkg"]);
-// A data file gave an object it froze, which 11ty's merge doesn't copy.
-let frozenData = false;
-frozenHook = () => {
-  if (clockPhase === "load") frozenData = true;
-};
 // Whether a render of this site may write to such an object at all. Where none may, the wrappers do
-// without the traps for it, which make listing an object's keys slower.
+// without the traps for it, which make listing an object's keys slower, and each object has one for
+// all pages. None may where a data file gave an object it froze: 11ty's merge doesn't copy that, and
+// which it was isn't known here.
 let writesFollowed = false;
+frozenHook = (o) => {
+  if (clockPhase === "load" && !frozenArgument.has(o)) writesFollowed = false;
+};
 const SHARED_OBJECT = "writes to an object in the page's data that";
 
 // `o` as the running render has it.
@@ -2791,8 +2791,27 @@ function startReach(key) {
   S().pageOwner = key === null ? null : key.split("\0")[0];
 }
 
-// The objects that are one for every page in 11ty: those in a list, and `page` and the like.
+// Whose an object is: everybody's when it is in here, and else the page's whose data it was reached
+// from. Those in a list are, with all in them, as 11ty passes a list as it is: `share` puts them here
+// as they are decoded, before anything can be given one. An object that comes without its list says so
+// itself (`define`). So are `page` and the like, and what the site's code made. `ownedBy` is the one place that goes by it, so that every way to an object gives
+// the same wrapper.
 const listed = new WeakSet();
+
+// `v` was put in a list, or in something that is in one.
+function share(v) {
+  if (!writesFollowed || !isObject(v)) return;
+  const todo = [v];
+  while (todo.length !== 0) {
+    const o = todo.pop();
+    if (!isObject(o) || listed.has(o) || utilTypes.isProxy(o) || o instanceof OriginalDate || isItem(o) || pageOfData(o)) continue;
+    listed.add(o);
+    if (utilTypes.isMap(o)) Map.prototype.forEach.call(o, (x) => todo.push(x));
+    // One still held as text is marked when it is read (`placeUnread`).
+    for (const k of Object.keys(o)) todo.push(reflectOwnDescriptor(o, k).value);
+  }
+}
+
 // Each page's wrappers, by the object they are of, and whose each is.
 const ownedWrappers = new Map();
 const ownerOf = new WeakMap();
@@ -2802,6 +2821,10 @@ const ownerOf = new WeakMap();
 function ownedBy(owner, v) {
   if (owner === null || !isObject(v) || Array.isArray(v) || targetOf.has(v) || utilTypes.isProxy(v)) return watch(v);
   if (v instanceof OriginalDate || !isPlainObject11ty(v) || isItem(v)) return watch(v);
+  // What the site's code made is one object, whichever page it is given to. (Of what Brrrty defined,
+  // the definition says.)
+  if (!idOf.has(v) && sentObjects.has(v)) share(v);
+  if (listed.has(v)) return watch(v);
   let page = ownedWrappers.get(owner);
   if (page === undefined) ownedWrappers.set(owner, (page = { wrappers: new WeakMap(), handler: ownedObject(owner) }));
   let p = page.wrappers.get(v);
@@ -2827,8 +2850,7 @@ function handData(v) {
   if (!writesFollowed || !isObject(v)) return pageObject(v);
   const raw = unwrapProxy(v);
   S().reached.add(raw);
-  // What the site's code made is one object, whichever page it is given to.
-  if (raw !== v || Array.isArray(v) || pageKeyOf(v) !== null || sentObjects.has(v)) return pageObject(v);
+  if (raw !== v || Array.isArray(v) || pageKeyOf(v) !== null) return pageObject(v);
   return ownedBy(S().pageOwner, v);
 }
 
@@ -2952,6 +2974,7 @@ function objectWrites(ownKeys) {
       for (const o of copies.keys()) {
         if (!places.has(o)) continue;
         if (keyOf.has(o) || places.get(o) === null) throw refuse(`${SHARED_OBJECT} is in more than one place there`);
+        if (listed.has(o) && !places.get(o).listed) throw refuse(`${SHARED_OBJECT} Brrrty can't tell the page of (\`${key}\`)`);
         if (places.get(o).listed && !ownKeys.includes(key)) throw refuse(`${SHARED_OBJECT} is in a list there (\`${key}\`), which 11ty's pages share`);
         keyOf.set(o, key);
       }
@@ -4061,20 +4084,21 @@ const ownHandler = {
   __proto__: null,
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
-    if (lookAt(this, t) && writesFollowed) {
-      const held = reflectOwnDescriptor(t, k)?.value;
-      if (isObject(held)) S().reached.add(unwrapProxy(held));
-    }
+    const reaches = lookAt(this, t);
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
+    if (writesFollowed && reaches) S().reached.add(unwrapProxy(v));
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     return this.child(k, v);
   },
   getOwnPropertyDescriptor(t, k) {
-    lookAt(this, t);
+    const reaches = lookAt(this, t);
     const d = openDescriptor(t, k);
-    if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") d.value = this.child(k, d.value);
+    if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") {
+      if (writesFollowed && reaches) S().reached.add(unwrapProxy(d.value));
+      d.value = this.child(k, d.value);
+    }
     return d;
   },
   set: membrane.set,
@@ -4119,6 +4143,12 @@ const ownHandler = {
     // (see `liveOwn`): the same object here as there.
     const lo = S().liveOwn;
     if (lo !== null && lo.args.has(v) && ownKey(this.top) === lo.key) return lo.args.get(v);
+    // An object of the page's own, as `this.ctx` and an argument give it.
+    if (writesFollowed) {
+      if (listed.has(v)) return see(v);
+      const owner = scope === null && !this.top?.item ? ownerOfView(this) : null;
+      if (owner !== null) return ownedBy(owner, v);
+    }
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
@@ -6334,6 +6364,7 @@ function placeUnread(o, k, read) {
   noteHeldIn(o);
   const get = () => {
     const v = read();
+    if (writesFollowed && (Array.isArray(o) || listed.has(o))) share(v);
     const d = ownDescriptor(o, k);
     if (d !== undefined && d.get === get && d.configurable) {
       defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
@@ -6503,6 +6534,7 @@ function decodeWire(w, def) {
       const v = decodeWire(x, def);
       if (v !== x) place(w, i, v);
     }
+    if (writesFollowed) for (const x of w) share(x);
     return w;
   }
   const keys = Object.keys(w);
@@ -6695,6 +6727,7 @@ function define(req) {
   try {
     nextObject = req.id;
     fromWire(req.v, true);
+    if (req.s === 1) share(objects[req.id]);
     if (nextObject - req.id !== req.n) defProblem = `definition ${req.id} holds ${nextObject - req.id} values, not ${req.n}`;
   } catch (e) {
     // It refers to a value this worker forgot (a call here changed
@@ -6738,9 +6771,13 @@ function argumentPrint() {
 // function changes the argument, which stops the build.
 let argumentText;
 
+// What 11ty itself freezes of the argument (`eleventy` and `pkg`).
+const frozenArgument = new WeakSet();
+
 function deepFreeze(o) {
   if (o && typeof o === "object" && !objectIsFrozen(o)) {
     objectFreeze(o);
+    frozenArgument.add(o);
     for (const k of Object.keys(o)) deepFreeze(o[k]);
   }
   return o;
@@ -8808,15 +8845,26 @@ function pageVars(req) {
   const proxy = new ComputedDataProxy(req.keys);
   const thisArg = filtersThis(true);
   S().refusedInCall = null;
+  // 11ty's proxy is around the page's data itself, and the function may keep that: where a tag may
+  // write to it, it is given the data as every other call is.
+  const before = S().liveRoot;
+  if (writesFollowed) {
+    setLiveRoot({ key: dataKeyOf(p.data), view: p.view });
+    startReach(dataKeyOf(p.data));
+  }
   const threw = (e) => {
+    setLiveRoot(before);
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   };
-  const read = (vars) => callRefusal(fn) || { ok: vars.map((v) => toWellFormed(String(v))) };
+  const read = (vars) => {
+    setLiveRoot(before);
+    return callRefusal(fn) || { ok: vars.map((v) => toWellFormed(String(v))) };
+  };
   let vars;
   try {
-    vars = proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
+    vars = proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data, writesFollowed ? p.view : p.data);
   } catch (e) {
     return threw(e);
   }

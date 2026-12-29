@@ -42,7 +42,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 
 use indexmap::IndexMap;
 
-use crate::by_address::PtrMap;
+use crate::by_address::{ByAddress, PtrMap, address};
 use crate::{FnHandle, Value};
 
 /// Properties that are traps when they hold `undefined`.
@@ -491,8 +491,46 @@ pub fn follow_item_keys(on: bool) {
     *read = on.then(Reads::default);
     let mut kept = KEPT_WRITES.write().unwrap_or_else(|e| e.into_inner());
     kept.clear();
+    // What was noted of a value that is still there stays true.
+    let mut own = OWN.write().unwrap_or_else(|e| e.into_inner());
+    *own = if on {
+        own.take().or_else(|| Some(ByAddress::default()))
+    } else {
+        None
+    };
     let build = BUILDS.fetch_add(1, Ordering::Relaxed) + 1;
     KEYS_BUILD.store(if on { build } else { 0 }, Ordering::Relaxed);
+}
+
+/// The objects 11ty's merge makes for one page (see [`note_own`]); `None` where nothing asks.
+static OWN: RwLock<Option<ByAddress<()>>> = RwLock::new(None);
+
+/// Note the objects in `data`, a page's data as it was merged, that are the page's own in 11ty: the
+/// plain ones reached through plain ones. A list is passed as it is, so what is in one is the same
+/// object on every page, as are `eleventy` and `pkg`, which 11ty freezes.
+pub fn note_own(data: &IndexMap<String, Value>) {
+    let mut own = OWN.write().unwrap_or_else(|e| e.into_inner());
+    let Some(own) = own.as_mut() else { return };
+    let shared = ["eleventy", "pkg", "page", "collections"];
+    let mut todo: Vec<&Value> = (data.iter())
+        .filter(|(k, _)| !shared.contains(&k.as_str()))
+        .map(|(_, v)| v)
+        .collect();
+    while let Some(v) = todo.pop() {
+        if let (Value::Object(o), Some(at)) = (v, address(v))
+            && own.get(at).is_none()
+        {
+            own.keep(v, ());
+            todo.extend(o.values());
+        }
+    }
+}
+
+/// Whether the object at `at` is one for every page in 11ty, or may be: it isn't one that
+/// [`note_own`] was told of. Never where nothing asks for those.
+pub fn is_everybodys(at: usize) -> bool {
+    let own = OWN.read().unwrap_or_else(|e| e.into_inner());
+    own.as_ref().is_some_and(|own| own.get(at).is_none())
 }
 
 /// The pages (`page.inputPath`) with a write that [`kept_write_read`] is about.

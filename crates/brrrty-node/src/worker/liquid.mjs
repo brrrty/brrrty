@@ -199,9 +199,7 @@ function refusalIn(e) {
 // data, as `[key, value]` pairs and names, and `changed`, a key it had changed when it read content,
 // also when it put it back, and what it wrote inside its data's objects (`objectWrites`); or
 // `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
-//
-// `copiesObjects` says whether 11ty gives each page its own copy of the plain objects in its data.
-function liquidRunner(lib, tags, functions, directories, major, timezoneOffset, copiesObjects) {
+function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
   let engine = null;
 
   const addFilter = (name, fn) => {
@@ -381,7 +379,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset, 
     const state = S();
     const outer = state.noteChanges;
     state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
-    const written = copiesObjects && !frozenData ? objectWrites(ownKeys) : null;
+    const written = writesFollowed ? objectWrites(ownKeys) : null;
     const outerWrites = state.objectWrites;
     state.objectWrites = written;
     try {

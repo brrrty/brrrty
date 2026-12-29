@@ -471,7 +471,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
     const plainObject = proto === Object.prototype || proto === null;
     const frozen = plainObject && objectIsFrozen(v) && !frozenByUs.has(v);
-    if (frozen) frozenHook();
+    if (frozen) frozenHook(v);
     const byReference = !plainObject || shared || frozen;
     const before = byReference ? seen.get(v) : undefined;
     if (before) return { $i: before.id };

@@ -1877,6 +1877,7 @@ fn load_page_inner(
         .cloned()
         .collect();
     let mut data = page_data(&shared.global, &layout_data, &local.data, &front);
+    traps::note_own(&data);
     if let Some(log) = shared.survey
         && data.contains_key("pagination")
     {

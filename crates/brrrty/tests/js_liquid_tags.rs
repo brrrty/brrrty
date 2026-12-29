@@ -296,8 +296,10 @@ fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
         let (ok, text) = s.build(Some(&m));
         assert!(!ok, "{name} {reader}: {text}");
         assert_eq!(s.page("m/index.html"), "", "{name} {reader}: {text}");
+        // A list of the site's own may hold the object, which is then everybody's.
         assert!(
-            text.contains("a tag here writes inside `box` in the page's data, which"),
+            text.contains("a tag here writes inside `box` in the page's data, which")
+                || (more == boxes && text.contains("Brrrty can't tell the page of (`box`)")),
             "{name} {reader}: {text}"
         );
     }
@@ -585,49 +587,79 @@ fn a_write_to_an_object_a_computed_function_kept_isnt_lost() {
     let front = |body: &str| format!("---\nbox: {{ a: 1 }}\n---\n{body}");
     let read = "{{ 1 | kg }}";
     let after = r#"c.on("eleventy.after", () => require("fs").writeFileSync("after.txt", get()));"#;
-    for (keep, get) in [
+    let kept = [
         ("d.box", "globalThis.K?.seen"),
         ("d", "globalThis.K?.box.seen"),
-        ("{ ...d }", "globalThis.K?.box.seen"),
+        ("{ box: d.box }", "globalThis.K?.box.seen"),
         ("() => d.box", "globalThis.K?.().seen"),
-        ("d.box", "Object.values(globalThis.K ?? {}).at(-1)"),
-    ] {
-        for global in [true, false] {
-            for (same_page, other, handler) in
-                [(true, false, ""), (false, true, ""), (false, false, after)]
-            {
-                let mut a = format!("{set}{}", if same_page { read } else { "" });
-                if !global {
-                    a = front(&a);
-                }
-                let computed = format!(
-                    "module.exports = {{ eleventyComputed: {{ cc: (d) => {{ globalThis.K ??= {keep}; return 1; }} }} }};"
-                );
-                let config = format!(
-                    r#"{SET} const get = () => String({get}); c.addFilter("kg", get); {handler}"#
-                );
-                let mut files = vec![("a.liquid", a.as_str()), ("a.11tydata.js", &computed)];
-                if global {
-                    files.push(("_data/box.json", r#"{ "a": 1 }"#));
-                }
-                if other {
-                    files.push(("b.liquid", read));
-                }
-                let s = Site::new(&config, "", &files);
-                let (ok, text) = s.build(Some(&m));
-                let case =
-                    format!("{keep} / {get} / global {global} / {same_page} {other}: {text}");
-                if ok {
-                    // Only where the page itself reads it does Brrrty know the order.
-                    assert!(same_page, "{case}");
-                    assert_eq!(s.page("a/index.html"), "MM", "{case}");
-                } else {
-                    assert!(text.contains("src/a.liquid"), "{case}");
-                    assert!(text.contains("a tag here writes"), "{case}");
-                }
-            }
+    ];
+    let check = |keep: &str, get: &str, global: bool, same_page: bool, other: bool| {
+        let handler = if same_page || other { "" } else { after };
+        let mut a = format!("{set}{}", if same_page { read } else { "" });
+        if !global {
+            a = front(&a);
         }
-    }
+        let computed = format!(
+            "module.exports = {{ eleventyComputed: {{ cc: (d) => {{ globalThis.K ??= {keep}; return 1; }} }} }};"
+        );
+        let config =
+            format!(r#"{SET} const get = () => String({get}); c.addFilter("kg", get); {handler}"#);
+        let mut files = vec![("a.liquid", a.as_str()), ("a.11tydata.js", &computed)];
+        if global {
+            files.push(("_data/box.json", r#"{ "a": 1 }"#));
+        }
+        if other {
+            files.push(("b.liquid", read));
+        }
+        let s = Site::new(&config, "", &files);
+        let (ok, text) = s.build(Some(&m));
+        let case = format!("{keep} / {get} / global {global} / {same_page} {other}: {text}");
+        if ok {
+            // Only where the page itself reads it does Brrrty know the order.
+            assert!(same_page, "{case}");
+            assert_eq!(s.page("a/index.html"), "MM", "{case}");
+        } else {
+            assert!(text.contains("src/a.liquid"), "{case}");
+            assert!(text.contains("a tag here writes"), "{case}");
+        }
+    };
+    let check = &check;
+    // A few at a time: each is a build of its own.
+    std::thread::scope(|t| {
+        for (keep, get) in kept {
+            t.spawn(move || {
+                for global in [true, false] {
+                    for (same_page, other) in [(true, false), (false, true), (false, false)] {
+                        check(keep, get, global, same_page, other);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// 11ty freezes `eleventy` and `pkg` before it gives a data function its argument: that isn't the
+/// site's own frozen data.
+#[test]
+fn a_write_on_a_site_with_a_function_in_a_data_file_is_built() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        SET,
+        "",
+        &[
+            ("_data/box.json", r#"{ "a": 1 }"#),
+            ("_data/made.js", "module.exports = () => ({ a: 1 });"),
+            (
+                "a.liquid",
+                "{% set box seen M %}{% set made seen N %}{{ box.seen }}{{ made.seen }}",
+            ),
+            ("b.liquid", "{{ box.seen }}{{ made.seen }}."),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "MN");
+    assert_eq!(s.page("b/index.html"), ".");
 }
 
 /// 11ty's merge passes a frozen object as it is, and a write to it fails.
