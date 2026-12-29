@@ -16030,6 +16030,85 @@ fn a_virtual_layout_is_read_by_the_configs_yaml_parser() {
     }
 }
 
+/// Builds one page of `body` in a site with `config` and three posts, and gives what the build said
+/// and the page, if it was written.
+fn build_with_posts(
+    config: &str,
+    page: &str,
+    body: &str,
+) -> (std::process::Output, Option<String>) {
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+        ("eleventy.config.js", config),
+        (page, body),
+        (
+            "p/one.md",
+            "---\ntitle: one\nrank: 2\ntags: post\ndate: 2020-01-01\n---\n",
+        ),
+        (
+            "p/two.md",
+            "---\ntitle: two\nrank: 3\ntags: post\ndate: 2020-01-02\n---\n",
+        ),
+        (
+            "p/three.md",
+            "---\ntitle: three\nrank: 1\ntags: post\ndate: 2020-01-03\n---\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let html = fs::read_to_string(t.path().join("_site/page/index.html")).ok();
+    (o, html)
+}
+
+/// What keeps values between its calls, and what changes them.
+const KEEPS: &str = r#"
+const reg = [];
+const plain = { v: "p1" };
+class Box { constructor() { this.v = "c1"; } }
+const box = new Box();
+const marks = [{ t: "a" }];
+const frozen = Object.freeze({ items: ["a"] });
+const inList = [Object.freeze({ items: ["a"] })];
+let n = 1;
+const getter = { get v() { return n; } };
+const deepGetter = { get v() { return { n }; } };
+const map = new Map([["a", 1]]);
+const date = new Date(0);
+const m = {};
+const memo = {};
+module.exports = (c) => {
+  c.addFilter("reg", (t) => { reg.push({ name: t }); return reg; });
+  c.addFilter("plain", (t) => { if (t === "set") plain.v = "new"; return plain; });
+  c.addFilter("box", (t) => { if (t === "set") box.v = "new"; return box; });
+  c.addFilter("marks", () => marks);
+  c.addShortcode("mark", () => { marks[0].s = "!"; return ""; });
+  c.addAsyncFilter("later", async (t) => { await new Promise((r) => setTimeout(r, 5)); if (t === "set") plain.v = "new"; return plain; });
+  c.addFilter("frozen", () => frozen);
+  c.addShortcode("pushFrozen", () => { frozen.items.push("b"); return ""; });
+  c.addFilter("inList", () => inList);
+  c.addShortcode("pushInList", () => { inList[0].items.push("b"); return ""; });
+  c.addFilter("getter", () => getter);
+  c.addFilter("deepGetter", () => deepGetter);
+  c.addShortcode("bump", () => { n++; return ""; });
+  c.addFilter("map", () => map);
+  c.addShortcode("setMap", () => { map.set("a", 2); return ""; });
+  c.addFilter("date", () => date);
+  c.addShortcode("setDate", () => { date.setTime(86400000); return ""; });
+  c.addFilter("fresh", (i) => { memo.last = i; return { i }; });
+  c.addFilter("many", (i) => { memo.last = i; return Array.from({ length: 1000 }, (_, k) => ({ k, i })); });
+  c.addFilter("tagged", (l, k) => (m[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter("byRank", (l) => l.sort((a, b) => b.data.rank - a.data.rank));
+  c.addFilter("sortMemo", (how) => { m.x.sort((a, b) => b.data.rank - a.data.rank); return how; });
+  c.addFilter("withText", (l, s) => l.map((p) => p.data.title).join() + "/" + s);
+  c.addFilter("titles", (l) => l.map((p) => p.data.title).join());
+  c.addShortcode("sortit", () => { m.x.sort((a, b) => (a.data.title < b.data.title ? -1 : 1)); return ""; });
+  c.addFilter("cards", (l, k) => (m[k] ??= l.map((p) => ({ t: p.data.title, r: p.data.rank, in: [1, 2] }))));
+  c.addFilter("cr", (l) => l.sort((a, b) => b.r - a.r));
+  c.addFilter("showc", (l) => l.map((x) => x.t + (x.s ?? "") + x.in.join("")).join());
+  c.addShortcode("markall", (s) => { m.x.forEach((x) => { x.s = s; }); return ""; });
+  c.addShortcode("turnall", () => { m.x.forEach((x) => { x.in.reverse(); }); return ""; });
+};
+"#;
+
 /// A function changes a list or object it keeps after the template was given it: 11ty's template
 /// holds the same object and shows the change, which Brrrty's copy can't (#1174).
 #[test]
@@ -16037,45 +16116,211 @@ fn a_change_to_a_kept_value_a_page_already_has_is_refused() {
     if !has_node() {
         return;
     }
-    const CONFIG: &str = r#"
-const reg = [];
-const plain = { v: "p1" };
-class Box { constructor() { this.v = "c1"; } }
-const box = new Box();
-const marks = [{ t: "a" }];
-module.exports = (c) => {
-  c.addFilter("reg", (t) => { reg.push({ name: t }); return reg; });
-  c.addFilter("plain", (t) => { if (t === "set") plain.v = "new"; return plain; });
-  c.addFilter("box", (t) => { if (t === "set") box.v = "new"; return box; });
-  c.addFilter("marks", () => marks);
-  c.addShortcode("mark", () => { marks[0].s = "!"; return ""; });
-};
-"#;
-    for (name, page) in [
+    for (name, page, body) in [
         (
             "reg",
+            "page.njk",
             "{% set l = 'a' | reg %}{{ l.length }}{% set m = 'b' | reg %}{{ m.length }}{{ m[1].name }}|{{ l.length }}",
         ),
         (
             "ztouchplain",
+            "page.njk",
             "{% set a = 'get' | plain %}{{ a.v }}{% set b = 'set' | plain %}{{ a.v }}",
         ),
         (
             "touch",
+            "page.njk",
             "{% set a = 'get' | box %}{{ a.v }}{% set b = 'set' | box %}{{ a.v }}",
         ),
-        ("shortcode", "{% set a = 1 | marks %}{% mark %}{{ a[0].s }}"),
+        (
+            "shortcode",
+            "page.njk",
+            "{% set a = 1 | marks %}{% mark %}{{ a[0].s }}",
+        ),
+        (
+            "liquid",
+            "page.liquid",
+            "{% assign a = 'get' | plain %}{{ a.v }}{% assign b = 'set' | plain %}{{ a.v }}",
+        ),
+        (
+            "liquid shortcode",
+            "page.liquid",
+            "{% assign a = 1 | marks %}{% mark %}{{ a[0].s }}",
+        ),
+        (
+            "async",
+            "page.njk",
+            "{% set a = 'get' | later %}{{ a.v }}{% set b = 'set' | later %}{{ a.v }}",
+        ),
+        (
+            "async liquid",
+            "page.liquid",
+            "{% assign a = 'get' | later %}{{ a.v }}{% assign b = 'set' | later %}{{ a.v }}",
+        ),
+        (
+            "frozen",
+            "page.njk",
+            "{% set a = 1 | frozen %}{% pushFrozen %}{{ a.items.length }}",
+        ),
+        (
+            "frozen in a kept list",
+            "page.njk",
+            "{% set a = 1 | inList %}{% pushInList %}{{ a[0].items.length }}",
+        ),
+        (
+            "getter",
+            "page.njk",
+            "{% set a = 1 | getter %}{{ a.v }}{% bump %}{{ a.v }}",
+        ),
+        (
+            "getter that makes an object",
+            "page.njk",
+            "{% set a = 1 | deepGetter %}{{ a.v.n }}{% bump %}{{ a.v.n }}",
+        ),
+        (
+            "map",
+            "page.njk",
+            "{% set a = 1 | map %}{% setMap %}{{ a | dump }}",
+        ),
+        (
+            "date",
+            "page.njk",
+            "{% set a = 1 | date %}{% setDate %}{{ a }}",
+        ),
+        (
+            "before many others",
+            "page.njk",
+            "{% set a = 'get' | plain %}{% for i in range(400) %}{% set x = i | fresh %}{% endfor %}{% set b = 'set' | plain %}{{ a.v }}",
+        ),
+        (
+            "before more than is held",
+            "page.njk",
+            "{% set a = 'get' | plain %}{% for i in range(250) %}{% set x = i | many %}{% endfor %}{% set b = 'set' | plain %}{{ a.v }}",
+        ),
+        (
+            "loop, then a filter in an argument",
+            "page.njk",
+            "{% for p in collections.post | tagged('x') %}{{ p.data.title }},{% endfor %};{{ collections.post | tagged('x') | withText('rank' | sortMemo) }}",
+        ),
+        (
+            "a shortcode sorts",
+            "page.njk",
+            "{% set x = collections.post | tagged('x') | byRank %}{% sortit %}{{ x | titles }}",
+        ),
+        (
+            "a shortcode sets a field",
+            "page.njk",
+            "{% set x = collections.post | cards('x') | cr %}{% markall 'b' %}{{ x | showc }}",
+        ),
+        (
+            "a shortcode turns nested lists",
+            "page.njk",
+            "{% set x = collections.post | cards('x') | cr %}{% turnall %}{{ x | showc }}",
+        ),
     ] {
+        let (o, html) = build_with_posts(KEEPS, page, body);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}{html:?}");
+        assert!(out.contains("was given before"), "{name}: {out}");
+        assert_eq!(html, None, "{name}");
+    }
+}
+
+/// What a call costs doesn't grow with what its page was given before, and a change is still found
+/// where it isn't looked for after every call (#1174).
+#[test]
+fn a_call_compares_no_more_when_its_page_was_given_much() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+const kept = Array.from({ length: 30000 }, (_, k) => ({ k }));
+let n = 0;
+module.exports = (c) => {
+  c.addFilter("kept", () => kept);
+  c.addShortcode("id", () => { n++; return ""; });
+  c.addShortcode("change", () => { kept[7].k = "new"; return ""; });
+};
+"#;
+    let body = |last: &str| {
+        format!(
+            "{{% set l = 1 | kept %}}{{% for i in range(300) %}}{{% id %}}{{% endfor %}}{last}{{{{ l[7].k }}}}"
+        )
+    };
+    let build = |body: String| {
         let t = site(&[
             ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
             ("eleventy.config.js", CONFIG),
-            ("page.njk", page),
+            ("page.njk", &body),
         ]);
-        let o = run(t.path(), "build", &[]);
-        let out = text(&o);
-        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
-        assert!(out.contains("was given before"), "{name}: {out}");
-        assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .arg("build")
+            .current_dir(t.path())
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .unwrap();
+        let html = fs::read_to_string(t.path().join("_site/page/index.html")).ok();
+        (o, html)
+    };
+    let (o, html) = build(body(""));
+    let out = text(&o);
+    assert_eq!(html.as_deref(), Some("7"), "{out}");
+    let compared: u64 = out
+        .lines()
+        .find_map(|l| {
+            l.split_once("what pages were given was compared: ")?
+                .1
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or_else(|| panic!("{out}"));
+    // After every call it would be 300 times the 90,000 values there are.
+    assert!(compared < 1_500_000, "{compared}");
+    let (o, html) = build(body("{% change %}"));
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("was given before"), "{out}");
+    assert_eq!(html, None);
+}
+
+/// Another page's call changes a list this page has, which 11ty does when this page is done. Where
+/// Brrrty can't tell whose call it was, the build runs again and looks after each (#1174).
+#[test]
+fn another_pages_change_to_a_large_kept_list_is_no_reason_to_refuse() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+const kept = Array.from({ length: 30000 }, (_, k) => k);
+let n = 0;
+module.exports = (c) => {
+  c.addFilter("up", () => kept.sort((a, b) => a - b));
+  c.addFilter("down", () => kept.sort((a, b) => b - a));
+  c.addAsyncShortcode("wait", async () => { n++; await new Promise((r) => setTimeout(r, 20)); return ""; });
+};
+"#;
+    let page = |how: &str| {
+        format!("{{% set l = 1 | {how} %}}{{% wait %}}{{% wait %}}{{% wait %}}{{{{ l[0] }}}}")
+    };
+    let (up, down) = (page("up"), page("down"));
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+        ("eleventy.config.js", CONFIG),
+        ("a.njk", &up),
+        ("b.njk", &down),
+        ("c.njk", &up),
+        ("d.njk", &down),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (p, first) in [("a", "0"), ("b", "29999"), ("c", "0"), ("d", "29999")] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap(),
+            first,
+            "{p}"
+        );
     }
 }
 
