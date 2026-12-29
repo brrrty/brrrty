@@ -235,3 +235,230 @@ fn what_a_callback_writes_onto_pages_in_an_unknown_order_is_withheld() {
         assert!(out.contains("collection `a` failed"), "{callback}: {out}");
     }
 }
+
+/// Posts whose `origin` a computed function gives.
+const WITH_ORIGIN: [(&str, &str); 3] = [
+    (
+        "_data/eleventyComputed.js",
+        "module.exports = { origin: (data) => data.page.filePathStem.startsWith(\"/p/\")
+  ? ({ data: { settings: { iso: { slug: \"iso-100\", readable: \"100\" } }, list: [{ a: 1 }], title: \"T\" } })
+  : null };\n",
+    ),
+    (
+        "p/p.json",
+        "{\"layout\":\"post.njk\"}",
+    ),
+    (
+        "_includes/post.njk",
+        "{% set s = origin.data.settings %}<{{ s.iso.slug }}|{{ origin.data.title }}>",
+    ),
+];
+
+/// Builds `WITH_ORIGIN` with collection `a` doing `body` to the first post, and `files`.
+fn built_origin(
+    body: &str,
+    files: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let all: Vec<_> = WITH_ORIGIN.iter().chain(files).copied().collect();
+    built_with(
+        &format!(
+            "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    {body}
+    p.fn = () => 1;
+    return list;"
+        ),
+        &all,
+    )
+}
+
+/// brrrty#1386: only the key written is unknown, not all of the value it is inside.
+#[test]
+fn a_page_that_reads_beside_what_a_failed_callback_set_inside_a_value_is_written() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_origin(
+        "p.data.origin.data.settings.iso.number = 3;",
+        &[(
+            "z.njk",
+            "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.readable }}]{% endfor %}",
+        )],
+    );
+    // Its own page, and one that reads it through the items.
+    assert_eq!(page("p/one").as_deref(), Some("<iso-100|T>"), "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("<iso-100|T>"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("[100][100]"), "{out}");
+}
+
+/// Every way to see the key itself, or that it is there, is refused.
+#[test]
+fn a_page_that_reads_what_a_failed_callback_set_inside_a_value_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const SET: &str = "p.data.origin.data.settings.iso.number = 3;";
+    for (name, read) in [
+        ("key.njk", "{{ o.data.settings.iso.number }}"),
+        // A variable of that name the page doesn't have is no excuse.
+        ("both.njk", "{{ number }}{{ o.data.settings.iso.number }}"),
+        (
+            "test.njk",
+            "{% if o.data.settings.iso.number %}y{% endif %}",
+        ),
+        ("dump.njk", "{{ o | dump }}"),
+        ("json.liquid", "{{ o | json }}"),
+        (
+            "each.njk",
+            "{% for k, v in o.data.settings.iso %}{{ k }}{% endfor %}",
+        ),
+        ("size.njk", "{{ o.data.settings.iso | length }}"),
+        ("liquid.liquid", "{{ o.data.settings.iso.number }}"),
+        (
+            "print.liquid",
+            "{% for x in o.data.settings.iso %}{{ x[0] }}{% endfor %}",
+        ),
+    ] {
+        {
+            let liquid = name.ends_with(".liquid");
+            let set = if liquid { "assign" } else { "set" };
+            let text = format!("{{% {set} o = collections.post[0].data.origin %}}{read}");
+            let (page, out) = built_origin(SET, &[(name, &text), URLS]);
+            let stem = name.split('.').next().unwrap();
+            assert_eq!(page(stem), None, "{name}: {out}");
+            assert!(out.contains("collection `a` failed"), "{name}: {out}");
+            assert!(page("y").is_some(), "{name}: {out}");
+        }
+    }
+    // The page's own data, in its layout.
+    let own = "[{{ origin.data.settings.iso.number }}]";
+    let (page, out) = built_origin(SET, &[("_includes/post.njk", own), URLS]);
+    assert_eq!(page("p/one"), None, "{out}");
+    assert!(page("p/two").is_some(), "{out}");
+    assert!(page("y").is_some(), "{out}");
+}
+
+/// What else the callback may do inside the value. The page that shows it is refused.
+#[test]
+fn other_changes_inside_a_value_are_withheld_too() {
+    if !has_node() {
+        return;
+    }
+    for (body, read) in [
+        (
+            "p.data.origin.data.settings.iso.slug = 'x';",
+            "o.data.settings.iso.slug",
+        ),
+        ("delete p.data.origin.data.title;", "o.data.title"),
+        (
+            "p.data.origin.data.list.push({ a: 2 });",
+            "o.data.list | length",
+        ),
+        ("p.data.origin.data.list[0].a = 2;", "o.data.list[0].a"),
+        (
+            "p.data.origin.data.sub = { a: 1 }; p.data.origin.data.sub.b = 2;",
+            "o.data.sub.b",
+        ),
+        (
+            "const i = p.data.origin.data.settings.iso; p.data.origin.data.now = i; i.slug = 'x';",
+            "o.data.now.slug",
+        ),
+        (
+            "const i = p.data.origin.data.settings.iso; p.data.origin.data.now = i; i.slug = 'x';",
+            "o.data.settings.iso.slug",
+        ),
+        (
+            "Object.assign(p.data.origin.data, { title: 'U' });",
+            "o.data.title",
+        ),
+        (
+            "Object.defineProperty(p.data.origin.data, 'title', { value: 'U' });",
+            "o.data.title",
+        ),
+        (
+            "p.data.origin.data.title = 'U'; p.data.origin = { data: { title: 'V' } };",
+            "o.data.title",
+        ),
+        (
+            "p.data.origin = { data: { title: 'V' } }; p.data.origin.data.title = 'W';",
+            "o.data.title",
+        ),
+    ] {
+        let text = format!("{{% set o = collections.post[0].data.origin %}}[{{{{ {read} }}}}]");
+        let (page, out) = built_origin(body, &[("z.njk", &text), URLS]);
+        assert_eq!(page("z"), None, "{body} {read}: {out}");
+        assert!(out.contains("collection `a` failed"), "{body}: {out}");
+        assert!(page("y").is_some(), "{body}: {out}");
+    }
+}
+
+/// All pages have the one object of a global data file.
+#[test]
+fn a_change_inside_global_data_is_withheld_from_every_page() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with(
+        "const list = api.getFilteredByTag(\"post\");
+    list[0].data.site.meta.n = 3; list[0].fn = () => 1;
+    return list;",
+        &[
+            (
+                "_data/site.js",
+                "module.exports = { meta: { title: \"T\" } };",
+            ),
+            ("n.njk", "[{{ site.meta.n }}]"),
+            ("title.njk", "[{{ site.meta.title }}]"),
+            ("item.njk", "[{{ collections.post[1].data.site.meta.n }}]"),
+        ],
+    );
+    assert_eq!(page("n"), None, "{out}");
+    assert_eq!(page("item"), None, "{out}");
+    assert_eq!(page("title").as_deref(), Some("[T]"), "{out}");
+}
+
+/// A function that is given the value, and a computed one, see the key as a page does.
+#[test]
+fn functions_that_read_what_was_set_inside_a_value_are_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = |read: &str| {
+        format!(
+            "c.addFilter(\"see\", function (o) {{ return String({read}); }});
+  c.addCollection(\"a\", (api) => {{
+    const l = api.getFilteredByTag(\"post\"); l[0].data.origin.data.settings.iso.number = 3; l[0].fn = () => 1; return l; }});"
+        )
+    };
+    const PAGE: &str = "{{ collections.post[0].data.origin | see }}";
+    for (read, seen) in [
+        ("o.data.settings.iso.number", None),
+        ("JSON.stringify(o)", None),
+        ("Object.keys(o.data.settings.iso)", None),
+        ("'number' in o.data.settings.iso", None),
+        ("o.data.settings.iso.slug", Some("iso-100")),
+        (
+            "this.ctx.collections.post[0].data.origin.data.settings.iso.number",
+            None,
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{ {} return {{ dir: {{ input: \"src\" }} }}; }};",
+            config(read)
+        );
+        let files: Vec<_> = WITH_ORIGIN
+            .iter()
+            .copied()
+            .chain([("z.njk", PAGE), ("../eleventy.config.js", &*config)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("z").as_deref(), seen, "{read}: {out}");
+        // The layout of the page itself calls it too.
+        let own = "{{ origin | see }}";
+        let files: Vec<_> = files
+            .into_iter()
+            .chain([("_includes/post.njk", own)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("p/one").as_deref(), seen, "{read}: {out}");
+    }
+}
