@@ -214,6 +214,36 @@ impl Frame {
     }
 }
 
+/// Until when the site's code had surely changed no file, as the replies to the loads tell.
+struct Unchanged {
+    /// When the last request was sent.
+    sent: Instant,
+    /// When the last one was whose reply told of no change.
+    until: Instant,
+    /// A reply told of one.
+    ended: bool,
+}
+
+impl Default for Unchanged {
+    fn default() -> Self {
+        let now = Instant::now();
+        Unchanged {
+            sent: now,
+            until: now,
+            ended: false,
+        }
+    }
+}
+
+impl Unchanged {
+    fn heard(&mut self, reply: &Frame) {
+        self.ended |= reply.head.get("changes").is_some();
+        if !self.ended {
+            self.until = self.sent;
+        }
+    }
+}
+
 /// One request that loaded data or a template, with its reply, for the
 /// replay check.
 pub(crate) struct LoadRecord {
@@ -727,6 +757,8 @@ pub struct Worker {
     load_handles: u64,
     /// [`Worker::missed_files`] of the loads, for the replay check's workers.
     load_missed: Json,
+    /// See [`crate::replay::Loads::unchanged`].
+    unchanged: Unchanged,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
@@ -1374,6 +1406,7 @@ impl Worker {
             calls_begun: false,
             load_handles: 0,
             load_missed: Json::Null,
+            unchanged: Unchanged::default(),
             cli_dirs: (None, None),
             replays,
             starters: Vec::new(),
@@ -1673,6 +1706,7 @@ impl Worker {
         page: Option<PageId>,
     ) -> Result<Ticket, RuntimeFailure> {
         self.define(&reqs)?;
+        self.unchanged.sent = Instant::now();
         let (tx, rx) = mpsc::channel();
         // The requests of one ticket say so: when the worker has lost the
         // values one of them refers to, it runs none of the rest.
@@ -1809,6 +1843,9 @@ impl Worker {
                 asked.next().unwrap_or_default()
             };
             if let Some(f) = &frame {
+                if !self.calls_begun {
+                    self.unchanged.heard(f);
+                }
                 self.stats.requests += 1;
                 self.stats.received += f.crossed as u64;
                 self.stats.state_free += u64::from(f.state_free);
@@ -3119,6 +3156,7 @@ impl Worker {
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
+            unchanged: self.unchanged.ended.then_some(self.unchanged.until),
         });
         for r in replays {
             r.loads(loads.clone());
@@ -3641,6 +3679,16 @@ impl JsRuntime for Worker {
             t.push('}');
         });
         self.earlier = None;
+        // Beside this worker, where there is a processor for each.
+        if self.load_log.is_empty()
+            && let Some(replays) = &self.replays
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() > 2)
+        {
+            let request: Arc<str> = text.as_str().into();
+            for r in replays {
+                r.config(request.clone());
+            }
+        }
         self.request(
             Request {
                 path: Some(file),
@@ -3921,6 +3969,7 @@ impl JsRuntime for Worker {
             Ok(f) => f,
             Err(f) => return JsResult::Failed(f),
         };
+        self.unchanged.heard(&frame);
         let head = &frame.head;
         self.load_handles = head.get("handles").and_then(Json::as_u64).unwrap_or(0);
         self.frozen = head.get("exports").and_then(Json::as_str) == Some("frozen");

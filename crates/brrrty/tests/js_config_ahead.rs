@@ -208,7 +208,8 @@ fn a_counter_is_still_found() {
         "let n = 0;",
         r#"  eleventyConfig.addFilter("show", (v) => v + ++n);"#,
     );
-    let (ok, all) = build(t.path());
-    assert!(!ok && all.contains("js-data-impure"), "{all}");
+    // Built again one page at a time, in 11ty's order.
+    let all = check(t.path(), "a1", "b2");
     assert!(all.contains(AHEAD), "{all}");
+    assert!(all.contains("the replay check found"), "{all}");
 }

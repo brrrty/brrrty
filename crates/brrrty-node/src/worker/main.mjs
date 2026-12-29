@@ -15,6 +15,7 @@
 // contributors; see NOTICE.
 
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import util from "node:util";
@@ -243,7 +244,9 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
 // would change nothing is left out, and any other throws. What the replay gave is then not used
 // (`why`). `beside`: something of the site's runs where this can't see what it writes. The build's
 // worker only notes both, so that no replay is begun for nothing.
-const leaving = { on: false, why: null, beside: null };
+// `load`: the replays load the config while the build's own worker does. Then they use no network
+// either: they may take a port that the build's config is about to, or ask a server twice at once.
+const leaving = { on: false, why: null, beside: null, load: false };
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
@@ -457,6 +460,12 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     for (const n of ["open", "openSync"]) replace(fs, n, (real) => opens(real, false), (real) => opens(real, true));
     replace(fs.promises, "open", (real) => opens(real, true));
     for (const n of ["spawnSync", "execSync", "execFileSync"]) guard(childProcess, n);
+    for (const [proto, n] of [[net.Socket.prototype, "connect"], [net.Server.prototype, "listen"]]) {
+      replace(proto, n, (real) => function (...args) {
+        if (leaving.load) changes("the network");
+        return real.apply(this, args);
+      });
+    }
   }
   // One of these may still run when the replay is told to leave the files alone.
   for (const n of ["spawn", "exec", "execFile", "fork"]) {
@@ -477,6 +486,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   // sharp writes files itself; an addon Brrrty doesn't know may.
   const dlopen = process.dlopen;
   process.dlopen = function (module, file, ...rest) {
+    if (leaving.load && !VOUCHED_ADDONS.some((a) => a.test(String(file)))) changes("a native addon");
     const out = dlopen.call(this, module, file, ...rest);
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
       leaving.beside ??= "a native addon";
@@ -8553,10 +8563,13 @@ async function handle(req) {
     case "leaveFiles": {
       // Turned off, whether anything tried to change one; in the build's worker, whether anything
       // changed one since this was last asked.
-      const why = leaving.why ?? leaving.beside;
+      let why = leaving.why ?? leaving.beside;
+      // A database is a file that this can't see it write.
+      if (leaving.load && process.moduleLoadList?.includes("NativeModule sqlite")) why ??= "node:sqlite";
       leaving.on = req.on === true;
+      leaving.load = req.load === true;
       leaving.why = null;
-      return { ok: null, why };
+      return { ok: null, why, strict: strictified.size };
     }
     case "callsBegin": {
       setupRuns.clear();
@@ -9186,6 +9199,9 @@ function endRequest(req, run, reply) {
   } else {
     if (Array.isArray(req.feed)) s.clockFeed = savedFeed;
     if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
+    // Whether the site's code may have changed a file by now: a replay that still loaded the config
+    // then may have met it (see `load_ahead` in replay.rs).
+    if (!REPLAY_ROLE && (leaving.why ?? leaving.beside) !== null) reply.changes = true;
     clockSeal = clockRecord.length;
   }
   activeIds.delete(req.id);

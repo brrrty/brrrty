@@ -19,7 +19,11 @@
 //! and random values they read the first time, so state they set up from
 //! the time is the same.
 //!
-//! The two workers start as soon as the first run has something for them
+//! The two workers load the config while the first run does ([`load_ahead`]): that is most of what
+//! they cost on a small site. When anything about that load could differ from one after the first
+//! run's, they are replaced by new ones, which load it then.
+//!
+//! They go on as soon as the first run has something for them
 //! to check, and load the data while it goes on. They are sent each value
 //! the first run defines as it defines it (see [`crate::wire`]), so when
 //! the first run ends they hold what it held, and a request is replayed by
@@ -116,6 +120,8 @@ pub(crate) struct Loads {
     pub plain: bool,
     /// How long the first run's loads took, all of them.
     pub took: Duration,
+    /// When the site's code had changed no file yet, if it changed one while it loaded.
+    pub unchanged: Option<Instant>,
 }
 
 /// The requests the first run made once the data had loaded.
@@ -205,7 +211,9 @@ fn heard(frame: Frame) -> Result<Frame, Failure> {
 }
 
 enum Msg {
-    /// How the first run loaded the data: always the first message.
+    /// The request that loads the config, which the first run makes now.
+    Config(Arc<str>),
+    /// How the first run loaded the data: always the first message but for `Config`.
     Loads(Arc<Loads>),
     /// A value the first run defined.
     Line(Arc<str>),
@@ -336,6 +344,10 @@ impl Handle {
         }
     }
 
+    pub fn config(&self, request: Arc<str>) {
+        let _ = self.tx.send(Msg::Config(request));
+    }
+
     pub fn loads(&self, loads: Arc<Loads>) {
         let _ = self.tx.send(Msg::Loads(loads));
     }
@@ -429,13 +441,44 @@ fn work(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(Vec::new());
     }
-    let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
-        .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
-    *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
+    let start = || {
+        let w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
+            .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
+        // Replies are compared as text.
+        w.decode.store(false, Ordering::Relaxed);
+        *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
+        Ok(w)
+    };
+    let again = |mut old: Worker, why: &str| {
+        if crate::client::trace() {
+            eprintln!("note: the order check loads the config again: {why}");
+        }
+        *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        old.stop();
+        start()
+    };
+    let mut w = start()?;
     // Node is starting; the first run's loads arrive when it has made them.
-    let out = match rx.recv() {
+    let mut msg = rx.recv();
+    let mut ahead = None;
+    if let Ok(Msg::Config(request)) = &msg {
+        match load_ahead(&mut w, request) {
+            Ok(got) => ahead = Some(got),
+            Err(_) if cancelled.load(Ordering::SeqCst) => {}
+            // At once: the new Node is ready by the time the first run has loaded all.
+            Err(why) => w = again(w, &why)?,
+        }
+        msg = rx.recv();
+    }
+    let out = match msg {
         Ok(Msg::Loads(loads)) => {
-            let out = work_with(&mut w, &loads, orders, rx, cancelled);
+            if let Some(why) = ahead.as_ref().and_then(|a| a.unusable(&loads)) {
+                w = again(w, why)?;
+                ahead = None;
+            } else if ahead.is_some() && crate::client::trace() {
+                eprintln!("note: the order check loaded the config beside the build");
+            }
+            let out = work_with(&mut w, &loads, ahead.is_some(), orders, rx, cancelled);
             // Stopped in the middle of a write, it would leave the file empty. A Node that can't
             // answer has nothing left to finish.
             if !cancelled.load(Ordering::SeqCst) {
@@ -453,9 +496,79 @@ fn work(
     out
 }
 
+/// The config as a replay loaded it while the first run did.
+struct Ahead {
+    request: Arc<str>,
+    body: Arc<str>,
+    /// When it had loaded.
+    done: Instant,
+    /// Some of its files run as strict.
+    strict: bool,
+}
+
+/// Load the config while the first run does. The replay is not to be told apart from one that
+/// loads it later, and the first run must not notice: the replay leaves every file and the network
+/// alone. `Err` is why the load says nothing.
+fn load_ahead(w: &mut Worker, request: &Arc<str>) -> Result<Ahead, String> {
+    let load = |w: &mut Worker| {
+        // One that waits for what only the first run does isn't waited for long.
+        w.deadline = Some(floor() * 3);
+        // From here on this is a replay's worker.
+        send(w, r#"{"op":"feedClock","values":[]}"#, None)?;
+        send(w, r#"{"op":"leaveFiles","on":true,"load":true}"#, None)?;
+        let got = send(w, request, None)?;
+        let left = send(w, r#"{"op":"leaveFiles"}"#, None)?;
+        Ok((got, left))
+    };
+    let (got, left) = load(w).map_err(|f| match unsure(f) {
+        Failure::Unsure(why) => why,
+        _ => "it failed".to_string(),
+    })?;
+    if let Some(why) = left.head.get("why").and_then(Json::as_str) {
+        return Err(format!("it may change files or use the network ({why})"));
+    }
+    if got.clock.is_some() {
+        // The replay is to be handed what the first run read.
+        return Err("it reads the clock or draws a random number".into());
+    }
+    Ok(Ahead {
+        request: request.clone(),
+        body: got.body,
+        done: Instant::now(),
+        strict: left.head.get("strict").and_then(Json::as_u64) != Some(0),
+    })
+}
+
+impl Ahead {
+    /// Why the load doesn't stand for one made after `loads`, if so.
+    fn unusable(&self, loads: &Loads) -> Option<&'static str> {
+        let Some(first) = loads.loads.first() else {
+            return Some("the build didn't load it");
+        };
+        if *first.text != *self.request {
+            Some("the build loaded something else first")
+        } else if first.clock.is_some() {
+            Some("the build's load read the clock or drew a random number")
+        } else if loads.unchanged.is_some_and(|at| self.done > at) {
+            Some("the build may have changed a file meanwhile")
+        } else if loads.missed.as_array().is_none_or(|m| !m.is_empty()) {
+            // The counts of `hide` are of all the loads, the config's too.
+            Some("a file was looked for before it was there")
+        } else if self.strict && !loads.plain {
+            Some("its files are to run as written")
+        } else if !same_body(&self.body, &first.body) {
+            Some("it gave something else")
+        } else {
+            None
+        }
+    }
+}
+
+/// `ahead`: `w` has loaded the config.
 fn work_with(
     w: &mut Worker,
     loads: &Loads,
+    ahead: bool,
     orders: Orders,
     rx: Receiver<Msg>,
     cancelled: &AtomicBool,
@@ -463,8 +576,6 @@ fn work_with(
     if cancelled.load(Ordering::SeqCst) {
         return Ok(Vec::new());
     }
-    // Replies are compared as text.
-    w.decode.store(false, std::sync::atomic::Ordering::Relaxed);
     // A replay's loads run in another order, several modules in one
     // request, so each request is allowed what all of the first run's
     // loads took together, four times over.
@@ -478,7 +589,7 @@ fn work_with(
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
     hide(w, &loads.missed)?;
-    let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
+    let mut early = loads_reordered(w, loads, ahead, orders.reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
             if loads.plain {
@@ -507,7 +618,7 @@ fn work_with(
                     early = Err(Failure::Runtime(f));
                 }
             }
-            Ok(Msg::Loads(_)) => {}
+            Ok(Msg::Loads(_) | Msg::Config(_)) => {}
             Ok(Msg::Run(calls)) => {
                 early?;
                 if calls.planned.is_some() && !orders.only_start {
@@ -585,9 +696,12 @@ fn compare_early(calls: &Calls, got: Early) -> Result<(), Failure> {
 /// shared counter it read at load) differs in one of them. A
 /// dependence that comes out the same in the build's order, its reverse
 /// and its rotation is not seen.
+///
+/// `ahead`: the first of them, the config's, ran already.
 fn loads_reordered(
     w: &mut Worker,
     log: &Loads,
+    ahead: bool,
     reverse: bool,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
@@ -611,7 +725,7 @@ fn loads_reordered(
         .position(|r| matches!(r.kind, LoadKind::Template | LoadKind::Data))
         .unwrap_or(log.loads.len());
     let split = log.global_end.max(first_load).min(log.loads.len());
-    for r in &log.loads[..split] {
+    for r in &log.loads[usize::from(ahead).min(split)..split] {
         send(w, &r.text, Some(&feed(r)))?;
     }
     let tail = &log.loads[split..];
@@ -1856,6 +1970,7 @@ fn result(body: &str) -> Json {
         // Told once each, by the build's worker alone.
         o.remove("held");
         o.remove("itemWrites");
+        o.remove("changes");
         // What a render read isn't what it gives: one that remembers a text reads less.
         o.remove("names");
     }
