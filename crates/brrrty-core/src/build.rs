@@ -1,5 +1,6 @@
 //! The build pipeline: discover, parse, resolve, render, write, copy.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -175,6 +176,9 @@ struct Prepared {
     /// Set when a config collection's function moved it from where its permalink put it.
     moved: Option<Moved>,
     data: IndexMap<String, Value>,
+    /// Keys a failed collection callback wrote onto this page's item: left out of `data`, like the
+    /// template's `withheld` ones, but for this page alone.
+    lost: Vec<(String, Withheld)>,
     /// `pagination.pageNumber` of a generated page.
     page_number: Option<usize>,
     /// What placing it (its permalink and computed data) did that makes
@@ -202,6 +206,19 @@ struct Moved {
 }
 
 impl Prepared {
+    /// What this page's data lacks: the template's keys and its own.
+    fn withheld(&self) -> Cow<'_, [(String, Withheld)]> {
+        if self.lost.is_empty() {
+            return Cow::Borrowed(&self.source.withheld);
+        }
+        Cow::Owned([self.source.withheld.as_slice(), &self.lost].concat())
+    }
+
+    fn withheld_keys(&self) -> impl Iterator<Item = &String> {
+        let all = self.source.withheld.iter().chain(&self.lost);
+        all.map(|(k, _)| k)
+    }
+
     /// The path transforms get, as 11ty spells it. Its extension is [`Prepared::page_extension`].
     fn transform_path(&self, page: &Value) -> Value {
         match &self.moved {
@@ -1116,7 +1133,7 @@ impl ItemsWithheld {
 
     /// Register the item made for `page`.
     fn add_page(&mut self, item: &Value, page: &Prepared) {
-        let mut withheld = page.source.withheld.clone();
+        let mut withheld = page.withheld().into_owned();
         for d in &page.deferred {
             let root = d.root().to_string();
             if !withheld.iter().any(|(k, _)| *k == root) {
@@ -1189,6 +1206,8 @@ enum Withheld {
     /// Computed functions of other pages add to it in the order of the pages, which 11ty doesn't
     /// keep from build to build.
     PageOrder,
+    /// A collection callback wrote it and then failed, with why.
+    Callback(String),
 }
 
 impl Withheld {
@@ -1205,6 +1224,9 @@ impl Withheld {
                 brrrty_js::runtime::path_text(at)
             ),
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
+            Withheld::Callback(why) => {
+                format!("reads `{key}`, which a collection callback wrote before it failed: {why}")
+            }
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
             ),
@@ -1249,7 +1271,10 @@ impl Shared<'_> {
                 .with_path(&self.data_dir)
                 .following("Fix the data file errors reported above."),
                 // Only a page's own data, never a global key.
-                Withheld::AfterCollections | Withheld::NameOrder | Withheld::PageOrder => {
+                Withheld::AfterCollections
+                | Withheld::NameOrder
+                | Withheld::PageOrder
+                | Withheld::Callback(_) => {
                     continue;
                 },
             });
@@ -2429,6 +2454,7 @@ fn load_page_inner(
             moved: None,
             data,
             page_number: None,
+            lost: Vec::new(),
             drawn,
             layouts,
             deferred,
@@ -2787,6 +2813,7 @@ impl Place<'_, '_> {
                     moved: None,
                     data,
                     page_number: Some(n),
+                    lost: Vec::new(),
                     drawn,
                     layouts,
                     deferred,
@@ -3530,8 +3557,23 @@ fn missing_data_problem(
             Withheld::AfterCollections => refused_late.push(entry),
             Withheld::NameOrder => ordered.push(entry),
             Withheld::PageOrder => added_to.push(entry),
-            Withheld::Js(_) | Withheld::JsValue { .. } => {}
+            Withheld::Js(_) | Withheld::JsValue { .. } | Withheld::Callback(_) => {}
         }
+    }
+    if let Some((key, Withheld::Callback(why))) = used
+        .iter()
+        .copied()
+        .find(|(_, w)| matches!(w, Withheld::Callback(_)))
+    {
+        // A key read through an item is named "`k` of another page's `data`" above.
+        let key = key.split('`').next().unwrap_or(key);
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!("this page reads `{key}`, which a collection callback wrote before it failed, so Brrrty doesn't have what 11ty has there: {why}"),
+            )
+            .following("Fix the problem reported for that collection in the config file."),
+        );
     }
     if failed.is_empty() && !added_to.is_empty() {
         return Some(Problem::error(
@@ -5254,6 +5296,13 @@ fn build_once(
             &opts.config.collections,
             order_unknown.as_deref().zip(add_orders.as_ref()),
             graphs,
+            // Why each key a failed callback wrote is left out of the items.
+            |key, why| {
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(key.to_string())
+                    .or_insert_with(|| Withheld::Callback(why.to_string()));
+            },
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
@@ -5376,6 +5425,10 @@ fn build_once(
                     };
                     if let Some(written) = written {
                         p.data.extend(written.data.clone());
+                        for (key, why) in &written.lost_data {
+                            p.data.shift_remove(key);
+                            p.lost.push((key.clone(), Withheld::Callback(why.clone())));
+                        }
                     }
                     for v in p.data.values_mut() {
                         remade.update(v);
@@ -5737,7 +5790,7 @@ fn build_once(
                         broken: Some(&broken),
                         items_withheld: Some(&items_withheld),
                     };
-                    match missing_data_problem(&undefined, &p.source.withheld, &data_dir, state) {
+                    match missing_data_problem(&undefined, &p.withheld(), &data_dir, state) {
                         Some(problem) => Err(problem.with_path(&p.source.shown)),
                         None => Ok(()),
                     }
@@ -5883,8 +5936,10 @@ fn build_once(
                         }),
                         output_path: None,
                         own: IndexMap::new(),
+                        lost_data: Vec::new(),
+                        lost_own: Vec::new(),
                         lacks: late.then(|| {
-                            let own = p.source.withheld.iter().map(|(k, _)| k);
+                            let own = p.withheld_keys();
                             own.chain(lacking.into_iter().flatten()).cloned().collect()
                         }),
                     }
@@ -6222,7 +6277,7 @@ fn build_once(
     };
     let check = |i: usize, undefined: &BTreeSet<String>| {
         let src = &prepared[i].source;
-        missing_data_problem(undefined, &src.withheld, &data_dir, state)
+        missing_data_problem(undefined, &prepared[i].withheld(), &data_dir, state)
             .map(|p| p.with_path(&src.shown))
     };
     // 11ty's content map for the InputPathToUrlTransformPlugin: each template's pages' URLs
@@ -6675,7 +6730,7 @@ fn build_once(
                 return Err(Refused::Page(p, None));
             }
             if let Some(problem) =
-                missing_data_problem(&rendered.undefined, &src.withheld, &data_dir, state)
+                missing_data_problem(&rendered.undefined, &p.withheld(), &data_dir, state)
             {
                 let problem = problem.with_path(shown);
                 if let Some(log) = log {
@@ -7276,7 +7331,8 @@ fn build_once(
             | Withheld::Failed
             | Withheld::AfterCollections
             | Withheld::NameOrder
-            | Withheld::PageOrder => None,
+            | Withheld::PageOrder
+            | Withheld::Callback(_) => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
