@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.206 - 2026-12-29
+
+- A function that changes a list or object it keeps, after a page was given it, now has that page refused. Before, the page was silently written with the old value, where 11ty shows the change (#1174, #1395).
+- When a function's change to shared data is refused, other pages that could show the change are now refused in more cases, among them changed dates and lists from a folder's JavaScript data file. Before, they were written with the old value (#1168, #1393, #1405).
+- A tag added with `addLiquidTag` may now write to an object in the page's data, where 11ty keeps the write in that page. Before, every such write was refused. One test site now builds all 628 of its files. The catch: with large data, a build with any Liquid tag can take about twice as long (#1155, #1390, #1398).
+- A custom extension with a `getData` function, as eleventy-sass adds, no longer makes Brrrty refuse to list the names in `collections` when its pages are left out of the collections and have no tags, pagination or layout (#1210, #1396).
+- Pages that read a very long menu beside a short one are now tried in every order, where before they were refused untried. No test site gained pages from it (#1142, #1402).
+- The order check no longer encodes images made with sharp or eleventy-img a second time. One test site went from 2.57 to 1.78 times 11ty's build time (#1142, #1400).
+- Menus from a list whose order 11ty doesn't fix are looped over and sorted less often, which makes such builds faster. One test site went from 3.88 to 3.18 times 11ty's build time (#1142, #1391).
+- The order check now tries fewer made-up page orders for computed functions that write onto other pages. One test site went from about 2.7 to 2 times 11ty's build time. A function whose value changes only at one exact count of earlier pages can now be missed (#1268, #1401).
+- A build no longer fails in the order check when a transform reads an image that eleventy-img made and a later one asks for it again (#1275, #1409).
+
 ## 0.2.205 - 2026-12-28
 
 - A filter, shortcode or other function that returns a promise nothing can ever settle no longer makes `build` and `doctor` wait for ever. The build ends with an error (#1074, #1380).
