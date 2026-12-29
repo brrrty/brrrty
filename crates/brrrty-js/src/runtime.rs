@@ -369,6 +369,11 @@ pub trait JsRuntime: Send {
     fn waited(&self, _file: &Path) -> bool {
         false
     }
+    /// Whether the function `file` exports gave other lists and objects on a second
+    /// [`JsRuntime::load`], equal or not.
+    fn made_anew(&self, _file: &Path) -> bool {
+        false
+    }
     /// Evaluate the `---js` front matter `code` of `file` as 11ty 3 does: top-level
     /// declarations become the data (a block starting with `{` is an object literal).
     fn front_matter(&mut self, _code: &str, _file: &Path, _input_path: &str) -> JsResult<Decoded> {

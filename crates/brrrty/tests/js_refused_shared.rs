@@ -1,0 +1,756 @@
+//! A function's change to shared data is refused, but 11ty keeps it: no page that could show it
+//! may be written with the old value.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+/// Whether the machine has Node; CI must.
+fn has_node() -> bool {
+    let ok = Command::new("node").arg("--version").output().is_ok();
+    if !ok {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+    }
+    ok
+}
+
+/// Build a site with `files`, and return what it wrote to each of `pages` and the errors.
+fn build(files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String) {
+    let t = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = t.path().join(name);
+        fs::create_dir_all(path.parent().unwrap_or(Path::new(""))).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    );
+    for (name, text) in files {
+        write(name, text);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(!out.status.success());
+    let written = pages
+        .iter()
+        .map(|p| fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).ok())
+        .map(|html| html.map(|h| h.trim().to_string()))
+        .collect();
+    (written, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Each page is refused (`None`) or written as 11ty writes it.
+#[track_caller]
+fn refused_or(written: &[Option<String>], eleventy: &[&str], err: &str) {
+    for (got, want) in written.iter().zip(eleventy) {
+        if let Some(got) = got {
+            assert_eq!(got, want, "{err}");
+        }
+    }
+}
+
+const UP: &str = r#"module.exports = function (c) {
+  c.addFilter("up", (l) => l.sort().join());
+  c.addFilter("titles", (l) => l.map((p) => p.data.title).join());
+  c.addFilter("sortPosts", (l) => { l.sort((a, b) => (a.data.title < b.data.title ? 1 : -1)); return ""; });
+  c.addFilter("ctxReverse", function () { this.ctx.collections.post.reverse(); return ""; });
+  c.addFilter("ctxNumsSort", function () { this.ctx.nums.list.sort(); return ""; });
+  c.addFilter("ctxNums", function () { return this.ctx.nums.list.join(); });
+  c.addFilter("firstRow", (l) => l[0].sort().join());
+  c.addFilter("pushWith", (l, posts) => { l.push(9); return posts.length; });
+  c.addFilter("objSort", (o) => o.list.sort().join());
+  c.addFilter("showMine", (l) => l[0].data.mine.join());
+  c.addFilter("sortMine", (l) => l[0].data.mine.sort().join());
+  c.addFilter("sortThenRefuse", (l, posts) => { l.sort(); return posts[0].template.inputContent; });
+  c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addFilter("quote", (l) => `${l.length} mentioned this`);
+  c.addShortcode("ctxTitle", function () { return this.ctx.title; });
+  c.addShortcode("ctxKeys", function () { return Object.keys(this.ctx).length > 0; });
+  c.addShortcode("ctxMine", function () { return this.ctx.mine.join(); });
+  c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
+  return { dir: { input: "src" } };
+};
+"#;
+
+fn post(title: &str, day: u32) -> String {
+    format!("---\ntitle: {title}\ndate: 2020-01-0{day}\ntags: post\npermalink: false\n---\n")
+}
+
+/// Build the posts `two`, `one`, `three` with `extra` files.
+fn posts(extra: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String) {
+    let [a, b, c] = [("two", 1), ("one", 2), ("three", 3)].map(|(t, d)| post(t, d));
+    let mut files = vec![
+        ("eleventy.config.js", UP),
+        ("src/p/1.md", a.as_str()),
+        ("src/p/2.md", b.as_str()),
+        ("src/p/3.md", c.as_str()),
+    ];
+    files.extend_from_slice(extra);
+    build(&files, pages)
+}
+
+const NUMS: (&str, &str) = ("src/_data/nums.json", r#"{"list":[3,1,2]}"#);
+
+#[test]
+fn a_data_files_list() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            ("src/a.njk", "{{ nums.list | up }} {{ nums.list }}"),
+            ("src/b.njk", "{{ nums.list }}"),
+            ("src/c.njk", "{{ '' | ctxNums }}"),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w, &["1,2,3", "1,2,3"], &err);
+}
+
+#[test]
+fn a_list_in_a_list() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            ("src/_data/m.json", r#"{"rows":[[3,1,2]]}"#),
+            ("src/a.njk", "{{ m.rows | firstRow }}"),
+            ("src/b.njk", "{{ m.rows[0] }}"),
+        ],
+        &["b"],
+    );
+    refused_or(&w, &["1,2,3"], &err);
+}
+
+#[test]
+fn a_computed_value_that_is_a_collection() {
+    if !has_node() {
+        return;
+    }
+    let computed = "module.exports = { eleventyComputed: { rel: (d) => d.collections.post } };\n";
+    let (w, err) = posts(
+        &[
+            ("src/a.njk", "{{ collections.post | sortPosts }}"),
+            ("src/b.njk", "{{ rel | titles }}"),
+            ("src/b.11tydata.js", computed),
+            // Before `a`: its layout renders after every page's content.
+            ("src/A.njk", "---\nlayout: l.njk\n---\n"),
+            ("src/A.11tydata.js", computed),
+            ("src/_includes/l.njk", "{{ rel | titles }}"),
+        ],
+        &["b", "A"],
+    );
+    refused_or(&w, &["two,three,one", "two,three,one"], &err);
+}
+
+#[test]
+fn a_change_through_this_ctx_or_a_method_in_the_template() {
+    if !has_node() {
+        return;
+    }
+    for change in [
+        "{{ '' | ctxReverse }}",
+        "{{ collections.post.reverse() | titles }}",
+    ] {
+        let (w, err) = posts(
+            &[
+                ("src/a.njk", change),
+                ("src/b.njk", "{{ collections.post | titles }}"),
+            ],
+            &["b"],
+        );
+        refused_or(&w, &["three,one,two"], &err);
+    }
+}
+
+/// What a call was handed says nothing of what it changed: another list, one inside an object, or
+/// one reached through `this.ctx`.
+#[test]
+fn a_change_to_something_else_than_the_call_was_handed() {
+    if !has_node() {
+        return;
+    }
+    for (a, b, eleventy) in [
+        (
+            "{{ nums.list | pushWith(collections.post) }}",
+            "{{ nums.list }}",
+            "3,1,2,9",
+        ),
+        (
+            "{{ [1] | ctxReverse }}",
+            "{{ collections.post | titles }}",
+            "three,one,two",
+        ),
+        ("{{ page | ctxNumsSort }}", "{{ nums.list }}", "1,2,3"),
+        (
+            "{{ collections.post | ctxNumsSort }}",
+            "{{ nums.list }}",
+            "1,2,3",
+        ),
+        ("{{ nums | objSort }}", "{{ nums.list }}", "1,2,3"),
+        // The same pages, in another collection.
+        (
+            "{{ collections.post | retitle }}",
+            "{{ collections.all | titles }}",
+            "x,one,three,,",
+        ),
+        // Refused for what it reads, after it sorted a list.
+        (
+            "{{ nums.list | sortThenRefuse(collections.post) }}",
+            "{{ nums.list }}",
+            "1,2,3",
+        ),
+        // The page's own list, which its collection item has too.
+        (
+            "---\nmine: [3, 1, 2]\ntags: own\n---\n{{ mine | up }}",
+            "{{ collections.own | showMine }}",
+            "1,2,3",
+        ),
+    ] {
+        let (w, err) = posts(&[NUMS, ("src/a.njk", a), ("src/b.njk", b)], &["b"]);
+        assert!(!err.is_empty(), "{a}");
+        refused_or(&w, &[eleventy], &err);
+    }
+}
+
+#[test]
+fn a_list_from_a_javascript_data_file() {
+    if !has_node() {
+        return;
+    }
+    for (a, eleventy) in [
+        ("{{ site.list | up }}", "1,2,3"),
+        ("{{ site.list.reverse() }}", "2,1,3"),
+    ] {
+        let (w, err) = posts(
+            &[
+                (
+                    "src/_data/site.js",
+                    "module.exports = { list: [3, 1, 2] };\n",
+                ),
+                ("src/a.njk", a),
+                ("src/b.njk", "{{ site.list }}"),
+            ],
+            &["b"],
+        );
+        refused_or(&w, &[eleventy], &err);
+    }
+}
+
+/// Pages that can't show the change are written.
+#[test]
+fn pages_that_do_not_show_the_change_are_written() {
+    if !has_node() {
+        return;
+    }
+    let sort = "{{ collections.post | sortPosts }}";
+    let own = "---\nmine: [3, 1, 2]\n---\n";
+    let with_own = |a: &str| format!("{own}{a}");
+    let computed =
+        |f: &str| format!("module.exports = {{ eleventyComputed: {{ rel: (d) => {f} }} }};\n");
+    let both = "{{ nums.list }} {{ collections.post | titles }}";
+    for (a, b, rel, eleventy) in [
+        // A computed value made from a collection isn't the collection's list.
+        (
+            sort.to_string(),
+            "{{ rel }}",
+            "d.collections.post.length",
+            "3",
+        ),
+        (
+            sort.to_string(),
+            "{{ rel }}",
+            "d.collections.post.map((p) => p.data.title).join()",
+            "two,one,three",
+        ),
+        (
+            sort.to_string(),
+            "{{ rel | titles }}",
+            "d.collections.post.filter(() => true)",
+            "two,one,three",
+        ),
+        // A list in an item's data, which only a page that reads it there shows.
+        (
+            "---\nmine: [3, 1, 2]\ntags: own\n---\n{{ collections.own | sortMine }}".to_string(),
+            "{{ collections.all | titles }}",
+            "0",
+            "two,one,three,,",
+        ),
+        // A list of the page's own, whatever else the call is handed.
+        (
+            with_own("{{ mine | up }}"),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+        (
+            with_own("{{ mine | pushWith(collections.post) }}"),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+        (
+            "{% set l = [3, 1, 2] %}{{ l | pushWith(collections.post) }}{{ l }}".to_string(),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+    ] {
+        let (w, err) = posts(
+            &[
+                NUMS,
+                ("src/a.njk", a.as_str()),
+                ("src/b.njk", b),
+                ("src/b.11tydata.js", computed(rel).as_str()),
+            ],
+            &["b"],
+        );
+        assert_eq!(w, [Some(eleventy.to_string())], "{a}: {err}");
+    }
+}
+
+/// The second change is to the list as the first left it, which isn't the one the data file made.
+#[test]
+fn a_change_to_a_list_that_an_earlier_page_reordered() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            ("src/a.njk", "{{ nums.list | up }}"),
+            ("src/b.njk", "{{ nums.list | pushWith(collections.post) }}"),
+            ("src/c.njk", "{{ nums.list }}"),
+        ],
+        &["a", "c"],
+    );
+    refused_or(&w, &["1,2,3", "1,2,3,9"], &err);
+}
+
+/// Global data shows only on a page that can reach its key.
+#[test]
+fn pages_that_cannot_reach_the_changed_data_file_are_written() {
+    if !has_node() {
+        return;
+    }
+    let site = (
+        "src/_data/site.js",
+        "module.exports = { list: [3, 1, 2] };\n",
+    );
+    let part = ("src/_includes/part.njk", "{{ nums.list }}{{ site.list }}");
+    let computed = "module.exports = { eleventyComputed: { rel: (d) => d.nums.list } };\n";
+    for (a, b, data, want) in [
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ site.list }}",
+            "",
+            Some("3,1,2"),
+        ),
+        ("{{ site.list | up }}", "{{ nums.list }}", "", Some("3,1,2")),
+        (
+            "{{ site.list | up }}",
+            "{{ collections.post | titles }}",
+            "",
+            Some("two,one,three"),
+        ),
+        // Each of these shows it.
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ nums.list }}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{% include 'part.njk' %}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ '' | ctxNums }}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ rel }}",
+            computed,
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ collections.post | itemNums }}",
+            "",
+            None,
+        ),
+    ] {
+        let (w, err) = posts(
+            &[
+                NUMS,
+                site,
+                part,
+                ("src/a.njk", a),
+                ("src/b.njk", b),
+                (
+                    "src/b.11tydata.js",
+                    if data.is_empty() {
+                        "module.exports = {};\n"
+                    } else {
+                        data
+                    },
+                ),
+            ],
+            &["b"],
+        );
+        assert_eq!(w, [want.map(str::to_string)], "{a} {b}: {err}");
+    }
+}
+
+/// Build a site where a page changes shared data, and check each page `want` names: written as given,
+/// or (`None`) refused.
+#[track_caller]
+fn check(files: &[(&str, &str)], want: &[(&str, Option<&str>)]) {
+    let mut all = vec![("eleventy.config.js", UP)];
+    all.extend_from_slice(files);
+    let pages: Vec<&str> = want.iter().map(|(p, _)| *p).collect();
+    let (w, err) = build(&all, &pages);
+    for (got, (page, want)) in w.iter().zip(want) {
+        assert_eq!(got.as_deref(), *want, "{page}: {err}");
+    }
+}
+
+const NUMS_UP: (&str, &str) = ("src/a.njk", "{{ nums.list | up }}{{ nums.list }}");
+
+/// Which pages show the change is told by what their templates, layouts and includes read.
+#[test]
+fn a_layout_or_an_include_that_does_not_read_the_data() {
+    if !has_node() {
+        return;
+    }
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/_includes/p.njk",
+                "<p>{{ title }}</p>{{ content | safe }}",
+            ),
+            ("src/_includes/foot.njk", "<a href=\"/nums/\">nums</a>"),
+            (
+                "src/_includes/l.njk",
+                "{% include 'foot.njk' %}{{ content | safe }}",
+            ),
+            (
+                "src/_includes/s.njk",
+                "{{ nums.list }}|{{ content | safe }}",
+            ),
+            ("src/_includes/in.njk", "{% include './deep.njk' %}"),
+            ("src/_includes/deep.njk", "{{ nums.list }}"),
+            (
+                "src/_includes/top.liquid",
+                "{% include 'foot.njk' %}{{ content }}",
+            ),
+            ("src/A.njk", "---\ntitle: A\nlayout: p.njk\n---\nA"),
+            ("src/B.njk", "---\nlayout: s.njk\n---\nB"),
+            ("src/b.njk", "---\ntitle: b\nlayout: p.njk\n---\nb"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nc"),
+            ("src/d.njk", "---\nlayout: s.njk\n---\nd"),
+            ("src/e.njk", "{% include 'foot.njk' %}e"),
+            ("src/f.njk", "{% include 'in.njk' %}"),
+            ("src/g.njk", "{% set n = 'foot' %}{% include n + '.njk' %}"),
+            ("src/h.liquid", "---\nlayout: top.liquid\n---\nh"),
+            // 11ty renders Liquid pages before `a`, and their layouts after it.
+            ("src/_includes/deep.liquid", "{% include 'deep.njk' %}"),
+            ("src/i.liquid", "---\nlayout: deep.liquid\n---\n"),
+            ("src/j.liquid", "{% include 'deep.njk' %}"),
+        ],
+        &[
+            ("A", Some("<p>A</p>A")),
+            ("B", None),
+            ("b", Some("<p>b</p>b")),
+            ("c", Some("<a href=\"/nums/\">nums</a>c")),
+            ("d", None),
+            ("e", Some("<a href=\"/nums/\">nums</a>e")),
+            ("f", None),
+            // Which file it includes isn't told by the text.
+            ("g", None),
+            ("h", Some("<a href=\"/nums/\">nums</a>h")),
+            ("i", None),
+            ("j", Some("312")),
+        ],
+    );
+}
+
+/// A template with an imported macro or a rendered partial shows only what it hands them.
+#[test]
+fn a_partial_that_does_not_see_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let shows = "[{{ nums.list }}]";
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/_includes/m.njk",
+                "{% macro m() %}[{{ nums.list }}]{% endmacro %}",
+            ),
+            ("src/_includes/r.liquid", shows),
+            ("src/b.njk", "{% import 'm.njk' as x %}{{ x.m() }}"),
+            ("src/_includes/c.liquid", "{% render 'r' %}"),
+            ("src/c.liquid", "---\nlayout: c.liquid\n---\n"),
+            (
+                "src/d.njk",
+                "{% import 'm.njk' as x with context %}{{ x.m() }}",
+            ),
+            (
+                "src/f.njk",
+                "{% macro m(nums) %}[{{ nums.list }}]{% endmacro %}{{ m() }}{{ m('x') }}",
+            ),
+            ("src/_includes/e.liquid", "{% render 'r', nums: nums %}"),
+            ("src/e.liquid", "---\nlayout: e.liquid\n---\n"),
+        ],
+        &[
+            ("b", Some("[]")),
+            ("c", Some("[]")),
+            ("f", Some("[][]")),
+            ("d", None),
+            ("e", None),
+        ],
+    );
+}
+
+/// A function has all the page's data in `this.ctx`: only what it reads there counts.
+#[test]
+fn a_function_that_is_handed_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            ("src/_data/other.json", r#"{"list":[1]}"#),
+            ("src/_includes/q.njk", "{{ other.list | quote }}"),
+            ("src/_includes/n.njk", "{{ '' | ctxNums }}"),
+            // Its source has the word `this`, so Brrrty hands it the data.
+            ("src/b.njk", "{{ other.list | quote }}"),
+            ("src/c.njk", "---\nlayout: q.njk\n---\n"),
+            ("src/d.njk", "---\ntitle: d\n---\n{% ctxTitle %}"),
+            ("src/e.njk", "{{ '' | ctxNums }}"),
+            ("src/f.njk", "---\nlayout: n.njk\n---\n"),
+            ("src/g.njk", "{% ctxKeys %}"),
+        ],
+        &[
+            ("b", Some("1 mentioned this")),
+            ("c", Some("1 mentioned this")),
+            ("d", Some("d")),
+            ("e", None),
+            ("f", None),
+            ("g", None),
+        ],
+    );
+}
+
+/// Another value of the same data file isn't the changed one.
+#[test]
+fn what_else_a_changed_data_file_holds() {
+    if !has_node() {
+        return;
+    }
+    let site = "{ title: 'T', list: [3, 1, 2], rows: [{ t: 1 }] }";
+    let site = format!("module.exports = {site};\n");
+    let page = |body: &str| format!("---\nlayout: p.njk\n---\n{body}");
+    let (b, c) = (page("{{ site.rows[0].t }}"), page("{{ site['title'] }}"));
+    let pages = [
+        (
+            "src/_includes/p.njk",
+            "{{ site.title }}{{ content | safe }}",
+        ),
+        ("src/_data/site.js", site.as_str()),
+        ("src/b.njk", b.as_str()),
+        ("src/c.njk", c.as_str()),
+        ("src/d.njk", "{% set k = 'list' %}{{ site[k] }}"),
+        ("src/_includes/e.liquid", "{{ site.list.first }}"),
+        ("src/e.liquid", "---\nlayout: e.liquid\n---\n"),
+        ("src/_includes/f.liquid", "{{ site['title'] }}"),
+        ("src/f.liquid", "---\nlayout: f.liquid\n---\n"),
+        ("src/g.njk", "{% set s = site %}{{ s.list }}"),
+    ];
+    let mut files = pages.to_vec();
+    files.push(("src/a.njk", "{{ site.list | up }}{{ site.list }}"));
+    check(
+        &files,
+        &[
+            ("b", Some("T1")),
+            ("c", Some("TT")),
+            ("d", None),
+            ("e", None),
+            ("f", Some("T")),
+            ("g", None),
+        ],
+    );
+    // An object in a list, which 11ty shares too.
+    let mut files = pages.to_vec();
+    files.push(("src/a.njk", "{{ site.rows[0] | setK }}"));
+    files.push(("src/h.njk", "{% for r in site.rows %}{{ r.k }}{% endfor %}"));
+    files.push(("src/i.njk", "{{ site.list }}"));
+    check(
+        &files,
+        &[
+            ("b", None),
+            ("c", Some("TT")),
+            ("h", None),
+            ("i", Some("3,1,2")),
+        ],
+    );
+}
+
+/// A folder's JavaScript data file, and a layout's front matter, give all their pages one list.
+#[test]
+fn a_list_the_pages_of_a_folder_or_a_layout_share() {
+    if !has_node() {
+        return;
+    }
+    let dir = (
+        "src/d/d.11tydata.js",
+        "module.exports = { mine: [3, 1, 2], tags: 'own' };\n",
+    );
+    let others = [
+        dir,
+        ("src/_includes/s.njk", "{{ mine }}{{ content | safe }}"),
+        ("src/_includes/p.njk", "{{ title }}{{ content | safe }}"),
+        ("src/d/A.njk", "---\nlayout: s.njk\n---\nA"),
+        ("src/d/b.njk", "{{ mine }}"),
+        ("src/d/c.njk", "---\ntitle: t\nlayout: p.njk\n---\nc"),
+        ("src/d/e/f.njk", "{{ mine }}"),
+        ("src/d/g.njk", "{% ctxMine %}"),
+        ("src/z.njk", "{{ mine }}z"),
+    ];
+    for a in [
+        "{{ mine | up }}{{ mine }}",
+        "{{ mine.reverse() }}",
+        "{{ mine | push9 }}",
+        "{{ collections.own | sortMine }}",
+    ] {
+        let mut files = others.to_vec();
+        files.push(("src/d/a.njk", a));
+        check(
+            &files,
+            &[
+                ("d/A", None),
+                ("d/b", None),
+                ("d/c", Some("tc")),
+                ("d/e/f", None),
+                ("d/g", None),
+                ("z", Some("z")),
+            ],
+        );
+    }
+    let up = "{{ mine | up }}{{ mine }}";
+    let layout = "---\nmine: [3, 1, 2]\n---\n{{ content | safe }}";
+    let a = format!("---\nlayout: l.njk\n---\n{up}");
+    check(
+        &[
+            ("src/_includes/l.njk", layout),
+            ("src/a.njk", &a),
+            ("src/b.njk", "---\nlayout: l.njk\n---\n{{ mine }}"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nc"),
+        ],
+        &[("b", None), ("c", Some("c"))],
+    );
+    // One file that exports a list twice, which the pages have under both names.
+    let two = "const l = [3, 1, 2];\nmodule.exports = { mine: l, two: l };\n";
+    check(
+        &[
+            ("src/d/d.11tydata.js", two),
+            ("src/d/a.njk", up),
+            ("src/d/b.njk", "{{ two }}"),
+        ],
+        &[("d/b", None)],
+    );
+}
+
+/// 11ty reads a JSON file, and calls a function, for each template.
+#[test]
+fn a_list_each_page_of_a_folder_has_its_own_of() {
+    if !has_node() {
+        return;
+    }
+    let up = "{{ mine | up }}{{ mine }}";
+    for (file, text, written) in [
+        ("src/d/d.json", r#"{"mine":[3,1,2]}"#, true),
+        (
+            "src/d/d.11tydata.js",
+            "module.exports = () => ({ mine: [3, 1, 2] });\n",
+            true,
+        ),
+        (
+            "src/d/d.11tydata.js",
+            "const l = [3, 1, 2];\nmodule.exports = () => ({ mine: l });\n",
+            false,
+        ),
+    ] {
+        check(
+            &[
+                (file, text),
+                ("src/d/a.njk", up),
+                ("src/d/b.njk", "{{ mine }}"),
+            ],
+            &[("d/b", written.then_some("3,1,2"))],
+        );
+    }
+}
+
+/// The pages one template makes have its data in common, whatever file it is from.
+#[test]
+fn a_list_the_pages_of_a_pagination_share() {
+    if !has_node() {
+        return;
+    }
+    let a = "---\npagination: { data: xs, size: 1 }\nxs: [1, 2]\npermalink: \"a{{ pagination.pageNumber }}/\"\n---\n{% if pagination.pageNumber == 0 %}{{ mine | up }}{% endif %}{{ mine }}";
+    check(
+        &[
+            ("src/a.11tydata.json", r#"{"mine":[3,1,2]}"#),
+            ("src/a.njk", a),
+        ],
+        &[("a1", None)],
+    );
+}
+
+/// A page that shows the content of one that shows the change.
+#[test]
+fn the_content_of_a_page_that_shows_the_change() {
+    if !has_node() {
+        return;
+    }
+    let content = "{{ collections.own[0].templateContent | safe }}";
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/b.njk",
+                "---\ntags: own\npermalink: false\n---\n{{ nums.list }}",
+            ),
+            ("src/c.njk", content),
+            ("src/_includes/l.njk", content),
+            ("src/A.njk", "---\nlayout: l.njk\n---\nA"),
+            ("src/e.njk", "{{ collections.own[0].data.nums.list }}"),
+            ("src/f.njk", "{{ collections.own[0].url }}f"),
+        ],
+        &[("c", None), ("A", None), ("e", None), ("f", Some("falsef"))],
+    );
+}

@@ -26,8 +26,8 @@ use crate::frontmatter::Data;
 use crate::plugins::bundle::Added;
 use crate::render::LayoutReads;
 
-type List = Arc<Vec<Value>>;
-type Names = Arc<IndexMap<String, Value>>;
+pub(crate) type List = Arc<Vec<Value>>;
+pub(crate) type Names = Arc<IndexMap<String, Value>>;
 
 /// How often the pages may be rendered again before the pages that reorder lists are refused.
 const MAX_ROUNDS: usize = 8;
@@ -154,6 +154,7 @@ impl Reach {
         let here = match v {
             Value::Array(l) if at(l) == list => return true,
             Value::Array(l) => at(l),
+            Value::Object(o) if Arc::as_ptr(o) as usize == list => return true,
             Value::Object(o) if traps::is_item_data(o) => return false,
             Value::Object(o) => Arc::as_ptr(o) as usize,
             // value-wildcard-ok: nothing else holds a list to follow.
@@ -171,6 +172,16 @@ impl Reach {
         };
         self.inside.insert((list, here), found);
         found
+    }
+
+    /// Whether the page read `list` from a collection item's data.
+    pub fn shows_item_list(&mut self, page: &View<'_>, list: &List) -> bool {
+        self.shows_in_items(page, at(list))
+    }
+
+    /// The same for the list or object at an address.
+    pub fn shows_in_items(&mut self, page: &View<'_>, value: usize) -> bool {
+        self.through_items(value, page.through)
     }
 
     /// Whether a render that `read` this of the collection items' data had the list from there.
@@ -328,16 +339,9 @@ impl<'a> Reorders<'a> {
         })
     }
 
-    /// The collections whose lists `made` is about.
-    pub fn names_of(&mut self, made: &[Reorder]) -> Vec<String> {
-        let mut names: Vec<String> = made
-            .iter()
-            .filter_map(|r| self.known(r))
-            .flat_map(|k| k.names.clone())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+    /// The list that `list` is an order of, as it was made.
+    pub fn made(&self, list: &List) -> Option<List> {
+        self.known.get(&at(list)).map(|(_, k)| k.made.clone())
     }
 
     /// The lists each page of `turns` (in 11ty's order) starts with, and the ones left at the

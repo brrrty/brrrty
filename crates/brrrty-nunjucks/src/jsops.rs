@@ -1645,10 +1645,23 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
     let own = || -> R<&Rc<std::cell::RefCell<Vec<Val>>>> {
         match this {
             Val::Arr(a) => Ok(a),
-            _ => Err(unsupported(format!(
-                "`{name}()` would change an array from the data"
-            ))
-            .with_help("Brrrty never changes the build's data; copy it first, for example with `.slice()`")),
+            _ => {
+                let why = format!("`{name}()` would change an array from the data");
+                // 11ty keeps the change: the build refuses the pages that could show it too.
+                if let Val::V(list) = this
+                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                {
+                    brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
+                        page,
+                        why: why.clone(),
+                        function: Some(format!("`{name}()`")),
+                        handed: Vec::new(),
+                        values: vec![list.clone()],
+                        other: false,
+                    });
+                }
+                Err(unsupported(why).with_help("Brrrty never changes the build's data; copy it first, for example with `.slice()`"))
+            }
         }
     };
     match name {

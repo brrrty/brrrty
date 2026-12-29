@@ -270,7 +270,7 @@ pub(crate) struct OrderTemplate {
     /// What it is, when 11ty's place for it isn't known: a JavaScript template
     /// waits on its `import()` before 11ty can add it, so it goes with the pages
     /// that read the disk, and an unmeasured extension's page or layout may do
-    /// the same (see `build.rs`, `order_unknown`).
+    /// the same (see `build.rs`, `OrderUnknown`).
     pub unplaced: Option<String>,
     /// The engine its front matter needs.
     pub engine: OrderEngine,

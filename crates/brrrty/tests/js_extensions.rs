@@ -2057,3 +2057,211 @@ module.exports = { eleventyComputed: { stamp: (d) => new Stamp(d.page.date.getTi
     let feed = fs::read_to_string(t.path().join("_site/feed/index.html")).unwrap();
     assert_eq!(feed, "<p>a</p>,<p>b</p>");
 }
+
+/// A site whose `.foo` pages have a `getData` function, so Brrrty can't tell when 11ty adds them,
+/// and whose `index.njk` lists the names in `collections`. `get` is what `getData` returns.
+fn names_site(version: Option<&str>, get: &str, front: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addFilter("names", (collections) => Object.keys(collections).join(","));
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    getData: async () => ({get}),
+    compileOptions: {{ permalink: () => (data) => `${{data.page.filePathStem}}.css` }},
+    compile: (text) => () => text,
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let package = version.map(|v| format!(r#"{{"name":"@11ty/eleventy","version":"{v}"}}"#));
+    let source = format!("{front}a{{}}");
+    let mut files = vec![
+        ("eleventy.config.js", config.as_str()),
+        ("src/_includes/l.njk", "{{ content | safe }}"),
+        ("src/a.foo", source.as_str()),
+        ("src/p.md", "---\ntags: [one]\n---\np\n"),
+        ("src/q.md", "---\ntags: [two]\n---\nq\n"),
+        ("src/index.njk", "{{ collections | names }}"),
+    ];
+    if let Some(package) = &package {
+        files.push(("node_modules/@11ty/eleventy/package.json", package));
+    }
+    site(&files)
+}
+
+/// Such a page, out of every collection, with no tags and no layout, moves no name wherever 11ty
+/// adds it (eleventy-sass). The names are what real 11ty 2.0.1 and 3.1.8 write.
+#[test]
+fn a_getdata_page_left_out_of_collections_does_not_hide_the_order_of_their_names() {
+    if !has_node() {
+        return;
+    }
+    for get in [
+        "{ eleventyComputed: { eleventyExcludeFromCollections: true } }",
+        "{ eleventyComputed: { layout: false, eleventyExcludeFromCollections: true } }",
+        "{ eleventyExcludeFromCollections: true }",
+    ] {
+        for (version, names) in [(None, "one,two,all"), (Some("2.0.1"), "all,one,two")] {
+            let t = names_site(version, get, "");
+            let o = build(t.path());
+            assert!(o.status.success(), "{get} {version:?}: {}", text(&o));
+            let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            assert_eq!(index, names, "{get} {version:?}");
+            let css = fs::read_to_string(t.path().join("_site/a.css")).unwrap();
+            assert_eq!(css, "a{}");
+        }
+    }
+}
+
+/// One that is in `collections.all`, has a tag, imports a collection or has a layout can move the
+/// names, or other pages: the list is still refused.
+#[test]
+fn a_getdata_page_that_can_move_the_names_still_refuses_their_list() {
+    if !has_node() {
+        return;
+    }
+    let out = "eleventyComputed: { eleventyExcludeFromCollections: true }";
+    for (get, front) in [
+        ("{}".to_string(), ""),
+        (format!("{{ {out} }}"), "---\ntags: [zed]\n---\n"),
+        (format!("{{ {out}, tags: ['zed'] }}"), ""),
+        (
+            format!("{{ {out}, eleventyImport: {{ collections: ['two'] }} }}"),
+            "",
+        ),
+        (format!("{{ {out} }}"), "---\nlayout: l.njk\n---\n"),
+    ] {
+        let t = names_site(None, &get, front);
+        let o = build(t.path());
+        let said = text(&o);
+        assert!(!o.status.success(), "{get} {front:?}: {said}");
+        assert!(
+            said.contains("lists the names in `collections`"),
+            "{get} {front:?}: {said}"
+        );
+    }
+}
+
+/// Three `.foo` pages left out of the collections, two dated pages with tags, a page that lists the
+/// names in `collections`, and `computed`, every page's `n`. `dated`: the `.foo` pages have a date;
+/// otherwise their `getData` takes 200, 100 and 0 ms.
+fn pages_order_site(computed: &str, dated: bool) -> tempfile::TempDir {
+    let wait = "await new Promise((r) => setTimeout(r, p.includes('a.foo') ? 200 : p.includes('m.foo') ? 100 : 0));";
+    let wait = if dated { "" } else { wait };
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addFilter("names", (collections) => Object.keys(collections).join(","));
+  let k = 0;
+  c.addGlobalData("eleventyComputed.n", () => {computed});
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    getData: async (p) => {{ {wait} return {{ eleventyComputed: {{ eleventyExcludeFromCollections: true }} }}; }},
+    compileOptions: {{ permalink: () => (data) => `${{data.page.filePathStem}}.css` }},
+    compile: (text) => (data) => text + data.n,
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let front = if dated {
+        "---\ndate: 2020-01-01\n---\n"
+    } else {
+        ""
+    };
+    let [a, m, z] = ["a", "m", "z"].map(|n| format!("{front}{n}{{}}"));
+    site(&[
+        ("eleventy.config.js", config.as_str()),
+        ("src/a.foo", a.as_str()),
+        ("src/m.foo", m.as_str()),
+        ("src/sub/z.foo", z.as_str()),
+        (
+            "src/p.md",
+            "---\nkeep: true\ndate: 2020-01-01\ntags: [one]\n---\np {{ n }}\n",
+        ),
+        (
+            "src/q.md",
+            "---\ndate: 2020-01-02\ntags: [two]\n---\nq {{ n }}\n",
+        ),
+        ("src/index.njk", "{{ collections | names }}"),
+        (
+            "src/list.njk",
+            "---\npermalink: list.html\n---\n{% for x in collections.all %}{% if x.data.seen %}{{ x.data.seen | join(',') }}{% endif %}{% endfor %}",
+        ),
+    ])
+}
+
+/// The names keep their order beside those pages, but the pages' own order still isn't known: 11ty
+/// 3.1.8 numbers them by when each `getData` is done.
+#[test]
+fn a_computed_counter_beside_getdata_pages_left_out_of_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for dated in [true, false] {
+        let count = "(d) => { d.collections.all.length; return ++k; }";
+        let t = pages_order_site(count, dated);
+        let o = build(t.path());
+        let said = text(&o);
+        assert!(!o.status.success(), "dated {dated}: {said}");
+        assert!(said.contains("js-data-impure"), "dated {dated}: {said}");
+    }
+}
+
+/// The same for what they write onto another page's data: the page that shows it is refused.
+#[test]
+fn writes_from_getdata_pages_left_out_of_collections_have_no_known_order() {
+    if !has_node() {
+        return;
+    }
+    for dated in [true, false] {
+        let push = "(d) => { const l = d.collections.all.find((x) => x.data.keep); if (!l) return 0; (l.data.seen ||= []).push(d.page.inputPath); return 1; }";
+        let t = pages_order_site(push, dated);
+        let o = build(t.path());
+        let said = text(&o);
+        assert!(!o.status.success(), "dated {dated}: {said}");
+        assert!(
+            said.contains("computed functions add to this page's `seen`"),
+            "dated {dated}: {said}"
+        );
+        assert!(
+            !said.contains("lists the names in `collections`"),
+            "dated {dated}: {said}"
+        );
+        assert!(!t.path().join("_site/list.html").exists());
+    }
+}
+
+/// Where the names have a reason of their own (two JavaScript data files that load in either
+/// order), a page that lists them is still tried in every order beside such a page: one that shows
+/// only their length is written, one that shows the order is refused for that reason.
+#[test]
+fn names_in_an_unknown_order_beside_a_getdata_page_left_out_of_collections_may_be_counted() {
+    if !has_node() {
+        return;
+    }
+    let t = names_site(None, "{ eleventyExcludeFromCollections: true }", "");
+    for (rel, body) in [
+        ("x/x.11tydata.js", "module.exports = { v: 1 };"),
+        ("y/y.11tydata.js", "module.exports = { v: 2 };"),
+        ("x/one.md", "---\ntags: [three]\n---\nx\n"),
+        ("y/two.md", "---\ntags: [four]\n---\ny\n"),
+        ("length.njk", "{{ (collections | names).length }}"),
+    ] {
+        let p = t.path().join("src").join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let o = build(t.path());
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("two JavaScript data files"), "{said}");
+    assert!(!t.path().join("_site/index.html").exists(), "{said}");
+    let length = fs::read_to_string(t.path().join("_site/length/index.html"));
+    assert_eq!(
+        length.expect(&said),
+        "all,four,one,three,two".len().to_string()
+    );
+}
