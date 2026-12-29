@@ -1556,6 +1556,7 @@ if (loadHooks) {
       const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -1569,6 +1570,7 @@ if (loadHooks) {
       const result = compile.call(this, withoutPool(rest[0], content), ...rest);
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
