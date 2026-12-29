@@ -323,13 +323,14 @@ pub(crate) fn js_override(
 /// How a JavaScript read of `collections` that can't be built is refused.
 pub(crate) const GAP_TRAP: &str = "reads `collections`, but ";
 
-/// The keys a JavaScript template or layout can't read on this page: the
+/// The keys JavaScript can't read on this page, in a template, layout or function: the
 /// withheld ones, and `collections` when it can't be built (a marker in the
 /// data, so it is still listed as 11ty lists it).
-fn js_traps(job: &Job<'_>) -> Vec<(String, String)> {
-    let mut traps = job.traps.to_vec();
+fn js_traps<'a>(job: &Job<'a>) -> Cow<'a, brrrty_js::Lacks> {
+    let mut traps = Cow::Borrowed(job.traps);
     if let Some(why) = job.gap {
-        traps.push(("collections".to_string(), format!("{GAP_TRAP}{why}")));
+        let gap = ("collections".to_string(), format!("{GAP_TRAP}{why}"));
+        traps.to_mut().push(gap);
     }
     traps
 }
@@ -1211,7 +1212,9 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         mode: ChunkMode,
     ) -> Result<Rendered, Problem> {
-        let r = self.langs.render_chunked(t, data, mode, job.own_keys);
+        let r = self
+            .langs
+            .render_chunked(t, data, &js_traps(job), mode, job.own_keys);
         // The next layout is given the text, and nothing the functions gave this template.
         undefined.extend(brrrty_js::functions::render_over());
         let mut r = r.map_err(|e| {

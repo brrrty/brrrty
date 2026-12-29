@@ -8278,6 +8278,7 @@ function nunjucksThis(target, sent, set, njk) {
     get: (t, k, r) => (noteKey(k), withheld.has(k) ? failKey(k) : k === "page" ? watch(Reflect.get(at(t, k), k, r)) : handOwned(Reflect.get(at(t, k), k, r))),
     getOwnPropertyDescriptor: (t, k) => {
       noteKey(k);
+      if (withheld.has(k)) failKey(k);
       const d = openDescriptor(at(t, k), k);
       if (d && "value" in d && d.configurable) d.value = k === "page" ? watch(d.value) : handOwned(d.value);
       return d;

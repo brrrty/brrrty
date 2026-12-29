@@ -340,20 +340,21 @@ impl Engine {
         data: &Value,
         loader: &dyn Loader,
     ) -> Result<String, LiquidError> {
-        Renderer::new(self, &t.name, data, loader).render(&t.nodes)
+        Renderer::new(self, &t.name, data, &[], loader).render(&t.nodes)
     }
 
     /// Renders `t` like [`Engine::render`], and also reports the variables
     /// it looked up that neither the template nor `data` defines. Lookups
     /// inside `{% render %}` partials are not counted: those partials never
-    /// see the data.
+    /// see the data. A function that reads one of the keys `data` lacks refuses the page.
     pub fn render_tracked(
         &self,
         t: &Template,
         data: &Value,
+        lacks: &brrrty_js::Lacks,
         loader: &dyn Loader,
     ) -> Result<Rendered, LiquidError> {
-        Renderer::new(self, &t.name, data, loader).render_tracked(&t.nodes)
+        Renderer::new(self, &t.name, data, lacks, loader).render_tracked(&t.nodes)
     }
 
     /// LiquidJS's message for an unknown filter, and a hint naming the

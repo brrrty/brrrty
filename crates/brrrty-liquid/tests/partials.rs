@@ -290,7 +290,7 @@ fn tracked_renders_list_undefined_variables() {
             "{{ d }}{{ site.title }}{% assign z = 1 %}{{ z }}{{ size }}{% for i in xs %}{{ i }}{% endfor %}{% include 'inc' %}{% render 'r' %}{% if collections %}{% endif %}",
         )
         .unwrap();
-    let r = e.render_tracked(&t, &data(), &f).unwrap();
+    let r = e.render_tracked(&t, &data(), &[], &f).unwrap();
     assert_eq!(r.output, "D1012");
     // `size` reads 0 from the empty globals, and is still recorded so a data
     // key of that name can't be shadowed unnoticed.

@@ -838,11 +838,11 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
         &**name,
         "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable"
     ) || name.starts_with("__");
-    if other || vars.withheld.iter().any(|(n, _)| **n == **name) {
+    if other || vars.withheld().iter().any(|(n, _)| **n == **name) {
         return None;
     }
     Some(
-        vars.values
+        vars.values()
             .get(&**name)
             .cloned()
             .unwrap_or(Value::Undefined),
@@ -1936,8 +1936,8 @@ impl JsCalls {
                 let read = |vars: &brrrty_js::TemplateVars| -> Option<Vec<(String, Value)>> {
                     let names = self.reads_of_ctx(f)?.into_iter();
                     let value = |name: String| {
-                        let known = vars.withheld.iter().all(|(n, _)| *n != name);
-                        let value = vars.values.get(&name).cloned();
+                        let known = vars.withheld().iter().all(|(n, _)| *n != name);
+                        let value = vars.values().get(&name).cloned();
                         known.then(|| (name, value.unwrap_or(Value::Undefined)))
                     };
                     names.map(value).collect()

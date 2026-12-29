@@ -95,6 +95,7 @@ impl<'a> Renderer<'a> {
         engine: &'a Engine,
         template: &'a str,
         data: &'a Value,
+        lacks: &brrrty_js::Lacks,
         loader: &'a dyn Loader,
     ) -> Renderer<'a> {
         Renderer {
@@ -103,7 +104,7 @@ impl<'a> Renderer<'a> {
             loader,
             ctx: {
                 let mut ctx = Context::new(data);
-                ctx.has_environments = true;
+                ctx.environments_lack = Some(lacks.into());
                 ctx
             },
             partials: HashMap::new(),
@@ -332,20 +333,15 @@ impl<'a> Renderer<'a> {
     /// The data a JavaScript filter reads as `this.context.environments`, where Brrrty has
     /// it exactly.
     fn environments(&self) -> Option<brrrty_js::VarsSource> {
-        if !self.ctx.has_environments {
-            return None;
-        }
+        let lacks = self.ctx.environments_lack.clone()?;
         let (data, env) = (self.ctx.data.clone(), self.ctx.env.clone());
         let kept = self.ctx.environments.clone();
         Some(brrrty_js::VarsSource::new(move || {
             kept.borrow_mut()
                 .get_or_insert_with(|| {
-                    let mut vars = brrrty_js::TemplateVars::default();
-                    if let Value::Object(o) = &data {
-                        vars.values = o.as_ref().clone();
-                    }
+                    let mut vars = brrrty_js::TemplateVars::new(&data, &lacks);
                     for (k, v) in &env {
-                        vars.values.insert(k.clone(), v.clone());
+                        vars.set(k, v.clone());
                     }
                     std::sync::Arc::new(vars)
                 })

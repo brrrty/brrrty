@@ -111,7 +111,11 @@ impl Nested<'_> {
             let t = langs
                 .compile(lang, "renderTemplate", None, source)
                 .map_err(|e| e.message())?;
-            Ok(langs.render(&t, &data).map_err(|e| e.message())?.output)
+            // The data is what the template passed on, all of it.
+            Ok(langs
+                .render(&t, &data, &[])
+                .map_err(|e| e.message())?
+                .output)
         };
         let markdown = |source: &str| -> Result<String, String> {
             self.pipeline

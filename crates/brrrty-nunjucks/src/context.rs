@@ -211,15 +211,18 @@ fn cannot_set(on: &Val, prop: &str) -> RenderErr {
 #[derive(Clone)]
 pub(crate) struct CtxVars {
     base: Value,
+    /// The keys `base` lacks.
+    lacks: Rc<brrrty_js::Lacks>,
     own: HashMap<String, Val>,
     /// What [`CtxVars::handed`] made of them, until one is set.
     handed: RefCell<Option<Arc<brrrty_js::TemplateVars>>>,
 }
 
 impl CtxVars {
-    pub fn new(base: Value) -> CtxVars {
+    pub fn new(base: Value, lacks: Rc<brrrty_js::Lacks>) -> CtxVars {
         CtxVars {
             base,
+            lacks,
             own: HashMap::new(),
             handed: RefCell::new(None),
         }
@@ -227,6 +230,10 @@ impl CtxVars {
 
     pub fn base(&self) -> &Value {
         &self.base
+    }
+
+    pub fn lacks(&self) -> &brrrty_js::Lacks {
+        &self.lacks
     }
 
     /// What the template set.
@@ -264,7 +271,7 @@ impl CtxVars {
     }
 
     pub fn empty() -> CtxVars {
-        CtxVars::new(Value::Object(Default::default()))
+        CtxVars::new(Value::Object(Default::default()), Rc::new([]))
     }
 
     /// An own property: set by the template, or in the data.
