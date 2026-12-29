@@ -9350,6 +9350,7 @@ function pageCall(req, follower = null, send = null) {
   const threw = (e) => {
     done();
     if (e instanceof Stale) throw e;
+    linkerCalled(fn);
     const reply = without(failedReply(e));
     return send === null ? reply : send(reply);
   };
@@ -9371,6 +9372,7 @@ function pageCall(req, follower = null, send = null) {
 
 // What `pageCall` replies, given what the function gave.
 function pageCalled(req, p, fn, adds, follower, without, r) {
+  linkerCalled(fn, r.refused === undefined ? r.value : undefined);
   if (follower?.outOfOrder) {
     return without({
       refused: `${describeFn(fn)} can't be followed: a computed function waits for something (a timer, a file, another promise) on a site where they write onto other pages' data. 11ty runs the other pages' functions in the meantime, and Brrrty doesn't; build the list in a collection (\`addCollection\`) instead`,
@@ -9834,6 +9836,8 @@ async function handle(req) {
       if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
       if (req.transform !== true && looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
       return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
+    case "startsApart":
+      return { okText: JSON.stringify(await startsApart(req.handles)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
     case "feedCalls": {
