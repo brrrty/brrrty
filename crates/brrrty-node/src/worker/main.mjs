@@ -2688,7 +2688,11 @@ let writtenRenders = 0;
 const NOT_THE_PAGES = new Set(["page", "collections", "content", "layout", "pagination", "pkg"]);
 // A data file gave an object it froze, which 11ty's merge doesn't copy.
 let frozenData = false;
-// Whether a render of this site may write to such an object at all.
+frozenHook = () => {
+  if (clockPhase === "load") frozenData = true;
+};
+// Whether a render of this site may write to such an object at all. Where none may, the wrappers do
+// without the traps for it, which make listing an object's keys slower.
 let writesFollowed = false;
 const SHARED_OBJECT = "writes to an object in the page's data that";
 
@@ -3651,7 +3655,7 @@ function watch(v) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = new Proxy(v, isItem(v) ? itemMembrane : Array.isArray(v) ? membrane : objectMembrane);
+  const p = new Proxy(v, isItem(v) ? itemMembrane : writesFollowed && !Array.isArray(v) ? objectMembrane : membrane);
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;

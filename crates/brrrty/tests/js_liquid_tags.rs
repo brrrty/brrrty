@@ -303,6 +303,32 @@ fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
     }
 }
 
+/// 11ty's merge passes a frozen object as it is, and a write to it fails.
+#[test]
+fn a_write_to_an_object_of_a_site_that_freezes_data_is_refused() {
+    let Some(m) = packages() else { return };
+    for (data, refused) in [("Object.freeze({ a: 1 })", true), ("({ a: 1 })", false)] {
+        let s = Site::new(
+            SET,
+            "",
+            &[
+                (
+                    "_data/box.js",
+                    &format!("module.exports = {{ in: {data} }};"),
+                ),
+                ("m.liquid", "{% set box.in seen M %}{{ box.in.seen }}"),
+            ],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert_eq!(ok, !refused, "{data}: {text}");
+        assert_eq!(
+            s.page("m/index.html"),
+            if refused { "" } else { "M" },
+            "{text}"
+        );
+    }
+}
+
 /// In 11ty the lists of an item's `template.frontMatter.data` are those of the page's data.
 #[test]
 fn a_write_in_a_list_that_is_read_through_an_items_front_matter_is_refused() {
