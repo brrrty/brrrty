@@ -342,4 +342,20 @@ mod tests {
             }
         }
     }
+
+    /// A section's menu beside the main one takes few more tries than the long menu does alone, which
+    /// a page has to be rendered in anyway.
+    #[test]
+    fn a_short_list_adds_few_tries_to_a_long_one() {
+        for (n, m, most) in [(181, 6, 245), (6, 181, 245), (107, 6, 160), (100, 100, 145)] {
+            let lists = [n, m].map(|n| ListInOrders::any(&(0..n).collect::<Vec<_>>()).unwrap());
+            let read = lists.each_ref().map(|l| Orders {
+                lists: &l.lists,
+                by_order: &l.by_order,
+                made_up: true,
+            });
+            let tries = together(&read, 10_000).unwrap().len();
+            assert!(tries <= most, "{n} and {m}: {tries} tries");
+        }
+    }
 }
