@@ -138,7 +138,7 @@ fn the_order_check_reuses_what_the_build_compiled() {
     for file in ["eleventy.config.js", "lib.js"] {
         let reused = err
             .lines()
-            .filter(|l| l.contains(file) && l.contains("was accepted"))
+            .filter(|l| l.contains("reading cache") && l.contains(file) && l.contains("success"))
             .count();
         assert_eq!(reused, 2, "{file}\n{err}");
     }
