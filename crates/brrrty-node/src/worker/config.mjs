@@ -579,6 +579,7 @@ async function runPosthtml(html, context, entries) {
   if (images !== null) {
     let files = null;
     S().imagePass = true;
+    S().imageMisses = [];
     inst.use((tree) => {
       files = imagesIn(tree, images, context.page.inputPath);
     });

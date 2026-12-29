@@ -50,6 +50,8 @@ function freshState() {
     imagePass: false,
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
+    // The files an `imagePass` was told aren't there, until it ends (see `fileMisses`).
+    imageMisses: null,
     wrote: false,
     // What it wrote to, `null` for something that isn't known (see `wroteTo`).
     writes: new Set(),
@@ -253,7 +255,10 @@ const root = process.cwd();
 // Only the answers count, never a file's time: it doesn't say who wrote the file, or whether the
 // build had seen it (a handler's tool may leave a file it made before as it is).
 // `wrote`: the site's code changed a file, or ran a program that may have.
-const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: false };
+// `images`: the counts of the passes that are replayed only if eleventy-img's are (`imagesHeld`).
+// A pass left out repeats no lookup, so its count would hide the image from whoever asks next.
+const fileMisses = { counts: new Map(), images: new Map(), hide: new Map(), paused: false, wrote: false };
+const countMiss = (map, p, n = 1) => map.set(p, (map.get(p) ?? 0) + n);
 // The replays run the layouts' calls and the transforms while the build's own transforms run, and
 // may come to one before the build does (`leaveFiles`). Meanwhile they change no file: a write that
 // would change nothing is left out, and any other throws. What the replay gave is then not used
@@ -302,7 +307,10 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   const missed = (p) => {
     if (replay || fileMisses.paused) return;
     const abs = counted(p);
-    if (abs !== null) fileMisses.counts.set(abs, (fileMisses.counts.get(abs) ?? 0) + 1);
+    if (abs === null) return;
+    const pass = S().imageMisses;
+    if (pass !== null) pass.push(abs);
+    else countMiss(fileMisses.counts, abs);
   };
   // A call that failed for a file that is there (one it may not read) found it.
   const failed = (p) => {
@@ -1480,6 +1488,51 @@ function withoutPool(file, source) {
   return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
 }
 
+{
+  // Every CommonJS file is compiled here: one that is imported, source compiled by hand
+  // (`module._compile`), and what a require hook gives.
+  // Under the walk every file runs as written, and nothing stands in.
+  const compile = nodeModule.prototype._compile;
+  if (typeof compile === "function" && !walkOnly && loadHooks) {
+    compileStandIn = function (content, ...rest) {
+      const written = content;
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
+        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
+        if (strict !== null) {
+          content = strict;
+        } else {
+          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
+        }
+      }
+      navigationText(rest[0], written, content);
+      imageText(rest[0], written, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  } else if (typeof compile === "function") {
+    // Under the walk, and on a Node without load hooks, nothing else is changed: the worker only learns
+    // which files ran.
+    compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
+      imageText(rest[0], content, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  }
+}
 if (loadHooks) {
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -1537,45 +1590,6 @@ if (loadHooks) {
       sawStrict("the site's code adds module hooks of its own");
       return original.apply(this, args);
     }, original);
-  }
-  // Source compiled by hand (`module._compile`), or by a require hook.
-  // Under the walk every file runs as written, and nothing stands in.
-  const compile = nodeModule.prototype._compile;
-  if (typeof compile === "function" && !walkOnly) {
-    compileStandIn = function (content, ...rest) {
-      const written = content;
-      // Node compiles an ES module that is required here too, and says so: it is strict.
-      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
-        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
-        if (strict !== null) {
-          content = strict;
-        } else {
-          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
-        }
-      }
-      navigationText(rest[0], written, content);
-      imageText(rest[0], written, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
-  } else if (typeof compile === "function") {
-    // Under the walk nothing else is changed: the worker only learns which files ran.
-    compileStandIn = function (content, ...rest) {
-      navigationText(rest[0], content, content);
-      imageText(rest[0], content, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
   }
   // The same modules reached without a `require` or an `import`.
   if (typeof process.getBuiltinModule === "function") {
@@ -2548,10 +2562,12 @@ async function together(req) {
   return { dropShared, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
-// How many of each kind of thing (a timer, a file, a socket) Node waits for.
+// How many of each kind of thing (a timer, a file, a socket) Node waits for, without the timer of the
+// replies held back: it may be gone at the next count, and one of the site's would pass for it.
 function activeKinds() {
   const kinds = new Map();
   for (const kind of process.getActiveResourcesInfo()) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  if (heldTimer !== null) kinds.set("Timeout", (kinds.get("Timeout") ?? 0) - 1);
   return kinds;
 }
 
@@ -2559,9 +2575,9 @@ function activeKinds() {
 async function settledSince(before) {
   const until = rawNow() + 5000;
   await new Promise((r) => setImmediate(r));
-  // The wait's own timer is still listed while its callback runs.
-  for (let own = 0; ; own = 1) {
-    const more = [...activeKinds()].some(([kind, n]) => n - (kind === "Timeout" ? own : 0) > (before.get(kind) ?? 0));
+  // The wait's own timer is no longer listed when its promise goes on.
+  for (;;) {
+    const more = [...activeKinds()].some(([kind, n]) => n > (before.get(kind) ?? 0));
     if (!more) return true;
     if (rawNow() > until) return false;
     await new Promise((r) => realSetTimeout(r, 10));
@@ -8217,6 +8233,7 @@ function nunjucksThis(target, sent, set, njk) {
 // Where a function is defined, as `file:line:column` relative to the
 // project, found with the inspector (only when a message needs it).
 function fnPlace(fn) {
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the inspector was asked where a function is\n");
   let session;
   try {
     session = new InspectorSession();
@@ -8293,10 +8310,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   const linked = link !== null && (link.keep !== null || link.owned !== null);
   const menu = page === null && !linked ? navigationReply(fn, args) : null;
   const made = menu?.replies.get(menu.key);
-  if (made !== undefined) {
-    navigationHits++;
-    return { okText: made };
-  }
+  if (made !== undefined) return navigationAgain(made);
   let moved = null;
   // The lists of `moved`: where the call is refused for something else, 11ty still keeps their order.
   let movedLists = [];
@@ -8443,7 +8457,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
-    if (menu !== null) menu.replies.set(menu.key, text);
+    if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
     return { okText: text, value: result, moved, ...chained() };
   }
 }
@@ -9322,14 +9336,16 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
   if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
   let writes = null;
   if (follower !== null) {
-    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-    if (!follower.settle()) return without(cant);
+    // Worded only where it is needed: finding a function's place takes the inspector about a second
+    // where many files are loaded.
+    const cant = () => without({ refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` });
+    if (!follower.settle()) return cant();
     if (returnsWritten(r.value)) {
       return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
     }
     if (adds || req.writes === "all") {
       writes = follower.all();
-      if (writes === null) return without(cant);
+      if (writes === null) return cant();
       if (writes.length === 0) writes = null;
     } else if (follower.wrote) {
       writes = [];
@@ -9600,6 +9616,10 @@ async function handle(req) {
       // The replays start on what is asked here. One that finds a file emptied and not written yet
       // would write it too, and empty it again when it is whole.
       await filesWritten();
+      // `leftOut`: the order check leaves eleventy-img's passes out. `passed`: they missed some.
+      const passed = req.leftOut === true && fileMisses.images.size > 0;
+      if (req.leftOut !== true) for (const [p, n] of fileMisses.images) countMiss(fileMisses.counts, p, n);
+      fileMisses.images.clear();
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
@@ -9610,7 +9630,7 @@ async function handle(req) {
       });
       fileMisses.counts.clear();
       fileMisses.wrote = false;
-      return { ok: null, missed, wrote, encoded: encodedSoFar() };
+      return { ok: null, missed, passed, wrote, encoded: encodedSoFar() };
     }
     case "filesWritten": {
       await filesWritten();
@@ -10240,6 +10260,7 @@ function beginRequest(req, overlapped) {
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
+  s.imageMisses = null;
   s.pageOwner = null;
   s.reached = new WeakSet();
   activeIds.add(req.id);
@@ -10313,7 +10334,12 @@ function endRequest(req, run, reply) {
   // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
   // follows the time.
   const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
-  frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
+  const kind = s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r";
+  if (s.imageMisses !== null) {
+    for (const p of s.imageMisses) countMiss(kind === "i" ? fileMisses.images : fileMisses.counts, p);
+    s.imageMisses = null;
+  }
+  frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
   // `together` isn't here: only a replay is sent it, and a replay doesn't look at the data.
