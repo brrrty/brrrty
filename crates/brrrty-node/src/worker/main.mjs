@@ -10052,7 +10052,7 @@ async function handle(req) {
       return { okText: "null" };
     }
     case "noted":
-      return { ok: await notedNow(req.of) };
+      return req.whole ? { okText: await notedWhole(req.of) } : { ok: await notedNow(req.of) };
     case "refuseAfter":
       refuseAfter(req.handler, req.name);
       return { ok: null };

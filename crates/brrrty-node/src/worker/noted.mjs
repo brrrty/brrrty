@@ -4,7 +4,9 @@
 // it out writes another file than in 11ty. The order check compares what calls give, not what they
 // leave. So what each handler reads from around it is noted before the pages render; where the
 // renders changed it, the replays, which make the same calls in other orders, are asked for theirs.
-// The same everywhere: no order shows. Otherwise the pages are rendered one at a time, in 11ty's
+// The same everywhere: no order shows. Otherwise two more replays make the calls in one order: what
+// differs between those (a pid, a temporary folder) is the process's, and says nothing of the order.
+// If more than that differs, the pages are rendered one at a time, in 11ty's
 // order, and where even that doesn't settle it the handler isn't run (see `Noted` in replay.rs).
 //
 // V8 knows what each name around a closure holds (`[[Scopes]]`); the function's text says which of
@@ -65,7 +67,8 @@ function namesReadBy(fn) {
   if (known !== undefined) return known;
   const names = new Set();
   const cleared = new Set();
-  known = { names, cleared, tree: null };
+  const required = new Set();
+  known = { names, cleared, required, tree: null };
   namesRead.set(fn, known);
   const src = Function.prototype.toString.call(fn);
   const tree = functionTree(src);
@@ -87,6 +90,7 @@ function namesReadBy(fn) {
         return void cleared.add(callee.object.name);
       }
     }
+    if (node.type === "CallExpression" && node.callee.name === "require" && typeof node.arguments[0]?.value === "string") required.add(node.arguments[0].value);
     if (node.type === "CallExpression" && node.callee.type === "MemberExpression" && node.callee.object.name === "console" && onlyReads(node.arguments)) return;
     if (node.type === "MemberExpression") {
       // `global.log` and `global["log"]` are the name `log`.
@@ -126,14 +130,21 @@ function orderFree(fn, name, insides) {
       return uses(value, up);
     });
   };
+  // The name that holds the entry's key in what `pattern` declares, `as` the list gives the entries:
+  // the `key`, a `pair` of it and its value, or the `value` alone.
+  const keyIn = (pattern, as) => {
+    const at = as === "pair" && pattern?.type === "ArrayPattern" ? pattern.elements[0] : as === "key" ? pattern : null;
+    return new Map(at?.type === "Identifier" && filesOfTheirOwn(entries) ? [[at.name, "key"]] : []);
+  };
   // An expression that holds the entries in their order: how it is used.
-  const list = (node, [parent, ...up]) => {
+  const list = (node, [parent, ...up], as) => {
     if (parent.type === "ForOfStatement" && parent.right === node) {
-      return eachAlone([parent.left, parent.body], found, insides, new Set([fn]));
+      const keys = keyIn(parent.left.declarations?.[0].id, as);
+      return eachAlone([parent.left, parent.body], found, insides, new Set([fn]), keys, entries);
     }
-    if (parent.type === "SpreadElement" && up[0].type === "ArrayExpression" && up[0].elements.length === 1) return list(up[0], up.slice(1));
+    if (parent.type === "SpreadElement" && up[0].type === "ArrayExpression" && up[0].elements.length === 1) return list(up[0], up.slice(1), as);
     if (parent.type === "CallExpression" && parent.callee.type === "MemberExpression" && parent.callee.object.name === "Array" && method(parent) === "from" && parent.arguments.length === 1) {
-      return list(parent, up);
+      return list(parent, up, as);
     }
     if (parent.type !== "MemberExpression" || parent.object !== node || parent.computed) return false;
     const does = parent.property.name;
@@ -142,12 +153,20 @@ function orderFree(fn, name, insides) {
     if (call.type !== "CallExpression" || call.callee !== parent) return false;
     // Keys that are text are all different, so they have one order. Entries as text do too.
     if (["sort", "toSorted"].includes(does)) return call.arguments.length === 0 && [...entries.keys()].every((k) => typeof k === "string");
-    if (["keys", "values", "entries"].includes(does)) return list(call, up.slice(1));
+    if (["keys", "values", "entries"].includes(does)) {
+      // A list's keys are the entries' places.
+      if (node.type !== "Identifier") return does === "values" && list(call, up.slice(1), as);
+      const gives = does === "entries" ? "pair" : does === "keys" || utilTypes.isSet(entries) ? "key" : "value";
+      return list(call, up.slice(1), gives);
+    }
     if (!["map", "forEach"].includes(does) || call.arguments.length !== 1) return false;
     const [run] = call.arguments;
     // Its second and third parameters tell the entry's place.
     if (!["ArrowFunctionExpression", "FunctionExpression"].includes(run.type) || (run.params.length > 1 && node.type !== "Identifier") || run.params.length > 2) return false;
-    if (run.params.some((q) => q.type === "RestElement") || !eachAlone([run], found, insides, new Set([fn]))) return false;
+    if (run.params.some((q) => q.type === "RestElement")) return false;
+    // A `Map`'s own `forEach` gives the key second.
+    const keys = node.type === "Identifier" && utilTypes.isMap(entries) ? keyIn(run.params[1], "key") : keyIn(run.params[0], as);
+    if (!eachAlone([run], found, insides, new Set([fn]), keys, entries)) return false;
     if (does === "forEach") return true;
     // What each gave is in the entries' order: only waited for.
     const [all, wait, statement] = up.slice(1);
@@ -168,7 +187,7 @@ function orderFree(fn, name, insides) {
       // The values may be alike as text.
       if (does === "values" && utilTypes.isMap(entries) && ["sort", "toSorted"].includes(method(parents[5]))) return false;
     }
-    return list(node, parents);
+    return list(node, parents, utilTypes.isMap(entries) ? "pair" : "key");
   };
   return uses(tree, []);
 }
@@ -178,10 +197,28 @@ const FILE_WORK_EACH = new Set("access copyFile existsSync accessSync copyFileSy
 const WHOLE_MODULES = new Set(["path", "url", "crypto", "util"]);
 const CHANGES_ITSELF = new Set("push unshift pop shift splice sort reverse fill copyWithin set add delete clear append write end emit next".split(" "));
 
+// Whether files named after the keys of `entries`, each with the whole key in its name, are all
+// different ones.
+function filesOfTheirOwn(entries) {
+  const names = new Set();
+  for (const key of entriesList(entries)) {
+    if (!["string", "number"].includes(typeof key) || String(key).split(/[\\/]/).includes("..")) return false;
+    // As a file system that ignores case, or a path that is tidied, has it.
+    names.add(path.posix.normalize(`/${key}`).replace(/\/$/, "").toLowerCase());
+  }
+  return names.size === entries.size;
+}
+function entriesList(entries) {
+  const keys = [];
+  (utilTypes.isMap(entries) ? Map : Set).prototype.forEach.call(entries, (_, key) => void keys.push(key));
+  return keys;
+}
+
 // Whether code that runs once for each entry does nothing another entry's turn can see: it changes
 // only what it declares, and calls only functions known not to do more. `within`: the functions
-// looked at, one inside another.
-function eachAlone(nodes, found, insides, within) {
+// looked at, one inside another. `keys`: the names that hold the entry's key, which no other of
+// `entries` has, or a text with it, and how that is made.
+function eachAlone(nodes, found, insides, within, keys, entries) {
   const own = new Set();
   const declare = (p) => {
     if (p === null) return;
@@ -215,6 +252,55 @@ function eachAlone(nodes, found, insides, within) {
     each(node, (n) => (does ||= n.type === "Identifier" && own.has(n.name)));
     return does;
   };
+  // Whether `node` is a text with the whole key in it, and otherwise the same for every entry. So
+  // two entries never give the same one.
+  const keyed = (node) => {
+    // One part has the key, the others tell nothing of the entry.
+    const one = (parts) => parts.filter(keyed).length === 1 && parts.filter(tells).length === 1;
+    if (node.type === "Identifier") return keys.has(node.name) || (constants.has(node.name) && keyed(constants.get(node.name)));
+    if (node.type === "TemplateLiteral") return one(node.expressions);
+    if (node.type === "BinaryExpression") return node.operator === "+" && one([node.left, node.right]);
+    if (node.type !== "CallExpression") return false;
+    const { callee } = node;
+    if (callee.name === "String" && !found.has("String") && !own.has("String")) return node.arguments.length === 1 && keyed(node.arguments[0]);
+    if (callee.type !== "MemberExpression" || callee.computed || !["join", "resolve"].includes(callee.property.name)) return false;
+    return !own.has(callee.object.name) && isModule(outer(callee.object.name), "path") && one(node.arguments);
+  };
+  // The files that writes make, as text: two forms may meet where one key begins or ends another.
+  // Those of the functions around this one count too.
+  const forms = (within.forms ??= new Set());
+  const formOf = (node) =>
+    JSON.stringify(node, (k, v) => {
+      if (k === "start" || k === "end") return undefined;
+      if (typeof v === "bigint") return String(v);
+      if (v?.type !== "Identifier") return v;
+      return keys.get(v.name) ?? (constants.has(v.name) ? formOf(constants.get(v.name)) : v);
+    });
+  const ownFile = (node) => {
+    if (!node || !keyed(node)) return false;
+    forms.add(formOf(node));
+    if (forms.size < 2) return true;
+    const all = entriesList(entries).map(String);
+    return all.length < 1000 && all.every((a) => all.every((b) => a === b || !(a.startsWith(b) || a.endsWith(b))));
+  };
+  // What eleventy-img names its files with: a hash of the image, or what `filenameFormat` gives. That
+  // may also have the width and the format, each set apart by a text of its own.
+  const ownImages = (node) => {
+    const { arguments: [, options] } = node;
+    if (options === undefined) return true;
+    if (options.type !== "ObjectExpression" || options.properties.some((p) => p.type !== "Property" || p.computed)) return false;
+    const format = options.properties.find((p) => (p.key.name ?? p.key.value) === "filenameFormat")?.value;
+    if (format === undefined) return true;
+    if (!/Function/.test(format.type)) return false;
+    const { body } = format;
+    const gives = body.type !== "BlockStatement" ? body : body.body.length === 1 && body.body[0].type === "ReturnStatement" ? body.body[0].argument : null;
+    if (gives === null) return false;
+    if (gives.type !== "TemplateLiteral") return keyed(gives);
+    const given = new Set(format.params.filter((p) => p.type === "Identifier").map((p) => p.name));
+    const rest = gives.expressions.filter((e) => !(e.type === "Identifier" && given.has(e.name)));
+    const apart = rest.length === gives.expressions.length || gives.quasis.slice(1, -1).every((q) => q.value.raw !== "");
+    return apart && rest.filter(keyed).length === 1 && rest.filter(tells).length === 1;
+  };
   const mayCall = (node) => {
     const { callee } = node;
     if (callee.type === "Identifier") {
@@ -225,10 +311,13 @@ function eachAlone(nodes, found, insides, within) {
       if (isNodesOwn(value)) return ["String", "Number", "Boolean", "Array", "Object", "Date", "URL", "RegExp", "Error", "parseInt", "parseFloat", "encodeURIComponent", "encodeURI", "decodeURIComponent"].includes(callee.name);
       const { found: around, url } = insides(value);
       // It makes images from what it is given, and names their files after it.
-      if (/\/node_modules\/(?:.*\/)?@11ty\/eleventy-img\//.test(url)) return node.arguments.some(tells);
+      if (/\/node_modules\/(?:.*\/)?@11ty\/eleventy-img\//.test(url)) return node.arguments.some(tells) && ownImages(node);
       const { tree } = namesReadBy(value);
       if (tree === null || url.startsWith("node:") || url.includes("/node_modules/") || within.has(value)) return false;
-      return eachAlone([tree], around, insides, new Set([...within, value]));
+      // Which of its parameters are given the key.
+      const params = tree.body[0].expression?.params ?? [];
+      const given = params.filter((p, i) => p.type === "Identifier" && node.arguments[i] && node.arguments.slice(0, i + 1).every((a) => a.type !== "SpreadElement") && keyed(node.arguments[i]));
+      return eachAlone([tree], around, insides, Object.assign(new Set([...within, value]), { forms }), new Map(given.map((p) => [p.name, formOf(node.arguments[params.indexOf(p)])])), entries);
     }
     if (callee.type !== "MemberExpression" || callee.computed) return false;
     const does = callee.property.name;
@@ -241,10 +330,37 @@ function eachAlone(nodes, found, insides, within) {
     }
     const value = outer(root.name);
     if (value === null || typeof value !== "object" && typeof value !== "function") return typeof value === "string";
-    const is = (name) => value === requireHere(`node:${name}`) || (utilTypes.isModuleNamespaceObject(value) && value.default === requireHere(`node:${name}`));
-    if (is("fs") || is("fs/promises")) return FILE_WORK_EACH.has(does) && (/^(?:mkdir|read|exists|stat|access)/.test(does) || (node.arguments.length > 0 && node.arguments.slice(does.startsWith("copy") ? 1 : 0, does.startsWith("copy") ? 2 : 1).every(tells)));
+    const is = (name) => isModule(value, name);
+    if (is("fs") || is("fs/promises")) {
+      if (!FILE_WORK_EACH.has(does)) return false;
+      return /^(?:mkdir|read|exists|stat|access)/.test(does) || ownFile(node.arguments[does.startsWith("copy") ? 1 : 0]);
+    }
     return [...WHOLE_MODULES].some(is) && !/^random/.test(does);
   };
+  // Names that hold what they were declared with.
+  const constants = new Map();
+  each(nodes, (n) => {
+    if (n.type !== "VariableDeclaration" || n.kind !== "const") return;
+    for (const { id, init } of n.declarations) if (id.type === "Identifier" && init) constants.set(id.name, init);
+  });
+  // A name that something else sets, or that is declared twice, may hold another value.
+  const times = new Map();
+  const again = (p) => {
+    if (p?.type === "Identifier") times.set(p.name, (times.get(p.name) ?? 0) + 1);
+    else if (p?.type === "ObjectPattern") p.properties.forEach((q) => again(q.value ?? q.argument));
+    else if (p?.type === "ArrayPattern") p.elements.forEach(again);
+    else if (p?.type === "AssignmentPattern") again(p.left);
+    else if (p?.type === "RestElement") again(p.argument);
+  };
+  each(nodes, (n) => {
+    if (n.type === "VariableDeclarator" || n.type === "FunctionDeclaration") again(n.id);
+    if (n.params) n.params.forEach(again);
+    if (n.type === "AssignmentExpression") again(n.left);
+    if (n.type === "UpdateExpression") again(n.argument);
+    if ((n.type === "ForOfStatement" || n.type === "ForInStatement") && n.left.type !== "VariableDeclaration") again(n.left);
+  });
+  keys = new Map([...keys].filter(([name]) => times.get(name) === 1));
+  for (const name of constants.keys()) if (times.get(name) !== 1) constants.delete(name);
   // Functions declared here, and lists and objects made here.
   const declared = new Set();
   const made = new Set();
@@ -302,6 +418,11 @@ function isNodesOwn(value) {
   return nodesOwn.has(value);
 }
 
+function isModule(value, name) {
+  const module = requireHere(`node:${name}`);
+  return value === module || (utilTypes.isModuleNamespaceObject(value) && value.default === module);
+}
+
 // Calls `use` with a reader of functions' insides, or does nothing without an inspector.
 function withInsides(use) {
   let session;
@@ -352,7 +473,7 @@ function withInsides(use) {
       for (const { name, value } of bound) if (value) found.set(name, valueOf(value));
       // Node's and the worker's own functions are no site's.
       if (bound.length > 0 || !location || url.startsWith("node:") || url.includes("brrrty-worker-source")) return { found, url };
-      const { names, cleared } = namesReadBy(fn);
+      const { names, cleared, required } = namesReadBy(fn);
       const scopes = inner.find((p) => p.name === "[[Scopes]]");
       for (const { value: scope } of scopes ? own(scopes.value.objectId).result : []) {
         // The global object is the last, and large.
@@ -362,6 +483,17 @@ function withInsides(use) {
           const held = valueOf(value);
           if (!names.has(name) && (utilTypes.isMap(held) || utilTypes.isSet(held)) && !Object.hasOwn(held, "clear")) continue;
           found.set(name, held);
+        }
+      }
+      // A module of the site's that it loads itself, once something has loaded it.
+      const file = url.startsWith("file:") ? fileURLToPath(url) : url;
+      for (const name of path.isAbsolute(file) ? required : []) {
+        if (nodeModule.isBuiltin(name)) continue;
+        try {
+          const loaded = nodeModule._cache[createRequire(file).resolve(name)];
+          if (loaded && !loaded.filename.includes("/node_modules/")) found.set(`require(${JSON.stringify(name)})`, loaded.exports);
+        } catch {
+          // It isn't there: the handler says so.
         }
       }
       // What no scope declares may be on the global object: `log = []`, `global.log`.
@@ -391,82 +523,142 @@ function withInsides(use) {
   }
 }
 
-// The text of a value, as far as `budget` goes. `seen` numbers the objects, for cycles. `ordered`:
-// the order of a `Map`'s or a `Set`'s entries counts.
-function notedText(value, insides, seen, budget, depth, out, ordered = true) {
-  if (budget.left-- <= 0 || depth > NOTED_DEPTH) return;
+// Whose an object is: `held` for what Node keeps of something outside JavaScript (a child process, a
+// timer, a socket), `package` for an instance of any other class of Node's or of a package's, or
+// null for a plain object or an instance of the site's.
+function makerOf(value, proto, insides) {
+  if (proto === null || isNodesOwn(proto)) return null;
+  const made = ownDescriptor(proto, "constructor")?.value;
+  if (typeof made !== "function" || made.prototype !== proto) return null;
+  const { EventEmitter } = requireHere("node:events");
+  if (made === EventEmitter) return null;
+  const { url } = insides(made);
+  if (!url.startsWith("node:")) return url.includes("/node_modules/") ? "package" : null;
+  return value instanceof EventEmitter || ["Timeout", "Immediate"].includes(made.name) ? "held" : "package";
+}
+
+// Writes a value as JSON to `to.out`, as far as `to.budget` goes; replay.rs compares it (`Noted`):
+//   "string:a"                   a value that is no object
+//   {"at": path}                 an object that was met before, there
+//   {"k": kind, "n": length, "p": [[key, value], ...], "e": [[key, value], ...]}
+// "e" are the entries of a `Map` or a `Set`; with "u" their order doesn't count (`ordered`). "w" is an
+// instance of a package's class, whose insides are the package's own. `to.whole`: the entries are
+// written out; otherwise as hashes. `seen` has the path each object was first met at: a number would
+// follow how much came before it, which may be the process's.
+function notedText(value, insides, seen, to, depth, at, ordered = true) {
+  const { out } = to;
+  if (to.budget.left-- <= 0 || depth > NOTED_DEPTH) {
+    to.cut = true;
+    return out('"cut"');
+  }
   if (typeof value === "function") value = standsFor.get(value) ?? value;
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
-    out(`${typeof value}${typeof value === "string" ? JSON.stringify(value) : String(value)};`);
-    return;
+    return out(JSON.stringify(`${value === null ? "null" : typeof value}:${Object.is(value, -0) ? "-0" : String(value)}`));
   }
   const keyed = !utilTypes.isProxy(value) && (utilTypes.isMap(value) || utilTypes.isSet(value));
-  const at = seen.get(value);
-  if (at !== undefined) return out(`@${at};${keyed && ordered ? entriesOf(value, insides, budget, depth).join() : ""}`);
-  seen.set(value, seen.size);
-  const into = (v) => notedText(v, insides, seen, budget, depth + 1, out);
+  const before = seen.get(value);
+  if (before !== undefined) {
+    out(`{"at":${JSON.stringify(before)}`);
+    if (keyed && ordered) entriesOf(value, insides, to, depth, true);
+    return out("}");
+  }
   // A proxy is Brrrty's stand-in for the config or for a value a call was given.
-  if (utilTypes.isProxy(value) || isNodesOwn(value)) return out("p;");
-  if (value instanceof nodeModule) return into(value.exports);
+  if (utilTypes.isProxy(value) || isNodesOwn(value)) return out('"own"');
+  if (value instanceof nodeModule) return notedText(value.exports, insides, seen, to, depth + 1, at);
+  const proto = Object.getPrototypeOf(value);
+  const owner = typeof value === "function" ? null : makerOf(value, proto, insides);
+  if (owner === "held") return out('"held"');
+  seen.set(value, at);
+  // What is first met inside an instance that may be the process's is looked at again outside it.
+  const outermost = owner === "package" && to.inside === null;
+  if (outermost) to.inside = [];
+  else to.inside?.push([seen, value]);
+  let parts = 0;
+  const part = (key, v, freely = true) => {
+    out(`${parts++ > 0 ? "," : ""}[${JSON.stringify(key)},`);
+    notedText(v, insides, seen, to, depth + 1, `${at}/${key}`, freely);
+    out("]");
+  };
+  const begin = (kind, n) => out(`{"k":${JSON.stringify(kind)}${n === undefined ? "" : `,"n":${n}`}${owner === "package" ? ',"w":1' : ""}`);
+  const end = () => {
+    out("]}");
+    if (!outermost) return;
+    for (const [where, met] of to.inside) where.delete(met);
+    to.inside = null;
+  };
+  if (ArrayBuffer.isView(value)) {
+    begin("bytes", value.byteLength);
+    out(`,"p":[["",${JSON.stringify(`bytes:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("base64")}`)}]`);
+    return end();
+  }
   if (typeof value === "function") {
     const { found, url } = insides(value);
-    out("f(");
-    if (url.startsWith("node:")) return;
+    begin("function");
+    out(',"p":[');
+    if (url.startsWith("node:")) return end();
     // A package's functions keep caches of their own.
     if (!url.includes("/node_modules/")) {
-      for (const [name, v] of found) {
-        out(`${name}=`);
-        notedText(v, insides, seen, budget, depth + 1, out, !(utilTypes.isMap(v) || utilTypes.isSet(v)) || !orderFree(value, name, insides));
-      }
+      for (const [name, v] of found) part(`(${name})`, v, !(utilTypes.isMap(v) || utilTypes.isSet(v)) || !orderFree(value, name, insides));
     }
   } else if (utilTypes.isDate(value)) {
-    out(`d${Date.prototype.getTime.call(value)}`);
-  } else if (ArrayBuffer.isView(value)) {
-    return out(`b${value.byteLength}:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("base64")};`);
+    begin("date");
+    out(',"p":[');
+    part("(time)", Date.prototype.getTime.call(value));
   } else if (keyed) {
-    const entries = entriesOf(value, insides, budget, depth);
-    out(`m${value.size}(${(ordered ? entries : entries.sort()).join()}`);
+    begin(utilTypes.isMap(value) ? "map" : "set", value.size);
+    entriesOf(value, insides, to, depth, ordered);
+    out(',"p":[');
   } else {
-    out(Array.isArray(value) ? `a${value.length}(` : "o(");
+    if (Array.isArray(value)) begin("array", value.length);
+    else begin("object");
+    out(',"p":[');
   }
   // The methods of the site's own classes.
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== null && !isNodesOwn(proto)) {
-    out("^");
-    into(proto);
-  }
+  if (proto !== null && !isNodesOwn(proto)) part("(prototype)", proto);
   for (const key of Object.getOwnPropertyNames(value)) {
-    if (budget.left <= 0) break;
+    if (to.budget.left <= 0) {
+      to.cut = true;
+      break;
+    }
     const property = ownDescriptor(value, key);
     // A function's own `length`, `name` and `prototype` are no state, but a class' methods read some.
     if (!property || (typeof value === "function" && ["length", "name", "arguments", "caller"].includes(key))) continue;
     if (key === "constructor" || (Array.isArray(value) && key === "length")) continue;
-    out(`${key}:`);
     // A getter isn't run: what it reads is looked at.
-    if ("value" in property) into(property.value);
-    else if (property.get) into(property.get);
+    if ("value" in property) part(key, property.value);
+    else if (property.get) part(key, property.get);
   }
-  out(")");
+  end();
 }
 
-// Each entry of a `Map` or a `Set` as a hash, in their order.
-function entriesOf(value, insides, budget, depth) {
+// Writes the entries of a `Map` or a `Set`.
+function entriesOf(value, insides, to, depth, ordered) {
   const entries = [];
   // Not by a method of a class of the site's.
   const each = utilTypes.isMap(value) ? Map.prototype.forEach : Set.prototype.forEach;
   each.call(value, (v, k) => {
-    // By itself: the numbers of what others hold would follow the order.
-    const seen = new Map([[value, 0]]);
-    const hash = requireHere("node:crypto").createHash("sha256");
-    for (const part of v === k ? [k] : [k, v]) notedText(part, insides, seen, budget, depth + 1, (text) => void hash.update(text));
-    entries.push(hash.digest("hex"));
+    // By itself: where what others hold was first met would follow the order.
+    const seen = new Map([[value, ""]]);
+    const hash = to.whole ? null : requireHere("node:crypto").createHash("sha256");
+    const texts = [];
+    const { out } = to;
+    to.out = hash === null ? (text) => void texts.push(text) : (text) => void hash.update(text);
+    to.out("[");
+    notedText(k, insides, seen, to, depth + 1, "(key)");
+    to.out(",");
+    if (utilTypes.isMap(value)) notedText(v, insides, seen, to, depth + 1, "(value)");
+    else to.out("0");
+    to.out("]");
+    to.out = out;
+    entries.push(hash === null ? texts.join("") : `"${hash.digest("hex")}"`);
   });
-  return entries;
+  to.out(`${ordered ? "" : ',"u":1'},"e":[${(ordered ? entries : entries.sort()).join()}]`);
 }
 
 // What each handler reads from around it now, one map of name to hash per handler. Of those in `of`
-// (`[handler, name]`) only, if given.
-function noteHandlers(of = null) {
+// (`[handler, name]`) only, if given. `whole`: the JSON itself, or null where it is too much to be
+// looked at to its end.
+function noteHandlers(of = null, whole = false) {
   return withInsides((insides) => {
     let values = 0;
     const noted = afterHandlers.map(({ fn }, i) => {
@@ -481,9 +673,11 @@ function noteHandlers(of = null) {
       for (const [name, value] of found) {
         if (of !== null && !of.some(([at, n]) => at === i && n === name)) continue;
         const hash = requireHere("node:crypto").createHash("sha256");
+        const texts = [];
+        const to = { budget, whole, inside: null, cut: false, out: whole ? (text) => void texts.push(text) : (text) => void hash.update(text) };
         const keyed = !utilTypes.isProxy(value) && (utilTypes.isMap(value) || utilTypes.isSet(value));
-        notedText(value, insides, new Map(), budget, 0, (text) => void hash.update(text), !keyed || !orderFree(fn, name, insides));
-        hashes.set(name, hash.digest("hex"));
+        notedText(value, insides, new Map(), to, 0, "", !keyed || !orderFree(fn, name, insides));
+        hashes.set(name, !whole ? hash.digest("hex") : to.cut ? null : texts.join(""));
       }
       values += NOTED_VALUES - budget.left;
       return hashes;
@@ -509,6 +703,14 @@ async function notedNow(of) {
   // Nothing is known of any: none may run.
   if (now === null) return afterHandlers.map((_, i) => [i, "what is around it", "unknown"]);
   return now.flatMap((hashes, i) => [...hashes].filter(([name, hash]) => of !== undefined || notedBefore?.[i]?.get(name) !== hash).map(([name, hash]) => [i, name, hash]));
+}
+
+// The same whole, for `of`, as the text of `[[handler, name, value], ...]`.
+async function notedWhole(of) {
+  await filesWritten();
+  const now = noteHandlers(of, true) ?? [];
+  const texts = now.flatMap((all, i) => [...all].map(([name, text]) => `[${i},${JSON.stringify(name)},${text}]`));
+  return `[${texts.join()}]`;
 }
 
 // The handler must not run: what it reads isn't known to be as in 11ty.

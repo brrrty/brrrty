@@ -3574,7 +3574,7 @@ impl Worker {
             if let Some(why) = why
                 && let Some([again, too]) = self.afresh(&why)
             {
-                let (calls, others) = calls_left(self, true, every);
+                let (calls, others) = calls_left(self, true, every.clone());
                 other = others;
                 again.run(calls.clone());
                 too.run(calls);
@@ -3592,6 +3592,12 @@ impl Worker {
             a.extend(b?);
             Ok(a)
         });
+        let found = match (&noted, found) {
+            (Some(noted), Ok(found)) => self
+                .settle_noted(noted, |w| calls_left(w, true, every.clone()).0)
+                .map(|()| found),
+            (_, found) => found,
+        };
         let differs = noted.as_ref().and_then(|n| n.found());
         match found {
             // Where 11ty's order isn't known, one page at a time isn't in it, and what counts on several
@@ -3706,8 +3712,58 @@ impl Worker {
             Arc::new(crate::replay::Noted {
                 names,
                 differs: Mutex::new(None),
+                others: Mutex::new(Vec::new()),
             })
         }))
+    }
+
+    /// Whether what the replays have otherwise than the build follows the order of the calls, or
+    /// belongs to the process ([`crate::replay::Noted::settle`]). `calls` gives them all, for
+    /// replays that begin now.
+    fn settle_noted(
+        &mut self,
+        noted: &crate::replay::Noted,
+        calls: impl FnOnce(&Worker) -> Arc<crate::replay::Calls>,
+    ) -> Result<(), crate::replay::Failure> {
+        use crate::replay::Failure;
+        let unlike = noted.unlike();
+        // Already known to follow it, or not to differ at all.
+        if unlike.is_empty() || noted.found().is_some() {
+            return Ok(());
+        }
+        let what = "what the `eleventy.after` handlers read";
+        let reply = self
+            .exchange(&noted.whole(&unlike), None, what)
+            .map_err(Failure::Runtime)?;
+        let build = noted.held(&unlike, &reply.body);
+        // What moved in one value isn't the process's: no need to ask more replays. One page at a
+        // time, all of them are asked, as there is nothing left to try after that.
+        if !self.serial && noted.moved(&build) {
+            noted.differ(unlike[0]);
+            return Ok(());
+        }
+        let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
+            noted.differ(unlike[0]);
+            return Ok(());
+        };
+        if trace() {
+            eprintln!("note: two more replays, in one order, tell what is the process's");
+        }
+        let calls = calls(self);
+        for control in crate::replay::Handle::controls(boot, loads, &calls) {
+            match control.finish() {
+                // The other replays passed: these can't tell.
+                Err(Failure::Differs(why, _) | Failure::Unsure(why)) => {
+                    if trace() {
+                        eprintln!("note: a replay that was to tell couldn't: {why}");
+                    }
+                }
+                Err(f) => return Err(f),
+                Ok(_) => {}
+            }
+        }
+        noted.settle(&build);
+        Ok(())
     }
 
     /// The build left the order check out and needs it: it has to be made again.
