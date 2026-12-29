@@ -13,7 +13,8 @@
 //!
 //! 11ty's graph then takes the templates in that order and brings the pages of a tag together, which
 //! `collections` does with each order. That can undo what is covered, so with many sets a list that
-//! follows the order stays refused where the graph moves its pages (`OtherOrders::cover`).
+//! follows the order is tried in orders made up for its own pages where the graph moves those
+//! ([`any_orders`]), or stays refused (see `OtherOrders::cover`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -374,6 +375,17 @@ fn set_orders(n: usize) -> Vec<Vec<usize>> {
     let mut orders = crate::any_order::orders(&all);
     orders.extend(halves);
     orders
+}
+
+/// Orders of `n` pages, each of which may be anywhere: what [`covering_orders`] has for blocks, with
+/// each page a block of its own. The first is the order they are in, the second its reverse.
+pub(crate) fn any_orders(n: usize) -> Vec<Vec<usize>> {
+    let usual: Vec<usize> = (0..n).collect();
+    let reverse = usual.iter().rev().copied().collect();
+    let mut orders = vec![usual, reverse];
+    orders.extend(set_orders(n));
+    orders.extend(neighbour_rows(n));
+    once_each(orders)
 }
 
 #[cfg(test)]

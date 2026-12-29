@@ -1316,6 +1316,26 @@ pub struct ListInOrders {
     pub lists: Vec<Vec<usize>>,
     /// Which of `lists` each order gives.
     pub by_order: Vec<usize>,
+    /// The orders are those of [`ListInOrders::any`], not 11ty's.
+    pub made_up: bool,
+}
+
+impl ListInOrders {
+    /// `list` in orders that show all that can be told of it in any order at all: whatever moves the
+    /// pages in 11ty, a page that comes out the same with each of these does so there. For a list that
+    /// has these pages in every order. `None` when it is too long to try a page in so many.
+    pub fn any(list: &[usize]) -> Option<ListInOrders> {
+        if list.len() > crate::any_order::MOST_TRIES {
+            return None;
+        }
+        let orders = crate::load_orders::any_orders(list.len());
+        let lists = orders.iter().map(|o| o.iter().map(|&i| list[i]).collect());
+        Some(ListInOrders {
+            lists: lists.collect(),
+            by_order: (0..orders.len()).collect(),
+            made_up: true,
+        })
+    }
 }
 
 /// Why a config collection has no value.

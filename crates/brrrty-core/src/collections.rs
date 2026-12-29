@@ -1755,8 +1755,12 @@ pub(crate) fn build(
             for list in &mut lists {
                 writes.remade.update(list);
             }
-            let by_order = found.by_order;
-            (name, crate::any_order::Lists { lists, by_order })
+            let lists = crate::any_order::Lists {
+                lists,
+                by_order: found.by_order,
+                made_up: found.made_up,
+            };
+            (name, lists)
         })
         .collect();
     Built {
@@ -2010,7 +2014,8 @@ mod tests {
                     }
                 };
                 *(if cover { &mut covered } else { &mut pairs_only }) += 1;
-                let (real, tried) = (what(&real), what(&tried));
+                let all_real = real;
+                let (real, tried) = (what(&all_real), what(&tried));
                 let missed: Vec<_> = real.difference(&tried).collect();
                 let shown: Vec<_> = of
                     .iter()
@@ -2018,6 +2023,12 @@ mod tests {
                     .filter_map(|(t, kept)| kept.then_some(t))
                     .map(|&t| (&all.entries[t].input_path, &all.entries[t].membership.tags))
                     .collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+                // Those made up for the list miss nothing that can be told of it, covered or not.
+                let list: Vec<usize> = list.into_iter().collect();
+                let any = ListInOrders::any(&list).expect("a short list").lists;
+                let (all, any) = (told(&all_real, &kept), told(&any, &kept));
+                let missed: Vec<_> = all.difference(&any).collect();
                 assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
             }
         }

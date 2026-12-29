@@ -1043,8 +1043,10 @@ struct Try {
     strayed: bool,
     /// How many calls of each function there were.
     calls: HashMap<(&'static str, u64), usize>,
-    /// How many calls it asked for that the page hadn't, or that have to be made each time.
+    /// How many calls it asked for that have to be made each time.
     new_calls: usize,
+    /// How many calls it asked of functions known to keep nothing that the page hadn't.
+    known_calls: usize,
 }
 
 impl Try {
@@ -1089,14 +1091,20 @@ impl TryGuard {
             strayed: false,
             calls: HashMap::new(),
             new_calls: 0,
+            known_calls: 0,
         };
         TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
     }
 
-    /// How many calls the render asked for that its page hadn't asked before, or that have to be
-    /// made each time. What other pages asked doesn't change it.
+    /// How many calls the render asked for that have to be made each time.
     pub fn new_calls(&self) -> usize {
         TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.new_calls))
+    }
+
+    /// How many calls to functions known to keep nothing the render asked for that its page hadn't
+    /// asked before. What other pages asked doesn't change it.
+    pub fn known_calls(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.known_calls))
     }
 
     /// How much the kept render asked of code that may keep something between calls.
@@ -1143,7 +1151,7 @@ pub fn count_known(key: u64) {
             let new = t.shared().seen.insert(key);
             if new {
                 t.shared().newly.push(key);
-                t.new_calls += 1;
+                t.known_calls += 1;
             }
         }
     });
