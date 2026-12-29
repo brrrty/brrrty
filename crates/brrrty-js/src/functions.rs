@@ -570,7 +570,7 @@ pub struct Unit {
     given: Arc<AtomicBool>,
     /// It read content that isn't there yet, where 11ty stops the template.
     missed: Arc<AtomicBool>,
-    /// It made a call after that.
+    /// It may not have stopped there: it made a call after that, or a function did the reading.
     ran_past: Arc<AtomicBool>,
 }
 
@@ -628,7 +628,8 @@ impl Unit {
         }
     }
 
-    /// Whether it made a call after [`note_missed`]: one 11ty doesn't make.
+    /// Whether its calls may not be those of 11ty, which stops at content that isn't there: it made
+    /// one after [`note_missed`], or a function read the content ([`Reader::Function`]).
     pub fn ran_past(&self) -> bool {
         self.ran_past.load(Ordering::Relaxed)
     }
@@ -707,11 +708,24 @@ pub fn is_superseded(unit: u64) -> bool {
     SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
 }
 
+/// What read an item's content.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// A template: 11ty stops it at content that isn't there, and renders it again.
+    Template,
+    /// A JavaScript function. It may catch 11ty's error, and the worker may lack content that is
+    /// there, so the calls of this try say nothing about 11ty's.
+    Function,
+}
+
 /// Note that the render this thread is in read content that isn't there yet.
-pub fn note_missed() {
+pub fn note_missed(by: Reader) {
     UNIT.with(|u| {
         if let Some(u) = &*u.borrow() {
             u.missed.store(true, Ordering::Relaxed);
+            if by == Reader::Function {
+                u.ran_past.store(true, Ordering::Relaxed);
+            }
         }
     });
 }

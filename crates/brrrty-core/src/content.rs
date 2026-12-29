@@ -677,8 +677,8 @@ fn render_pass(
 
 /// Tells the replay check which renders are the ones 11ty makes after every other page, when a build
 /// that renders one page after another made the same calls as 11ty does: each such page is the only
-/// one of its template (11ty stops and repeats a whole template), was tried twice, and called nothing
-/// after the content that wasn't there. Otherwise none, and the replay keeps each page's tries
+/// one of its template (11ty stops and repeats a whole template), was tried twice, read the content that
+/// wasn't there in a template, not in a function, and called nothing after it. Otherwise none, and the replay keeps each page's tries
 /// together, which refuses a function that tells the difference.
 fn note_retries(pages: &[ContentPage<'_>], left: &[Left]) {
     let retried: Vec<usize> = (0..pages.len())
