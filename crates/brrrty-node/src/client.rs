@@ -2964,10 +2964,18 @@ impl Worker {
         // Whatever else the reply says.
         if let Some(lost) = reply.get("lost").and_then(Json::as_array) {
             let lost = lost.iter().filter_map(|w| {
-                let [page, in_data, key] = w.as_array()?.as_slice() else {
-                    return None;
+                let (page, in_data, key, inside) = match w.as_array()?.as_slice() {
+                    [page, in_data, key] => (page, in_data, key, None),
+                    [page, in_data, key, inside] => (page, in_data, key, Some(inside)),
+                    _ => return None,
                 };
+                let path = |p: &Json| -> Option<Vec<String>> {
+                    let parts = p.as_array()?.iter();
+                    parts.map(|k| Some(k.as_str()?.to_string())).collect()
+                };
+                let paths = inside.and_then(|i| i.as_array()?.iter().map(path).collect());
                 Some(brrrty_js::functions::LostWrite {
+                    inside: paths.unwrap_or_default(),
                     page: usize::try_from(page.as_u64()?).ok()?,
                     in_data: in_data.as_bool()?,
                     key: key.as_str()?.to_string(),

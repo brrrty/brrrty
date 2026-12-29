@@ -8,7 +8,7 @@
 //! ([`traps::link`]), not in it: so each item is made once, however many lead to it, and is the
 //! same object by every way to it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::{Value, copies, traps};
@@ -147,6 +147,36 @@ fn with_lost(keys: Option<Arc<[String]>>, lost: &[String]) -> Option<Arc<[String
     (!all.is_empty()).then(|| all.into())
 }
 
+/// The [`traps::object_id`] of every version of the items of `versions`, and of their `data`.
+fn ids_of<'a>(versions: impl Iterator<Item = &'a Value>) -> HashSet<usize> {
+    versions
+        .flat_map(|v| [object(v), data_of(v)])
+        .flatten()
+        .map(|o| traps::object_id(o))
+        .collect()
+}
+
+/// Makes values that lack some keys inside them, each once: pages may have one object, and have one
+/// after it too.
+pub(crate) struct Carver {
+    holders: Holders,
+    /// By address and the paths left out. Holds what it was made of, so no other takes its address.
+    made: HashMap<(usize, Vec<Vec<String>>), (Value, Option<Value>)>,
+}
+
+impl Carver {
+    /// `versions`: every version of every collection item.
+    pub fn new<'a>(versions: impl Iterator<Item = &'a Value>) -> Carver {
+        Carver {
+            holders: Holders {
+                items: ids_of(versions),
+                ..Holders::default()
+            },
+            made: HashMap::new(),
+        }
+    }
+}
+
 /// The items made anew.
 #[derive(Default)]
 pub(crate) struct Remade {
@@ -165,18 +195,72 @@ pub(crate) struct Remade {
 }
 
 impl Remade {
+    /// `v` without the keys at `paths` inside it: a read of one, or a listing of the object it would
+    /// be in, is a trap ([`traps::withhold`]). `None` where that can't be done: something on the way
+    /// isn't an object, or `v` holds an item, and is made again with it. Or `v` has one of the keys:
+    /// a function can list an object's names without a trap, and gets those it lacks last, which
+    /// is right for new ones alone.
+    pub fn without(&mut self, v: &Value, paths: &[Vec<String>], by: &mut Carver) -> Option<Value> {
+        if by.holders.holds_item(v) {
+            return None;
+        }
+        self.carve(v, paths, by)
+    }
+
+    fn carve(&mut self, v: &Value, paths: &[Vec<String>], by: &mut Carver) -> Option<Value> {
+        let o = object(v)?;
+        let at = (traps::object_id(o), paths.to_vec());
+        if let Some((_, made)) = by.made.get(&at) {
+            return made.clone();
+        }
+        let made = self.carve_object(o, paths, by);
+        by.made.insert(at, (v.clone(), made.clone()));
+        made
+    }
+
+    fn carve_object(
+        &mut self,
+        o: &Object,
+        paths: &[Vec<String>],
+        by: &mut Carver,
+    ) -> Option<Value> {
+        if traps::is_guarded_object(o) || traps::links(o).is_some() {
+            return None;
+        }
+        let known = traps::withheld_keys(o);
+        let mut lost: Vec<String> = Vec::new();
+        let mut deeper: BTreeMap<&String, Vec<Vec<String>>> = BTreeMap::new();
+        for path in paths {
+            match path.as_slice() {
+                [] => return None,
+                [k] => lost.push(k.clone()),
+                [k, rest @ ..] => deeper.entry(k).or_default().push(rest.to_vec()),
+            }
+        }
+        if lost.iter().any(|k| o.contains_key(k)) {
+            return None;
+        }
+        let mut new = o.as_ref().clone();
+        for (k, rest) in deeper {
+            if lost.contains(k) || known.as_ref().is_some_and(|known| known.contains(k)) {
+                continue;
+            }
+            let inner = self.carve(o.get(k)?, &rest, by)?;
+            new.insert(k.clone(), inner);
+        }
+        let new = Arc::new(new);
+        if let Some(keys) = with_lost(known, &lost) {
+            traps::withhold(traps::object_id(&new), keys);
+            self.lacking.0.push(new.clone());
+        }
+        Some(Value::Object(new))
+    }
+
     /// Make anew the items of `old` whose data changed, and those whose own data holds items (a
     /// page that paginates a collection). The new item of each, if it has one.
     pub fn remake(&mut self, old: &[OldItem]) -> Vec<Option<Value>> {
         let mut holders = Holders::default();
-        for item in old {
-            for v in &item.versions {
-                holders.items.extend(object(v).map(|o| traps::object_id(o)));
-                holders
-                    .items
-                    .extend(data_of(v).map(|d| traps::object_id(d)));
-            }
-        }
+        holders.items = ids_of(old.iter().flat_map(|item| &item.versions));
         self.swaps.clear();
         self.looked_at = self.looked_at();
         self.seen = SwapMemo::default();

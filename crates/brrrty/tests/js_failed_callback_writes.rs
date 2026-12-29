@@ -416,7 +416,7 @@ fn a_change_inside_global_data_is_withheld_from_every_page() {
     assert_eq!(page("title").as_deref(), Some("[T]"), "{out}");
 }
 
-/// A function that is given the value, and a computed one, see the key as a page does.
+/// A function that is given the value can't read the key. It may see its name, as in 11ty.
 #[test]
 fn functions_that_read_what_was_set_inside_a_value_are_refused() {
     if !has_node() {
@@ -433,8 +433,11 @@ fn functions_that_read_what_was_set_inside_a_value_are_refused() {
     for (read, seen) in [
         ("o.data.settings.iso.number", None),
         ("JSON.stringify(o)", None),
-        ("Object.keys(o.data.settings.iso)", None),
-        ("'number' in o.data.settings.iso", None),
+        (
+            "Object.keys(o.data.settings.iso)",
+            Some("slug,readable,number"),
+        ),
+        ("'number' in o.data.settings.iso", Some("true")),
         ("o.data.settings.iso.slug", Some("iso-100")),
         (
             "this.ctx.collections.post[0].data.origin.data.settings.iso.number",
@@ -461,4 +464,79 @@ fn functions_that_read_what_was_set_inside_a_value_are_refused() {
         let (page, out) = built_with("", &files);
         assert_eq!(page("p/one").as_deref(), seen, "{read}: {out}");
     }
+}
+
+/// What a function can see without reading the key: its name, and its place among the others.
+#[test]
+fn a_key_that_was_there_already_is_withheld_with_its_value() {
+    if !has_node() {
+        return;
+    }
+    let names = "{% set o = collections.post[0].data.origin %}{{ o.data.settings.iso | names }}";
+    for body in [
+        "p.data.origin.data.settings.iso.slug = 'x';",
+        "delete p.data.origin.data.settings.iso.slug;",
+        "const i = p.data.origin.data.settings.iso; i.a = 1; delete i.a;",
+        "Object.defineProperty(p.data.origin.data.settings.iso, 'a', { value: 1 });",
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{
+  c.addFilter(\"names\", (o) => Object.keys(o).join());
+  c.addCollection(\"a\", (api) => {{
+    const l = api.getFilteredByTag(\"post\"); const p = l[0]; {body} p.fn = () => 1; return l; }});
+  return {{ dir: {{ input: \"src\" }} }}; }};"
+        );
+        let files: Vec<_> = WITH_ORIGIN
+            .iter()
+            .copied()
+            .chain([("z.njk", names), ("../eleventy.config.js", &*config)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("z"), None, "{body}: {out}");
+    }
+}
+
+/// 11ty's callback goes on where Brrrty's is stopped, and may write more inside the value.
+#[test]
+fn a_callback_that_is_stopped_may_have_written_more_inside_a_value() {
+    if !has_node() {
+        return;
+    }
+    let more = "[{{ collections.post[0].data.origin.data.more }}]";
+    for stop in [
+        "p.templateContent;",
+        "try { p.templateContent; } catch { return list; }",
+    ] {
+        let body = format!(
+            "p.data.origin.data.settings.iso.number = 3; {stop} p.data.origin.data.more = 1;"
+        );
+        let (page, out) = built_origin(&body, &[("z.njk", more), URLS]);
+        assert_eq!(page("z"), None, "{stop}: {out}");
+        assert!(page("y").is_some(), "{stop}: {out}");
+    }
+}
+
+/// Each of two callbacks that fail is known for what it wrote inside one value.
+#[test]
+fn what_two_failed_callbacks_set_inside_a_value_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  for (const n of [1, 2]) c.addCollection(`a${n}`, (api) => {
+    const l = api.getFilteredByTag(\"post\");
+    l[0].data.origin.data.settings.iso[`n${n}`] = 3; l[0].fn = () => 1; return l; });
+  return { dir: { input: \"src\" } }; };";
+    let read =
+        |k: &str| format!("[{{{{ collections.post[0].data.origin.data.settings.iso.{k} }}}}]");
+    let (n1, n2, slug) = (read("n1"), read("n2"), read("slug"));
+    let files: Vec<_> = WITH_ORIGIN
+        .iter()
+        .copied()
+        .chain([("n1.njk", &*n1), ("n2.njk", &n2), ("slug.njk", &slug)])
+        .chain([("../eleventy.config.js", config)])
+        .collect();
+    let (page, out) = built_with("", &files);
+    assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
+    assert_eq!(page("slug").as_deref(), Some("[iso-100]"), "{out}");
 }

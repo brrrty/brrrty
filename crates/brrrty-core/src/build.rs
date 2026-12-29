@@ -3785,7 +3785,8 @@ fn unread_data_problem(
     let through_items: Vec<(String, Withheld)> = undefined
         .iter()
         .filter_map(|n| n.strip_prefix(traps::WITHHELD_PREFIX))
-        .filter(|k| !undefined.contains(*k))
+        // One the page lacks too is told of below. A name it only has no value for isn't.
+        .filter(|k| !(undefined.contains(*k) && withheld.iter().any(|(w, _)| w == k)))
         .map(|k| {
             let why = withheld
                 .iter()

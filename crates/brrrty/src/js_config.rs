@@ -2004,7 +2004,10 @@ impl PlainCache {
         }
         let plain = match v {
             Value::Array(a) => a.iter().all(|x| self.walk(x, seen)),
-            Value::Object(o) => o.values().all(|x| self.walk(x, seen)),
+            Value::Object(o) => {
+                brrrty_js::traps::withheld_keys(o).is_none()
+                    && o.values().all(|x| self.walk(x, seen))
+            }
             // value-wildcard-ok: every other kind was answered above
             _ => true,
         };

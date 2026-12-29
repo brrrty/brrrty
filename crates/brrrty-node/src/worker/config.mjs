@@ -1810,6 +1810,8 @@ function configRecorder() {
       }
       const check = (value) => {
         if (orderAsked) failed(orderAsked);
+        // As 11ty's did, so what is noted is all it wrote.
+        if (!trial && S().refusedInCall === null) S().lost.ended = true;
         itemWrites = null;
         let writes;
         try {
@@ -1920,7 +1922,7 @@ function configRecorder() {
       return result;
     };
     const run = (orders, ...input) => {
-      S().lost = { items: input[0], log: [] };
+      S().lost = { items: input[0], log: [], ended: false };
       return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
