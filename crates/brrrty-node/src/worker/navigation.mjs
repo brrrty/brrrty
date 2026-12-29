@@ -30,10 +30,15 @@ const NAVIGATION_FILES = new Set([
   "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
 ]);
 
-// The functions such files made: only `navigationCompiled` adds one.
-const navigationFns = new WeakSet();
-// What a published file is run as: its text, or that text made strict (see `asStrict`).
-const navigationTexts = new Set();
+// Those `callNavigation` knows what they read of an item.
+const READS_KNOWN = new Set([
+  "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
+]);
+
+// The functions such files made, with the hash of the file: only `navigationCompiled` adds one.
+const navigationFns = new WeakMap();
+// What a published file is run as, with its hash: its text, or that text made strict (see `asStrict`).
+const navigationTexts = new Map();
 // By the list: whether its items are as above, and the reply for each key.
 let navigationReplies = new WeakMap();
 let navigationHits = 0;
@@ -43,7 +48,9 @@ const isNavigationFile = (file) => typeof file === "string" && path.basename(fil
 
 // A file is about to run as `text`, which was `written` on disk.
 function navigationText(file, written, text) {
-  if (typeof written === "string" && isNavigationFile(file) && NAVIGATION_FILES.has(sha256(written))) navigationTexts.add(text);
+  if (typeof written !== "string" || !isNavigationFile(file)) return;
+  const hash = sha256(written);
+  if (NAVIGATION_FILES.has(hash)) navigationTexts.set(text, hash);
 }
 
 // `m` has just run `text`, and no other code has run since: what it exports is still what the
@@ -51,7 +58,7 @@ function navigationText(file, written, text) {
 function navigationCompiled(m, file, text) {
   if (!isNavigationFile(file) || !navigationTexts.has(text)) return;
   const fn = ownDescriptor(ownDescriptor(m, "exports")?.value ?? {}, "findNavigationEntries")?.value;
-  if (typeof fn === "function") navigationFns.add(fn);
+  if (typeof fn === "function") navigationFns.set(fn, navigationTexts.get(text));
 }
 
 // What the function uses of JavaScript is JavaScript's own.
@@ -109,4 +116,68 @@ function navigationReply(fn, args) {
   }
   // No key and an empty one are the same to it.
   return replies && { replies, key: key ?? "" };
+}
+
+// An item as `callNavigation` hands it over: `data` is read from it once, and so are the two keys
+// of that the function reads.
+class NavigationItem {
+  #item;
+  #data;
+  #read = false;
+  constructor(item) {
+    this.#item = item;
+  }
+  get data() {
+    if (!this.#read) {
+      const data = this.#item.data;
+      this.#data = isObject(data) && typeof data !== "function" ? new NavigationData(data) : data;
+      this.#read = true;
+    }
+    return this.#data;
+  }
+}
+
+class NavigationData {
+  #data;
+  #nav;
+  #read = false;
+  constructor(data) {
+    this.#data = data;
+  }
+  get eleventyNavigation() {
+    if (!this.#read) {
+      const nav = this.#data.eleventyNavigation;
+      // (Without a prototype, so that a key named `__proto__` is one like the others.)
+      this.#nav = isObject(nav) && isPlainObject11ty(unwrapProxy(nav)) ? Object.assign(Object.create(null), nav) : nav;
+      this.#read = true;
+    }
+    return this.#nav;
+  }
+  get page() {
+    return this.#data.page;
+  }
+  static of(v) {
+    return isObject(v) && #data in v ? v.#data : undefined;
+  }
+}
+
+// `fn.apply(self, args)`. The function goes over the whole list again for each page in it, and each
+// read of the site's data is watched, which made a menu of some hundred pages take a tenth of a
+// second. So a published one is handed stand-ins that read each item once. The menu refers to the
+// items' `data`, which is put back in it.
+function callNavigation(fn, self, args) {
+  const list = args[0];
+  if (!READS_KNOWN.has(navigationFns.get(fn)) || !Array.isArray(list) || !navigationBuiltIns()) return fn.apply(self, args);
+  const items = [];
+  for (const item of list) items.push(isObject(item) ? new NavigationItem(item) : item);
+  const putBack = (entries) => {
+    for (const entry of entries) {
+      const data = NavigationData.of(entry.data);
+      if (data !== undefined) entry.data = data;
+      // (Of an entry without a key, `children` is whatever the page has there.)
+      if (entry.key) putBack(entry.children);
+    }
+    return entries;
+  };
+  return putBack(fn.apply(self, [items, ...args.slice(1)]));
 }

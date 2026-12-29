@@ -1960,6 +1960,10 @@ impl Worker {
                     .as_ref()
                     .is_some_and(|f| f.head.get("dropShared").is_some());
                 self.dropped |= dropped;
+                // The worker gave up on a promise nothing settles: a replay's needn't find that out.
+                let never = frame
+                    .as_ref()
+                    .is_some_and(|f| f.head.get("never").is_some());
                 self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
@@ -1968,7 +1972,11 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: same_text.unwrap_or_else(|| req.text.into()),
+                    text: if never {
+                        req.text.replacen('{', "{\"never\":true,", 1).into()
+                    } else {
+                        same_text.unwrap_or_else(|| req.text.into())
+                    },
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
