@@ -48,6 +48,30 @@ function encodedIs(file) {
   return st?.isFile() ? `${st.dev} ${st.ino} ${st.size} ${st.mtimeNs} ${st.ctimeNs}` : null;
 }
 
+// The sources hashed last, newest first: `[copy, hash]`. A site makes several files of one, each from
+// a copy of its bytes, and each is looked at before and after: comparing takes far less than hashing.
+// The copies are Brrrty's own, so what the site does to its bytes shows.
+const sourcesHashed = [];
+const SOURCES_KEPT = 8;
+const SOURCE_KEPT_MAX = 16 * 1024 * 1024;
+function sourceHash(bytes) {
+  const at = sourcesHashed.findIndex(([copy]) => copy.length === bytes.length && copy.equals(bytes));
+  if (at !== -1) {
+    const [known] = sourcesHashed.splice(at, 1);
+    sourcesHashed.unshift(known);
+    return known[1];
+  }
+  encodedHashes++;
+  if (bytes.length > SOURCE_KEPT_MAX) return sha256(bytes);
+  // Memory of its own, not Node's shared pool.
+  const copy = Buffer.allocUnsafeSlow(bytes.length);
+  bytes.copy(copy);
+  const hash = sha256(copy);
+  sourcesHashed.unshift([copy, hash]);
+  if (sourcesHashed.length > SOURCES_KEPT) sourcesHashed.pop();
+  return hash;
+}
+
 // All the addon's result follows, as one text; null where that can't be told.
 function encodedKey(addon, options) {
   try {
@@ -59,8 +83,7 @@ function encodedKey(addon, options) {
       const { buffer, byteOffset, byteLength } = input.buffer;
       const bytes = Buffer.from(buffer, byteOffset, byteLength);
       if (input.file || !isPicture(bytes)) return null;
-      encodedHashes++;
-      source = sha256(bytes);
+      source = sourceHash(bytes);
     } else {
       if (typeof input.file !== "string" || input.file === "") return null;
       const file = path.resolve(input.file);
