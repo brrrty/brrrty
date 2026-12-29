@@ -156,7 +156,7 @@ fn holds_shared(v: &Value) -> bool {
 }
 
 impl Changed {
-    /// Its addresses, for what a page read of the collection items' data.
+    /// Its addresses (see [`Change::addresses`]).
     fn addresses(&self) -> impl Iterator<Item = usize> {
         self.at.iter().copied()
     }
@@ -237,7 +237,7 @@ impl Change {
     }
 
     /// What tells which pages show it, besides its own: of two that agree, the first is shown by all
-    /// that show the second.
+    /// that show the second. Dates go by their time.
     pub fn key(&self) -> (bool, Vec<(usize, bool)>, Vec<u64>) {
         let values = self
             .values
