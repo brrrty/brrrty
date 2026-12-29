@@ -211,6 +211,17 @@ fn build(dir: &Path, walk: bool) -> (Output, String) {
     (o, all)
 }
 
+/// Without the order check, which refuses what follows the pages' order.
+fn build_unchecked(dir: &Path) {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// How many image transforms the order check left out.
 fn left_out(all: &str) -> usize {
     all.lines()
@@ -654,11 +665,6 @@ fn a_picture_that_may_differ_is_encoded_again() {
     };
     for (what, options, inside) in [
         (
-            "a source that changed, to one as long",
-            "",
-            after_p0("fs.writeFileSync(\"src/logo.jpeg\", \"80x98 jpeg\");"),
-        ),
-        (
             "a made file that changed",
             "",
             after_p0(
@@ -680,6 +686,15 @@ fn a_picture_that_may_differ_is_encoded_again() {
             encoded(t.path())
         );
     }
+    // The replays encode too, so for a source it is the feed that tells: its entries after the first
+    // show the new picture's height.
+    let t = site_with_repeats(
+        "",
+        &after_p0("fs.writeFileSync(\"src/logo.jpeg\", \"80x98 jpeg\");"),
+    );
+    build_unchecked(t.path());
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+    assert!(feed.contains("height=\"98\""), "{feed}");
     // One page asks for a width of its own.
     let t = site_with_repeats("", "");
     write(
