@@ -3637,20 +3637,18 @@ impl Worker {
     /// tells whether a page shows that, so a build that ran it leaves no later one without
     /// ([`brrrty_js::order_check::decided`]).
     fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
-        if self.lent.renders.is_empty() {
-            return Ok(false);
-        }
         if self.lent.follows_order() {
             return Ok(true);
         }
-        // A call that was given none may have changed one, and no reply told.
-        let text = op_text("unsteadyLists", |t| {
+        // A call that was given none may have changed one, and no reply told. A list that only
+        // loops show is followed by no render at all.
+        let text = op_text("keptListsChange", |t| {
             let renders: Vec<u64> = self.lent.renders.iter().copied().collect();
             let _ = write!(t, ",\"renders\":{}", json!(renders));
         });
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
-        Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+        Ok(matches!(frame.value(), Some(Value::Bool(true))))
     }
 
     /// The build left the order check out and needs it: it has to be made again.

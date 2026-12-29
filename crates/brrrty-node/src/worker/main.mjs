@@ -3836,6 +3836,28 @@ function withUnsteadyLists(renders) {
   return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
 }
 
+// Every list a function gave, with the order it was in then, and those it gave again, which the
+// config keeps. A page may show one in a loop, with no link for `lentCall` to follow it by.
+const listsGivenOnce = new WeakMap();
+const listsGivenAgain = new Map();
+let listsGivenChanged = false;
+
+function noteListGiven(list) {
+  const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
+  if (order === undefined) {
+    listsGivenOnce.set(list, list.slice());
+    return;
+  }
+  listsGivenChanged ||= !sameOrder(list, order);
+  listsGivenAgain.set(list, order);
+}
+
+// Whether a list the config keeps has changed, as far as the orders it was given in and is in now
+// show.
+function keptListChanged() {
+  return listsGivenChanged || [...listsGivenAgain].some(([list, order]) => !sameOrder(list, order));
+}
+
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
 // so a list the earlier function also kept sees the same change.
 function ownedView(v) {
@@ -8517,6 +8539,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
+    // One the call took from the call before it in the expression is only passed on.
+    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -10116,6 +10140,8 @@ async function handle(req) {
     }
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
+    case "keptListsChange":
+      return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
