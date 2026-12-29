@@ -1348,8 +1348,9 @@ function configRecorder() {
     markdownHighlighter = fn;
   };
   const rendering = { source: "" };
-  const findHighlighter = () => {
-    if (markdownHighlighter) return markdownHighlighter;
+  // The last one given, as 11ty's `eleventyConfig.markdownHighlighter` holds it.
+  const findHighlighter = () => markdownHighlighter || pluginHighlighter();
+  const pluginHighlighter = () => {
     if (!highlighterSource) return undefined;
     let found;
     const stub = new Proxy({}, {
@@ -2551,6 +2552,8 @@ function configRecorder() {
     // Watch-mode only: a real Set like 11ty's, so `.add()` works; nothing applies to a build.
     watchIgnores: () => watchIgnores,
     dataFilterSelectors: () => dataFilterSelectors,
+    // A site's own highlighter may wrap the one before it.
+    markdownHighlighter: () => findHighlighter() ?? null,
     // 11ty keeps a flat array of every format added with `addTemplateFormats`.
     templateFormatsAdded: () => values.templateFormatsAdded || [],
   };
