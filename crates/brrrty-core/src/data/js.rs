@@ -1670,6 +1670,10 @@ impl Caller for JsCalls {
         let same = trying.and_then(|_| self.same_call(f, this, args, settle, &context.safe_args));
         let reuses = matches!(trying, Some(Trying::Follows | Trying::Compared));
         if let Some((key, _)) = &same {
+            // An answer that is remembered makes no call that would say so.
+            if key.this.iter().any(|(name, _)| name == "date") {
+                traps::note_vars_read(traps::PAGE_DATE);
+            }
             traps::count_known(hash_of(key));
         }
         // Held until the answer is stored.

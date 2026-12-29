@@ -1969,6 +1969,8 @@ fn result(body: &str) -> Json {
         o.remove("itemWrites");
         o.remove("noted");
         o.remove("keptWrites");
+        // Said by the build's own calls only.
+        o.remove("wroteOnto");
         // What a render read isn't what it gives: one that remembers a text reads less.
         o.remove("names");
     }

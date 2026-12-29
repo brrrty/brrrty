@@ -224,6 +224,26 @@ impl Prepared {
         all.map(|(k, _)| k)
     }
 
+    /// The keys JavaScript can't read of this page's data, with why.
+    fn traps(&self) -> Cow<'_, [(String, String)]> {
+        if self.lost.is_empty() {
+            return Cow::Borrowed(&self.source.traps);
+        }
+        let lost = self.lost.iter().map(|(k, w)| (k.clone(), w.trap_reason(k)));
+        Cow::Owned(self.source.traps.iter().cloned().chain(lost).collect())
+    }
+
+    /// One of its lost keys that a function its content (or `layouts`) called read, or may have:
+    /// `this.ctx` doesn't say that it lacks one.
+    fn lost_key_read(&self, i: usize, layouts: bool) -> Option<&String> {
+        if self.lost.is_empty() {
+            return None;
+        }
+        let read = traps::vars_read(i, layouts);
+        let mut keys = self.lost.iter().map(|(k, _)| k);
+        keys.find(|k| read.all || read.reads(k))
+    }
+
     /// The path transforms get, as 11ty spells it. Its extension is [`Prepared::page_extension`].
     fn transform_path(&self, page: &Value) -> Value {
         match &self.moved {
@@ -1281,6 +1301,8 @@ enum Withheld {
     PageOrder,
     /// A collection callback wrote it and then failed, with why.
     Callback(String),
+    /// A computed function wrote it, and that one or a later one was refused, with why.
+    Computed(String),
 }
 
 impl Withheld {
@@ -1299,6 +1321,11 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::Callback(why) => {
                 format!("reads `{key}`, which a collection callback wrote before it failed: {why}")
+            }
+            Withheld::Computed(why) => {
+                format!(
+                    "reads `{key}`, which a computed function wrote before one was refused: {why}"
+                )
             }
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
@@ -1347,7 +1374,8 @@ impl Shared<'_> {
                 Withheld::AfterCollections
                 | Withheld::NameOrder
                 | Withheld::PageOrder
-                | Withheld::Callback(_) => {
+                | Withheld::Callback(_)
+                | Withheld::Computed(_) => {
                     continue;
                 },
             });
@@ -3668,7 +3696,10 @@ fn unread_data_problem(
             Withheld::AfterCollections => refused_late.push(entry),
             Withheld::NameOrder => ordered.push(entry),
             Withheld::PageOrder => added_to.push(entry),
-            Withheld::Js(_) | Withheld::JsValue { .. } | Withheld::Callback(_) => {}
+            Withheld::Js(_)
+            | Withheld::JsValue { .. }
+            | Withheld::Callback(_)
+            | Withheld::Computed(_) => {}
         }
     }
     if let Some((key, Withheld::Callback(why))) = used
@@ -3684,6 +3715,20 @@ fn unread_data_problem(
                 format!("this page reads `{key}`, which a collection callback wrote before it failed, so Brrrty doesn't have what 11ty has there: {why}"),
             )
             .following("Fix the problem reported for that collection in the config file."),
+        );
+    }
+    if let Some((key, Withheld::Computed(why))) = used
+        .iter()
+        .copied()
+        .find(|(_, w)| matches!(w, Withheld::Computed(_)))
+    {
+        let key = key.split('`').next().unwrap_or(key);
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!("this page reads `{key}`, which a computed function wrote onto a page before one was refused, so Brrrty doesn't have what 11ty has there: {why}"),
+            )
+            .following("Fix the problem reported for that computed function."),
         );
     }
     if failed.is_empty() && !added_to.is_empty() {
@@ -5820,6 +5865,10 @@ fn build_once(
         let mut wrote = false;
         // A function failed after writes: what the later ones would see isn't known.
         let mut lost = false;
+        // What each function wrote onto pages, followed or not, and why the first that was refused was.
+        let mut onto = Vec::new();
+        let mut first_refused: Option<String> = None;
+        brrrty_js::functions::take_wrote_onto();
         // Where writes can't be followed they aren't at all: each function that writes is refused.
         // Where the order isn't known, that needs the replay check, which makes the calls all at
         // once as 11ty does: a build it found a difference in is made again without following.
@@ -5840,6 +5889,7 @@ fn build_once(
                 continue;
             }
             let mut writes = None;
+            let page_traps = prepared[i].traps().into_owned();
             let p = &mut prepared[i];
             let result = if lost {
                 Err(Problem::error(
@@ -5860,7 +5910,7 @@ fn build_once(
                 let ran = run_deferred(
                     &mut p.data,
                     &p.deferred,
-                    &p.source.traps,
+                    &page_traps,
                     shared.langs,
                     &p.source.shown,
                     match follow {
@@ -5923,6 +5973,7 @@ fn build_once(
                 Err(problem)
             };
             wrote |= writes.is_some();
+            onto.extend(brrrty_js::functions::take_wrote_onto());
             let result = result.and_then(|()| {
                 let mut writes = writes.unwrap_or_default();
                 if order_unknown.pages.is_some() {
@@ -5946,6 +5997,7 @@ fn build_once(
                 Ok(()) => late.push(i),
                 Err(e) => {
                     lost |= wrote;
+                    first_refused.get_or_insert_with(|| e.message.clone());
                     // The worker's copies are as they were before this call, or `lost`.
                     follow = false;
                     let p = &prepared[i];
@@ -6042,6 +6094,41 @@ fn build_once(
                     .or_insert(Withheld::PageOrder);
             }
         }
+        // 11ty keeps what the functions wrote, the refused one too: what reads that is refused.
+        let mut lost_own: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        if let Some(why) = first_refused {
+            let by_name = pages_by_name(&prepared);
+            let mut seen = HashSet::new();
+            for w in onto {
+                if collections::keeps_lost(w.in_data, &w.key) {
+                    continue;
+                }
+                let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
+                // Where it can't tell which page, it may be any.
+                let pages = match at.flatten() {
+                    Some(i) => i..i + 1,
+                    None => 0..prepared.len(),
+                };
+                for i in pages {
+                    if !seen.insert((i, w.in_data, w.key.clone())) {
+                        continue;
+                    }
+                    written.insert(i);
+                    if w.in_data {
+                        let p = &mut prepared[i];
+                        p.data.shift_remove(&w.key);
+                        p.lost
+                            .push((w.key.clone(), Withheld::Computed(why.clone())));
+                    } else {
+                        lost_own.entry(i).or_default().push(w.key.clone());
+                    }
+                }
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(w.key)
+                    .or_insert_with(|| Withheld::Computed(why.clone()));
+            }
+        }
         if let Some(old) = &collections_value {
             let old_items: Vec<OldItem> = page_items
                 .iter()
@@ -6062,7 +6149,7 @@ fn build_once(
                         output_path: None,
                         own: IndexMap::new(),
                         lost_data: Vec::new(),
-                        lost_own: Vec::new(),
+                        lost_own: lost_own.remove(&i).unwrap_or_default(),
                         lacks: late.then(|| {
                             let own = p.withheld_keys();
                             own.chain(lacking.into_iter().flatten()).cloned().collect()
@@ -6130,7 +6217,7 @@ fn build_once(
                 // a schema that reads it is refused instead.
                 let mut data = p.data.clone();
                 data.shift_remove("collections");
-                let mut traps = p.source.traps.clone();
+                let mut traps = p.traps().into_owned();
                 traps.push((
                     "collections".to_string(),
                     "reads `collections`, which Brrrty doesn't pass to a data schema yet"
@@ -6367,6 +6454,8 @@ fn build_once(
         .flat_map(|n| n.collections.iter().flatten())
         .map(|c| (open_for(c), watched_for(c)))
         .collect();
+    let page_traps: Vec<Cow<'_, [(String, String)]>> =
+        prepared.iter().map(Prepared::traps).collect();
     let jobs: Vec<ContentPage<'_>> = prepared
         .iter()
         .enumerate()
@@ -6382,7 +6471,7 @@ fn build_once(
                 layouts: p.layouts(),
                 feed: p.source.feed.as_deref(),
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),
-                traps: &p.source.traps,
+                traps: &page_traps[i],
                 gap: gap.as_ref().map(|g| g.why.as_str()),
                 in_collections: page_in_collections[i],
                 own_keys: &p.source.own_keys,
@@ -7260,6 +7349,53 @@ fn build_once(
             None => {}
         }
     }
+    // Marks the pages that show the content of a marked one too.
+    let mark_readers = |shown_in: &mut Vec<bool>| {
+        loop {
+            let more: Vec<usize> = (0..prepared.len())
+                .filter(|&i| !shown_in[i])
+                .filter(|&i| {
+                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
+                    read.iter().any(|&j| shown_in[j])
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for i in more {
+                shown_in[i] = true;
+            }
+        }
+    };
+    // What a refused call wrote onto a page isn't there, and a function that read it wasn't told.
+    if prepared.iter().any(|p| !p.lost.is_empty()) {
+        let key_of = |i: usize| prepared[i].lost_key_read(i, false);
+        let mut lacking: Vec<bool> = (0..prepared.len()).map(|i| key_of(i).is_some()).collect();
+        mark_readers(&mut lacking);
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let of_layouts = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
+            let of_layouts = of_layouts.iter().find(|&&j| lacking[j]);
+            let problem = match key_of(i).or_else(|| prepared[i].lost_key_read(i, true)) {
+                Some(key) => check(i, &BTreeSet::from([key.clone()])),
+                None if lacking[i] || of_layouts.is_some() => Some(
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        "this page shows the content of one that reads what a refused function wrote",
+                    )
+                    .with_path(shown)
+                    .following("Fix the problem reported above."),
+                ),
+                None => None,
+            };
+            let Some(problem) = problem else { continue };
+            if let Some(log) = log {
+                log.problem(shown, &problem);
+            }
+            *r = Err(Refused::Page(problem, None));
+        }
+    }
     // A page that rendered in the end wasn't refused: the call was made again, with the content of
     // other pages it had read too early.
     let mut shared_writes = traps::shared_writes();
@@ -7267,6 +7403,29 @@ fn build_once(
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
         shared_writes.retain(|w| !rendered.contains(&w.page));
     }
+    // What the templates of a page read of their data.
+    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    let content_paths = |i: usize| {
+        let source = &prepared[i].source;
+        let mut reads = page_reads.borrow_mut();
+        reads.page(&source.engines, source.real.as_deref(), &source.body)
+    };
+    // Its length alone gives nothing of the collection that a call could change.
+    let only_the_length = |i: usize, name: &str| {
+        let by_functions = traps::vars_read(i, false);
+        !by_functions.reads("collections")
+            && content_paths(i).is_some_and(|paths| {
+                let mut of = paths.iter().filter(|p| p[0] == "collections").peekable();
+                of.peek().is_some()
+                    && of.all(|p| match p.get(1) {
+                        Some(n) if n == name => p.get(2).is_some_and(|k| k == "length"),
+                        Some(_) => true,
+                        None => false,
+                    })
+            })
+    };
+    // Whether page `i` may render after `page`: any may where 11ty's order isn't known.
+    let may_follow = |i: usize, page: usize| i > page || order_unknown.pages.is_some() && i != page;
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
         &crate::shared_writes::Shared {
@@ -7281,7 +7440,7 @@ fn build_once(
                     Some(l) => l.shows(name),
                     None => !prepared[i].layouts().is_empty(),
                 };
-                layouts || contents.shows(i, name)
+                layouts || contents.shows(i, name) && !only_the_length(i, name)
             },
             folders: dir_data.ran_data().collect(),
         },
@@ -7311,7 +7470,7 @@ fn build_once(
                 .iter()
                 .filter(|c| c.page != i)
                 .find_map(|call| {
-                    let content = (i > call.page).then_some(&content);
+                    let content = may_follow(i, call.page).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
                     let what = views.find_map(|view| {
                         let name = call.names.iter().find(|n| reach.shows_collection(view, n));
@@ -7350,7 +7509,6 @@ fn build_once(
     }
     // The others that show what changed, told by what their templates read of their data. Layouts
     // render after every page's content.
-    let mut page_reads = PageReads::new(&langs);
     let mut looked_for = HashSet::new();
     for call in &shared_calls {
         if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
@@ -7367,17 +7525,19 @@ fn build_once(
             let paths = if by_functions.all {
                 None
             } else if layouts {
-                page_reads.layouts(page.layouts())
+                page_reads.borrow_mut().layouts(page.layouts())
             } else {
-                page_reads.page(
-                    &page.source.engines,
-                    page.source.real.as_deref(),
-                    &page.source.body,
-                )
+                content_paths(i)
             };
             let paths = paths.map(|mut p| {
                 if !by_functions.names.is_empty() {
-                    let named = by_functions.names.iter().map(|n| vec![n.clone()]);
+                    let named = by_functions.names.iter().map(|n| {
+                        if n == traps::PAGE_DATE {
+                            vec!["page".to_string(), "date".to_string()]
+                        } else {
+                            vec![n.clone()]
+                        }
+                    });
                     Arc::make_mut(&mut p).extend(named);
                 }
                 p
@@ -7404,24 +7564,9 @@ fn build_once(
                 })
         };
         let mut shown_in: Vec<bool> = (0..prepared.len())
-            .map(|i| i > call.page && shows(i, false))
+            .map(|i| may_follow(i, call.page) && shows(i, false))
             .collect();
-        // And those that show the content of one of them.
-        loop {
-            let more: Vec<usize> = (0..prepared.len())
-                .filter(|&i| !shown_in[i])
-                .filter(|&i| {
-                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
-                    read.iter().any(|&j| shown_in[j])
-                })
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            for i in more {
-                shown_in[i] = true;
-            }
-        }
+        mark_readers(&mut shown_in);
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
@@ -7690,7 +7835,8 @@ fn build_once(
             | Withheld::AfterCollections
             | Withheld::NameOrder
             | Withheld::PageOrder
-            | Withheld::Callback(_) => None,
+            | Withheld::Callback(_)
+            | Withheld::Computed(_) => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
