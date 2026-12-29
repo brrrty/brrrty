@@ -282,11 +282,11 @@ type Collections = Arc<IndexMap<String, Value>>;
 
 /// More orders than this, and a page that depends on them is refused untried, however few pages the
 /// site has.
-pub(crate) const MOST_TRIES: usize = 256;
+pub(crate) const MOST_TRIES: usize = 320;
 
 /// The same for a site of `pages` pages. Each try is a render, so a large site has fewer.
 pub(crate) fn max_tries(pages: usize) -> usize {
-    (100_000 / pages.max(1)).clamp(128, MOST_TRIES)
+    (150_000 / pages.max(1)).clamp(128, MOST_TRIES)
 }
 
 /// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
