@@ -1700,6 +1700,62 @@ fn a_menu_with_a_tie_is_refused_where_a_tag_joins_many_sets() {
     }
 }
 
+/// Two pages of one folder tie, and the tag that joins many folders is on one of them. When another
+/// folder loads first, the tag brings that page forward: past the other one only if it comes second in
+/// the folder. So 11ty swaps `a/1` and `a/2` when `t` is on `a/2`, and never when it is on `a/1`.
+#[test]
+fn a_menu_with_a_tie_no_order_swaps_is_written_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let built = |first: &str, second: &str, callback: &str, page: &str| {
+        let mut files = vec![(
+            "src/names.njk".to_string(),
+            format!("---\ndate: 2024-01-01\n---\n[{page}]"),
+        )];
+        let mut add = |path: &str, order: u32, tag: &str| {
+            let body = format!("---\ndate: 2024-01-01\norder: {order}\ntags: {tag}\n---\nx");
+            files.push((format!("src/{path}.njk"), body));
+        };
+        add("a/1", 1, first);
+        add("a/2", 1, second);
+        for (dir, order) in [("b", 2), ("c", 3), ("d", 4), ("e", 5), ("f", 6)] {
+            add(
+                &format!("{dir}/1"),
+                order,
+                if dir == "c" { "own-c" } else { "t" },
+            );
+        }
+        for dir in ["a", "b", "c", "d", "e", "f"] {
+            files.push((
+                format!("src/{dir}/{dir}.11tydata.js"),
+                "module.exports = { menu: true };\n".to_string(),
+            ));
+        }
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+        let config = "c.addFilter('byOrder', (list) => [...list].sort((a, b) => a.data.order - b.data.order).map((p) => p.url).join(' '));";
+        let t = site(callback, config, &files);
+        let out = text(&brrrty(&t, &["build"]));
+        (shown(&t, "names"), out)
+    };
+    let menu = "(api) => api.getAll().filter((p) => p.data.menu && p.data.order)";
+    let by_order = "{{ collections.listed | byOrder }}";
+    let (kept, out) = built("t", "own-a", menu, by_order);
+    let want = "/a/1/ /a/2/ /b/1/ /c/1/ /d/1/ /e/1/ /f/1/";
+    assert_eq!(kept.as_deref(), Some(want), "{out}");
+    // The other way round in the list, so in the menu too.
+    let (kept, out) = built("t", "own-a", &format!("{menu}.reverse()"), by_order);
+    let want = "/a/2/ /a/1/ /b/1/ /c/1/ /d/1/ /e/1/ /f/1/";
+    assert_eq!(kept.as_deref(), Some(want), "{out}");
+    let (swapped, out) = built("own-a", "t", menu, by_order);
+    assert_eq!(swapped, None, "{out}");
+    assert!(out.contains(REFUSED), "{out}");
+    // The page right after `a/1` is `a/2` in some orders only.
+    let after = "{% for p in collections.listed %}{% if p.url == '/a/1/' %}{{ collections.listed[loop.index].url }}{% endif %}{% endfor %}";
+    let (after, out) = built("t", "own-a", menu, after);
+    assert_eq!(after, None, "{out}");
+}
+
 /// A `slice` keeps other pages in another order, which a sort in the page doesn't hide.
 #[test]
 fn a_menu_cut_short_stays_refused_where_a_tag_joins_many_sets() {
