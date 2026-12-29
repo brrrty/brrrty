@@ -12,6 +12,7 @@ use crate::dom::{self, Attr, Element, Node};
 use crate::graph::DepGraph;
 use crate::scoped;
 use brrrty_js::Value;
+use brrrty_js::runtime::ExprMode;
 use indexmap::IndexMap;
 
 use crate::{Components, PageScope, WebcError};
@@ -188,26 +189,11 @@ struct Component {
 }
 
 /// What an expression reads besides the page's data (see
-/// [`crate::ExprScope`]): the `bool` is whether the page's data is visible.
+/// [`crate::ExprScope`]): the mode says whether the page's data is visible.
 struct Scope {
     local: Value,
     under: Value,
-    page_data: bool,
-}
-
-impl Scope {
-    /// `type` is the transform's own name to its script, under all the data.
-    fn add_type_js(&mut self, page: Option<&Value>) {
-        let has = |v: &Value| matches!(v, Value::Object(o) if o.contains_key("type"));
-        if has(&self.under) || (self.page_data && page.is_some_and(has)) {
-            return;
-        }
-        if let Value::Object(under) = &self.under {
-            let mut under = (**under).clone();
-            under.insert("type".to_string(), Value::String("js".into()));
-            self.under = Value::Object(std::sync::Arc::new(under));
-        }
-    }
+    mode: ExprMode,
 }
 
 #[derive(Default)]
@@ -345,7 +331,10 @@ impl<'a> Renderer<'a> {
         Scope {
             local: Value::Object(std::sync::Arc::new(scope)),
             under: Value::Object(std::sync::Arc::new(under)),
-            page_data: use_global,
+            mode: ExprMode {
+                page_data: use_global,
+                type_js: false,
+            },
         }
     }
 
@@ -394,7 +383,7 @@ impl<'a> Renderer<'a> {
             None => None,
         };
         let expr = crate::ExprScope {
-            page_data: scope.page_data,
+            mode: scope.mode,
             local: &scope.local,
             under: &scope.under,
             setup: setup.as_deref(),
@@ -897,7 +886,7 @@ impl Renderer<'_> {
             ));
         }
         let mut scope = self.local_scope(opts, false);
-        scope.add_type_js(self.page.map(|p| p.data));
+        scope.mode.type_js = true;
         let value = self.evaluate("`webc:type=\"js\"`", &code, opts, &scope)?;
         self.compile_string(&value.to_js_string(), el, slots, opts)
     }
@@ -2012,7 +2001,7 @@ mod tests {
         }
 
         fn eval(&self, code: &str, scope: &crate::ExprScope<'_>) -> Result<Value, String> {
-            let (page_data, local) = (scope.page_data, scope.local);
+            let (page_data, local) = (scope.mode.page_data, scope.local);
             if code == "$data" {
                 return Ok(self.0.clone());
             }
@@ -2077,7 +2066,7 @@ mod tests {
                 &Scope {
                     local: Value::Undefined,
                     under: Value::Undefined,
-                    page_data: true
+                    mode: ExprMode::default()
                 }
             ),
             Err(WebcError::NoRuntime { .. })

@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 pub use render::{Rendered, Webc};
 
 use brrrty_js::Value;
+use brrrty_js::runtime::ExprMode;
 
 /// Evaluates the JavaScript expressions in a component (`@text`, `:attr`,
 /// `webc:if`, `webc:for`). A render opens one [`Session`] with the page's
@@ -53,10 +54,10 @@ pub trait Session {
 /// What an expression reads, from the highest priority down: the keys of
 /// `local` (the component's props, the host's attributes), what the
 /// component's `webc:setup` declared, the keys of `under` (the `webc:for`
-/// item), then the page's data (its keys too when `page_data` is set;
+/// item), then the page's data (its keys too when [`ExprMode::page_data`] is set;
 /// `$data` is always the page's data).
 pub struct ExprScope<'a> {
-    pub page_data: bool,
+    pub mode: ExprMode,
     pub local: &'a Value,
     pub under: &'a Value,
     /// The component key given to [`Session::setup`].

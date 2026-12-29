@@ -7,11 +7,16 @@ use std::fs;
 use std::path::Path;
 
 use brrrty_js::Value;
-use brrrty_js::runtime::{JsResult, JsRuntime};
+use brrrty_js::runtime::{ExprMode, JsResult, JsRuntime};
 use brrrty_node::{RunMode, Worker, find_node};
 use brrrty_webc::{Components, Evaluator, ExprScope, PageScope, Session, Webc};
 
 mod watch;
+
+const PAGE: ExprMode = ExprMode {
+    page_data: true,
+    type_js: false,
+};
 
 fn worker(dir: &Path) -> Option<RefCell<Worker>> {
     watch::started();
@@ -62,14 +67,11 @@ impl Evaluator for Live<'_> {
 
 impl Session for LiveSession<'_> {
     fn eval(&self, code: &str, s: &ExprScope<'_>) -> Result<Value, String> {
-        match self.0.borrow_mut().eval_expression(
-            self.1,
-            s.page_data,
-            code,
-            s.local,
-            s.under,
-            s.setup,
-        ) {
+        match self
+            .0
+            .borrow_mut()
+            .eval_expression(self.1, s.mode, code, s.local, s.under, s.setup)
+        {
             JsResult::Ok(d) => Ok(d.value),
             JsResult::Refused(r) => Err(r.why),
             other => Err(format!("{other:?}")),
@@ -136,7 +138,7 @@ fn setup_runs_once_per_build_and_refuses_a_later_page_when_it_read_the_first() {
     let none = Value::from_json(&serde_json::json!({}));
     let page = |title: &str| Value::from_json(&serde_json::json!({ "title": title }));
     let eval = |w: &mut Worker, sid: u64, code: &str, setup: &str| {
-        w.eval_expression(sid, true, code, &none, &none, Some(setup))
+        w.eval_expression(sid, PAGE, code, &none, &none, Some(setup))
     };
     // A setup that reads no page data: page 2 reuses page 1's run.
     ok(w.scope_open(1, &page("A")));

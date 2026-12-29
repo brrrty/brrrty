@@ -24,7 +24,7 @@ struct PathsSession(Value);
 
 impl Session for PathsSession {
     fn eval(&self, code: &str, scope: &ExprScope<'_>) -> Result<Value, String> {
-        let (page_data, local) = (scope.page_data, scope.local);
+        let (page_data, local) = (scope.mode.page_data, scope.local);
         let mut vars = match (page_data, &self.0) {
             (true, Value::Object(o)) => (**o).clone(),
             // value-wildcard-ok: only an object has keys to read

@@ -8690,11 +8690,103 @@ function setupOwn(tree) {
   return own;
 }
 
-// Run `code` as @11ty/webc runs an expression or a `webc:type="js"` element: a script over `scope`,
-// which is its `this` too, and whose value is its last statement's. In a block, so that a function
-// it declares is found before `scope` is asked for its name.
-function runScript(code, scope) {
-  return new RawFunction("__brrrtyScope", `with (__brrrtyScope) { return eval(${JSON.stringify(`{\n${code}\n}`)}); }`).call(scope, scope);
+// JavaScript's own names on a global object, as a `vm` context's has them.
+let ownGlobals;
+function globalDescriptors() {
+  if (ownGlobals === undefined) {
+    ownGlobals = Object.getOwnPropertyDescriptors(vm.runInContext("globalThis", vm.createContext({})));
+    for (const k of Reflect.ownKeys(ownGlobals)) {
+      const { enumerable, configurable, writable = true } = ownGlobals[k];
+      ownGlobals[k] = { value: globalThis[k], enumerable, configurable, writable };
+    }
+  }
+  return ownGlobals;
+}
+
+// The two objects a WebC script runs with. `scope` is for `with`: it says yes to any name, as a
+// variable that isn't there reads as `undefined`. `self` is the script's `this`, in 11ty the global
+// object of a `vm` context: the data is there to read by name, but `in` and `Object.keys` find only
+// JavaScript's own names and what the script set.
+//
+// `data` is what the script reads: `has(k)`, `get(k)` and, for a name that isn't there, `missing(k)`.
+// `hides(k)` is whether `scope` leaves a name to the script. `spreads` is whether 11ty's `this` gives
+// its data to a spread (not in an expression, where webc keeps it out of the context's object).
+function scriptObjects(code, data, { hides = () => false, spreads, looked = () => {} }) {
+  const set = Object.create(null);
+  const get = (k) => {
+    if (k === Symbol.unscopables) return undefined;
+    if (k in set) return set[k];
+    return data.has(k) ? data.get(k) : data.missing(k);
+  };
+  const scope = new Proxy({}, {
+    has: (_, k) => typeof k === "string" && !hides(k) && (k in set || data.has(k) || data.claims?.(k) || !(k in globalThis)),
+    get: (_, k) => get(k),
+    set: (_, k, value) => {
+      set[k] = value;
+      return true;
+    },
+  });
+  const cannot = (what) => refuse(`is ${what} \`this\`, which in 11ty follows how it is looked at; read a key by its name (\`this.title\`)`);
+  // A function the script declares is a key of 11ty's `this`, and isn't one of ours.
+  const declares = (name) => {
+    if (typeof name === "symbol") return;
+    for (const [, declared] of code.matchAll(/\bfunction\b[\s*]*([\p{ID_Start}$_][\p{ID_Continue}$]*)/gu)) {
+      if (name === undefined || name === declared) throw cannot(`the function \`${declared}\` on`);
+    }
+  };
+  const target = {};
+  let filled = false;
+  const keys = () => {
+    if (!filled) Object.defineProperties(target, globalDescriptors());
+    filled = true;
+    for (const k of Reflect.ownKeys(set)) Object.defineProperty(target, k, { value: set[k], writable: true, enumerable: true, configurable: true });
+    return target;
+  };
+  const isData = (k) => !(k in set) && data.has(k);
+  const self = new Proxy(target, {
+    get: (_, k) => {
+      if (!(k in set) && !data.has(k)) declares(k);
+      return get(k);
+    },
+    set: (_, k, value) => {
+      set[k] = value;
+      return true;
+    },
+    has: (_, k) => {
+      declares(k);
+      return Reflect.has(keys(), k);
+    },
+    ownKeys: () => {
+      if (spreads) throw cannot("a list of the keys of");
+      declares();
+      return Reflect.ownKeys(keys());
+    },
+    getOwnPropertyDescriptor: (_, k) => {
+      declares(k);
+      if (spreads) {
+        looked(k);
+        if (isData(k)) throw cannot(`the key \`${String(k)}\` of`);
+      }
+      return Reflect.getOwnPropertyDescriptor(keys(), k);
+    },
+    defineProperty: () => {
+      throw cannot("a property defined on");
+    },
+    deleteProperty: () => {
+      throw cannot("a key deleted from");
+    },
+    preventExtensions: () => {
+      throw cannot("a freeze of");
+    },
+  });
+  return { scope, self };
+}
+
+// Run `code` as @11ty/webc runs an expression or a `webc:type="js"` element: a script whose value is
+// its last statement's. In a block, so that a function it declares is found before `scope` is asked
+// for its name.
+function runScript(code, { scope, self }) {
+  return new RawFunction("__brrrtyScope", `with (__brrrtyScope) { return eval(${JSON.stringify(`{\n${code}\n}`)}); }`).call(self, scope);
 }
 
 // A script as a message shows it: its first line.
@@ -9558,24 +9650,32 @@ async function handle(req) {
       // The plugin's helpers, as an expression gets them, for the page the script runs for: what one
       // reads of `this.page` counts as read by the script.
       const helpers = withBundleShortcodes(filterFunctions(onOpenPage(() => page, (self) => self === scope, read)));
-      const scope = new Proxy({}, {
-        // A `var` the script declares hoists out of this `with`: leave those names to it.
-        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || Object.hasOwn(helpers, k) || has(k) || !(k in globalThis)),
-        get: (t, k) => {
-          if (k === Symbol.unscopables) return undefined;
+      const { scope, self } = scriptObjects(code, {
+        has: (k) => k === "$data" || k === "webc" || Object.hasOwn(helpers, k) || has(k),
+        get: (k) => {
           if (k === "webc") return { helpers, attributes: undefined };
           // Over the page's data, as in @11ty/webc's `getData`.
           if (k !== "$data" && Object.hasOwn(helpers, k)) return helpers[k];
-          // Whatever the script reads that isn't its own, even if this page has no such key.
+          read(k);
+          return k === "$data" ? page : page[k];
+        },
+        // Whatever the script reads that isn't its own, even if this page has no such key.
+        missing: (k) => {
           read(String(k));
-          if (k === "$data") return page;
-          return has(k) ? page[k] : globalThis[k];
+          return globalThis[k];
+        },
+      }, {
+        // A `var` the script declares hoists out of the `with`: leave those names to it.
+        hides: (k) => own.has(k),
+        spreads: true,
+        looked: (k) => {
+          if (k !== "webc" && !Object.hasOwn(helpers, k)) read(String(k));
         },
       });
       const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
       try {
         // A top-level `return` ends the script with no data, as in webc.
-        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`).call(scope, scope)) ?? {};
+        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`).call(self, scope)) ?? {};
       } catch (e) {
         if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
@@ -9609,29 +9709,35 @@ async function handle(req) {
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
-      const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || k in helpers || k === "page" || k === "eleventy" || !(k in globalThis)),
-        get: (t, k) => {
-          if (k === Symbol.unscopables) return undefined;
-          if (k in t) return t[k];
+      // The transform's own `type` is under all the data.
+      const typeJs = req.typeJs === true;
+      const objects = scriptObjects(code, {
+        has: (k) => k in local || k in setup || k in under || k === "$data" || k in helpers || fromPage(k) || (typeJs && k === "type"),
+        get: (k) => {
+          if (k in local) return local[k];
           if (k in setup) return setup[k];
           if (k in under) return under[k];
           if (k === "$data") return page;
           // A helper wins over the page's data of its name, as in @11ty/webc's `getData`.
           if (Object.hasOwn(helpers, k)) return helpers[k];
           if (fromPage(k)) return page[k];
+          return k in helpers ? helpers[k] : "js";
+        },
+        claims: (k) => k === "page" || k === "eleventy",
+        missing: (k) => {
           // plugin-webc's helpers write these two on the global object when they are called by name,
           // and 11ty's page renders take turns, so here it is the page that called one last.
           if (!req.pageData && (k === "page" || k === "eleventy")) {
             throw refuse(`is \`${k}\` in a component that isn't given it, which in 11ty is that of whichever page called a filter last, often another page; \`$data.${k}\` is this page's`);
           }
           // Only `this.<name>` gets here for one of JavaScript's own.
-          return k in helpers ? helpers[k] : globalThis[k];
+          return globalThis[k];
         },
-      });
+      }, { spreads: typeJs });
+      const { scope } = objects;
       let value;
       try {
-        value = await runScript(code, scope);
+        value = await runScript(code, objects);
       } catch (e) {
         if (e && e.brrrtyRefusal) return { refused: `the expression \`${shownScript(code)}\` reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);

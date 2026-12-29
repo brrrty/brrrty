@@ -5,10 +5,15 @@
 use std::fs;
 
 use brrrty_js::Value;
-use brrrty_js::runtime::{JsResult, JsRuntime, LoadedTemplate};
+use brrrty_js::runtime::{ExprMode, JsResult, JsRuntime, LoadedTemplate};
 use brrrty_node::{RunMode, Worker, find_node};
 
 mod watch;
+
+const PAGE: ExprMode = ExprMode {
+    page_data: true,
+    type_js: false,
+};
 
 fn node() -> Option<brrrty_node::NodeInfo> {
     watch::started();
@@ -471,7 +476,7 @@ fn a_scope_opens_on_page_data_holding_a_guarded_collections() {
     let opened = w.scope_open(9, &page);
     brrrty_js::traps::close(id);
     assert!(matches!(opened, JsResult::Ok(())), "{opened:?}");
-    let d = ok(w.eval_expression(9, true, "collections.post.length", &none, &none, None));
+    let d = ok(w.eval_expression(9, PAGE, "collections.post.length", &none, &none, None));
     assert_eq!(d.value, Value::Number(1.0));
 }
 
@@ -485,27 +490,27 @@ fn an_expression_is_evaluated_against_a_scope() {
     let page = Value::from_json(&serde_json::json!({ "title": "hi", "items": [1, 2] }));
     let none = Value::from_json(&serde_json::json!({}));
     assert!(matches!(w.scope_open(7, &page), JsResult::Ok(())));
-    let d = ok(w.eval_expression(7, true, "title + \"!\"", &none, &none, None));
+    let d = ok(w.eval_expression(7, PAGE, "title + \"!\"", &none, &none, None));
     assert_eq!(d.value, Value::String("hi!".into()));
-    let d = ok(w.eval_expression(7, true, "items.map(x => x * 2)", &none, &none, None));
+    let d = ok(w.eval_expression(7, PAGE, "items.map(x => x * 2)", &none, &none, None));
     let Value::Array(a) = &d.value else {
         panic!("{:?}", d.value)
     };
     assert_eq!(a.as_slice(), [Value::Number(2.0), Value::Number(4.0)]);
     // A variable the scope doesn't give is `undefined`, as in @11ty/webc; Node's globals
     // (`Math`, `process`) are still there, as they are for it.
-    let d = ok(w.eval_expression(7, true, "missing", &none, &none, None));
+    let d = ok(w.eval_expression(7, PAGE, "missing", &none, &none, None));
     assert_eq!(d.value, Value::Undefined);
     let d = ok(w.eval_expression(
         7,
-        true,
+        PAGE,
         "typeof process + Math.max(1, 2)",
         &none,
         &none,
         None,
     ));
     assert_eq!(d.value, Value::String("object2".into()));
-    let why = match w.eval_expression(7, true, "missing.x", &none, &none, None) {
+    let why = match w.eval_expression(7, PAGE, "missing.x", &none, &none, None) {
         JsResult::Refused(r) => r.why,
         other => panic!("{other:?}"),
     };
@@ -513,11 +518,11 @@ fn an_expression_is_evaluated_against_a_scope() {
     // The local layer shadows the page's data; `$data` is the page's; a component's own
     // markup (`page_data` off) doesn't see the page's keys.
     let local = Value::from_json(&serde_json::json!({ "title": "mine" }));
-    let d = ok(w.eval_expression(7, true, "title + $data.title", &local, &none, None));
+    let d = ok(w.eval_expression(7, PAGE, "title + $data.title", &local, &none, None));
     assert_eq!(d.value, Value::String("minehi".into()));
     let d = ok(w.eval_expression(
         7,
-        false,
+        ExprMode::default(),
         "typeof items + $data.items.length",
         &none,
         &none,
