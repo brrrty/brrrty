@@ -1,0 +1,16 @@
+# An object of the site's data may lack a key that 11ty has there (`brrrty_js::traps`). A template
+# that could tell must be refused, so this crate reads objects only through what records the read.
+disallowed-methods = [
+    { path = "indexmap::IndexMap::get", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::get`" },
+    { path = "indexmap::IndexMap::get_full", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::get`" },
+    { path = "indexmap::IndexMap::get_index", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+    { path = "indexmap::IndexMap::get_key_value", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::get`" },
+    { path = "indexmap::IndexMap::contains_key", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::get`" },
+    { path = "indexmap::IndexMap::is_empty", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::is_empty`" },
+    { path = "indexmap::IndexMap::len", reason = "an object from the site's data may lack a key 11ty has: use `brrrty_js::traps::visible_len`" },
+    { path = "indexmap::IndexMap::iter", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+    { path = "indexmap::IndexMap::keys", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+    { path = "indexmap::IndexMap::values", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+    { path = "indexmap::IndexMap::first", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+    { path = "indexmap::IndexMap::last", reason = "an object from the site's data may lack a key 11ty has: use `Value::js_entries`" },
+]

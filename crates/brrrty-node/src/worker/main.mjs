@@ -1984,9 +1984,18 @@ function wroteOnto({ own, sent, log }) {
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
 // of the item or its `data`, or the key there whose value holds what was written to. Not the latter
 // when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
-function lostWrites({ items, log }, succeeded) {
+//
+// For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
+// each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
+// 11ty's may write more there.
+function lostWrites({ items, log, ended = false }, succeeded) {
   const found = new Map();
-  const add = (i, inData, key) => found.set(`${i} ${inData} ${key}`, [i, inData, toWellFormed(key)]);
+  const add = (i, inData, key, inside = null) => {
+    const id = `${i} ${inData} ${key}`;
+    // One written itself is unknown whole.
+    if (inside === null) found.set(id, [i, inData, toWellFormed(key)]);
+    else if (!found.has(id)) found.set(id, [i, inData, toWellFormed(key), inside]);
+  };
   const raws = items.map((item) => {
     const raw = unwrapProxy(item);
     const data = reflectOwnDescriptor(raw, "data");
@@ -1997,12 +2006,16 @@ function lostWrites({ items, log }, succeeded) {
     places.set(item, [i, false]);
     if (data !== null) places.set(data, [i, true]);
   });
-  const within = new Set();
+  // Each with the keys written, or `null` where one isn't known.
+  const within = new Map();
   for (const [target, key] of log) {
     const at = places.get(target);
     // With no key (a list reordered, a date set), the change is somewhere inside `target`.
     if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
-    else if (at === undefined) within.add(target);
+    else if (at === undefined) {
+      const keys = within.has(target) ? within.get(target) : new Set();
+      within.set(target, keys === null || typeof key !== "string" ? null : keys.add(key));
+    }
   }
   if (within.size && !succeeded) {
     const seen = new Map();
@@ -2027,12 +2040,46 @@ function lostWrites({ items, log }, succeeded) {
         for (const k of Reflect.ownKeys(from)) {
           if (typeof k !== "string" || (!inData && k === "data")) continue;
           const d = reflectOwnDescriptor(from, k);
-          if (d !== undefined && "value" in d && holdsOne(d.value)) add(i, inData, k);
+          if (d !== undefined && "value" in d && holdsOne(d.value)) add(i, inData, k, inData && ended ? pathsWritten(d.value, within, holdsOne) : null);
         }
       }
     });
   }
   return [...found.values()];
+}
+
+const MAX_PATHS = 64;
+
+// The path from `value` of each key written inside it, in the order its object lists them, where all
+// that leads to them is plain objects. `null`: they can't all be told that way, or one is gone.
+// `within`: the keys written, by object.
+function pathsWritten(value, within, holdsOne) {
+  const paths = [];
+  const path = [];
+  const above = new Set();
+  const walk = (v) => {
+    v = unwrapProxy(v);
+    const proto = Array.isArray(v) || utilTypes.isProxy(v) ? undefined : Object.getPrototypeOf(v);
+    if (proto === undefined || (proto !== null && Object.getPrototypeOf(proto) !== null) || above.has(v)) return false;
+    if (within.has(v)) {
+      const keys = within.get(v);
+      if (keys === null || ![...keys].every((k) => reflectOwnDescriptor(v, k)?.enumerable)) return false;
+      for (const k of Reflect.ownKeys(v).filter((k) => keys.has(k))) paths.push([...path, k].map(toWellFormed));
+    }
+    if (paths.length > MAX_PATHS) return false;
+    above.add(v);
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (d === undefined || !("value" in d) || !holdsOne(d.value)) continue;
+      if (typeof k !== "string") return false;
+      path.push(k);
+      if (!walk(d.value)) return false;
+      path.pop();
+    }
+    above.delete(v);
+    return true;
+  };
+  return walk(value) ? paths : null;
 }
 
 function noteWrite(target, key) {

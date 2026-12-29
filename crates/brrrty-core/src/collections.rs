@@ -18,7 +18,7 @@ use rayon::prelude::*;
 
 use crate::data::clean_tags;
 use crate::frontmatter::Data;
-use crate::item_links::{OldItem, Remade, holds_none};
+use crate::item_links::{Carver, OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionFailure, CollectionInput, CollectionPage, ConfigCollection,
@@ -1114,6 +1114,11 @@ const KEPT_DATA_KEYS: [&str; 6] = [
     "templateEngineOverride",
 ];
 
+/// Whether Brrrty reads inside the value of `key` itself, so that it can't lack a part of it.
+fn reads_inside(key: &str) -> bool {
+    key == "pagination" || key.starts_with("eleventy")
+}
+
 /// Whether a lost write to `key`, of an item or (`in_data`) of its data, leaves it as it was.
 pub(crate) fn keeps_lost(in_data: bool, key: &str) -> bool {
     if in_data {
@@ -1174,11 +1179,24 @@ impl ItemWrites {
         why: &str,
         note: &mut impl FnMut(&str, &str),
     ) {
+        if lost.is_empty() {
+            return;
+        }
+        let versions = self.versions.values().flatten();
+        let mut carver = Carver::new(versions.chain(added.iter().map(|p| &p.item)));
         for w in lost {
             if w.page >= added.len() || keeps_lost(w.in_data, &w.key) {
                 continue;
             }
             self.stale = true;
+            if let Some(rest) = self.without(&added[w.page], &w, &mut carver) {
+                for key in w.inside.iter().filter_map(|path| path.last()) {
+                    note(key, why);
+                }
+                let written = self.pages.entry(w.page).or_default();
+                written.data.insert(w.key, rest);
+                continue;
+            }
             note(&w.key, why);
             let written = self.pages.entry(w.page).or_default();
             if w.in_data {
@@ -1192,6 +1210,31 @@ impl ItemWrites {
                 written.lost_own.insert(w.key, why.to_string());
             }
         }
+    }
+
+    /// What `page` has under the key of `w` but for what was written inside it, which is withheld.
+    /// `None` where only all of it can be: the key is lost, or something else gives its value.
+    fn without(
+        &mut self,
+        page: &Page,
+        w: &brrrty_js::functions::LostWrite,
+        carver: &mut Carver,
+    ) -> Option<Value> {
+        if !w.in_data || w.inside.is_empty() || reads_inside(&w.key) {
+            return None;
+        }
+        let written = self.pages.get(&w.page);
+        if written.is_some_and(|p| p.lost_data.contains_key(&w.key)) {
+            return None;
+        }
+        let data = object(object(&page.item)?.get("data")?)?;
+        // Not known yet: a computed function sets it, or a part of it, later.
+        if brrrty_js::traps::withheld_keys(data).is_some_and(|keys| keys.contains(&w.key)) {
+            return None;
+        }
+        let now = written.and_then(|p| p.data.get(&w.key));
+        let now = now.or_else(|| data.get(&w.key))?;
+        self.remade.without(now, &w.inside, carver)
     }
 
     /// Bring `remade` up to date with what was written onto the items of `added`.
@@ -1632,6 +1675,7 @@ pub(crate) fn build(
                             page: w.page,
                             in_data: w.in_data,
                             key: w.key.clone(),
+                            inside: Vec::new(),
                         })
                         .collect();
                     if let Err((k, page)) = writes.apply(&added, out.writes) {

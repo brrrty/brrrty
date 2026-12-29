@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use brrrty_js::Value;
+use brrrty_js::{Value, traps};
 use indexmap::IndexMap;
 
 use super::{
@@ -143,11 +143,11 @@ fn element(v: &Value, last: bool) -> Value {
         }
         Value::Object(o) => {
             // An object with a numeric `length` reads like an array.
-            match o.get("length") {
+            match traps::get(o, "length") {
                 Some(Value::Number(len)) => {
                     let index = if last { len - 1.0 } else { 0.0 };
                     if index >= 0.0 && index.fract() == 0.0 {
-                        o.get(&ops::num(index)).cloned().unwrap_or_else(undefined)
+                        traps::get(o, &ops::num(index)).unwrap_or_else(undefined)
                     } else {
                         undefined()
                     }
@@ -178,7 +178,7 @@ pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
     let len = match v.to_value() {
         Value::String(s) => Value::Number(utf16_len(&s) as f64),
         Value::Array(a) => Value::Number(a.len() as f64),
-        Value::Object(o) => o.get("length").cloned().unwrap_or(Value::Undefined),
+        Value::Object(o) => traps::get(&o, "length").unwrap_or(Value::Undefined),
         // A function's `length` is its parameter count: JavaScript's to say.
         Value::Function(_) => {
             brrrty_js::functions::used_as_value("reads the size of");
