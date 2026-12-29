@@ -539,9 +539,9 @@ pub(super) fn sort_natural(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
 // ---- searching --------------------------------------------------------------------------
 
 /// `matches(value, expected)`.
-fn matches(value: &Val, expected: Option<&Val>) -> bool {
+fn matches(r: &Renderer<'_>, value: &Val, expected: Option<&Val>) -> bool {
     match expected {
-        None | Some(Val::V(Value::Undefined)) => value.truthy(),
+        None | Some(Val::V(Value::Undefined)) => r.truthy(value),
         Some(e) => ops::equals(value, e),
     }
 }
@@ -560,7 +560,7 @@ fn each_match(
     let path = scope_path(r, &property)?;
     for (i, item) in items.iter().enumerate() {
         let value = eval_on(r, path.as_ref(), item)?;
-        let matched = matches(&value, a.get(1));
+        let matched = matches(r, &value, a.get(1));
         if !visit(i, item, matched) {
             break;
         }

@@ -4577,6 +4577,7 @@ fn build_once(
         timezone: Tz::Local,
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
+    engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
     engine.set_default_zone(
         opts.config
             .date_time_zone

@@ -150,6 +150,8 @@ pub struct Engine {
     pub(crate) timezone_offset: Option<f64>,
     /// `setDateTimeZone`'s zone: the `date` filter's default when `timezone_offset` is unset.
     pub(crate) default_zone: Option<(String, &'static brrrty_js::tz::Zone)>,
+    /// LiquidJS's `jsTruthy` option: conditions take what JavaScript takes as true.
+    pub(crate) js_truthy: bool,
     pub(crate) filters: HashMap<String, Filter>,
     /// Bytes a render may write in all, captures included.
     pub(crate) output_limit: usize,
@@ -175,6 +177,7 @@ impl Engine {
             options: opts,
             timezone_offset: None,
             default_zone: None,
+            js_truthy: false,
             filters,
             output_limit: OUTPUT_LIMIT,
             raw_blocks: HashMap::new(),
@@ -195,6 +198,12 @@ impl Engine {
     /// `name` is the zone as the config spells it.
     pub fn set_default_zone(&mut self, zone: Option<(String, &'static brrrty_js::tz::Zone)>) {
         self.default_zone = zone;
+    }
+
+    /// Sets LiquidJS's `jsTruthy` option: `""`, `0` and `NaN` are false, not only `false`,
+    /// `null` and `undefined`.
+    pub fn set_js_truthy(&mut self, on: bool) {
+        self.js_truthy = on;
     }
 
     pub fn options(&self) -> &EngineOptions {

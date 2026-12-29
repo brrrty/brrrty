@@ -13,7 +13,8 @@ pub(super) fn if_tag(
     out: &mut String,
 ) -> R<()> {
     for b in branches {
-        if r.eval_filtered(&b.condition)?.truthy() {
+        let v = r.eval_filtered(&b.condition)?;
+        if r.truthy(&v) {
             return r.render_nodes(&b.body, out);
         }
     }
@@ -29,7 +30,8 @@ pub(super) fn unless(
     out: &mut String,
 ) -> R<()> {
     for (i, b) in branches.iter().enumerate() {
-        let truthy = r.eval_filtered(&b.condition)?.truthy();
+        let v = r.eval_filtered(&b.condition)?;
+        let truthy = r.truthy(&v);
         if truthy != (i == 0) {
             return r.render_nodes(&b.body, out);
         }
