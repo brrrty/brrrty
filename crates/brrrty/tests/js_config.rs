@@ -5398,6 +5398,44 @@ fn a_webc_setup_that_follows_the_page_is_refused() {
     }
 }
 
+/// brrrty#1352: a filter called `type` is that, not the transform's own `type`, in a
+/// `webc:type="js"`, and a helper called on `this` reads the script's data there. The expected bytes
+/// are 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/webc-this`).
+#[test]
+fn webc_type_js_reads_a_filter_called_type_and_calls_helpers_on_this() {
+    if !has_node() {
+        return;
+    }
+    let page = r#"---
+title: Hi
+---
+<p><script webc:type="js">typeof type + type("x");</script></p>
+<p @text="typeof type"></p>
+<p @text="this.told()"></p>
+<p @text="told()"></p>
+<p><script webc:type="js">this.told();</script></p>
+"#;
+    let config = r#"export default function (config) {
+  config.addTemplateFormats("webc");
+  config.addFilter("type", (s) => `T${s}`);
+  config.addFilter("told", function () { return [this.title, this.page.url, "title" in this].join(); });
+  return { dir: { input: "src" }, htmlTemplateEngine: "webc" };
+}
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{ \"type\": \"module\" }\n"),
+        ("eleventy.config.js", config),
+        ("src/a.webc", page),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "<p>functionTx</p>\n<p>function</p>\n<p>Hi,/a/,false</p>\n<p>,/a/,false</p>\n<p>Hi,/a/,false</p>\n"
+    );
+}
+
 /// `page` in a component that isn't given it is, in 11ty, that of whichever page called a filter
 /// last: plugin-webc's helpers write it on the global object. Six pages with one such component all
 /// got `/f/` (corpus `probes/webc-global-page`), so it is refused, and `$data.page` is the page's.
