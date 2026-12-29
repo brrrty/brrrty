@@ -157,6 +157,8 @@ pub(crate) struct AfterCollections {
     what: Late,
     /// The template's data has the key this sets, on a page where that can hide it.
     clashes: bool,
+    /// Until it runs, the key holds `""` in 11ty: see [`AfterCollections::is_empty_until_run`].
+    empty: bool,
 }
 
 /// What a deferred entry is.
@@ -172,6 +174,14 @@ impl AfterCollections {
     /// The top-level data key it sets.
     pub(crate) fn root(&self) -> &str {
         &self.path[0]
+    }
+
+    /// Whether 11ty has `""` under [`AfterCollections::root`] while the collections are made:
+    /// it sets the whole key, to a function or a string, and the page's data had no value there,
+    /// which 11ty would keep. An object is shared with the page, so it later shows the value, and
+    /// a list is `""` in one 11ty and its unrendered parts in another.
+    pub(crate) fn is_empty_until_run(&self) -> bool {
+        self.empty
     }
 
     /// Whether it is a JavaScript function, which gets the page's data itself.
@@ -587,6 +597,8 @@ impl Plan {
                 key: names[i].clone(),
                 what,
                 clashes: false,
+                empty: leaf.path.len() == 1
+                    && matches!(leaf.value, Value::Function(_) | Value::String(_)),
             });
         }
         let now = order.into_iter().filter(|i| !later.contains(i)).collect();
@@ -923,6 +935,7 @@ impl Plan {
                 .into_iter()
                 .map(|d| AfterCollections {
                     clashes: hiding.under(&d.path).is_some(),
+                    empty: d.empty && !base.contains_key(d.root()),
                     ..d
                 })
                 .collect(),

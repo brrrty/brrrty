@@ -126,3 +126,27 @@ fn a_late_key_that_holds_no_single_empty_value_is_still_refused() {
         );
     }
 }
+
+/// The copy holds `collections` too, which Brrrty doesn't hand over: reading it on the copy is
+/// refused, never printed as nothing.
+#[test]
+fn collections_on_a_copy_of_an_items_data_is_refused_when_read() {
+    if !has_node() {
+        return;
+    }
+    for read in [
+        "{{ c.data.collections.copies.length }}",
+        "{% if c.data.collections %}yes{% else %}no{% endif %}",
+        "{{ c.data.collections }}",
+    ] {
+        let t = site(
+            "{ url: item.url, data: { ...item.data } }",
+            "total: n",
+            &format!("{{% for c in collections.copies %}}{read}{{% endfor %}}"),
+        );
+        let o = build(t.path());
+        assert_eq!(o.status.code(), Some(1), "{read}: {}", text(&o));
+        assert_eq!(written(&t, "index.html"), "", "{read}: {}", text(&o));
+        assert!(text(&o).contains("collections"), "{read}: {}", text(&o));
+    }
+}

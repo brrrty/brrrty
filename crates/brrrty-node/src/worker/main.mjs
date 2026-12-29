@@ -5805,7 +5805,8 @@ function place(o, k, v) {
   if (v === HOLE) {
     delete o[k];
   } else if (v instanceof Trap) {
-    (v.onUse ? trapOnUse : trapKey)(o, k, v.why);
+    if (v.onUse === 1) trapOnUse(o, k, v.why);
+    else trapKey(o, k, v.why, v.onUse === 2);
     if (Array.isArray(o)) trappedLists.add(o);
   } else if (v instanceof Held) {
     placeHeld(o, k, v);
@@ -7134,8 +7135,11 @@ function fillContent(req) {
 }
 
 const trapWhys = new WeakMap();
-function trapKey(o, k, why) {
+// With `emptyInCollections`, the key is one a computed function sets once the collections are
+// made: a collection callback of the config, which 11ty runs before that, reads `""`.
+function trapKey(o, k, why, emptyInCollections = false) {
   const get = () => {
+    if (emptyInCollections && itemWrites !== null) return "";
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
       if (id !== undefined) S().itemTrapIds.add(id);
@@ -7171,6 +7175,7 @@ function trapOnUse(o, k, why) {
     ownKeys: fail,
     getPrototypeOf: fail,
   });
+  useTraps.add(placeholder);
   Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
 }
 
