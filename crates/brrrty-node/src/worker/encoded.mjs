@@ -16,6 +16,8 @@ const encodedImages = new Map();
 const encodedTo = new Map();
 // What was set for the whole process: by function of the addon.
 const encoderSet = [];
+// How many sources were hashed (`BRRRTY_JS_TRACE`).
+let encodedHashes = 0;
 const encodedStat = fs.statSync;
 const encodedOpen = fs.openSync;
 const encodedRead = fs.readSync;
@@ -57,6 +59,7 @@ function encodedKey(addon, options) {
       const { buffer, byteOffset, byteLength } = input.buffer;
       const bytes = Buffer.from(buffer, byteOffset, byteLength);
       if (input.file || !isPicture(bytes)) return null;
+      encodedHashes++;
       source = sha256(bytes);
     } else {
       if (typeof input.file !== "string" || input.file === "") return null;
@@ -168,4 +171,7 @@ function noteEncoded(key, to, options, file, warned, got) {
 }
 
 // All of them so far, for the replays.
-const encodedSoFar = () => [...encodedImages].filter(([key, [to]]) => encodedTo.get(to) === key);
+function encodedSoFar() {
+  if (process.env.BRRRTY_JS_TRACE && encodedHashes > 0) process.stderr.write(`note: ${encodedHashes} sources of images were hashed\n`);
+  return [...encodedImages].filter(([key, [to]]) => encodedTo.get(to) === key);
+}

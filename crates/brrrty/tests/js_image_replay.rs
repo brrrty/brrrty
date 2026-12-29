@@ -218,3 +218,58 @@ fn two_images_written_to_one_file_are_encoded_again() {
     assert!(ok, "{all}");
     assert_eq!(encoded, 3 * PAGES, "{all}");
 }
+
+/// How many sources the build's own Node hashed.
+fn hashed(all: &str) -> usize {
+    all.lines()
+        .filter_map(|l| l.strip_prefix("note: ")?.split_once(" sources of images"))
+        .filter_map(|(n, _)| n.parse().ok())
+        .next_back()
+        .unwrap_or(0)
+}
+
+/// eleventy-img makes several files of one source, each from a copy of its bytes (#1268).
+#[test]
+fn a_source_is_hashed_once_for_all_its_images() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "const bytes = fs.readFileSync(src);
+        for (const f of ['a', 'b', 'c']) await sharp(structuredClone(bytes)).toFile(`_site/img/${n}${f}.webp`);
+        return 'made';",
+    );
+    let (ok, all, encoded) = build(t.path());
+    assert!(ok, "{all}");
+    assert_eq!((encoded, hashed(&all)), (3 * PAGES, PAGES), "{all}");
+}
+
+/// Bytes that change between two images, or while one is encoded, are looked at again.
+#[test]
+fn a_source_changed_in_place_is_another_source() {
+    if !has_node() {
+        return;
+    }
+    // The second image is made from other bytes of the same length, in the same memory.
+    let t = site(
+        "const bytes = fs.readFileSync(src);
+        const one = await sharp(bytes).toFile(`_site/img/${n}a.webp`);
+        bytes[bytes.length - 1] = 0;
+        const two = await sharp(bytes).toFile(`_site/img/${n}b.webp`);
+        return 'made';",
+    );
+    let (ok, all, encoded) = build(t.path());
+    assert!(ok, "{all}");
+    assert_eq!((encoded, hashed(&all)), (2 * PAGES, 2 * PAGES), "{all}");
+    // Changed while it is read: what was written isn't known to be of either.
+    let t = site(
+        "const bytes = fs.readFileSync(src);
+        const made = sharp(bytes).toFile(out);
+        bytes[bytes.length - 1] = 0;
+        await made;
+        return 'made';",
+    );
+    let (ok, all, encoded) = build(t.path());
+    assert!(ok, "{all}");
+    assert_eq!(encoded, 3 * PAGES, "{all}");
+}
