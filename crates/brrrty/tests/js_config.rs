@@ -779,6 +779,45 @@ fn a_safestring_given_to_a_config_filter_is_a_safestring() {
     );
 }
 
+/// pnpm puts `nunjucks` beside `@11ty/eleventy`, not in the site's `node_modules`: it is still
+/// the copy 11ty loads, so the filter gets its `SafeString` (brrrty#1156).
+#[test]
+fn a_safestring_is_made_with_the_nunjucks_only_11ty_can_reach() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/index.js",
+                "module.exports = {};",
+            ),
+            (
+                "node_modules/@11ty/eleventy/node_modules/nunjucks/index.js",
+                NUNJUCKS_STANDIN,
+            ),
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addFilter("up", (s) => (s instanceof String) + ":" + String(s).toUpperCase());
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/a.njk", r#"{{ "a&b" | escape | up }}"#),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "true:A&amp;AMP;B"
+    );
+}
+
 /// Without the site's `nunjucks` to build a `SafeString` with, the call is refused, naming it.
 #[test]
 fn a_safestring_given_to_a_config_filter_without_nunjucks_refuses_naming_it() {
