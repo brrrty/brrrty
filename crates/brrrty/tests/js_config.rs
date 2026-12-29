@@ -966,7 +966,7 @@ fn a_liquid_filter_reads_the_pages_data_from_this_context() {
     return list.map((s) => s.replace("{title}", env.title));
   });
   c.addFilter("keys", function () {
-    return Object.keys(this.context.environments).sort().join(",");
+    return Object.keys(this.context.environments).join(",");
   });
 };
 "#;
@@ -992,7 +992,71 @@ fn a_liquid_filter_reads_the_pages_data_from_this_context() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "[Home - - -][Home - - -]\n0 1 2\n<p>Home - -</p>\n\nHome a|b Home\nSite /  base.liquid -\ncollections,count,eleventy,items,layout,page,pkg,site,title\n<footer>Home - Site</footer>\n"
+        "[Home - - -][Home - - -]\n0 1 2\n<p>Home - -</p>\n\nHome a|b Home\nSite /  base.liquid -\nsite,eleventy,pkg,layout,title,items,page,collections,count\n<footer>Home - Site</footer>\n"
+    );
+}
+
+/// `increment` and `decrement` add a counter to the data when they first run, so the keys are in
+/// that order. The output is 11ty 3.1.8's.
+#[test]
+fn a_liquid_filter_sees_counters_in_the_order_they_were_made() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("keys", function () { return Object.keys(this.context.environments).join(","); });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_includes/count.liquid", "{% increment inner %}"),
+            (
+                "index.liquid",
+                "---\nzed: 5\n---\n{% increment zeta %}{% increment alpha %}{% include \"count\" %}{% decrement zed %}{% increment beta %}{% increment alpha %}\n{{ \"\" | keys }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "000401\neleventy,pkg,zed,page,collections,zeta,alpha,inner,beta"
+    );
+}
+
+/// Where Brrrty has no `environments` for a filter, one that only has the word `context` in its
+/// source still runs, before and after the same filter ran where there are some. The output is
+/// 11ty 3.1.8's.
+#[test]
+fn a_liquid_filter_that_only_names_context_runs_without_environments() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("note", function (s) { const context = { a: 1 }; return s + context.a; });
+  c.addFilter("arrow", (s, context) => s + (context || "none"));
+  c.addAsyncFilter("later", async function (s) { const context = "c"; return s + context; });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "_includes/part.liquid",
+                "[{{ \"x\" | note }}{{ \"x\" | arrow }}{{ \"x\" | later }}{{ \"x\" | arrow: p }}]",
+            ),
+            (
+                "index.liquid",
+                "{% render \"part\", p: \"P\" %}{{ \"o\" | note }}{{ \"o\" | arrow }}{% render \"part\", p: \"P\" %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "[x1xnonexcxP]o1onone[x1xnonexcxP]"
     );
 }
 
