@@ -467,7 +467,10 @@ fn a_layout_or_an_include_that_does_not_read_the_data() {
             ("src/f.njk", "{% include 'in.njk' %}"),
             ("src/g.njk", "{% set n = 'foot' %}{% include n + '.njk' %}"),
             ("src/h.liquid", "---\nlayout: top.liquid\n---\nh"),
-            ("src/i.liquid", "{% include 'deep.njk' %}"),
+            // 11ty renders Liquid pages before `a`, and their layouts after it.
+            ("src/_includes/deep.liquid", "{% include 'deep.njk' %}"),
+            ("src/i.liquid", "---\nlayout: deep.liquid\n---\n"),
+            ("src/j.liquid", "{% include 'deep.njk' %}"),
         ],
         &[
             ("A", Some("<p>A</p>A")),
@@ -481,6 +484,7 @@ fn a_layout_or_an_include_that_does_not_read_the_data() {
             ("g", None),
             ("h", Some("<a href=\"/nums/\">nums</a>h")),
             ("i", None),
+            ("j", Some("312")),
         ],
     );
 }
@@ -502,16 +506,23 @@ fn a_partial_that_does_not_see_the_pages_data() {
             ),
             ("src/_includes/r.liquid", shows),
             ("src/b.njk", "{% import 'm.njk' as x %}{{ x.m() }}"),
-            ("src/c.liquid", "{% render 'r' %}"),
+            ("src/_includes/c.liquid", "{% render 'r' %}"),
+            ("src/c.liquid", "---\nlayout: c.liquid\n---\n"),
             (
                 "src/d.njk",
                 "{% import 'm.njk' as x with context %}{{ x.m() }}",
             ),
-            ("src/e.liquid", "{% render 'r', nums: nums %}"),
+            (
+                "src/f.njk",
+                "{% macro m(nums) %}[{{ nums.list }}]{% endmacro %}{{ m() }}{{ m('x') }}",
+            ),
+            ("src/_includes/e.liquid", "{% render 'r', nums: nums %}"),
+            ("src/e.liquid", "---\nlayout: e.liquid\n---\n"),
         ],
         &[
             ("b", Some("[]")),
             ("c", Some("[]")),
+            ("f", Some("[][]")),
             ("d", None),
             ("e", None),
         ],
@@ -537,8 +548,10 @@ fn what_else_a_changed_data_file_holds() {
         ("src/b.njk", b.as_str()),
         ("src/c.njk", c.as_str()),
         ("src/d.njk", "{% set k = 'list' %}{{ site[k] }}"),
-        ("src/e.liquid", "{{ site.list.size }}"),
-        ("src/f.liquid", "{{ site['title'] }}"),
+        ("src/_includes/e.liquid", "{{ site.list.first }}"),
+        ("src/e.liquid", "---\nlayout: e.liquid\n---\n"),
+        ("src/_includes/f.liquid", "{{ site['title'] }}"),
+        ("src/f.liquid", "---\nlayout: f.liquid\n---\n"),
         ("src/g.njk", "{% set s = site %}{{ s.list }}"),
     ];
     let mut files = pages.to_vec();

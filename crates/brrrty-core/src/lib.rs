@@ -29,6 +29,7 @@ mod minimatch;
 pub mod options;
 mod order;
 pub mod page;
+mod page_reads;
 mod paginate;
 pub mod passthrough;
 pub mod permalink;

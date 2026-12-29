@@ -35,6 +35,7 @@ use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
+use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
@@ -48,6 +49,7 @@ use crate::render::{
     names_js, override_engines,
 };
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
+use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
@@ -6486,7 +6488,7 @@ fn build_once(
             // Each try is a render of its own to the replay check.
             let _unit = names
                 .is_some()
-                .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+                .then(|| UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i));
             let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let _guard = traps::install(settled.clone());
             // A function that reads an item's content the worker wasn't sent
@@ -6574,7 +6576,7 @@ fn build_once(
         .filter(|&i| writes(&prepared[i]))
         .map(|i| -> Ready<'_> {
             let p = &prepared[i];
-            let _unit = UnitGuard::enter_page(format!("6 layout {}", p.label()), i);
+            let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
             let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
             let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
             if let Some(problem) = unsupported_layout(p) {
@@ -6895,7 +6897,7 @@ fn build_once(
             let (i, p) = (r.page, &prepared[r.page]);
             let content = contents.content(i).ok()?;
             let label = format!("layout {}", p.label());
-            let _unit = UnitGuard::enter_page(format!("6 {label}"), i);
+            let _unit = UnitGuard::enter_layouts(format!("6 {label}"), i);
             // Nothing it gives is used, so its calls aren't the replay check's either.
             if let Some(u) = brrrty_js::functions::unit() {
                 brrrty_js::functions::supersede(u.id);
@@ -7116,6 +7118,7 @@ fn build_once(
             made: &|list| turns.as_ref().and_then(|t| t.reorders.made(list)),
             item_reads: turns.is_some(),
             page_data: &|i| &prepared[i].data,
+            folders: dir_data.ran_data().collect(),
         },
     );
     if !shared_calls.is_empty() {
@@ -7180,54 +7183,89 @@ fn build_once(
             }
         }
     }
-    // Which pages read global data isn't noted, so none that 11ty renders afterwards is written,
-    // unless nothing it is made of can reach what changed. Layouts render after every page's content.
-    let item_reads = turns.is_some();
-    if shared_calls
-        .iter()
-        .any(|c| c.anywhere || !c.global.is_empty())
-    {
+    // The others that show what changed, told by what their templates read of their data. Layouts
+    // render after every page's content.
+    let mut page_reads = PageReads::new(&langs);
+    let mut looked_for = HashSet::new();
+    for call in &shared_calls {
+        if !call.anywhere && call.values.is_empty() {
+            continue;
+        }
+        let source = &prepared[call.page].source;
+        // `shared_calls` has the first page's first.
+        if !looked_for.insert((Arc::as_ptr(source), call.key())) {
+            continue;
+        }
+        let mut shows = |i: usize, layouts: bool| {
+            let page = &prepared[i];
+            let paths = if traps::data_handed(i, layouts) {
+                None
+            } else if layouts {
+                page_reads.layouts(page.layouts())
+            } else {
+                page_reads.page(
+                    &page.source.engines,
+                    page.source.real.as_deref(),
+                    &page.source.body,
+                )
+            };
+            let through = if layouts {
+                layout_drawn[i].as_ref().map(|l| &l.through)
+            } else {
+                Some(contents.through(i))
+            };
+            let in_items = through.is_some_and(|through| {
+                let view = View {
+                    data: &page.data,
+                    reads: &|_| false,
+                    through,
+                };
+                let mut all = call.values.iter().flat_map(|v| v.addresses());
+                all.any(|v| reach.shows_in_items(&view, v))
+            });
+            in_items
+                || call.shown_by(&Rendering {
+                    data: &page.data,
+                    paths: paths.as_deref(),
+                    same_template: Arc::ptr_eq(source, &page.source),
+                    item_reads: turns.is_some(),
+                })
+        };
+        let mut shown_in: Vec<bool> = (0..prepared.len())
+            .map(|i| i > call.page && shows(i, false))
+            .collect();
+        // And those that show the content of one of them.
+        loop {
+            let more: Vec<usize> = (0..prepared.len())
+                .filter(|&i| !shown_in[i])
+                .filter(|&i| {
+                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
+                    read.iter().any(|&j| shown_in[j])
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for i in more {
+                shown_in[i] = true;
+            }
+        }
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            let page = &prepared[i];
-            let source = &page.source;
-            let alone = page.layouts().is_empty();
-            // Liquid's `{{ [name] }}` reads a variable the text doesn't name.
-            let named = match source.engines {
-                Engines::Raw => true,
-                Engines::Template(lang) | Engines::Markdown { pre: Some(lang) } => {
-                    lang == crate::templates::Lang::Nunjucks
-                        || lang == crate::templates::Lang::Liquid && !source.body.contains('[')
-                }
-                Engines::Markdown { pre: None } => true,
-                Engines::Js(_)
-                | Engines::MarkdownJs(_)
-                | Engines::HtmlJs(_)
-                | Engines::JsMarkdown(_) => false,
+            let in_layouts = |i: usize| {
+                let read = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
+                read.iter().any(|&j| shown_in[j])
             };
-            let seen = alone && named && item_reads && source.feed.is_none();
-            let seen = seen && !traps::data_handed(i);
-            let view = View {
-                data: &page.data,
-                reads: &|_| false,
-                through: contents.through(i),
-            };
-            let mut shows = |g: &crate::shared_writes::GlobalList| {
-                !seen
-                    || reach.shows_item_list(&view, &g.list)
-                    || g.may_show(&[&source.body], &page.data)
-            };
-            let call = shared_calls
-                .iter()
-                .filter(|c| i > c.page || !alone)
-                .find(|c| c.anywhere || c.global.iter().any(&mut shows));
-            let Some(call) = call else { continue };
+            let wrapped = !prepared[i].layouts().is_empty();
+            if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
+                continue;
+            }
             let by = prepared[call.page].source.shown.display();
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
-                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and Brrrty can't tell whether this page shows it: {}",
+                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and this page may show it: {}",
                     call.function.as_deref().unwrap_or("a function"),
                     call.why
                 ),

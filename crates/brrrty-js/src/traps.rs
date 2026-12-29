@@ -359,21 +359,26 @@ pub fn shared_writes() -> Vec<SharedWrite> {
     v
 }
 
-/// The pages (as [`SharedWrite::page`]) whose data went to a function whole, which may read any of it.
-static DATA_HANDED: LazyLock<RwLock<HashSet<usize>>> = LazyLock::new(RwLock::default);
+/// The pages (as [`SharedWrite::page`]) whose data went to a function whole, which may read any of
+/// it, each with whether a layout's render did that.
+static DATA_HANDED: LazyLock<RwLock<HashSet<(usize, bool)>>> = LazyLock::new(RwLock::default);
 
 /// Note that the page being rendered hands a function all its data (`this.ctx`, a custom engine).
 pub fn note_data_handed() {
-    if let Some(page) = crate::functions::unit().and_then(|u| u.page)
-        && !data_handed(page)
+    if let Some(unit) = crate::functions::unit()
+        && let Some(page) = unit.page
+        && !data_handed(page, unit.layouts)
         && let Ok(mut pages) = DATA_HANDED.write()
     {
-        pages.insert(page);
+        pages.insert((page, unit.layouts));
     }
 }
 
-pub fn data_handed(page: usize) -> bool {
-    DATA_HANDED.read().is_ok_and(|p| p.contains(&page))
+/// Whether the render of the page's content (or, with `layouts`, of its layouts) did that.
+pub fn data_handed(page: usize, layouts: bool) -> bool {
+    DATA_HANDED
+        .read()
+        .is_ok_and(|p| p.contains(&(page, layouts)))
 }
 
 /// Forget what [`note_shared_write`] noted: a build starts.

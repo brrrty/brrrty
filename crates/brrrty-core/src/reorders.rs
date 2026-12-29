@@ -154,6 +154,7 @@ impl Reach {
         let here = match v {
             Value::Array(l) if at(l) == list => return true,
             Value::Array(l) => at(l),
+            Value::Object(o) if Arc::as_ptr(o) as usize == list => return true,
             Value::Object(o) if traps::is_item_data(o) => return false,
             Value::Object(o) => Arc::as_ptr(o) as usize,
             // value-wildcard-ok: nothing else holds a list to follow.
@@ -175,7 +176,12 @@ impl Reach {
 
     /// Whether the page read `list` from a collection item's data.
     pub fn shows_item_list(&mut self, page: &View<'_>, list: &List) -> bool {
-        self.through_items(at(list), page.through)
+        self.shows_in_items(page, at(list))
+    }
+
+    /// The same for the list or object at an address.
+    pub fn shows_in_items(&mut self, page: &View<'_>, value: usize) -> bool {
+        self.through_items(value, page.through)
     }
 
     /// Whether a render that `read` this of the collection items' data had the list from there.

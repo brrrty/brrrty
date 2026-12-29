@@ -6375,6 +6375,34 @@ async function waits(promise) {
 
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
+// Whether the function a data file exports makes its lists and objects anew on each call, going by its
+// first two: the templates it applies to then have none in common.
+const firstGiven = new Map();
+function madeAnew(file, value) {
+  const first = firstGiven.get(file);
+  if (typeof first === "boolean") return first;
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length > 0) {
+    const v = todo.pop();
+    if (!isObject(v) || seen.has(v)) continue;
+    seen.add(v);
+    if (utilTypes.isProxy(v)) continue;
+    for (const k of Object.keys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (d && "value" in d) todo.push(d.value);
+    }
+  }
+  if (first === undefined) {
+    firstGiven.set(file, seen);
+    return false;
+  }
+  let anew = true;
+  for (const v of seen) if (first.has(v)) anew = false;
+  firstGiven.set(file, anew);
+  return anew;
+}
+
 async function getDataValue(absolutePath, call, state) {
   if (!fs.existsSync(absolutePath)) return {};
   // A file of an `addDataExtension` extension: the config's parser reads it (11ty's
@@ -8506,6 +8534,7 @@ async function handle(req) {
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
       if (state.waited) fixed.waited = true;
+      if (state.called && madeAnew(req.path, root)) fixed.anew = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
