@@ -511,3 +511,92 @@ fn the_state_is_looked_at_a_fixed_number_of_times() {
     assert!(few <= 2, "{few}");
     assert_eq!(few, looks(10));
 }
+
+/// 11ty adds the pages of folders with JavaScript data files in an order that changes from build to
+/// build, so rendering one page at a time tells nothing of the handler, and it would lose what the
+/// computed function adds to other pages. The pages are as without the handler.
+#[test]
+fn where_the_order_changes_in_11ty_the_handler_is_refused_and_the_pages_stay() {
+    if !has_node() {
+        return;
+    }
+    let page =
+        "---\ndate: 2020-01-01\n---\n{{ links | sort | join(' ') if links }}{{ page.url | note }}";
+    let data = "module.exports = { tags: 'post' };";
+    let files = [
+        ("src/k/k.11tydata.js", data),
+        ("src/m/m.11tydata.js", data),
+        ("src/k/k1.njk", page),
+        ("src/m/m1.njk", page),
+    ];
+    let adds = r#"const log = []; c.addFilter("note", (u) => { log.push(u); return u; });
+  c.addGlobalData("eleventyComputed.adds", () => async (d) => {
+    const all = d.collections.all;
+    if (!all.length || d.page.fileSlug !== "k1") return 0;
+    const to = all.find((p) => p.fileSlug === "m1").data;
+    to.links = ["k1"];
+    return 1;
+  });"#;
+    let m1 = |t: &tempfile::TempDir| fs::read_to_string(t.path().join("_site/m/m1/index.html"));
+    let (t, o) = build(adds, "", &files);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(m1(&t).unwrap(), "k1/m/m1/");
+    let (t, o) = build(&format!("{adds}\n  {WRITES_LOG}"), "", &files);
+    refused(&o, "log");
+    assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
+    assert_eq!(m1(&t).unwrap(), "k1/m/m1/");
+}
+
+/// The interlinker plugin's handler prints the dead links it found, or writes them to a file.
+#[test]
+fn the_interlinkers_handler_is_compared_only_where_it_writes() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"const fs = require("fs");
+module.exports = (c, options) => {
+  const opts = Object.assign({ deadLinkReport: "console" }, options);
+  const links = { dead: [], report(to) { if (to === "console") for (const l of this.dead) console.warn(l); else fs.writeFileSync("n", this.dead.join("|")); } };
+  c.on("eleventy.after", () => { if (opts.deadLinkReport !== "none") links.report(opts.deadLinkReport); });
+  c.addFilter("find", (u) => { links.dead.push(u); return u; });
+};
+"#;
+    for (options, compared) in [
+        ("{}", false),
+        ("{ deadLinkReport: 'none' }", false),
+        ("{ deadLinkReport: 'json' }", true),
+    ] {
+        let setup = format!(
+            "c.addPlugin(require(\"@photogabble/eleventy-plugin-interlinker\"), {options});"
+        );
+        let page = "---\nlayout: in.njk\n---\nx";
+        let files = [
+            (
+                "node_modules/@photogabble/eleventy-plugin-interlinker/package.json",
+                r#"{"name":"@photogabble/eleventy-plugin-interlinker","version":"1.1.0","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/@photogabble/eleventy-plugin-interlinker/index.js",
+                plugin,
+            ),
+            ("src/y.njk", page),
+            ("src/z.njk", page),
+            (
+                "src/_includes/in.njk",
+                "---\nlayout: out.njk\n---\n{{ page.url | find }}{{ content | safe }}",
+            ),
+            (
+                "src/_includes/out.njk",
+                "{{ page.url | find }}{{ content | safe }}",
+            ),
+        ];
+        let (_t, o) = build(&setup, "", &files);
+        let out = text(&o);
+        assert_eq!(
+            out.contains("one page at a time"),
+            compared,
+            "{options}: {out}"
+        );
+        assert_eq!(o.status.success(), !compared, "{options}: {out}");
+    }
+}
