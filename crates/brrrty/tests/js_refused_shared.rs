@@ -1084,7 +1084,12 @@ fn a_layout_whose_function_shows_this_page() {
             &["z1", "z2", "z3"],
         );
         refused_or(&w[..1], &["1999|x"], &format!("{layout}: {err}"));
-        assert_eq!(w[1].as_deref(), Some("2020|x"), "{layout}: {err}");
+        if layout.contains("inThisPage") || layout.contains("spread") {
+            // It has all of its `this`, so it may have read any collection.
+            refused_or(&w[1..2], &["2020|x"], &err);
+        } else {
+            assert_eq!(w[1].as_deref(), Some("2020|x"), "{layout}: {err}");
+        }
         assert_eq!(w[2].as_deref(), Some("/z3/|x"), "{layout}: {err}");
     }
     // The page the date is of doesn't show it.

@@ -898,6 +898,23 @@ function readsOfCtx(fn) {
   return /\b(?:this|super|eval)\b|\[native code\]/.test(rest) ? null : [...names];
 }
 
+// Whether `fn` may read `this.page.date`, by its text: it names it, or uses its `this` in a way that
+// may (`helper(this)`). What it reads of `this.ctx` is seen as it does (`traps::note_vars_read`).
+const pageDateReaders = new WeakMap();
+function mayReadPageDate(fn) {
+  if (typeof fn !== "function") return false;
+  let reads = pageDateReaders.get(fn);
+  if (reads === undefined) {
+    const own = fn.brrrtyUserFn ?? fn;
+    const rest = Function.prototype.toString.call(own)
+      .replace(/\bthis\s*\??\.\s*page\s*\??\.\s*(?!date\b)[A-Za-z_$][\w$]*/g, "")
+      .replace(/\bthis\s*\??\.\s*(?:ctx|eleventy|getVariables)(?![\w$])/g, "");
+    reads = /\b(?:this|super|eval)\b|\[native code\]/.test(rest);
+    pageDateReaders.set(fn, reads);
+  }
+  return reads;
+}
+
 // Whether all `fn` does is look up the template's variable that its one parameter names:
 // `function (p) { return this.ctx[p]; }`, or with `this.getVariables()[p]`. Its result is then
 // that variable, which Brrrty has, so the call can be remembered by it.

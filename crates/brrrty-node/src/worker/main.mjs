@@ -8887,6 +8887,8 @@ function callFunction(req) {
     const key = pageKeyOf(fromWire(req.own));
     if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
   }
+  // `this` isn't watched, so the function's text says whether it may read the date there.
+  if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
   const free = touchesNoState(fn, args);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.

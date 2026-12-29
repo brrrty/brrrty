@@ -7246,6 +7246,29 @@ fn build_once(
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
         shared_writes.retain(|w| !rendered.contains(&w.page));
     }
+    // What the templates of a page read of their data.
+    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    let content_paths = |i: usize| {
+        let source = &prepared[i].source;
+        let mut reads = page_reads.borrow_mut();
+        reads.page(&source.engines, source.real.as_deref(), &source.body)
+    };
+    // Its length alone gives nothing of the collection that a call could change.
+    let only_the_length = |i: usize, name: &str| {
+        let by_functions = traps::vars_read(i, false);
+        !by_functions.reads("collections")
+            && content_paths(i).is_some_and(|paths| {
+                let mut of = paths.iter().filter(|p| p[0] == "collections").peekable();
+                of.peek().is_some()
+                    && of.all(|p| match p.get(1) {
+                        Some(n) if n == name => p.get(2).is_some_and(|k| k == "length"),
+                        Some(_) => true,
+                        None => false,
+                    })
+            })
+    };
+    // Whether page `i` may render after `page`: any may where 11ty's order isn't known.
+    let may_follow = |i: usize, page: usize| i > page || order_unknown.pages.is_some() && i != page;
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
         &crate::shared_writes::Shared {
@@ -7260,7 +7283,7 @@ fn build_once(
                     Some(l) => l.shows(name),
                     None => !prepared[i].layouts().is_empty(),
                 };
-                layouts || contents.shows(i, name)
+                layouts || contents.shows(i, name) && !only_the_length(i, name)
             },
             folders: dir_data.ran_data().collect(),
         },
@@ -7290,7 +7313,7 @@ fn build_once(
                 .iter()
                 .filter(|c| c.page != i)
                 .find_map(|call| {
-                    let content = (i > call.page).then_some(&content);
+                    let content = may_follow(i, call.page).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
                     let what = views.find_map(|view| {
                         let name = call.names.iter().find(|n| reach.shows_collection(view, n));
@@ -7329,7 +7352,6 @@ fn build_once(
     }
     // The others that show what changed, told by what their templates read of their data. Layouts
     // render after every page's content.
-    let mut page_reads = PageReads::new(&langs);
     let mut looked_for = HashSet::new();
     for call in &shared_calls {
         if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
@@ -7346,17 +7368,19 @@ fn build_once(
             let paths = if by_functions.all {
                 None
             } else if layouts {
-                page_reads.layouts(page.layouts())
+                page_reads.borrow_mut().layouts(page.layouts())
             } else {
-                page_reads.page(
-                    &page.source.engines,
-                    page.source.real.as_deref(),
-                    &page.source.body,
-                )
+                content_paths(i)
             };
             let paths = paths.map(|mut p| {
                 if !by_functions.names.is_empty() {
-                    let named = by_functions.names.iter().map(|n| vec![n.clone()]);
+                    let named = by_functions.names.iter().map(|n| {
+                        if n == traps::PAGE_DATE {
+                            vec!["page".to_string(), "date".to_string()]
+                        } else {
+                            vec![n.clone()]
+                        }
+                    });
                     Arc::make_mut(&mut p).extend(named);
                 }
                 p
@@ -7383,7 +7407,7 @@ fn build_once(
                 })
         };
         let mut shown_in: Vec<bool> = (0..prepared.len())
-            .map(|i| i > call.page && shows(i, false))
+            .map(|i| may_follow(i, call.page) && shows(i, false))
             .collect();
         // And those that show the content of one of them.
         loop {
