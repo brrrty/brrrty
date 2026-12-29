@@ -2828,6 +2828,21 @@ impl Worker {
         let Frame {
             head: reply, ok, ..
         } = frame;
+        // Whatever else the reply says.
+        if let Some(lost) = reply.get("lost").and_then(Json::as_array) {
+            let lost = lost.iter().filter_map(|w| {
+                let [page, in_data, key] = w.as_array()?.as_slice() else {
+                    return None;
+                };
+                Some(brrrty_js::functions::LostWrite {
+                    page: usize::try_from(page.as_u64()?).ok()?,
+                    in_data: in_data.as_bool()?,
+                    key: key.as_str()?.to_string(),
+                })
+            });
+            let lost: Vec<_> = lost.collect();
+            brrrty_js::functions::note_lost_writes(lost);
+        }
         if reply.get("changedArgument").is_some() {
             return JsResult::Failed(self.fail(&format!(
                 "{what} changes the data 11ty hands it (the config's global data and `eleventy`), which 11ty then merges into every page's data; Brrrty can't follow that, so return the data instead"

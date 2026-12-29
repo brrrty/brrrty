@@ -62,6 +62,8 @@ function freshState() {
     // The time this call's clock is stopped at (`req.now`), or null.
     stoppedNow: null,
     refusedInCall: null,
+    // The items the running collection callback was given, and what it wrote (see `noteLost`).
+    lost: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -1888,7 +1890,69 @@ function unwrapProxy(v) {
 }
 unwrapHook = unwrapProxy;
 
-function noteWrite() {
+// The writes of the collection callback that is running, or just ran. `endRequest` sends them with
+// its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
+// refuses what reads a key they changed.
+function noteLost(target, key) {
+  S().lost?.log.push([target, key]);
+}
+
+// `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
+// of the item or its `data`, or the key there whose value holds what was written to. Not the latter
+// when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
+function lostWrites({ items, log }, succeeded) {
+  const found = new Map();
+  const add = (i, inData, key) => found.set(`${i} ${inData} ${key}`, [i, inData, toWellFormed(key)]);
+  const raws = items.map((item) => {
+    const raw = unwrapProxy(item);
+    const data = reflectOwnDescriptor(raw, "data");
+    return [raw, data && "value" in data ? unwrapProxy(data.value) : null];
+  });
+  const places = new Map();
+  raws.forEach(([item, data], i) => {
+    places.set(item, [i, false]);
+    if (data !== null) places.set(data, [i, true]);
+  });
+  const within = new Set();
+  for (const [target, key] of log) {
+    const at = places.get(target);
+    // With no key (a list reordered, a date set), the change is somewhere inside `target`.
+    if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
+    else if (at === undefined) within.add(target);
+  }
+  if (within.size && !succeeded) {
+    const seen = new Map();
+    const holdsOne = (v) => {
+      v = unwrapProxy(v);
+      if (v === null || typeof v !== "object" || utilTypes.isProxy(v)) return false;
+      if (within.has(v)) return true;
+      if (places.has(v)) return false;
+      let held = seen.get(v);
+      if (held !== undefined) return held;
+      seen.set(v, false);
+      held = Reflect.ownKeys(v).some((k) => {
+        const d = reflectOwnDescriptor(v, k);
+        return d !== undefined && "value" in d && holdsOne(d.value);
+      });
+      seen.set(v, held);
+      return held;
+    };
+    raws.forEach(([item, data], i) => {
+      for (const [from, inData] of [[item, false], [data, true]]) {
+        if (from === null) continue;
+        for (const k of Reflect.ownKeys(from)) {
+          if (typeof k !== "string" || (!inData && k === "data")) continue;
+          const d = reflectOwnDescriptor(from, k);
+          if (d !== undefined && "value" in d && holdsOne(d.value)) add(i, inData, k);
+        }
+      }
+    });
+  }
+  return [...found.values()];
+}
+
+function noteWrite(target, key) {
+  if (target !== undefined) noteLost(target, key);
   pageKeys = new WeakMap();
   W().wrote = true;
 }
@@ -2475,6 +2539,7 @@ function listReorder(native, t, r, see) {
     Reflect.apply(native, copy, arguments);
     const after = copy.map((x) => unwrapProxy(x));
     if (after.every((x, i) => Object.is(x, t[i]))) return r;
+    noteLost(t);
     const { reordered } = S();
     const own = ownLists.get(t);
     if (own !== undefined) {
@@ -2579,25 +2644,26 @@ const membrane = {
   },
   set(t, k, v, r) {
     const follower = itemWrites ?? S().follower ?? S().drops;
+    noteLost(t, k);
     if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) noteWrite();
     else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
-    noteWrite();
+    noteWrite(t, k);
     if ("value" in d) d = { ...d, value: unwrapProxy(d.value) };
     return Reflect.defineProperty(t, k, d);
   },
   deleteProperty(t, k) {
-    noteWrite();
+    noteWrite(t, k);
     return Reflect.deleteProperty(t, k);
   },
   setPrototypeOf(t, p) {
-    noteWrite();
+    noteWrite(t);
     return Reflect.setPrototypeOf(t, p);
   },
   preventExtensions(t) {
-    noteWrite();
+    noteWrite(t);
     return Reflect.preventExtensions(t);
   },
 };
@@ -3656,7 +3722,9 @@ function takeWrote() {
   let out = false;
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
-      if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
+      if (OriginalDate.prototype.getTime.call(d) === t || Number.isNaN(t)) continue;
+      out = true;
+      noteLost(d);
     }
     st.touchedDates = new Map();
     out ||= st.wrote;
@@ -4458,7 +4526,7 @@ function plainStandIn(v) {
 // A write that answers `false` instead of throwing.
 wrapFirst(Reflect, "set", () => {}, (target, rest, r) => {
   const receiver = rest.length >= 3 ? rest[2] : target;
-  if (r === false && plainStandIn(receiver)) noteWrite();
+  if (r === false && plainStandIn(receiver)) noteWrite(receiver);
   if (r === false && exportsMode === "frozen" && isObject(receiver) && watchedObjects.has(receiver)) {
     cantVouch("the site's code sets a property of a value a data file gave (`Reflect.set`)");
   }
@@ -4477,7 +4545,7 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
   const original = Date.prototype[name];
   setFn(Date.prototype, name, function (...args) {
     if (handedDates.has(this)) noteDate(this);
-    if (plainReads && watchedObjects.has(this)) noteWrite();
+    if (plainReads && watchedObjects.has(this)) noteWrite(this);
     if (exportsMode === "frozen" && watchedObjects.has(this)) {
       cantVouch(`the site's code changes a Date a data file gave (\`${name}\`)`);
     }
@@ -5213,7 +5281,7 @@ for (const [obj, name] of [
 ]) {
   wrapFirst(obj, name, (target) => {
     markDefinedOn(target);
-    if (plainStandIn(target)) noteWrite();
+    if (plainStandIn(target)) noteWrite(target);
   });
 }
 // --- The thread that watches the worker's exceptions. ---
@@ -9100,6 +9168,17 @@ function endRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
+  const { lost } = s;
+  s.lost = null;
+  if (lost !== null && lost.log.length) {
+    const succeeded = reply.okText !== undefined;
+    reply.lost = lostWrites(lost, succeeded);
+    if (!succeeded) {
+      // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
+      dropPersistent();
+      reply.dropShared = true;
+    }
+  }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;
   }
