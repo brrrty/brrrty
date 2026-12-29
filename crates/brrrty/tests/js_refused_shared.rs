@@ -1537,3 +1537,33 @@ fn what_a_function_wrote_after_the_write_it_is_refused_for() {
         }
     }
 }
+
+/// The computed value of a refused page isn't known, also where its function wrote onto its data.
+#[test]
+fn the_computed_value_of_a_refused_page_on_its_item() {
+    if !has_node() {
+        return;
+    }
+    let [a1, a2, b1, b2, _, _] = DAYS;
+    for known in [true, false] {
+        let (w, err) = computed(
+            known,
+            "if (slug === 'b1') { data.mark = 'm'; data.s = new Set(['x']); return 5; }",
+            &[
+                ("src/a/a1.md", a1),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", b2),
+                (
+                    "src/c.njk",
+                    "---\ndate: 2020-01-07\ntags: []\n---\n{% for p in collections.post %}{{ p.data.a }},{% endfor %}",
+                ),
+            ],
+            &["c", "b/b2"],
+        );
+        let what = format!("{known}: {err}");
+        let c = if known { "1,1,5,1,1," } else { "1,1,5,1," };
+        refused_or(&w[..1], &[c], &what);
+        assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+    }
+}
