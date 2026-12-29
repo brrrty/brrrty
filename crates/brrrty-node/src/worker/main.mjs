@@ -7238,11 +7238,11 @@ function renderRefusal(inst, scope) {
   // The lists of its own that it reordered: a change in 11ty, not here.
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
-  if (kept !== null) dropPersistent();
   const wrote = bothWrote(kept, own);
-  const told = { wrote, dropShared: kept === null ? undefined : true };
-  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}`, ...told };
-  return kept === null ? null : { ...changesData(inst, wrote), ...told };
+  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}`, wrote };
+  if (kept === null) return null;
+  dropPersistent();
+  return { ...changesData(inst, wrote), dropShared: true };
 }
 
 function changesData(inst, wrote) {
@@ -7919,12 +7919,10 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wrote = takeWrote();
-  // Kept values may be what it changed: Brrrty sends them again.
-  if (wrote !== null) dropPersistent();
-  if (S().refusedInCall !== null) {
-    return { refused: `${describeFn(fn)} ${S().refusedInCall}`, ...(wrote === null ? {} : { wrote, dropShared: true }) };
-  }
+  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}`, wrote: wrote ?? undefined };
   if (wrote !== null) {
+    // Kept values may be what it changed: Brrrty sends them again.
+    dropPersistent();
     return {
       wrote,
       refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
