@@ -665,6 +665,8 @@ pub struct Worker {
     pid: u32,
     /// The replay check's answers, as the first run gave them, in order.
     pub(crate) answers_feed: Option<VecDeque<(Box<str>, Box<str>)>>,
+    /// The most bytes one reply no ticket waited for had, as text (`BRRRTY_JS_TRACE`).
+    pub(crate) largest_reply: usize,
     /// The questions the request in flight asked, with their answers.
     asked: Vec<(Box<str>, Box<str>)>,
     /// Brrrty's filters, for the questions a request asks.
@@ -736,6 +738,8 @@ pub struct Worker {
     starters: Vec<crate::replay::Handle>,
     /// See [`JsRuntime::starts`].
     starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// See [`JsRuntime::computed_waited`].
+    computed_waited: bool,
     /// How to start one more replay, and what it is told of the loads.
     boot: Option<crate::replay::Boot>,
     loaded: Option<Arc<crate::replay::Loads>>,
@@ -1342,6 +1346,7 @@ impl Worker {
             mux,
             pid,
             answers_feed: None,
+            largest_reply: 0,
             asked: Vec::new(),
             filters: None,
             replies,
@@ -1378,6 +1383,7 @@ impl Worker {
             replays,
             starters: Vec::new(),
             starts: None,
+            computed_waited: false,
             boot,
             loaded: None,
             replays_started: false,
@@ -2734,8 +2740,11 @@ impl Worker {
             return Err(f.clone());
         }
         let mux = self.mux.clone();
-        mux.next(&self.replies, what, wait, self.deadline)
-            .map_err(|why| self.fail(&why))
+        let got = mux.next(&self.replies, what, wait, self.deadline);
+        if let Ok(f) = &got {
+            self.largest_reply = self.largest_reply.max(f.body.len());
+        }
+        got.map_err(|why| self.fail(&why))
     }
 
     /// The collection items whose content the call read (`itemReads`: the
@@ -2901,6 +2910,9 @@ impl Worker {
             f.again = true;
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
+        }
+        if reply.get("waits").is_some() {
+            self.computed_waited = true;
         }
         if reply.get("dropShared").is_some() {
             // The worker forgot them; ids go on rising, so none is reused.
@@ -3329,9 +3341,10 @@ fn call_request(
             FollowWrites::No => {}
             FollowWrites::Note => t.push_str(",\"writes\":\"note\""),
             FollowWrites::Send => t.push_str(",\"writes\":\"all\""),
-            FollowWrites::Add(page) => {
-                let _ = write!(t, "{}{page}", crate::replay::ADDS);
-            }
+            FollowWrites::Add => t.push_str(",\"writes\":\"add\""),
+        }
+        if let Some(page) = brrrty_js::traps::computed_page() {
+            let _ = write!(t, "{}{page}", crate::replay::AT);
         }
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -4091,6 +4104,10 @@ impl JsRuntime for Worker {
         note_early(early, "pages");
     }
 
+    fn computed_waited(&self) -> bool {
+        self.computed_waited
+    }
+
     fn starts(&mut self, orders: Vec<Vec<usize>>) {
         if trace() {
             eprintln!(
@@ -4387,9 +4404,16 @@ impl JsRuntime for Worker {
         // reverse of it would only find what 11ty's own order hides.
         let (a, b) = if self.serial {
             drop(a);
-            b.run(calls);
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
             self.list_loaded();
-            (Ok(Vec::new()), b.finish())
+            let mut a = Ok(Vec::new());
+            for r in self.starters.drain(..) {
+                a = a.and_then(|a| r.finish().map(|_| a));
+            }
+            (a, b.finish())
         } else {
             a.run(calls.clone());
             b.run(calls.clone());

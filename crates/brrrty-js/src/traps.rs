@@ -507,9 +507,23 @@ pub enum FollowWrites {
     /// The same, for the last such call: it sends back what they all wrote.
     Send,
     /// Write onto it, where the order 11ty makes the calls in isn't known: each sends back what it
-    /// added itself, and the replay check makes them all at once. With the number of the page, for
-    /// [`crate::runtime::JsRuntime::starts`].
-    Add(usize),
+    /// added itself, and the replay check makes them all at once.
+    Add,
+}
+
+thread_local! {
+    static COMPUTED_PAGE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The number of the page whose computed functions that read the collections this thread runs from
+/// now on, for [`crate::runtime::JsRuntime::starts`]. Gives what it was.
+pub fn swap_computed_page(to: Option<usize>) -> Option<usize> {
+    COMPUTED_PAGE.with(|p| p.replace(to))
+}
+
+/// See [`swap_computed_page`].
+pub fn computed_page() -> Option<usize> {
+    COMPUTED_PAGE.with(Cell::get)
 }
 
 thread_local! {
