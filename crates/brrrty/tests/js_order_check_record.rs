@@ -1068,3 +1068,40 @@ fn an_edit_of_pages_that_sort_a_kept_list_and_wait_needs_the_check() {
     }
     checks_and_shows(&s, &[BY_RANK, BY_TITLE].repeat(6));
 }
+
+const LOOP: &str =
+    "{% for p in collections.post | tagged('x') %}{{ p.data.title }},{% endfor %}\n";
+
+/// As [`an_edit_that_sorts_a_kept_list_from_a_shortcode_needs_the_check`], where the kept list is
+/// shown by loops, so no call of those pages takes it in a filter chain (#1295). Real 11ty 3.1.8:
+/// corpus probes `1204w5-loop-short` and `1204w5-mixed-short`.
+#[test]
+fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for chains in [false, true] {
+        let pages: Vec<&str> = (0..8)
+            .map(|i| if chains && i % 2 == 1 { KEPT } else { LOOP })
+            .collect();
+        let s = keeps_a_list(&pages);
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "a kept list that never changes needs none");
+        s.write("proj/src/q02.md", "{% sortKept %}\n");
+        let want: Vec<String> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, &page)| {
+                let titles = if i < 2 { BY_TITLE } else { BY_RANK };
+                match i {
+                    2 => "sorted".to_string(),
+                    _ if page == LOOP => format!("{titles},"),
+                    _ => titles.to_string(),
+                }
+            })
+            .collect();
+        let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        checks_and_shows(&s, &want);
+        checks_and_shows(&s, &want);
+    }
+}
