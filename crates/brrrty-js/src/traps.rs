@@ -359,26 +359,39 @@ pub fn shared_writes() -> Vec<SharedWrite> {
     v
 }
 
-/// The pages (as [`SharedWrite::page`]) whose data went to a function whole, which may read any of
-/// it, each with whether a layout's render did that.
-static DATA_HANDED: LazyLock<RwLock<HashSet<(usize, bool)>>> = LazyLock::new(RwLock::default);
+/// What functions read of the data of the page they were called for (`this.ctx`), by the page (as
+/// [`SharedWrite::page`]) and whether a layout's render called them.
+static VARS_READ: LazyLock<RwLock<HashMap<(usize, bool), Reads>>> = LazyLock::new(RwLock::default);
 
-/// Note that the page being rendered hands a function all its data (`this.ctx`, a custom engine).
-pub fn note_data_handed() {
-    if let Some(unit) = crate::functions::unit()
-        && let Some(page) = unit.page
-        && !data_handed(page, unit.layouts)
-        && let Ok(mut pages) = DATA_HANDED.write()
-    {
-        pages.insert((page, unit.layouts));
+/// Note that a function the page being rendered calls read `key` of the page's data, or
+/// ([`EVERY_KEY`]) may have read any of it.
+pub fn note_vars_read(key: &str) {
+    let Some(unit) = crate::functions::unit() else {
+        return;
+    };
+    let Some(page) = unit.page else { return };
+    let at = (page, unit.layouts);
+    let known = VARS_READ
+        .read()
+        .is_ok_and(|v| v.get(&at).is_some_and(|r| r.reads(key)));
+    if !known && let Ok(mut v) = VARS_READ.write() {
+        let reads = v.entry(at).or_default();
+        if key == EVERY_KEY {
+            reads.all = true;
+        } else {
+            reads.names.insert(key.to_string());
+        }
     }
 }
 
-/// Whether the render of the page's content (or, with `layouts`, of its layouts) did that.
-pub fn data_handed(page: usize, layouts: bool) -> bool {
-    DATA_HANDED
+/// What the functions called by the render of the page's content (or, with `layouts`, of its
+/// layouts) read of its data.
+pub fn vars_read(page: usize, layouts: bool) -> Reads {
+    VARS_READ
         .read()
-        .is_ok_and(|p| p.contains(&(page, layouts)))
+        .ok()
+        .and_then(|v| v.get(&(page, layouts)).cloned())
+        .unwrap_or_default()
 }
 
 /// Forget what [`note_shared_write`] noted: a build starts.
@@ -386,7 +399,7 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = SHARED_WRITES.lock() {
         v.clear();
     }
-    if let Ok(mut v) = DATA_HANDED.write() {
+    if let Ok(mut v) = VARS_READ.write() {
         v.clear();
     }
     if let Ok(mut v) = COLLECTION_LISTS.write() {
@@ -499,7 +512,7 @@ pub fn swap_item_data(noted: bool) -> Reads {
 
 /// What the site's code is said to have read of a collection item's `data` where that may be
 /// anything (see [`note_item_key`]).
-const EVERY_ITEM_KEY: &str = "\0every";
+pub const EVERY_KEY: &str = "\0every";
 
 /// Which build [`item_key_read`] is about, 0 for none.
 static KEYS_BUILD: AtomicUsize = AtomicUsize::new(0);
@@ -619,7 +632,7 @@ fn note_build_key(key: Option<&str>) {
 /// Note that the site's code read the list or object `key` of a collection item's `data`, for the
 /// render on this thread.
 pub fn note_item_key(key: &str) {
-    note_build_key(Some(key).filter(|k| *k != EVERY_ITEM_KEY));
+    note_build_key(Some(key).filter(|k| *k != EVERY_KEY));
     ITEM_DATA.with(|d| {
         if let Some(d) = d.borrow_mut().as_mut()
             && !d.names.contains(key)

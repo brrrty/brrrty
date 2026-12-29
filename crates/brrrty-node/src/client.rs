@@ -2262,7 +2262,6 @@ impl Worker {
                             _ => text.push_str("{}"),
                         }
                         if let Some(vars) = n.vars {
-                            brrrty_js::traps::note_data_handed();
                             text.push_str(",\"ctx\":");
                             let start = text.len();
                             let forgotten = self.table.forgotten();
@@ -2554,7 +2553,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut text = String::with_capacity(1024);
-                brrrty_js::traps::note_data_handed();
+                brrrty_js::traps::note_vars_read(brrrty_js::traps::EVERY_KEY);
                 text.push_str("{\"op\":\"renderString\",\"ext\":");
                 crate::wire::string(&mut text, ext);
                 text.push_str(",\"path\":");
@@ -2926,6 +2925,16 @@ impl Worker {
         {
             if let Some(key) = key.as_str() {
                 brrrty_js::traps::note_item_key(key);
+            }
+        }
+        for key in reply
+            .get("varKeys")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_vars_read(key);
             }
         }
         note_kept_writes(&reply);

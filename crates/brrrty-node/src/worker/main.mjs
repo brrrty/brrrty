@@ -80,6 +80,8 @@ function freshState() {
     objectWrites: null,
     // The keys of the lists and objects the request read from collection items' data.
     itemKeys: new Set(),
+    // The keys of the template's variables (`this.ctx`) that were read, or "\0every".
+    varKeys: new Set(),
     // The page the request is for (its `inputPath`), and the data it was given, as far as it has read
     // it, where tags may write to that (see `noteKept`).
     pageOwner: null,
@@ -8170,9 +8172,11 @@ function nunjucksThis(target, sent, set, njk) {
   // Where a variable is (see `templateVars`).
   const { own } = sent;
   const at = own === null ? (t) => t : (t, k) => (hasOwn.call(own, k) ? own : t);
+  const noteKey = (k) => S().varKeys.add(k);
   const ctx = new Proxy(sent.vars, {
-    get: (t, k, r) => (withheld.has(k) ? failKey(k) : k === "page" ? watch(Reflect.get(at(t, k), k, r)) : handOwned(Reflect.get(at(t, k), k, r))),
+    get: (t, k, r) => (noteKey(k), withheld.has(k) ? failKey(k) : k === "page" ? watch(Reflect.get(at(t, k), k, r)) : handOwned(Reflect.get(at(t, k), k, r))),
     getOwnPropertyDescriptor: (t, k) => {
+      noteKey(k);
       const d = openDescriptor(at(t, k), k);
       if (d && "value" in d && d.configurable) d.value = k === "page" ? watch(d.value) : handOwned(d.value);
       return d;
@@ -8180,6 +8184,7 @@ function nunjucksThis(target, sent, set, njk) {
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
     ownKeys: (t) => {
       if (withheld.size) failKey([...withheld.keys()][0]);
+      noteKey("\0every");
       return Reflect.ownKeys(t);
     },
     set: readOnly("writes to"),
@@ -9980,6 +9985,10 @@ function endRequest(req, run, reply) {
   if (s.itemKeys.size) {
     reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
     s.itemKeys.clear();
+  }
+  if (s.varKeys.size) {
+    reply.varKeys = [...s.varKeys].filter((k) => typeof k === "string");
+    s.varKeys.clear();
   }
   if (newlyKept.length) {
     // A replay's too: it makes the calls in 11ty's order, where one may read what the build's own

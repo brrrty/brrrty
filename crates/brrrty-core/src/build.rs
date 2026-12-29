@@ -7282,7 +7282,8 @@ fn build_once(
         }
         let mut shows = |i: usize, layouts: bool| {
             let page = &prepared[i];
-            let paths = if traps::data_handed(i, layouts) {
+            let by_functions = traps::vars_read(i, layouts);
+            let paths = if by_functions.all {
                 None
             } else if layouts {
                 page_reads.layouts(page.layouts())
@@ -7293,6 +7294,13 @@ fn build_once(
                     &page.source.body,
                 )
             };
+            let paths = paths.map(|mut p| {
+                if !by_functions.names.is_empty() {
+                    let named = by_functions.names.iter().map(|n| vec![n.clone()]);
+                    Arc::make_mut(&mut p).extend(named);
+                }
+                p
+            });
             let through = if layouts {
                 layout_drawn[i].as_ref().map(|l| &l.through)
             } else {

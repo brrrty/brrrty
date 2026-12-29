@@ -420,10 +420,9 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                 });
                 // 11ty copies an object for each page, unless a list has it.
                 let mut parts = of_page().map(|(_, v)| v);
-                if matches!(v, Value::Array(_))
-                    || !own
-                    || global_parts(&mut parts).same.contains(&at)
-                {
+                let copied =
+                    global.all.contains(&at) || own && !global_parts(&mut parts).same.contains(&at);
+                if matches!(v, Value::Array(_)) || !copied {
                     change.values.push(changed(v, at));
                 }
                 let mut told = own;
