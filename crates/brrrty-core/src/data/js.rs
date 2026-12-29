@@ -609,8 +609,7 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
     v
 }
 
-/// A call of a pure function as a key: the function, what becomes of its promise, and the
-/// arguments.
+/// A call of a pure function as a key: the function, what becomes of its promise, its arguments.
 type PureCall = (FnHandle, Settle, Vec<PlainArg>);
 
 /// A call as a key: another with an equal one gets the very same values.
