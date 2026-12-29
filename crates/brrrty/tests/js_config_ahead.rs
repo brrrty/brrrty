@@ -2,7 +2,10 @@
 //! they get is used only when nothing about the load could be otherwise the second time, and
 //! meanwhile they must leave alone everything the build's own load meets.
 
+#![cfg(unix)]
+
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -42,10 +45,19 @@ fn site(top: &str, config: &str) -> tempfile::TempDir {
 
 /// Whether the site builds, and what the build said.
 fn build(dir: &Path) -> (bool, String) {
+    // The worker takes `BRRRTY_ROLE` from the site's code: some of the sites here tell by its copy
+    // which of the build's Nodes they run in.
+    let node = dir.join("node.sh");
+    fs::write(
+        &node,
+        "#!/bin/sh\nTEST_ROLE=\"$BRRRTY_ROLE\" exec node \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
         .args(["build", "--order-check"])
-        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_NODE", &node)
         .env("BRRRTY_JS_TRACE", "1")
         .output()
         .expect("run brrrty");
@@ -141,6 +153,36 @@ fn a_config_that_makes_a_file_is_loaded_again() {
     assert!(all.contains(AGAIN), "{all}");
 }
 
+/// The replays come to the config's code only after the build's load changed something, and have
+/// nothing left to change themselves.
+#[test]
+fn a_change_the_replays_come_too_late_for_is_noticed() {
+    if !has_node() {
+        return;
+    }
+    for change in [
+        "fs.mkdirSync('made')",
+        "await fs.promises.mkdir('made')",
+        "fs.mkdtempSync('made-')",
+        "fs.chmodSync('package.json', 0o600)",
+        "fs.utimesSync('package.json', 1, 1)",
+        "fs.unlinkSync('extra.txt')",
+    ] {
+        let t = site(
+            &format!(
+                "if (process.env.TEST_ROLE === 'replay') await new Promise((ok) => setTimeout(ok, 300));\nelse {change};\nconst word = '!';"
+            ),
+            SHOW,
+        );
+        fs::write(t.path().join("extra.txt"), "x").unwrap();
+        let all = check(t.path(), "a!", "b!");
+        assert!(
+            all.contains(AGAIN) && !all.contains(AHEAD),
+            "{change}\n{all}"
+        );
+    }
+}
+
 /// A port can be taken once: a replay that took it would fail the build's own load.
 #[test]
 fn a_config_that_uses_the_network_is_loaded_again() {
@@ -155,7 +197,7 @@ fn a_config_that_uses_the_network_is_loaded_again() {
         "const word = '!';",
         &format!(
             r#"  const server = net.createServer((s) => s.end("hi"));
-  await new Promise((ok, no) => server.once("error", process.env.BRRRTY_ROLE === "replay" ? ok : no).listen({port}, "127.0.0.1", ok));
+  await new Promise((ok, no) => server.once("error", process.env.TEST_ROLE === "replay" ? ok : no).listen({port}, "127.0.0.1", ok));
   await new Promise((ok) => setTimeout(ok, 200));
   await new Promise((ok) => server.close(ok));
 {SHOW}"#
@@ -187,7 +229,7 @@ fn a_file_changed_after_the_load_is_seen_as_it_was() {
         return;
     }
     // The replays' loads are the slow ones: they end after the handler wrote.
-    let slow = "if (process.env.BRRRTY_ROLE === 'replay') await new Promise((ok) => setTimeout(ok, 700));\nconst word = fs.existsSync('made.txt') ? ' late' : ' first';";
+    let slow = "if (process.env.TEST_ROLE === 'replay') await new Promise((ok) => setTimeout(ok, 700));\nconst word = fs.existsSync('made.txt') ? ' late' : ' first';";
     let t = site(
         slow,
         &format!(
