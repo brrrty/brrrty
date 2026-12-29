@@ -582,3 +582,109 @@ export default (c) => {
         );
     }
 }
+
+/// Every page shows `/logo.jpeg` too, and a feed runs the transforms on each page's content.
+fn site_with_repeats(options: &str, inside: &str) -> tempfile::TempDir {
+    let t = site("", options, inside);
+    let root = t.path();
+    write(root, "src/logo.jpeg", "80x99 jpeg");
+    for i in 0..PAGES {
+        write(
+            root,
+            &format!("src/p{i}.njk"),
+            format!(
+                "---\ntags: post\nlayout: l.njk\n---\n<img src=\"/i{i}.jpeg\" alt=\"{i}\"><img src=\"/logo.jpeg\" alt=\"logo {i}\">"
+            ),
+        );
+    }
+    write(
+        root,
+        "src/z.njk",
+        "---\npermalink: feed.xml\n---\n{% for p in collections.post %}{{ p.content | renderTransforms(p.data.page, \"https://example.com\") | safe }}\n{% endfor %}",
+    );
+    t
+}
+
+/// The package names what it made by its options, and writes the last image's `src` into those. So
+/// it encodes a picture again each time it is shown, to the same file (#1268).
+#[test]
+fn a_picture_shown_again_is_not_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    // With `imgAttributes` of the site's own, and with the package's.
+    for options in ["", "htmlOptions: { fallback: \"smallest\" }"] {
+        for walk in [false, true] {
+            let t = site_with_repeats(options, "");
+            let (o, all) = build(t.path(), walk);
+            assert!(o.status.success(), "{all}");
+            // Two widths of each picture.
+            assert_eq!(
+                encoded(t.path()),
+                (PAGES + 1) * 2,
+                "{options}, walk: {walk}\n{all}"
+            );
+            assert_eq!(left_out(&all), PAGES * 2, "{options}\n{all}");
+            // Each still has what its own tag says.
+            let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+            for i in 0..PAGES {
+                let html =
+                    fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+                let img = &html[html.find("<img").unwrap()..];
+                assert!(img.contains(&format!("alt=\"{i}\"")), "{html}");
+                assert!(img.contains(&format!("alt=\"logo {i}\"")), "{html}");
+                assert!(
+                    img.contains("height=\"99\"") || !options.is_empty(),
+                    "{html}"
+                );
+                assert!(feed.contains(img.trim()), "{feed}\n{img}");
+            }
+        }
+    }
+}
+
+/// What the package would make anew, it still does: another width, a source or a made file that
+/// changed since, and any picture where the package or its options aren't as published.
+#[test]
+fn a_picture_that_may_differ_is_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    let once = (PAGES + 1) * 2;
+    let touch = "c.addTransform(\"t\", function (html) { if (this.page.url === \"/p0/\") FILES.forEach((f) => fs.appendFileSync(f, \" \")); return html; });";
+    let made = "fs.readdirSync(\"_site/img\").map((f) => \"_site/img/\" + f)";
+    for (what, options, inside) in [
+        (
+            "a source that changed",
+            "",
+            touch.replace("FILES", "[\"src/logo.jpeg\"]"),
+        ),
+        ("a made file that changed", "", touch.replace("FILES", made)),
+        (
+            "an option that is a function",
+            "filenameFormat: (id, src, width, format) => `${id}-${width}.${format}`",
+            String::new(),
+        ),
+    ] {
+        let t = site_with_repeats(options, &inside);
+        let (_, all) = build(t.path(), false);
+        // The feed's entries come one after another: the first changes what the others show.
+        assert!(
+            encoded(t.path()) > once,
+            "{what}: {}\n{all}",
+            encoded(t.path())
+        );
+    }
+    // One page asks for a width of its own.
+    let t = site_with_repeats("", "");
+    write(
+        t.path(),
+        "src/w.njk",
+        "<img src=\"/logo.jpeg\" alt=\"\" width=\"20\">",
+    );
+    let (o, all) = build(t.path(), false);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(encoded(t.path()), once + 1, "{all}");
+    let html = fs::read_to_string(t.path().join("_site/w/index.html")).unwrap();
+    assert!(html.contains("width=\"20\""), "{html}");
+}
