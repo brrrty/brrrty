@@ -3878,6 +3878,33 @@ fn remove_serve_staging(out: &Path) -> Option<Problem> {
 /// deeply; the default 2 MiB is not enough for 10,000 nested blockquotes.
 const RENDER_STACK: usize = 16 * 1024 * 1024;
 
+/// How many pages are on their way for each render thread where their calls into Node may wait.
+const WAITING: usize = 4;
+
+/// Collect `pages`, whose calls into Node may wait, on more threads than the cores have work for.
+/// 11ty has all of them on their way at once: with a thread for each core, few would wait at a time.
+/// Where the pages must come one after another, or the threads can't start, the render threads do it.
+fn collect_waiting<T: Send>(
+    pages: impl ParallelIterator<Item = T>,
+    calls: Option<Arc<JsCalls>>,
+) -> Vec<T> {
+    let threads = rayon::current_num_threads();
+    let pool = (threads > 1).then(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads * WAITING)
+            .stack_size(RENDER_STACK)
+            .build()
+    });
+    let Some(Ok(pool)) = pool else {
+        return pages.collect();
+    };
+    pool.broadcast(|_| JsCalls::install_here(calls.clone()));
+    let out = pool.install(|| pages.collect());
+    // The threads end by themselves, some time later: none may still hold the runtime then.
+    pool.broadcast(|_| JsCalls::install_here(None));
+    out
+}
+
 /// Build the site described by `opts`.
 /// The local time zone can't be used: `TZ` names no zone in the bundled
 /// tz data, or `/etc/localtime` can't be read as one.
@@ -6725,7 +6752,7 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    let ready: Vec<Ready<'_>> = (0..prepared.len())
+    let layouts = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
         .map(|i| -> Ready<'_> {
@@ -6999,8 +7026,13 @@ fn build_once(
             })
             .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
-        })
-        .collect();
+        });
+    // A posthtml plugin may wait (eleventy-img's transform does, for its images).
+    let ready: Vec<Ready<'_>> = if opts.config.js_posthtml.is_some() {
+        collect_waiting(layouts, js_calls.clone())
+    } else {
+        layouts.collect()
+    };
     let ready = if apart {
         // The page after its last transforms, called when it is their turn.
         let last = |r, turn: Option<Turn>| {
