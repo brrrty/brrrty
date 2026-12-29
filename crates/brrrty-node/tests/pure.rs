@@ -764,6 +764,58 @@ fn what_a_function_reads_of_the_variables_is_known_from_its_text() {
     }
 }
 
+/// Whether a function may read `this.page.date`.
+const PAGE_DATE_CASES: &[(&str, bool)] = &[
+    ("(d) => d.getFullYear()", false),
+    (
+        "function () { return this.page.url + this.page?.fileSlug; }",
+        false,
+    ),
+    ("function () { return this.page.dateText; }", false),
+    (
+        "function () { return this.ctx.title + this.eleventy.version; }",
+        false,
+    ),
+    ("function () { return this.getVariables().title; }", false),
+    ("function () { return this.page.date.getFullYear(); }", true),
+    ("function () { return this.page?.date; }", true),
+    ("function () { return this.page['date']; }", true),
+    (
+        "function () { const { date } = this.page; return date; }",
+        true,
+    ),
+    (
+        "function () { const { page } = this; return page.date; }",
+        true,
+    ),
+    ("function () { return helper.call(this); }", true),
+    ("function () { return eval('th' + 'is.page.date'); }", true),
+    ("(function () { return 1; }).bind({})", true),
+];
+
+#[test]
+fn whether_a_function_reads_the_pages_date_is_known_from_its_text() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = PAGE_DATE_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => mayReadPageDate((0, eval)(\"(\" + s + \")\")));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    for ((src, want), got) in PAGE_DATE_CASES.iter().zip(got) {
+        assert_eq!(got, *want, "{src}");
+    }
+}
+
 /// Whether a call may be answered with what the same call gave before, though a page of the site's
 /// was among its arguments and others were called in between.
 const REPEATABLE: &[(&str, &str)] = &[
