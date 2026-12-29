@@ -69,6 +69,9 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("sortMine", (l) => l[0].data.mine.sort().join());
   c.addFilter("sortThenRefuse", (l, posts) => { l.sort(); return posts[0].template.inputContent; });
   c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addShortcode("ctxMine", function () { return this.ctx.mine.join(); });
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -409,4 +412,297 @@ fn pages_that_cannot_reach_the_changed_data_file_are_written() {
         );
         assert_eq!(w, [want.map(str::to_string)], "{a} {b}: {err}");
     }
+}
+
+/// Build a site where a page changes shared data, and check each page `want` names: written as given,
+/// or (`None`) refused.
+#[track_caller]
+fn check(files: &[(&str, &str)], want: &[(&str, Option<&str>)]) {
+    let mut all = vec![("eleventy.config.js", UP)];
+    all.extend_from_slice(files);
+    let pages: Vec<&str> = want.iter().map(|(p, _)| *p).collect();
+    let (w, err) = build(&all, &pages);
+    for (got, (page, want)) in w.iter().zip(want) {
+        assert_eq!(got.as_deref(), *want, "{page}: {err}");
+    }
+}
+
+const NUMS_UP: (&str, &str) = ("src/a.njk", "{{ nums.list | up }}{{ nums.list }}");
+
+/// Which pages show the change is told by what their templates, layouts and includes read.
+#[test]
+fn a_layout_or_an_include_that_does_not_read_the_data() {
+    if !has_node() {
+        return;
+    }
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/_includes/p.njk",
+                "<p>{{ title }}</p>{{ content | safe }}",
+            ),
+            ("src/_includes/foot.njk", "<a href=\"/nums/\">nums</a>"),
+            (
+                "src/_includes/l.njk",
+                "{% include 'foot.njk' %}{{ content | safe }}",
+            ),
+            (
+                "src/_includes/s.njk",
+                "{{ nums.list }}|{{ content | safe }}",
+            ),
+            ("src/_includes/in.njk", "{% include './deep.njk' %}"),
+            ("src/_includes/deep.njk", "{{ nums.list }}"),
+            (
+                "src/_includes/top.liquid",
+                "{% include 'foot.njk' %}{{ content }}",
+            ),
+            ("src/A.njk", "---\ntitle: A\nlayout: p.njk\n---\nA"),
+            ("src/B.njk", "---\nlayout: s.njk\n---\nB"),
+            ("src/b.njk", "---\ntitle: b\nlayout: p.njk\n---\nb"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nc"),
+            ("src/d.njk", "---\nlayout: s.njk\n---\nd"),
+            ("src/e.njk", "{% include 'foot.njk' %}e"),
+            ("src/f.njk", "{% include 'in.njk' %}"),
+            ("src/g.njk", "{% set n = 'foot' %}{% include n + '.njk' %}"),
+            ("src/h.liquid", "---\nlayout: top.liquid\n---\nh"),
+            ("src/i.liquid", "{% include 'deep.njk' %}"),
+        ],
+        &[
+            ("A", Some("<p>A</p>A")),
+            ("B", None),
+            ("b", Some("<p>b</p>b")),
+            ("c", Some("<a href=\"/nums/\">nums</a>c")),
+            ("d", None),
+            ("e", Some("<a href=\"/nums/\">nums</a>e")),
+            ("f", None),
+            // Which file it includes isn't told by the text.
+            ("g", None),
+            ("h", Some("<a href=\"/nums/\">nums</a>h")),
+            ("i", None),
+        ],
+    );
+}
+
+/// A template with an imported macro or a rendered partial shows only what it hands them.
+#[test]
+fn a_partial_that_does_not_see_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    let shows = "[{{ nums.list }}]";
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/_includes/m.njk",
+                "{% macro m() %}[{{ nums.list }}]{% endmacro %}",
+            ),
+            ("src/_includes/r.liquid", shows),
+            ("src/b.njk", "{% import 'm.njk' as x %}{{ x.m() }}"),
+            ("src/c.liquid", "{% render 'r' %}"),
+            (
+                "src/d.njk",
+                "{% import 'm.njk' as x with context %}{{ x.m() }}",
+            ),
+            ("src/e.liquid", "{% render 'r', nums: nums %}"),
+        ],
+        &[
+            ("b", Some("[]")),
+            ("c", Some("[]")),
+            ("d", None),
+            ("e", None),
+        ],
+    );
+}
+
+/// Another value of the same data file isn't the changed one.
+#[test]
+fn what_else_a_changed_data_file_holds() {
+    if !has_node() {
+        return;
+    }
+    let site = "{ title: 'T', list: [3, 1, 2], rows: [{ t: 1 }] }";
+    let site = format!("module.exports = {site};\n");
+    let page = |body: &str| format!("---\nlayout: p.njk\n---\n{body}");
+    let (b, c) = (page("{{ site.rows[0].t }}"), page("{{ site['title'] }}"));
+    let pages = [
+        (
+            "src/_includes/p.njk",
+            "{{ site.title }}{{ content | safe }}",
+        ),
+        ("src/_data/site.js", site.as_str()),
+        ("src/b.njk", b.as_str()),
+        ("src/c.njk", c.as_str()),
+        ("src/d.njk", "{% set k = 'list' %}{{ site[k] }}"),
+        ("src/e.liquid", "{{ site.list.size }}"),
+        ("src/f.liquid", "{{ site['title'] }}"),
+        ("src/g.njk", "{% set s = site %}{{ s.list }}"),
+    ];
+    let mut files = pages.to_vec();
+    files.push(("src/a.njk", "{{ site.list | up }}{{ site.list }}"));
+    check(
+        &files,
+        &[
+            ("b", Some("T1")),
+            ("c", Some("TT")),
+            ("d", None),
+            ("e", None),
+            ("f", Some("T")),
+            ("g", None),
+        ],
+    );
+    // An object in a list, which 11ty shares too.
+    let mut files = pages.to_vec();
+    files.push(("src/a.njk", "{{ site.rows[0] | setK }}"));
+    files.push(("src/h.njk", "{% for r in site.rows %}{{ r.k }}{% endfor %}"));
+    files.push(("src/i.njk", "{{ site.list }}"));
+    check(
+        &files,
+        &[
+            ("b", None),
+            ("c", Some("TT")),
+            ("h", None),
+            ("i", Some("3,1,2")),
+        ],
+    );
+}
+
+/// A folder's JavaScript data file, and a layout's front matter, give all their pages one list.
+#[test]
+fn a_list_the_pages_of_a_folder_or_a_layout_share() {
+    if !has_node() {
+        return;
+    }
+    let dir = (
+        "src/d/d.11tydata.js",
+        "module.exports = { mine: [3, 1, 2], tags: 'own' };\n",
+    );
+    let others = [
+        dir,
+        ("src/_includes/s.njk", "{{ mine }}{{ content | safe }}"),
+        ("src/_includes/p.njk", "{{ title }}{{ content | safe }}"),
+        ("src/d/A.njk", "---\nlayout: s.njk\n---\nA"),
+        ("src/d/b.njk", "{{ mine }}"),
+        ("src/d/c.njk", "---\ntitle: t\nlayout: p.njk\n---\nc"),
+        ("src/d/e/f.njk", "{{ mine }}"),
+        ("src/d/g.njk", "{% ctxMine %}"),
+        ("src/z.njk", "{{ mine }}z"),
+    ];
+    for a in [
+        "{{ mine | up }}{{ mine }}",
+        "{{ mine.reverse() }}",
+        "{{ mine | push9 }}",
+        "{{ collections.own | sortMine }}",
+    ] {
+        let mut files = others.to_vec();
+        files.push(("src/d/a.njk", a));
+        check(
+            &files,
+            &[
+                ("d/A", None),
+                ("d/b", None),
+                ("d/c", Some("tc")),
+                ("d/e/f", None),
+                ("d/g", None),
+                ("z", Some("z")),
+            ],
+        );
+    }
+    let up = "{{ mine | up }}{{ mine }}";
+    let layout = "---\nmine: [3, 1, 2]\n---\n{{ content | safe }}";
+    let a = format!("---\nlayout: l.njk\n---\n{up}");
+    check(
+        &[
+            ("src/_includes/l.njk", layout),
+            ("src/a.njk", &a),
+            ("src/b.njk", "---\nlayout: l.njk\n---\n{{ mine }}"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nc"),
+        ],
+        &[("b", None), ("c", Some("c"))],
+    );
+    // One file that exports a list twice, which the pages have under both names.
+    let two = "const l = [3, 1, 2];\nmodule.exports = { mine: l, two: l };\n";
+    check(
+        &[
+            ("src/d/d.11tydata.js", two),
+            ("src/d/a.njk", up),
+            ("src/d/b.njk", "{{ two }}"),
+        ],
+        &[("d/b", None)],
+    );
+}
+
+/// 11ty reads a JSON file, and calls a function, for each template.
+#[test]
+fn a_list_each_page_of_a_folder_has_its_own_of() {
+    if !has_node() {
+        return;
+    }
+    let up = "{{ mine | up }}{{ mine }}";
+    for (file, text, written) in [
+        ("src/d/d.json", r#"{"mine":[3,1,2]}"#, true),
+        (
+            "src/d/d.11tydata.js",
+            "module.exports = () => ({ mine: [3, 1, 2] });\n",
+            true,
+        ),
+        (
+            "src/d/d.11tydata.js",
+            "const l = [3, 1, 2];\nmodule.exports = () => ({ mine: l });\n",
+            false,
+        ),
+    ] {
+        check(
+            &[
+                (file, text),
+                ("src/d/a.njk", up),
+                ("src/d/b.njk", "{{ mine }}"),
+            ],
+            &[("d/b", written.then_some("3,1,2"))],
+        );
+    }
+}
+
+/// The pages one template makes have its data in common, whatever file it is from.
+#[test]
+fn a_list_the_pages_of_a_pagination_share() {
+    if !has_node() {
+        return;
+    }
+    let a = "---\npagination: { data: xs, size: 1 }\nxs: [1, 2]\npermalink: \"a{{ pagination.pageNumber }}/\"\n---\n{% if pagination.pageNumber == 0 %}{{ mine | up }}{% endif %}{{ mine }}";
+    check(
+        &[
+            ("src/a.11tydata.json", r#"{"mine":[3,1,2]}"#),
+            ("src/a.njk", a),
+        ],
+        &[("a1", None)],
+    );
+}
+
+/// A page that shows the content of one that shows the change.
+#[test]
+fn the_content_of_a_page_that_shows_the_change() {
+    if !has_node() {
+        return;
+    }
+    let content = "{{ collections.own[0].templateContent | safe }}";
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/b.njk",
+                "---\ntags: own\npermalink: false\n---\n{{ nums.list }}",
+            ),
+            ("src/c.njk", content),
+            ("src/_includes/l.njk", content),
+            ("src/A.njk", "---\nlayout: l.njk\n---\nA"),
+            ("src/e.njk", "{{ collections.own[0].data.nums.list }}"),
+            ("src/f.njk", "{{ collections.own[0].url }}f"),
+        ],
+        &[("c", None), ("A", None), ("e", None), ("f", Some("falsef"))],
+    );
 }
