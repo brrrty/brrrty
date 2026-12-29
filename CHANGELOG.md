@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.204 - 2026-12-28
+
+- A layout added with `addTemplate` is now found and used as a layout, as in 11ty. Before, the build stopped with `layout-missing`, and a virtual template in the includes or layouts folder could be written as a page. Such a layout may hold `---js` front matter. A virtual layout in WebC, `.11ty.js` or a custom extension is refused (#1227, #1339).
+- A template whose extension is in capitals (`UP.MD`) now keeps it in its URL, slug and data file names, as in 11ty. Before, it was silently written to `/UP/` instead of `/UP.MD/`. A file whose name is not valid UTF-8 no longer gets an empty name (#1229, #1342).
+- Nunjucks layouts and included templates are now compiled and read once per build, not again on every page. One test site with 2,985 files went from 1.02 to 0.86 times 11ty's build time, without the order check (#1183, #1341).
+- Fixed a slowdown since 0.2.200: a first build could render the whole site twice when a shortcode read something a config collection had filled in. One test site went from 3.0 to 1.65 times 11ty's build time (#1319, #1335).
+- A function with a literal default for a parameter (`label = ""`) can now be called once per set of arguments instead of on every use, and so can a Nunjucks filter that only returns a template variable (`this.getVariables()[name]`), once for each value of it (#1252, #1253, #1330, #1331).
+- A filter that waits in a loop on `Date.now()` no longer seems to hang the order check (#1254, #1332).
+- A lockfile, `package.json` or `.env*` file that the config also copies to the output now always makes the next build run the order check when it changes. Before, it counted as content (#1283, #1333).
+
 ## 0.2.203 - 2026-12-28
 
 - A function in the config that reads a `const` from around it holding a text, a number or the like, such as a path prefix, or that takes its argument apart (`({ slug }) =>`), can now be called once per set of arguments instead of on every use. One test site went from 3.04 to 2.36 times 11ty's build time, another from 1.60 to 1.40, both without the order check (#1272, #1311).

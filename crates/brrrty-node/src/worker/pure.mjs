@@ -1320,8 +1320,22 @@ function sortsAll(fn) {
     const declared = new Set();
     for (let k = from; k < to; k++) if ((is(k, "let", "id") || is(k, "const", "id")) && isName(k + 1)) declared.add(tokens[k + 1].v);
     const local = (k) => k >= from && k < to && isName(k) && !isMember(tokens, k) && declared.has(tokens[k].v);
+    // `for (X of LIST)` and `for (X in LIST)` set `X` with no operator. A header with `;` sets
+    // only with operators, which the loop below sees.
+    const setsOwnHeader = (open) => {
+      const close = pureClose(tokens, open);
+      if (close < 0) return false;
+      for (let k = open + 1, depth = 0; k < close; k++) {
+        if (isOpen(tokens[k])) depth++;
+        else if (isClose(tokens[k])) depth--;
+        else if (depth === 0 && is(k, ";")) return true;
+      }
+      if (is(open + 1, "let", "id") || is(open + 1, "const", "id")) return isName(open + 2) || is(open + 2, "{") || is(open + 2, "[");
+      return local(open + 1) && (is(open + 2, "of", "id") || is(open + 2, "in", "id"));
+    };
     for (let k = from; k < to; k++) {
       if (is(k, "delete", "id") && !isMember(tokens, k)) return false;
+      if (is(k, "for", "id") && !isMember(tokens, k) && is(k + 1, "(") && !setsOwnHeader(k + 1)) return false;
       if (tokens[k].t !== "p" || !ASSIGN_OPS.has(tokens[k].v)) continue;
       const before = ["++", "--"].includes(tokens[k].v) && !endsValue(tokens, k - 1) && local(k + 1) && ![".", "?.", "["].some((v) => is(k + 2, v));
       if (!local(k - 1) && !before) return false;

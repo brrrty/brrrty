@@ -3381,10 +3381,16 @@ function plainDate(v) {
   return v;
 }
 
-// A Date is handed out as it is: its time is checked after the call (see `takeWrote`).
+// A Date is handed out as it is: its time is checked after the call (see `takeWrote`). A function
+// may keep it and change it in a later call that doesn't read it: its setters have it checked
+// after that call too.
+const handedDates = new WeakSet();
 function noteDate(v) {
   const seen = W().touchedDates;
-  if (!seen.has(v)) seen.set(v, OriginalDate.prototype.getTime.call(v));
+  if (!seen.has(v)) {
+    seen.set(v, OriginalDate.prototype.getTime.call(v));
+    handedDates.add(v);
+  }
   return v;
 }
 
@@ -4538,6 +4544,7 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
   if (!/^set[A-Z]/.test(name) || typeof Date.prototype[name] !== "function") continue;
   const original = Date.prototype[name];
   setFn(Date.prototype, name, function (...args) {
+    if (handedDates.has(this)) noteDate(this);
     if (plainReads && watchedObjects.has(this)) noteWrite(this);
     if (exportsMode === "frozen" && watchedObjects.has(this)) {
       cantVouch(`the site's code changes a Date a data file gave (\`${name}\`)`);
@@ -5931,7 +5938,8 @@ function fromMarker(w, tag, def) {
     case "$n":
       return Number(w.$n);
     case "$d":
-      return new Date(w.$d);
+      // Handed to a function like any other, in `this.page` too, which `watch` never sees.
+      return noteDate(new Date(w.$d));
     case "$D":
       return new Date(NaN);
     case "$m": {
