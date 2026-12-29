@@ -18,7 +18,7 @@ What 11ty itself writes differently from build to build, such as a [random filte
 
 Held by:
 
-- `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push, compares each fixture's build with files from real 11ty. `crates/brrrty/tests/stability.rs::no_fixture_is_marked_as_written_by_hand` fails on a fixture that says its files came from anywhere else.
+- `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push, compares each fixture's build with files from real 11ty, and `crates/brrrty/tests/init.rs::ported_fixtures_match_eleventy` does the same with the configs `brrrty init` writes, where the whole config becomes Rhai. Only identical bytes pass: `crates/brrrty/tests/fixtures.rs::a_whitespace_difference_fails_the_comparison`. `crates/brrrty/tests/stability.rs::no_fixture_is_marked_as_written_by_hand` fails on a fixture that says its files came from anywhere else.
 - The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It reports differences; it doesn't block a release.
 
 ## Refusals
