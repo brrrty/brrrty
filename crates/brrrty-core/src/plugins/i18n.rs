@@ -603,6 +603,25 @@ mod tests {
     }
 
     #[test]
+    fn a_big_site_has_a_handful_of_page_langs() {
+        let pages: Vec<(String, String)> = (0..2000)
+            .map(|i| {
+                let lang = ["en", "es"][i % 2];
+                (format!("/{lang}/{i}/"), format!("./src/{lang}/{i}.md"))
+            })
+            .chain([("/plain/".to_string(), "./src/plain.md".to_string())])
+            .collect();
+        let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
+        let mut o = options("never");
+        o.default_language = "fr".into();
+        let m = LocaleMap::new(o, &templates, &pages, &[]);
+        // The default is there for the page with no language.
+        assert_eq!(m.page_langs, ["en", "es", "fr"]);
+        assert_eq!(m.locale_url_of_any_page("/x/"), Some("/x/".to_string()));
+        assert_eq!(m.locale_url_of_any_page("/1/"), None);
+    }
+
+    #[test]
     fn eleventy_2_leaves_a_page_out_of_its_own_entry_and_has_no_lang_fallback() {
         let m = map_2x(&[
             ("/en/", "./src/en/index.njk"),
