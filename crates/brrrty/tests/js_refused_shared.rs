@@ -1161,3 +1161,158 @@ fn a_change_by_an_extensions_render() {
         refused_or(&w, &eleventy, &err);
     }
 }
+
+/// Posts in the folders `a` and `b`, and a computed function `a` with this body, which has `slug`,
+/// `on(slug)` (the data of a page) and `data`. `known`: whether 11ty's order of the pages is, which
+/// two folders with a JavaScript data file each make it not.
+fn computed(
+    known: bool,
+    body: &str,
+    posts: &[(&str, &str)],
+    pages: &[&str],
+) -> (Vec<Option<String>>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addFilter("up", (l) => l.sort().join());
+  c.addFilter("marks", (l) => l.map((p) => p.data.mark || "").join());
+  c.addShortcode("ctxMark", function () {{ return this.ctx.mark; }});
+  c.addGlobalData("eleventyComputed.a", () => async function (data) {{
+    const all = data.collections.all;
+    if (!all.length) return 0;
+    const slug = data.page.fileSlug;
+    const on = (s) => all.find((p) => p.fileSlug === s).data;
+    {body}
+    return 1;
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let tags = "module.exports = { tags: \"post\" };\n";
+    let mut files: Vec<(&str, &str)> = vec![("eleventy.config.js", &config)];
+    if known {
+        files.push(("src/src.11tydata.js", tags));
+    } else {
+        files.extend([("src/a/a.11tydata.js", tags), ("src/b/b.11tydata.js", tags)]);
+    }
+    files.extend_from_slice(posts);
+    let (written, err) = build(&files, pages);
+    let text = |w: Option<String>| w.map(|w| w.replace("<p>", "").replace("</p>", ""));
+    (written.into_iter().map(text).collect(), err)
+}
+
+const DAYS: [&str; 6] = [
+    "---\ndate: 2020-01-01\n---\nx",
+    "---\ndate: 2020-01-02\n---\nx",
+    "---\ndate: 2020-01-03\n---\nx",
+    "---\ndate: 2020-01-04\n---\nx",
+    "---\ndate: 2020-01-05\n---\nx",
+    "---\ndate: 2020-01-06\n---\nx",
+];
+
+/// What computed functions wrote onto pages' data before a later page's is refused stays in 11ty.
+#[test]
+fn what_computed_functions_wrote_before_a_later_one_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let [_, a2, b1, _, b3, b4] = DAYS;
+    for known in [true, false] {
+        let (w, err) = computed(
+            known,
+            "if (slug === 'b4') { on('a2').s = new Set(['x']); return 0; } if (slug[0] !== 'l') data.mine = slug;",
+            &[
+                ("src/a/a1.md", "---\ndate: 2020-01-01\n---\nplain"),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                (
+                    "src/b/b2.md",
+                    "---\ndate: 2020-01-04\nmine: old\n---\n[{{ mine }}]",
+                ),
+                ("src/b/b3.md", b3),
+                ("src/b/b4.md", b4),
+            ],
+            &["b/b2", "a/a1"],
+        );
+        refused_or(&w[..1], &["[b2]"], &format!("{known}: {err}"));
+        assert_eq!(w[1].as_deref(), Some("plain"), "{known}: {err}");
+
+        let (w, err) = computed(
+            known,
+            "if (slug[0] === 'b') (on('a1').seen ??= []).push(slug); if (slug === 'b4') on('a2').s = new Set(['x']);",
+            &[
+                (
+                    "src/a/a1.md",
+                    "---\ndate: 2020-01-01\n---\n[{{ seen | join: '+' }}]",
+                ),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", DAYS[3]),
+                ("src/b/b3.md", b3),
+                ("src/b/b4.md", b4),
+            ],
+            &["a/a1"],
+        );
+        refused_or(&w, &["[b1+b2+b3+b4]"], &format!("{known}: {err}"));
+    }
+}
+
+/// The refused call's own writes stay too, whether or not it had waited, and however a page reads
+/// them. Pages that don't are written.
+#[test]
+fn what_a_refused_computed_function_wrote_itself() {
+    if !has_node() {
+        return;
+    }
+    let [_, _, b1, b2, ..] = DAYS;
+    for known in [true, false] {
+        for write in [
+            "on('a1').mark = slug;",
+            "on('a1').s = new Set(); on('a1').mark = slug;",
+            "Object.assign(on('a1'), { mark: slug });",
+            "Object.defineProperty(on('a1'), 'mark', { value: slug, enumerable: true });",
+        ] {
+            let (w, err) = computed(
+                known,
+                &format!("await null; if (slug === 'b1') {{ {write} }}"),
+                &[
+                    (
+                        "src/a/a1.md",
+                        "---\ndate: 2020-01-01\n---\n{{ a }} [{{ mark }}]",
+                    ),
+                    ("src/a/a2.md", "---\ndate: 2020-01-02\n---\nplain"),
+                    ("src/b/b1.md", b1),
+                    ("src/b/b2.md", b2),
+                    (
+                        "src/c.njk",
+                        "---\ndate: 2020-01-07\ntags: []\n---\n{{ collections.post | marks }}",
+                    ),
+                ],
+                &["a/a1", "c", "a/a2"],
+            );
+            let what = format!("{known} {write}: {err}");
+            let c = if known { "b1,,,," } else { "b1,,," };
+            refused_or(&w[..2], &["1 [b1]", c], &what);
+            assert_eq!(w[2].as_deref(), Some("plain"), "{what}");
+        }
+        // Through the variables of a shortcode, and a list that was there before.
+        let (w, err) = computed(
+            known,
+            "await null; if (slug === 'b1') { on('a1').mark = slug; on('a1').list.push(slug); }",
+            &[
+                (
+                    "src/a/a1.md",
+                    "---\ndate: 2020-01-01\nlist: [x]\n---\n{% ctxMark %}",
+                ),
+                (
+                    "src/a/a2.njk",
+                    "---\ndate: 2020-01-02\n---\n{{ collections.post[0].data.list }}",
+                ),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", b2),
+            ],
+            &["a/a1", "a/a2"],
+        );
+        refused_or(&w, &["b1", "x,b1"], &format!("{known}: {err}"));
+    }
+}
