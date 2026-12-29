@@ -3255,7 +3255,7 @@ impl Worker {
         Some(why.to_string())
     }
 
-    /// Two replays that begin now.
+    /// Replays that begin now: both, or a serial build's one.
     fn afresh(&self, why: &str) -> Option<crate::replay::Replays> {
         if trace() {
             eprintln!("note: the order check starts afresh: {why}");

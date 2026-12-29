@@ -611,7 +611,7 @@ fn unsure(f: Failure) -> Failure {
     })
 }
 
-/// Replay `calls`, the last of which the build is yet to make.
+/// Replay `calls`, the last of which the build is yet to make, unless `cancelled` first.
 fn planned(
     w: &mut Worker,
     calls: &Calls,
