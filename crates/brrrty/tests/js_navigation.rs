@@ -174,6 +174,44 @@ fn a_menu_is_made_once_where_the_data_is_walked_too() {
     assert!(n >= 100, "{n} calls remembered\n{out}");
 }
 
+/// A Node before 22.15 has no hooks that see a module load. The published plugin is known there too,
+/// however the config gets it.
+#[test]
+fn a_menu_is_made_once_without_load_hooks() {
+    if !has_node() {
+        return;
+    }
+    let imported = r#"import nav from "@11ty/eleventy-navigation/eleventy-navigation.js";
+export default function (c) {
+  c.addFilter("eleventyNavigation", nav.findNavigationEntries);
+  c.addPreprocessor("none", "njk", () => {});
+  return { dir: { input: "src" } };
+}
+"#;
+    for (config, kind) in [
+        (walked_config(), "commonjs"),
+        (imported.to_string(), "module"),
+    ] {
+        let t = site(&config, NAVIGATION, 40);
+        fs::write(
+            t.path().join("package.json"),
+            format!("{{\"type\":\"{kind}\"}}"),
+        )
+        .unwrap();
+        let older = t.path().join("older.cjs");
+        fs::write(&older, "delete require('node:module').registerHooks;").unwrap();
+        let o = command(t.path(), false)
+            .env("NODE_OPTIONS", format!("--require {}", older.display()))
+            .output()
+            .expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        assert!(out.contains("no module load hooks"), "{out}");
+        let n = remembered(&out);
+        assert!(n >= 100, "{kind}: {n} calls remembered\n{out}");
+    }
+}
+
 /// The menu follows the data where it is walked: here a page's own is another one in each collection.
 #[test]
 fn a_walked_menu_is_the_one_of_its_own_collection() {
