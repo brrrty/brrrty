@@ -276,6 +276,7 @@ exports.create = () => {
     write: async () => { for (const [name, job] of jobs) { fs.writeFileSync(`${name}.card`, svg(job)); } },
     sorted: () => { for (const name of [...jobs.keys()].sort()) fs.appendFileSync("n", name); },
     looked: () => { if (jobs.has("iny") && jobs.size === 4) fs.writeFileSync("iny.card", svg(jobs.get("iny"))); },
+    values: () => fs.writeFileSync("n", [...jobs.values()].sort().map((j) => j.at + j.u).join()),
     joined: () => fs.writeFileSync("n", [...jobs.keys()].join()),
     appended: () => { for (const [name] of jobs) fs.appendFileSync("n", name); },
     last: () => { for (const [name] of jobs) fs.writeFileSync("n", name); },
@@ -305,7 +306,9 @@ exports.create = () => {
             assert_eq!(card, "in9y", "{does}");
         }
     }
-    for does in ["joined", "appended", "last", "pushed", "counted", "given"] {
+    for does in [
+        "values", "joined", "appended", "last", "pushed", "counted", "given",
+    ] {
         let (_t, o) = run(does);
         refused(&o, does);
     }
