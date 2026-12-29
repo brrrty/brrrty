@@ -318,6 +318,35 @@ exports.create = () => {
     }
 }
 
+/// Brrrty stands in for a method of eleventy-img's class, in the build's worker only. A handler that
+/// can reach the class sees no other state for that.
+#[test]
+fn what_brrrty_changes_in_eleventy_img_is_no_state() {
+    if !has_node() {
+        return;
+    }
+    let setup = r#"const Image = require("@11ty/eleventy-img"); const seen = new Map();
+  const cards = { add: (u) => { seen.set(u, u.length); return u; }, write: () => Image("n", [...seen.keys()].sort().join("|")) };
+  c.addFilter("card", (u) => cards.add(u));
+  c.on("eleventy.after", () => cards.write());"#;
+    let page = "{{ page.url | card }}";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "node_modules/@11ty/eleventy-img/package.json",
+            r#"{"name":"@11ty/eleventy-img","version":"6.0.0","main":"img.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/img.js",
+            "module.exports = async (to, text) => require('fs').writeFileSync(to, text);\nmodule.exports.Image = class Image { async resize() {} };\n",
+        ),
+    ];
+    let (t, o) = build(setup, "", &files);
+    wrote(&t, &o, "/y/|/z/");
+    assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
+}
+
 /// The same in ES modules, whose imports V8 keeps in a scope of their own.
 #[test]
 fn a_registry_in_an_es_module_is_built() {
@@ -373,7 +402,11 @@ export function create({ host }) {
         ),
         (
             "node_modules/@11ty/eleventy-img/img.js",
-            "import fs from 'node:fs';\nexport default async (text, o) => { fs.mkdirSync(o.outputDir, { recursive: true }); fs.writeFileSync(o.outputDir + o.filenameFormat(), text); };\n",
+            "import fs from 'node:fs';\nimport Image from './src/image.js';\nexport default async function make(text, o) { fs.mkdirSync(o.outputDir, { recursive: true }); fs.writeFileSync(o.outputDir + o.filenameFormat(), text); }\nmake.Image = Image;\n",
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/src/image.js",
+            "export default class Image {\n  async resize() {}\n}\n",
         ),
         ("src/y.njk", page),
         ("src/z.njk", page),
