@@ -16277,7 +16277,7 @@ module.exports = (c) => {
         })
         .unwrap_or_else(|| panic!("{out}"));
     // After every call it would be 300 times the 90,000 values there are.
-    assert!(compared < 1_500_000, "{compared}");
+    assert!(compared < 400_000, "{compared}");
     let (o, html) = build(body("{% change %}"));
     let out = text(&o);
     assert_eq!(o.status.code(), Some(1), "{out}");
@@ -16320,6 +16320,50 @@ module.exports = (c) => {
             fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap(),
             first,
             "{p}"
+        );
+    }
+}
+
+/// The same where the change is the waiting call's own, before it waits or after (#1174).
+#[test]
+fn a_waiting_calls_own_change_is_refused_while_other_pages_calls_run() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+const kept = Array.from({ length: 30000 }, (_, k) => k);
+const mine = [{ v: "old" }];
+const wait = () => new Promise((r) => setTimeout(r, 20));
+module.exports = (c) => {
+  c.addFilter("up", () => kept.sort((a, b) => a - b));
+  c.addFilter("down", () => kept.sort((a, b) => b - a));
+  c.addFilter("mine", () => mine);
+  c.addAsyncShortcode("wait", async () => { await wait(); return ""; });
+  c.addAsyncShortcode("first", async () => { mine[0].v = "new"; await wait(); return ""; });
+  c.addAsyncShortcode("last", async () => { await wait(); mine[0].v = "new"; return ""; });
+};
+"#;
+    let other =
+        |how: &str| format!("{{% set l = 1 | {how} %}}{{% wait %}}{{% wait %}}{{{{ l[0] }}}}");
+    let (up, down) = (other("up"), other("down"));
+    for change in ["first", "last"] {
+        let page = format!(
+            "{{% set l = 1 | up %}}{{% set m = 1 | mine %}}{{% {change} %}}{{{{ m[0].v }}}}"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+            ("eleventy.config.js", CONFIG),
+            ("a.njk", &page),
+            ("b.njk", &down),
+            ("c.njk", &up),
+            ("d.njk", &down),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{change}: {out}");
+        assert!(
+            !t.path().join("_site/a/index.html").exists(),
+            "{change}: {out}"
         );
     }
 }

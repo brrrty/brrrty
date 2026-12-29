@@ -8251,11 +8251,16 @@ function callFunction(req) {
   // A replay runs what the build ran and didn't refuse.
   const follows = !REPLAY_ROLE && !free;
   const unit = follows && typeof req.unit === "number" ? req.unit : null;
-  if (follows) codeRan++;
+  if (follows) {
+    codeRan++;
+    waitersChanged();
+  }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
   const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
   const waited = utilTypes.isPromise(r);
+  if (follows) othersChanged();
+  if (waited && given !== undefined) startsWait(given);
   const reply = (r) => {
     // Others may have run beside it.
     if (waited && follows) codeRan++;
@@ -8286,14 +8291,14 @@ function callFunction(req) {
 // Other pages' calls may change the same objects, which 11ty makes when this page is done. With
 // nothing else run since the last comparison, a change is this render's; with none of its own calls
 // since, it is another's. With both, the build runs again and compares before and after every call
-// (`eachCall`).
+// (`eachCall`). A call that waits is followed there while others run (`waiters`).
 //
 // A change that a later call takes back before the next comparison isn't seen. A render that was
 // given less than its calls cover is compared after each, so that takes a very large value.
 
 // What a render may compare to begin with, and how much more with each call, in values held.
 const COMPARES_FIRST = 20000;
-const COMPARES_PER_CALL = 2000;
+const COMPARES_PER_CALL = 400;
 // How many lists and objects a render's record holds on to. Past that it lets the site's code drop
 // them: what nothing else holds can't be changed.
 const HELD_PARTS = 100000;
@@ -8399,6 +8404,8 @@ function noteGiven(unit, value) {
       own: { calls: [], more: false },
       made: 0,
       ranAt: codeRan,
+      // Whether the call that waits is known to have changed something (`waiters`).
+      changed: false,
     };
     givenByRender.set(unit, given);
   }
@@ -8440,6 +8447,7 @@ function beforeOwnCall(given) {
 
 // The function that changed what the render was given, by one of its calls, or null.
 function afterOwnCall(given, fn, waited) {
+  if (waited && waiters.delete(given) && given.changed) return describeFn(fn);
   given.made += waited ? 2 : 1;
   addUnchecked(given.own, () => describeFn(fn));
   return comparesNow(given) ? changedGiven(given, activeIds.size > 1) : null;
@@ -8449,9 +8457,46 @@ function comparesNow(given) {
   return eachCall || given.credit >= given.size;
 }
 
-// Compares what a render was given. The function that changed it since the last time, by a call of
-// this render, or null. `beside`: other requests are running.
+// With `eachCall`, the renders whose call waits. What changes while another function runs is that
+// one's doing, up to its own first wait. What changes otherwise may be the waiting call's, and
+// is taken for that also where it is another waiting one's: the page is then refused.
+const waiters = new Set();
+
+function startsWait(given) {
+  if (!eachCall) return;
+  given.changed = compareGiven(given);
+  waiters.add(given);
+}
+
+// Another function is about to run.
+function waitersChanged() {
+  for (const given of waiters) if (compareGiven(given)) given.changed = true;
+}
+
+// It ran.
+function othersChanged() {
+  for (const given of waiters) compareGiven(given);
+}
+
+// The function that changed what a render was given since it was last compared, by a call of this
+// render, or null. `beside`: other requests are running.
 function changedGiven(given, beside) {
+  const { own, made } = given;
+  const others = beside || codeRan - given.ranAt !== made;
+  given.own = { calls: [], more: false };
+  given.made = 0;
+  given.ranAt = codeRan;
+  if (!compareGiven(given) || made === 0) return null;
+  if (others && !eachCall) {
+    againEach = true;
+    redo("a list or object that a page was given changes while other pages' calls run");
+    return null;
+  }
+  return whoChanged(own, "a function this page calls");
+}
+
+// Whether what a render was given is another than it was when last compared, and than when given.
+function compareGiven(given) {
   givenCompared += given.size;
   givenComparisons++;
   const moved = [];
@@ -8470,21 +8515,10 @@ function changedGiven(given, beside) {
     if (o !== undefined) compare(given.parts.get(o));
     return o !== undefined;
   });
-  const { own, made } = given;
-  const others = beside || codeRan - given.ranAt !== made;
   given.credit = Math.max(0, given.credit - given.size);
   given.size = size;
-  given.own = { calls: [], more: false };
-  given.made = 0;
-  given.ranAt = codeRan;
   for (const part of moved) part.before = heldBy(part.o);
-  if (!changed || made === 0) return null;
-  if (others && !eachCall) {
-    againEach = true;
-    redo("a list or object that a page was given changes while other pages' calls run");
-    return null;
-  }
-  return whoChanged(own, "a function this page calls");
+  return changed;
 }
 
 function changesGivenWhy(who) {
