@@ -2233,3 +2233,35 @@ fn writes_from_getdata_pages_left_out_of_collections_have_no_known_order() {
         assert!(!t.path().join("_site/list.html").exists());
     }
 }
+
+/// Where the names have a reason of their own (two JavaScript data files that load in either
+/// order), a page that lists them is still tried in every order beside such a page: one that shows
+/// only their length is written, one that shows the order is refused for that reason.
+#[test]
+fn names_in_an_unknown_order_beside_a_getdata_page_left_out_of_collections_may_be_counted() {
+    if !has_node() {
+        return;
+    }
+    let t = names_site(None, "{ eleventyExcludeFromCollections: true }", "");
+    for (rel, body) in [
+        ("x/x.11tydata.js", "module.exports = { v: 1 };"),
+        ("y/y.11tydata.js", "module.exports = { v: 2 };"),
+        ("x/one.md", "---\ntags: [three]\n---\nx\n"),
+        ("y/two.md", "---\ntags: [four]\n---\ny\n"),
+        ("length.njk", "{{ (collections | names).length }}"),
+    ] {
+        let p = t.path().join("src").join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let o = build(t.path());
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("two JavaScript data files"), "{said}");
+    assert!(!t.path().join("_site/index.html").exists(), "{said}");
+    let length = fs::read_to_string(t.path().join("_site/length/index.html"));
+    assert_eq!(
+        length.expect(&said),
+        "all,four,one,three,two".len().to_string()
+    );
+}
