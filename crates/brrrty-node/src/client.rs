@@ -2247,7 +2247,11 @@ impl Worker {
                     text,
                     "{{\"op\":\"call\",\"handle\":{},\"await\":{}",
                     f.0,
-                    settle == Settle::Await
+                    match settle {
+                        Settle::Await => "true",
+                        Settle::AwaitOrReason => "\"orReason\"",
+                        Settle::AsIs => "false",
+                    }
                 );
                 // What a SafeString the function returns becomes: Nunjucks keeps it safe,
                 // Liquid writes its text, any other caller refuses it.

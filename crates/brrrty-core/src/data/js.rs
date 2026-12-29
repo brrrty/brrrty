@@ -609,15 +609,14 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
     v
 }
 
-/// A call of a pure function as a key: the function, whether its promise is awaited, and the
-/// arguments.
-type PureCall = (FnHandle, bool, Vec<PlainArg>);
+/// A call of a pure function as a key: the function, what becomes of its promise, its arguments.
+type PureCall = (FnHandle, Settle, Vec<PlainArg>);
 
 /// A call as a key: another with an equal one gets the very same values.
 #[derive(Hash, PartialEq, Eq)]
 struct SameCall {
     f: FnHandle,
-    awaits: bool,
+    settle: Settle,
     safe_args: Vec<usize>,
     /// What the function reads of its `this`: the values of `this.page` it names.
     this: Vec<(String, SameValue)>,
@@ -1910,7 +1909,7 @@ impl JsCalls {
             .collect::<Option<_>>()?;
         let key = SameCall {
             f,
-            awaits: settle == Settle::Await,
+            settle,
             safe_args: safe_args.to_vec(),
             this,
             args: args.iter().map(same_value).collect::<Option<_>>()?,
@@ -1952,7 +1951,7 @@ impl JsCalls {
         };
         Some(Asked {
             f,
-            awaits: settle == Settle::Await,
+            settle,
             safe_args: context.safe_args.clone(),
             linked: (context.link.keep.is_some(), context.link.owned.is_some()),
             args: args.to_vec(),
@@ -2038,7 +2037,7 @@ impl JsCalls {
         let key = (found.plain && dates_ok)
             .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
-            .map(|args| (f, settle == Settle::Await, args));
+            .map(|args| (f, settle, args));
         (key, found.dates)
     }
 
