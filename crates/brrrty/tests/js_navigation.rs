@@ -323,3 +323,111 @@ module.exports = function (c) {
         assert_eq!(values(f), values(w), "print {i}");
     }
 }
+
+/// The plugin's text with a comment more: the same function, but not one known to be published.
+fn unknown() -> String {
+    format!("// Edited.\n{NAVIGATION}")
+}
+
+/// The plugin goes over the whole list once more for each page in it. That is `n` times `n` reads of
+/// the site's data, which Brrrty watches: only the first time over does it have to.
+#[test]
+fn a_long_menu_reads_each_page_once() {
+    if !has_node() {
+        return;
+    }
+    let t = site(CONFIG, NAVIGATION, 0);
+    for i in 0..400 {
+        let parent = match i {
+            0 => String::new(),
+            _ => format!("  parent: k{}\n", (i - 1) / 20),
+        };
+        let front =
+            format!("---\npermalink: false\neleventyNavigation:\n  key: k{i}\n{parent}---\n");
+        fs::write(t.path().join(format!("src/n{i}.md")), front).unwrap();
+    }
+    let o = build(t.path(), false);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let page = fs::read_to_string(t.path().join("_site/top/index.html")).unwrap();
+    assert!(page.contains("[k0 (k1)(k10)(k11)"), "{page}");
+    let read = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("note: the site's functions read "))
+        .filter_map(|l| l.split(' ').next()?.parse::<usize>().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no count: {out}"));
+    // 400 times 400 is 160,000, and the layout makes two different menus.
+    assert!(read < 20_000, "{read} reads");
+}
+
+/// However the site's data is, the menu is the one the plugin makes of the data itself.
+#[test]
+fn a_menu_of_odd_data_is_the_plugin_s_own() {
+    if !has_node() {
+        return;
+    }
+    let page = |nav: &str| format!("---\nlayout: l.njk\n{nav}---\nx\n");
+    let odd = [
+        (
+            "a.md",
+            page(
+                "eleventyNavigation:\n  key: A\n  order: 3\n  children: mine\n  extra: { deep: [1, 2] }\n",
+            ),
+        ),
+        (
+            "b.md",
+            page(
+                "eleventyNavigation:\n  key: B\n  parent: A\n  url: https://example.com/\n  pinned: true\n",
+            ),
+        ),
+        (
+            "c.md",
+            page("eleventyNavigation:\n  key: C\n  parent: A\n  order: 1\n  data: own\n"),
+        ),
+        (
+            "d.md",
+            page("eleventyNavigation:\n  title: No key\n  children: [one, two]\n"),
+        ),
+        ("e.md", page("eleventyNavigation: text\n")),
+        ("f.md", page("eleventyNavigation: [1, 2]\n")),
+        ("g.md", page("eleventyNavigation: false\n")),
+        (
+            "h.md",
+            page(
+                "eleventyNavigation:\n  key: H\n  parent: C\n  pluginType: mine\n  parentKey: mine\n",
+            ),
+        ),
+        (
+            "i.md",
+            page("permalink: false\neleventyNavigation:\n  key: I\n  parent: Missing\n"),
+        ),
+        (
+            "j.md",
+            page("eleventyNavigation:\n  key: A\n  parent: H\n  order: '2'\n"),
+        ),
+        (
+            "k.md",
+            page("eleventyNavigation:\n  key: B,H\n  order: 1\n"),
+        ),
+    ];
+    let layout = "{% macro show(list) %}{% for e in list %}<{% for k, v in e %}{% if k == 'children' and e.key %}{{ show(v) }}{% elif k == 'data' %}data={{ v.page.url or v }}{{ v.eleventyNavigation | dump }}{% else %}{{ k }}={{ v | dump }}{% endif %} {% endfor %}>{% endfor %}{% endmacro %}{{ show(collections.odd | eleventyNavigation) }}\n{{ show(collections.odd | eleventyNavigation('A,Missing')) }}\n{{ show(collections.missing | eleventyNavigation) }}";
+    let config = CONFIG.replacen(
+        "return {",
+        "c.addCollection('odd', (api) => api.getFilteredByGlob('src/?.md').filter((p) => p.fileSlug !== 'j'));\n  return {",
+        1,
+    );
+    let menus = |plugin: &str| {
+        let t = site(&config, plugin, 0);
+        for (name, body) in &odd {
+            fs::write(t.path().join("src").join(name), body).unwrap();
+        }
+        fs::write(t.path().join("src/_includes/l.njk"), layout).unwrap();
+        let o = build(t.path(), false);
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap()
+    };
+    let known = menus(NAVIGATION);
+    assert!(known.contains("extra="), "{known}");
+    assert_eq!(known, menus(&unknown()));
+}

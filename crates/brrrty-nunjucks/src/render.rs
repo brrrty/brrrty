@@ -188,7 +188,9 @@ pub(crate) struct Renderer<'a> {
     steps: usize,
     /// Loaded templates by the name they were loaded under.
     pub cache: HashMap<String, Arc<Program>>,
-    undefined: BTreeSet<String>,
+    pub undefined: BTreeSet<String>,
+    /// What the loop that runs reads, when that is noted (see `steady.rs`).
+    pub trace: Option<crate::steady::Trace>,
     chunk: Chunk,
     /// The `asyncAll` loops over more than one item that are running. In Nunjucks, an
     /// asynchronous call inside one lets the next item start before this one ends.
@@ -251,6 +253,7 @@ impl<'a> Renderer<'a> {
             steps: 0,
             cache: HashMap::new(),
             undefined: BTreeSet::new(),
+            trace: None,
             chunk: Chunk::default(),
             interleaved: 0,
         }
@@ -300,9 +303,27 @@ impl<'a> Renderer<'a> {
         }
     }
 
+    pub fn chunk_mode(&self) -> ChunkMode {
+        self.chunk.mode
+    }
+
+    /// Whether the data has a pagination chunk.
+    pub fn has_chunk(&self) -> bool {
+        self.chunk.ptr != 0
+    }
+
+    /// The loop iterations run so far.
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
     /// Counts one loop iteration against the render's budget.
     pub fn step(&mut self) -> R<()> {
-        self.steps += 1;
+        self.add_steps(1)
+    }
+
+    pub fn add_steps(&mut self, n: usize) -> R<()> {
+        self.steps += n;
         if self.steps > self.engine.step_limit {
             return Err(too_many(format!(
                 "the loops in this render ran more than {} times in all",
@@ -432,6 +453,21 @@ impl<'a> Renderer<'a> {
 
     fn stmt(&mut self, s: &Stmt, scope: &Rc<Scope>, out: &mut String) -> R<()> {
         match s {
+            Stmt::Text(_)
+            | Stmt::Output { .. }
+            | Stmt::If { .. }
+            | Stmt::For(_)
+            | Stmt::Set { .. }
+            | Stmt::Switch { .. } => {}
+            Stmt::SetAsync { .. }
+            | Stmt::Block { .. }
+            | Stmt::Extends { .. }
+            | Stmt::Include { .. }
+            | Stmt::Macro { .. }
+            | Stmt::Import { .. }
+            | Stmt::FromImport { .. } => self.other(),
+        }
+        match s {
             Stmt::Text(t) => self.write(out, t),
             Stmt::Output { expr, .. } => {
                 let v = self.eval(expr, scope)?;
@@ -457,7 +493,9 @@ impl<'a> Renderer<'a> {
                     SetValue::Expr(e) => self.eval(e, scope)?,
                     SetValue::Capture(body) => Val::str(self.capture(body, scope)?),
                 };
-                for (_, r) in targets {
+                for (name, r) in targets {
+                    self.note_set(name, scope);
+                    self.note_put(r.up, r.slot);
                     scope.put(r.up, r.slot, v.clone());
                 }
                 let tpl = &scope.tpl;
@@ -650,10 +688,15 @@ impl<'a> Renderer<'a> {
                     moved: std::cell::Cell::new(false),
                 })),
             },
-            E::Var(r) => scope.get(r.up, r.slot),
+            E::Var(r) => {
+                let v = scope.get(r.up, r.slot);
+                self.note_slot(r.up, r.slot, &v);
+                v
+            }
             E::Lookup(name) => {
                 let v = self.lookup(name, scope)?;
                 self.note_chunk_read(name, &v)?;
+                self.note_lookup(name, &v, scope);
                 v
             }
             E::ChunkItems { generic, .. } => {
@@ -812,6 +855,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             E::Caller(def) => {
+                self.other();
                 note_scope(scope);
                 Val::func(Func::Macro {
                     def: def.clone(),

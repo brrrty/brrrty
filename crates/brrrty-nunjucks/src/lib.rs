@@ -20,6 +20,7 @@ mod jsops;
 mod lexer;
 mod parser;
 mod render;
+mod steady;
 mod symbols;
 mod tags;
 mod tests;
