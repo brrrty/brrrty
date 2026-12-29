@@ -396,6 +396,109 @@ fn a_liquid_size_of_an_items_data_a_failed_callback_added_to_is_refused() {
     assert!(page("y").is_some(), "{out}");
 }
 
+/// An object that was `{}` before the callback added its key isn't empty in 11ty, so a Liquid page
+/// that asks is refused (it took the branch for an empty one).
+#[test]
+fn a_liquid_page_that_asks_if_what_a_failed_callback_added_to_is_empty_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const BAGS: (&str, &str) = (
+        "p/p.json",
+        "{\"layout\":\"own.liquid\",\"bag\":{},\"full\":{\"a\":1}}",
+    );
+    const OWN: (&str, &str) = (
+        "_includes/own.liquid",
+        "{% if bag == empty %}E{% else %}N{% endif %}",
+    );
+    let asks = [
+        ("is.liquid", "{% if o == empty %}E{% else %}N{% endif %}"),
+        ("not.liquid", "{% if o != empty %}N{% else %}E{% endif %}"),
+        ("blank.liquid", "{% if o == blank %}E{% else %}N{% endif %}"),
+        ("unless.liquid", "{% unless o == empty %}N{% endunless %}"),
+        (
+            "case.liquid",
+            "{% case o %}{% when empty %}E{% else %}N{% endcase %}",
+        ),
+    ]
+    .map(|(name, ask)| {
+        (
+            name,
+            format!("{{% assign o = collections.post[0].data.bag %}}{ask}"),
+        )
+    });
+    let mut files = vec![
+        BAGS,
+        OWN,
+        // Nothing was added to the other post's. An object with a key already isn't empty anyway.
+        (
+            "other.liquid",
+            "{% assign o = collections.post[1].data.bag %}{% if o == empty %}E{% else %}N{% endif %}",
+        ),
+        (
+            "full.liquid",
+            "{% assign o = collections.post[0].data.full %}{% if o == empty %}E{% else %}N{% endif %}",
+        ),
+    ];
+    files.extend(asks.iter().map(|(name, text)| (*name, text.as_str())));
+    let (page, out) = built_with(
+        "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    p.data.bag.k = 3; p.data.full.k = 3; p.fn = () => 1; return list;",
+        &files,
+    );
+    let wrote: Vec<_> = ["is", "not", "blank", "unless", "case", "p/one"]
+        .into_iter()
+        .filter_map(|name| Some((name, page(name)?)))
+        .collect();
+    assert_eq!(wrote, [], "{out}");
+    assert!(out.contains("collection `a` failed"), "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("E"), "{out}");
+    assert_eq!(page("other").as_deref(), Some("E"), "{out}");
+    assert_eq!(page("full").as_deref(), Some("N"), "{out}");
+}
+
+/// Liquid's `size`, `first` and `last` filters read an object's `length`, and `default` reads the
+/// `0` and `1` of an argument, so a page that uses them where one was added is refused.
+#[test]
+fn a_liquid_filter_that_reads_the_key_a_failed_callback_added_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const ASSIGN: &str = "{% assign o = collections.post[0].data.bag %}";
+    let filtered = [
+        ("size.liquid", "[{{ o | size }}]"),
+        ("first.liquid", "[{{ o | first }}]"),
+        ("last.liquid", "[{{ o | last }}]"),
+        ("default.liquid", "[{{ false | default: 'd', o }}]"),
+    ]
+    .map(|(name, text)| (name, format!("{ASSIGN}{text}")));
+    for set in [
+        "p.data.bag.length = 3;",
+        "p.data.bag[0] = \"allow_false\"; p.data.bag[1] = true;",
+    ] {
+        let mut files = vec![("p/p.json", "{\"bag\":{}}"), URLS];
+        files.extend(filtered.iter().map(|(name, text)| (*name, text.as_str())));
+        let (page, out) = built_with(
+            &format!(
+                "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    {set} p.fn = () => 1; return list;"
+            ),
+            &files,
+        );
+        let names: &[&str] = if set.contains("length") {
+            &["size", "first", "last"]
+        } else {
+            &["default"]
+        };
+        let wrote: Vec<_> = names
+            .iter()
+            .filter_map(|name| Some((*name, page(name)?)))
+            .collect();
+        assert_eq!(wrote, [], "{set}: {out}");
+        assert!(page("y").is_some(), "{set}: {out}");
+    }
+}
+
 /// What else the callback may do inside the value. The page that shows it is refused.
 #[test]
 fn other_changes_inside_a_value_are_withheld_too() {
