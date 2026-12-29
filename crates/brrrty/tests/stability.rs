@@ -2,7 +2,7 @@
 //! as it lists them, and every test it names is real. Removing or renaming one
 //! fails here, so the page can't change by accident.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -86,30 +86,56 @@ fn commands_and_flags_are_the_ones_listed() {
     assert_eq!(commands, real);
 }
 
-/// One call of every `config` function the page lists.
-const CONFIG: &str = r#"
+/// Every form of every `config` function the page lists, one call per line.
+const CONFIG: &str = r##"
 config.add_passthrough_copy("img");
+config.add_passthrough_copy(#{ "from": "to" });
 config.add_filter("a", |v| v);
 config.add_random_filter("b", |v| v);
 config.add_nondeterministic_filter("c");
 config.add_collection("d", |api| []);
 config.set_js_data("off");
+config.set_js_data("node");
+config.set_js_config("off");
+config.set_js_config("node");
 config.set_js_config("off");
 config.set_order_check(true);
+config.set_order_check(false);
+config.set_use_gitignore(false);
 config.set_use_gitignore(true);
+config.set_front_matter_excerpt(#{});
 config.set_front_matter_excerpt(#{ separator: "---", alias: "excerpt" });
 config.add_layout_alias("e", "e.html");
 config.set_template_formats("md,html");
+config.set_template_formats(["md", "html"]);
 config.add_template_formats("liquid");
+config.add_template_formats(["njk"]);
 config.add_plugin("htmlbase");
+config.add_plugin("htmlbase", #{});
+config.add_plugin("idattribute");
+config.add_plugin("idattribute", #{});
+config.add_plugin("inputpathtourl");
+config.add_plugin("inputpathtourl", #{});
+config.add_plugin("render");
+config.add_plugin("render", #{});
+config.add_plugin("rss", #{ feed: false });
+config.add_plugin("syntaxhighlight", #{ trim: true });
 config.amend_library("md", |md| {});
 config.ignores.add("f/**");
 config.ignores.delete("f/**");
 config.add_global_data("g", 1);
-"#;
+config.add_global_data("h", || 1);
+"##;
+
+fn build_with_config(config: &str) -> std::process::Output {
+    let site = tempfile::tempdir().expect("tempdir");
+    std::fs::write(site.path().join("brrrty.config.rhai"), config).unwrap();
+    std::fs::write(site.path().join("index.md"), "# Hi\n").unwrap();
+    brrrty(site.path(), &["build"])
+}
 
 #[test]
-fn every_listed_config_function_runs() {
+fn every_form_of_the_listed_config_functions_runs() {
     let called: BTreeSet<&str> = CONFIG
         .split("config.")
         .skip(1)
@@ -121,14 +147,98 @@ fn every_listed_config_function_runs() {
         .collect();
     assert_eq!(listed, called);
 
-    let site = tempfile::tempdir().expect("tempdir");
-    std::fs::write(site.path().join("brrrty.config.rhai"), CONFIG).unwrap();
-    std::fs::write(site.path().join("index.md"), "# Hi\n").unwrap();
-    let out = brrrty(site.path(), &["build"]);
+    let out = build_with_config(CONFIG);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A form `api.rs` registers and `CONFIG` doesn't call could be removed with
+/// nothing failing.
+#[test]
+fn every_registered_form_of_a_config_function_is_called() {
+    let api = read("crates/brrrty-config/src/api.rs");
+    let mut forms: BTreeMap<(String, usize), usize> = BTreeMap::new();
+    for registered in api.split("e.register_fn(").skip(1) {
+        let name = registered.split('"').nth(1).expect("a name");
+        let params = registered
+            .split_once('|')
+            .and_then(|(_, rest)| rest.split_once('|'))
+            .map_or("", |(params, _)| params);
+        let object = match params {
+            p if p.contains("&mut Config") => "",
+            p if p.contains("&mut Ignores") => "ignores.",
+            _ => continue,
+        };
+        // It only explains that it isn't ported.
+        if name == "set_library" {
+            continue;
+        }
+        let arguments = params
+            .split(',')
+            .filter(|p| p.contains(':'))
+            .filter(|p| !p.contains("NativeCallContext") && !p.contains("&mut "))
+            .count();
+        *forms
+            .entry((format!("{object}{name}"), arguments))
+            .or_default() += 1;
+    }
+    assert!(forms.len() >= 19, "{forms:?}");
+    for ((name, arguments), count) in forms {
+        let calls = CONFIG
+            .lines()
+            .filter_map(|l| l.strip_prefix(&format!("config.{name}(")))
+            .filter(|args| top_level_arguments(args) == arguments)
+            .count();
+        assert!(
+            calls >= count,
+            "config.{name} with {arguments} arguments has {count} forms, CONFIG calls {calls}"
+        );
+    }
+}
+
+/// How many arguments are in `"a", |b, c| d);`.
+fn top_level_arguments(call: &str) -> usize {
+    let (mut depth, mut in_string, mut in_params, mut count) = (0, false, false, 1);
+    for c in call.trim_end_matches(");").chars() {
+        match c {
+            '"' => in_string = !in_string,
+            _ if in_string => {}
+            '|' => in_params = !in_params,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 && !in_params => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+/// The page says the fixtures' expected files come from real 11ty.
+#[test]
+fn no_fixture_is_marked_as_written_by_hand() {
+    let mut checked = 0;
+    let mut by_hand = Vec::new();
+    for fixture in std::fs::read_dir(root().join("tests/fixtures")).expect("fixtures") {
+        let fixture = fixture.expect("a fixture").path();
+        let Ok(text) = std::fs::read_to_string(fixture.join("fixture.toml")) else {
+            continue;
+        };
+        checked += 1;
+        // A comment's phrase can wrap to the next line.
+        let text = text.replace('#', " ").to_lowercase();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let marks = ["by hand", "hand-written", "handwritten", "derived from"];
+        if marks.iter().any(|m| text.contains(m)) {
+            by_hand.push(fixture);
+        }
+    }
+    assert!(checked > 100, "{checked}");
+    assert!(
+        by_hand.is_empty(),
+        "build these with the fixtures-refresh workflow and say so in fixture.toml: {by_hand:#?}"
     );
 }
 
@@ -180,7 +290,8 @@ fn the_platforms_and_node_floor_are_the_codes() {
     assert!(page.contains(&format!("Node {major} or later")), "{page}");
 }
 
-/// `file.rs::test_name` is a test, and `name.yml` a workflow.
+/// `file.rs::test_name` is a test, `name.yml` a workflow, and `cargo xtask name`
+/// a check that `ci.yml` runs.
 #[test]
 fn every_test_and_job_the_page_names_exists() {
     let page = read("site/docs/stability.md");
@@ -192,6 +303,9 @@ fn every_test_and_job_the_page_names_exists() {
                 "no test {span}"
             );
             named += 1;
+        } else if span.starts_with("cargo xtask ") {
+            let ci = read(".github/workflows/ci.yml");
+            assert!(ci.contains(span), "ci.yml doesn't run {span}");
         } else if span.ends_with(".yml") {
             read(&format!(".github/workflows/{span}"));
         }

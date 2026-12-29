@@ -6,6 +6,7 @@ mod corpus;
 mod corpus_report;
 mod doc_displaced;
 mod fixtures;
+mod fixtures_kept;
 mod nanoid;
 #[cfg(test)]
 mod release_workflow;
@@ -139,6 +140,13 @@ enum Cmd {
         #[arg(long, default_value = "origin/main")]
         base: String,
     },
+    /// Fail when a fixture that built is refused, gone or changed, and no commit
+    /// says why (`Fixture-Changed: <fixture>: <why>`).
+    CheckFixturesKept {
+        /// The branch or commit the diff starts from (`<base>...HEAD`).
+        #[arg(long, default_value = "origin/main")]
+        base: String,
+    },
 }
 
 /// The repository root: the parent of this crate's folder.
@@ -224,6 +232,7 @@ fn main() -> ExitCode {
         Cmd::CorpusReport { results } => corpus_report::run_report(&results),
         Cmd::CheckValueMatches => value_match::run(&root),
         Cmd::CheckDocDisplaced { base } => doc_displaced::run(&root, &base),
+        Cmd::CheckFixturesKept { base } => fixtures_kept::run(&root, &base),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
