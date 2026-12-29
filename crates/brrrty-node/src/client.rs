@@ -2118,13 +2118,14 @@ impl Worker {
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
-                let (values, other) = self.wrote_to(&wrote);
+                let (values, dates, other) = self.wrote_to(&wrote);
                 brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
                     page,
                     why: why.clone(),
                     function: brrrty_js::functions::calling().filter(|_| req.op != "render"),
                     handed: on_collection,
                     values,
+                    dates,
                     other,
                 });
             }
@@ -2611,8 +2612,9 @@ impl Worker {
         })
     }
 
-    /// What a refused call wrote to, as its reply's `wrote` tells, and whether that isn't all.
-    fn wrote_to(&self, wrote: &Json) -> (Vec<Value>, bool) {
+    /// What a refused call wrote to, as its reply's `wrote` tells: lists and objects, the times the
+    /// dates had, and whether that isn't all.
+    fn wrote_to(&self, wrote: &Json) -> (Vec<Value>, Vec<f64>, bool) {
         let ids = wrote.get("ids").and_then(Json::as_array);
         let (mut values, mut other) = (Vec::new(), ids.is_none());
         for id in ids.into_iter().flatten() {
@@ -2622,8 +2624,22 @@ impl Worker {
                 None => other = true,
             }
         }
+        let mut dates = Vec::new();
+        for time in wrote
+            .get("dates")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            // `null`: an Invalid Date, which no time finds.
+            match time.as_f64() {
+                Some(time) => dates.push(time),
+                None => other = true,
+            }
+        }
         (
             values,
+            dates,
             other || wrote.get("other").and_then(Json::as_bool) != Some(false),
         )
     }
