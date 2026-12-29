@@ -568,6 +568,10 @@ pub struct Unit {
     pub lists: GivenLists,
     /// Whether the runtime follows what it was given, until [`render_over`].
     given: Arc<AtomicBool>,
+    /// It read content that isn't there yet, where 11ty stops the template.
+    missed: Arc<AtomicBool>,
+    /// It made a call after that.
+    ran_past: Arc<AtomicBool>,
 }
 
 /// For each list a render was given by the config's filters, whether the config is known to keep it
@@ -617,6 +621,18 @@ pub fn note_list(unsteady: &Arc<AtomicBool>) {
 }
 
 impl Unit {
+    /// Note a call of this render, one the replay check makes again.
+    pub fn note_call(&self) {
+        if self.missed.load(Ordering::Relaxed) {
+            self.ran_past.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether it made a call after [`note_missed`]: one 11ty doesn't make.
+    pub fn ran_past(&self) -> bool {
+        self.ran_past.load(Ordering::Relaxed)
+    }
+
     /// Calls named `label` that are made in several goes (see [`UnitGuard::resume`]).
     pub fn new(label: impl Into<Arc<str>>) -> Unit {
         Unit {
@@ -626,6 +642,8 @@ impl Unit {
             layouts: false,
             lists: GivenLists::default(),
             given: Arc::default(),
+            missed: Arc::default(),
+            ran_past: Arc::default(),
         }
     }
 }
@@ -687,6 +705,30 @@ pub fn supersede(unit: u64) {
 /// Whether [`supersede`] was told of `unit`.
 pub fn is_superseded(unit: u64) -> bool {
     SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
+}
+
+/// Note that the render this thread is in read content that isn't there yet.
+pub fn note_missed() {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow() {
+            u.missed.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+static RETRIES: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that the render `unit` ([`Unit::id`]) is the second try at its page, which 11ty makes after
+/// every other page's first: the first one stopped, as 11ty's does, at content that wasn't there.
+pub fn note_retry(unit: u64) {
+    if let Ok(mut s) = RETRIES.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`note_retry`] was told of `unit`.
+pub fn is_retry(unit: u64) -> bool {
+    RETRIES.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 static BESIDE_CONTENT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());

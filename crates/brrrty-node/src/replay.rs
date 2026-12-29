@@ -1387,7 +1387,18 @@ fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();
         if calls.serial {
-            named.sort_by_cached_key(|&i| (page_major(&units[i]), i));
+            // The pages 11ty tries again, and their layouts, come after every other page.
+            let retry = |u: &Unit| brrrty_js::functions::is_retry(calls.records[u.records[0]].unit);
+            let again: HashSet<usize> = (units.iter())
+                .filter(|u| retry(u))
+                .filter_map(|u| u.page)
+                .collect();
+            named.sort_by_cached_key(|&i| {
+                let u = &units[i];
+                let late = retry(u)
+                    || u.label.starts_with("6 ") && u.page.is_some_and(|p| again.contains(&p));
+                (late, page_major(u), i)
+            });
         } else {
             named.sort_by(|a, b| units[*a].label.cmp(&units[*b].label).then(a.cmp(b)));
         }

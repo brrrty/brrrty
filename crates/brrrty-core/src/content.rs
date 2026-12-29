@@ -184,6 +184,8 @@ struct Left {
     units: Vec<u64>,
     /// The lists the config's filters gave each try.
     lists: Vec<GivenLists>,
+    /// The tries, to tell which of their calls 11ty makes too ([`note_retries`]).
+    tries: Vec<brrrty_js::functions::Unit>,
 }
 
 /// What a page waits for, and the pages that wait for it.
@@ -275,7 +277,8 @@ impl Run<'_, '_> {
             let mut before = std::mem::take(&mut *lock(&self.left[i]));
             if let Some(unit) = brrrty_js::functions::unit() {
                 before.units.push(unit.id);
-                before.lists.push(unit.lists);
+                before.lists.push(unit.lists.clone());
+                before.tries.push(unit);
             }
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
@@ -309,6 +312,7 @@ impl Run<'_, '_> {
                 draws: drew,
                 units: before.units,
                 lists: before.lists,
+                tries: before.tries,
             };
             Attempt {
                 result,
@@ -593,6 +597,7 @@ fn render_pass(
     if again {
         for i in (0..n).filter(|&i| redo[i]) {
             left[i].lists.clear();
+            left[i].tries.clear();
             for unit in std::mem::take(&mut left[i].units) {
                 brrrty_js::functions::supersede(unit);
             }
@@ -634,6 +639,14 @@ fn render_pass(
         left,
         ..
     } = run;
+    let left: Vec<Left> = left
+        .into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect();
+    // A pass made again doesn't follow 11ty's order.
+    if !again {
+        note_retries(pages, &left);
+    }
     let states: Vec<State> = states
         .into_iter()
         .zip(pending)
@@ -657,11 +670,35 @@ fn render_pass(
         states,
         settled: vec![false; n],
         late: (0..n).map(|_| None).collect(),
-        left: left
-            .into_iter()
-            .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
-            .collect(),
+        left,
         twice: vec![false; n],
+    }
+}
+
+/// Tells the replay check which renders are the ones 11ty makes after every other page, when a build
+/// that renders one page after another made the same calls as 11ty does: each such page is the only
+/// one of its template (11ty stops and repeats a whole template), was tried twice, and called nothing
+/// after the content that wasn't there. Otherwise none, and the replay keeps each page's tries
+/// together, which refuses a function that tells the difference.
+fn note_retries(pages: &[ContentPage<'_>], left: &[Left]) {
+    let retried: Vec<usize> = (0..pages.len())
+        .filter(|&i| left[i].tries.len() > 1)
+        .collect();
+    if retried.is_empty() {
+        return;
+    }
+    let mut templates: HashMap<usize, usize> = HashMap::new();
+    for p in pages {
+        *templates.entry(p.template).or_default() += 1;
+    }
+    let as_eleventy = |&i: &usize| {
+        templates[&pages[i].template] == 1
+            && matches!(&left[i].tries[..], [first, _] if !first.ran_past())
+    };
+    if retried.iter().all(as_eleventy) {
+        for &i in &retried {
+            brrrty_js::functions::note_retry(left[i].tries[1].id);
+        }
     }
 }
 

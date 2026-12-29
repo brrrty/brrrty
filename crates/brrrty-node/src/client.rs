@@ -1950,6 +1950,11 @@ impl Worker {
                     }
                 }
             }
+            if logged(req.op)
+                && let Some(u) = brrrty_js::functions::unit()
+            {
+                u.note_call();
+            }
             if self.seeded && self.phase == Phase::Calls && !left_out && logged(req.op) {
                 self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
                 // The corpus harness's seeded draws (see `seededStreams` in the worker) give
