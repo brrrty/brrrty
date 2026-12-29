@@ -981,3 +981,178 @@ fn the_dates_of_two_items_of_one_time() {
         &[("z1", None), ("z2", None), ("z3", Some("2020"))],
     );
 }
+
+/// Build `files` with the config of the other tests, with `more` in it.
+fn build_with(more: &str, files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String) {
+    let config = UP.replacen("  return {", &format!("{more}\n  return {{"), 1);
+    let mut all = vec![("eleventy.config.js", config.as_str())];
+    all.extend_from_slice(files);
+    build(&all, pages)
+}
+
+/// The date of an item that a collection holds deeper than in its list, beside a page of the same
+/// time in a collection that the change can't be to.
+#[test]
+fn the_date_of_an_item_in_a_grouped_collection() {
+    if !has_node() {
+        return;
+    }
+    let groups = r#"
+  c.addCollection("groups", (api) => [{ year: 2020, posts: api.getFilteredByTag("own") }]);
+  c.addCollection("byYear", (api) => ({ y2020: api.getFilteredByTag("own") }));"#;
+    let z = |tag: &str, day: u32| {
+        format!("---\ntags: {tag}\ndate: 2020-01-0{day}\nlayout: l.njk\n---\nx")
+    };
+    let (z1, z2, z3) = (z("own", 1), z("other", 1), z("third", 2));
+    for (a, reads_other) in [
+        (
+            "{{ collections.other.length }}{{ collections.groups[0].posts[0].date | setYear }}",
+            false,
+        ),
+        (
+            "{{ collections.other.length }}{{ collections.byYear.y2020[0].date | setYear }}",
+            false,
+        ),
+        (
+            "{% for p in collections.other %}{{ p.url }}{% endfor %}{% for g in collections.groups %}{% for p in g.posts %}{{ p.date.setUTCFullYear(1999) }}{% endfor %}{% endfor %}",
+            true,
+        ),
+    ] {
+        let (w, err) = build_with(
+            groups,
+            &[
+                (
+                    "src/_includes/l.njk",
+                    "{{ page.date | year }}|{{ content | safe }}",
+                ),
+                ("src/a.njk", a),
+                ("src/b.njk", "{{ collections.groups[0].posts | years }}"),
+                ("src/c.njk", "{{ collections.byYear.y2020 | years }}"),
+                ("src/z1.njk", &z1),
+                ("src/z2.njk", &z2),
+                ("src/z3.njk", &z3),
+            ],
+            &["z1", "z2", "z3", "b", "c"],
+        );
+        refused_or(&w[..1], &["1999|x"], &format!("{a}: {err}"));
+        refused_or(&w[3..], &["1999", "1999"], &format!("{a}: {err}"));
+        // Where `a` may have had the date from `other`, nothing says that it didn't.
+        if reads_other {
+            refused_or(&w[1..2], &["2020|x"], &err);
+        } else {
+            assert_eq!(w[1].as_deref(), Some("2020|x"), "{a}: {err}");
+        }
+        assert_eq!(w[2].as_deref(), Some("2020|x"), "{a}: {err}");
+    }
+}
+
+/// A function reads the page as `this.page` too.
+#[test]
+fn a_layout_whose_function_shows_this_page() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  c.addShortcode("thisPage", function () { return this.page.date.getUTCFullYear(); });
+  c.addShortcode("inThisPage", function () { const { page: { date } } = this; return date.getUTCFullYear(); });
+  c.addShortcode("spread", function () { return { ...{ ...this }.page }.date.getUTCFullYear(); });
+  c.addFilter("ofThisPage", function () { return this.page.date.getUTCFullYear(); });
+  c.addShortcode("thisUrl", function () { return this.page.url; });"#;
+    let z = |tag: &str, l: &str| format!("---\ntags: {tag}\ndate: 2020-01-01\nlayout: {l}\n---\nx");
+    for (name, layout) in [
+        ("l.njk", "{% thisPage %}|{{ content | safe }}"),
+        ("l.njk", "{% inThisPage %}|{{ content | safe }}"),
+        ("l.njk", "{% spread %}|{{ content | safe }}"),
+        ("l.njk", "{{ '' | ofThisPage }}|{{ content | safe }}"),
+        ("l.liquid", "{% thisPage %}|{{ content }}"),
+        ("l.liquid", "{{ '' | ofThisPage }}|{{ content }}"),
+    ] {
+        let (z1, z2) = (z("own", name), z("other", name));
+        let (w, err) = build_with(
+            more,
+            &[
+                (&format!("src/_includes/{name}"), layout),
+                ("src/_includes/u.njk", "{% thisUrl %}|{{ content | safe }}"),
+                ("src/a.njk", "{{ collections.own[0].date | setYear }}"),
+                ("src/z1.njk", &z1),
+                ("src/z2.njk", &z2),
+                (
+                    "src/z3.njk",
+                    "---\ntags: own\ndate: 2020-01-02\nlayout: u.njk\n---\nx",
+                ),
+            ],
+            &["z1", "z2", "z3"],
+        );
+        refused_or(&w[..1], &["1999|x"], &format!("{layout}: {err}"));
+        assert_eq!(w[1].as_deref(), Some("2020|x"), "{layout}: {err}");
+        assert_eq!(w[2].as_deref(), Some("/z3/|x"), "{layout}: {err}");
+    }
+    // The page the date is of doesn't show it.
+    let (w, err) = build_with(
+        more,
+        &[
+            ("src/_includes/u.njk", "{% thisUrl %}|{{ content | safe }}"),
+            ("src/a.njk", "{{ collections.own[0].date | setYear }}"),
+            ("src/z1.njk", &z("own", "u.njk")),
+        ],
+        &["z1"],
+    );
+    assert_eq!(w[0].as_deref(), Some("/z1/|x"), "{err}");
+}
+
+/// The render function an extension's `compile` gives is handed the page's data whole.
+#[test]
+fn a_change_by_an_extensions_render() {
+    if !has_node() {
+        return;
+    }
+    for (body, shows, eleventy) in [
+        (
+            "t + d.collections.all.reverse()[0].url",
+            "first",
+            ["/r/", "/r/", "/r/"],
+        ),
+        (
+            "{ const i = d.collections.all[0]; (i.data.seen ||= []).push(d.page.inputPath); return t + i.data.seen.length; }",
+            "seen",
+            ["./src/a.foo", "./src/a.foo", "./src/a.foo"],
+        ),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addFilter("names", (x) => Object.keys(x).join(","));
+  c.addFilter("first", (x) => x[0].url);
+  c.addFilter("seen", (x) => (x[0].data.seen || []).join());
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ outputFileExtension: "css", getData: async (p) => ({{ eleventyComputed: {{ eleventyExcludeFromCollections: true }} }}), compileOptions: {{ permalink: () => (d) => `${{d.page.filePathStem}}.css` }}, compile: (t) => (d) => {body} }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let page = |day: u32, tag: &str| {
+            format!(
+                "---\ndate: 2020-01-0{day}\ntags: [{tag}]\n---\n{{{{ collections.all | {shows} }}}}\n"
+            )
+        };
+        let (p, q, r) = (page(1, "one"), page(2, "two"), page(4, "two"));
+        let foo = "---\ndate: 2020-01-01\n---\nx{}";
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/a.foo", foo),
+                (
+                    "src/index.njk",
+                    "---\ndate: 2020-01-03\n---\n{{ collections | names }}",
+                ),
+                ("src/p.md", &p),
+                ("src/q.md", &q),
+                ("src/r.njk", &r),
+            ],
+            &["p", "q", "r"],
+        );
+        let strip =
+            |s: &Option<String>| s.as_ref().map(|s| s.replace("<p>", "").replace("</p>", ""));
+        let w: Vec<_> = w.iter().map(strip).collect();
+        refused_or(&w, &eleventy, &err);
+    }
+}
