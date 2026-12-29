@@ -173,15 +173,13 @@ fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {
     }
 }
 
+/// The posts written with what they show, what the build printed, and how often the data loaded.
+type Folders = (Vec<(String, String)>, String, usize);
+
 /// Builds a site with one global data file, which notes each time it is loaded, and `folders`
 /// folders with a data file and `pages` posts each, showing the `a` that `body` computes. Gives the
 /// posts written with what they show, what the build printed, and how often the data was loaded.
-fn build_folders(
-    folders: usize,
-    pages: usize,
-    own_data: bool,
-    body: &str,
-) -> Option<(Vec<(String, String)>, String, usize)> {
+fn build_folders(folders: usize, pages: usize, own_data: bool, body: &str) -> Option<Folders> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
