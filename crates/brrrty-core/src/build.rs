@@ -1281,6 +1281,8 @@ enum Withheld {
     PageOrder,
     /// A collection callback wrote it and then failed, with why.
     Callback(String),
+    /// A computed function wrote it, and that one or a later one was refused, with why.
+    Computed(String),
 }
 
 impl Withheld {
@@ -1299,6 +1301,11 @@ impl Withheld {
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
             Withheld::Callback(why) => {
                 format!("reads `{key}`, which a collection callback wrote before it failed: {why}")
+            }
+            Withheld::Computed(why) => {
+                format!(
+                    "reads `{key}`, which a computed function wrote before one was refused: {why}"
+                )
             }
             Withheld::AfterCollections => format!(
                 "reads `{key}` of another page's `data`, which a computed function sets after the collections are built, and 11ty runs those in no fixed order"
@@ -1347,7 +1354,8 @@ impl Shared<'_> {
                 Withheld::AfterCollections
                 | Withheld::NameOrder
                 | Withheld::PageOrder
-                | Withheld::Callback(_) => {
+                | Withheld::Callback(_)
+                | Withheld::Computed(_) => {
                     continue;
                 },
             });
@@ -3668,7 +3676,10 @@ fn unread_data_problem(
             Withheld::AfterCollections => refused_late.push(entry),
             Withheld::NameOrder => ordered.push(entry),
             Withheld::PageOrder => added_to.push(entry),
-            Withheld::Js(_) | Withheld::JsValue { .. } | Withheld::Callback(_) => {}
+            Withheld::Js(_)
+            | Withheld::JsValue { .. }
+            | Withheld::Callback(_)
+            | Withheld::Computed(_) => {}
         }
     }
     if let Some((key, Withheld::Callback(why))) = used
@@ -3684,6 +3695,20 @@ fn unread_data_problem(
                 format!("this page reads `{key}`, which a collection callback wrote before it failed, so Brrrty doesn't have what 11ty has there: {why}"),
             )
             .following("Fix the problem reported for that collection in the config file."),
+        );
+    }
+    if let Some((key, Withheld::Computed(why))) = used
+        .iter()
+        .copied()
+        .find(|(_, w)| matches!(w, Withheld::Computed(_)))
+    {
+        let key = key.split('`').next().unwrap_or(key);
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!("this page reads `{key}`, which a computed function wrote onto a page before one was refused, so Brrrty doesn't have what 11ty has there: {why}"),
+            )
+            .following("Fix the problem reported for that computed function."),
         );
     }
     if failed.is_empty() && !added_to.is_empty() {
@@ -5814,6 +5839,10 @@ fn build_once(
         let mut wrote = false;
         // A function failed after writes: what the later ones would see isn't known.
         let mut lost = false;
+        // What each function wrote onto pages, followed or not, and why the first that was refused was.
+        let mut onto = Vec::new();
+        let mut first_refused: Option<String> = None;
+        brrrty_js::functions::take_wrote_onto();
         // Where writes can't be followed they aren't at all: each function that writes is refused.
         // Where the order isn't known, that needs the replay check, which makes the calls all at
         // once as 11ty does: a build it found a difference in is made again without following.
@@ -5917,6 +5946,7 @@ fn build_once(
                 Err(problem)
             };
             wrote |= writes.is_some();
+            onto.extend(brrrty_js::functions::take_wrote_onto());
             let result = result.and_then(|()| {
                 let mut writes = writes.unwrap_or_default();
                 if order_unknown.pages.is_some() {
@@ -5940,6 +5970,7 @@ fn build_once(
                 Ok(()) => late.push(i),
                 Err(e) => {
                     lost |= wrote;
+                    first_refused.get_or_insert_with(|| e.message.clone());
                     // The worker's copies are as they were before this call, or `lost`.
                     follow = false;
                     let p = &prepared[i];
@@ -6036,6 +6067,46 @@ fn build_once(
                     .or_insert(Withheld::PageOrder);
             }
         }
+        // 11ty keeps what the functions wrote, the refused one too: what reads that is refused.
+        let mut lost_own: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        if let Some(why) = first_refused {
+            let by_name = pages_by_name(&prepared);
+            let mut seen = HashSet::new();
+            for w in onto {
+                let kept: &[&str] = if w.in_data {
+                    &collections::KEPT_DATA_KEYS
+                } else {
+                    &collections::KEPT_ITEM_KEYS
+                };
+                if kept.contains(&w.key.as_str()) {
+                    continue;
+                }
+                let at = by_name.get(&w.page.each_ref().map(written_name)).copied();
+                // Where it can't tell which page, it may be any.
+                let pages = match at.flatten() {
+                    Some(i) => i..i + 1,
+                    None => 0..prepared.len(),
+                };
+                for i in pages {
+                    if !seen.insert((i, w.in_data, w.key.clone())) {
+                        continue;
+                    }
+                    written.insert(i);
+                    if w.in_data {
+                        let p = &mut prepared[i];
+                        p.data.shift_remove(&w.key);
+                        p.lost
+                            .push((w.key.clone(), Withheld::Computed(why.clone())));
+                    } else {
+                        lost_own.entry(i).or_default().push(w.key.clone());
+                    }
+                }
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(w.key)
+                    .or_insert_with(|| Withheld::Computed(why.clone()));
+            }
+        }
         if let Some(old) = &collections_value {
             let old_items: Vec<OldItem> = page_items
                 .iter()
@@ -6056,7 +6127,7 @@ fn build_once(
                         output_path: None,
                         own: IndexMap::new(),
                         lost_data: Vec::new(),
-                        lost_own: Vec::new(),
+                        lost_own: lost_own.remove(&i).unwrap_or_default(),
                         lacks: late.then(|| {
                             let own = p.withheld_keys();
                             own.chain(lacking.into_iter().flatten()).cloned().collect()
@@ -7693,7 +7764,8 @@ fn build_once(
             | Withheld::AfterCollections
             | Withheld::NameOrder
             | Withheld::PageOrder
-            | Withheld::Callback(_) => None,
+            | Withheld::Callback(_)
+            | Withheld::Computed(_) => None,
         })
         .collect();
     let mut report = finish(report, strict, start);

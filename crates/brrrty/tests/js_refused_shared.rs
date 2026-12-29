@@ -1272,6 +1272,10 @@ fn what_a_refused_computed_function_wrote_itself() {
             "Object.assign(on('a1'), { mark: slug });",
             "Object.defineProperty(on('a1'), 'mark', { value: slug, enumerable: true });",
         ] {
+            // Where the order isn't known, a plain write is followed after a wait too.
+            if !known && !write.contains("new Set") && !write.contains("defineProperty") {
+                continue;
+            }
             let (w, err) = computed(
                 known,
                 &format!("await null; if (slug === 'b1') {{ {write} }}"),

@@ -74,6 +74,9 @@ function freshState() {
     refusedInCall: null,
     // The items the running collection callback was given, and what it wrote (see `noteLost`).
     lost: null,
+    // The data of the page whose computed function that reads the collections runs, and what that
+    // wrote (see `wroteOnto`).
+    onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -1921,8 +1924,37 @@ unwrapHook = unwrapProxy;
 // The writes of the collection callback that is running, or just ran. `endRequest` sends them with
 // its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
 // refuses what reads a key they changed.
-function noteLost(target, key) {
+//
+// `followed`: a computed function's write that Brrrty follows (see `pageWrites`).
+function noteLost(target, key, followed = false) {
   S().lost?.log.push([target, key]);
+  S().onto?.log.push([target, key, followed]);
+}
+
+// The keys of pages' data that a computed function wrote, or tried to, as `[inputPath, url,
+// outputPath, in data, key]`. 11ty keeps all of it. Where that call or a later one is refused,
+// Brrrty takes none, and refuses what reads one of these.
+function wroteOnto({ own, log }) {
+  const { items, byPage } = collectionPages(own);
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  const out = new Map();
+  const add = (item, inData, key) => {
+    const names = pageNames(item);
+    out.set(JSON.stringify([names, inData, key]), [...names, inData, toWellFormed(key)]);
+  };
+  const inside = [];
+  for (const [target, key, followed] of log) {
+    const data = target === own ? self : target;
+    if (data !== undefined && items.has(data) && typeof key === "string") add(items.get(data), true, key);
+    // One that is followed is in a value written onto a page before, which was told then.
+    else if (!followed && data !== undefined) inside.push([data, key]);
+  }
+  if (inside.length !== 0) {
+    const all = [...items.values()];
+    for (const [i, inData, key] of lostWrites({ items: all, log: inside }, false)) add(all[i], inData, key);
+  }
+  return [...out.values()];
 }
 
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
@@ -2738,8 +2770,9 @@ const membrane = {
   },
   set(t, k, v, r) {
     const follower = itemWrites ?? S().follower ?? S().drops;
-    noteLost(t, k);
-    if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) markWrote(t);
+    const followed = follower !== null && follower.follows(t, k, unwrapProxy(v), r);
+    noteLost(t, k, followed);
+    if (!followed) markWrote(t);
     else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
@@ -9300,6 +9333,7 @@ function pageCall(req, follower = null, send = null) {
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false };
   state.computed = computed;
+  if (computed !== null && send === null) state.onto = { own: p.data, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
@@ -10270,8 +10304,10 @@ function endRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
-  const { lost } = s;
+  const { lost, onto } = s;
   s.lost = null;
+  s.onto = null;
+  if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
   if (lost !== null && lost.log.length) {
     const succeeded = reply.okText !== undefined;
     reply.lost = lostWrites(lost, succeeded);
