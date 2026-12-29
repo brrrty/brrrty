@@ -1586,7 +1586,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let Some(orders) = input.other_orders() else {
             return first;
         };
-        match call(input, Some(orders.clone())) {
+        match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
             Err(CollectionFailure::Failed(p))
@@ -1610,7 +1610,25 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                         lists.lists.first().and_then(|list| {
                             let keys = MenuKeys::of(input);
                             let tie = |a, b| keys.tie(a, b);
-                            brrrty_core::ListInOrders::keeping(list, &orders, tie)
+                            let t0 = std::time::Instant::now();
+                            let real = input.orders_for_pairs();
+                            eprintln!("KEPT real orders {:?} in {:?}", real.as_ref().map(Vec::len), t0.elapsed());
+                            if let Some(real) = &real {
+                                for (i, &a) in list.iter().enumerate() {
+                                    for &b in &list[i + 1..] {
+                                        if !keys.tie(a, b) { continue; }
+                                        let pos = |o: &Vec<usize>, x| o.iter().position(|p| *p == x);
+                                        let same = real.iter().filter(|o| (pos(o, a) < pos(o, b)) == (a < b)).count();
+                                        eprintln!("KEPT {} {} same {same} of {} keys {:?}", input.pages[a].input_path, input.pages[b].input_path, real.len(), keys.0[a].iter().filter(|k| keys.0[b].contains(k)).map(|k| (&k.0, f64::from_bits(k.2))).collect::<Vec<_>>());
+                                    }
+                                }
+                                let r = brrrty_core::ListInOrders::keeping(list, real, tie);
+                                eprintln!("KEPT list of {} any {:?} made {:?}", list.len(), brrrty_core::ListInOrders::any(list).map(|l| l.lists.len()), r.as_ref().map(|l| l.lists.len()));
+                            }
+                            match input.orders_for_pairs() {
+                                Some(o) => brrrty_core::ListInOrders::keeping(list, &o, tie),
+                                None => brrrty_core::ListInOrders::any(list),
+                            }
                         })
                     } else {
                         None

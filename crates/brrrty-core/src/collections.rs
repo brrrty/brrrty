@@ -803,6 +803,8 @@ pub(crate) struct AddOrders {
     graphs: Graphs,
     /// Made when first asked for: most sites never do. The first is the one [`build`] goes by.
     found: OnceLock<Option<Found>>,
+    /// See [`AddOrders::real`].
+    real: OnceLock<Option<Vec<Visits>>>,
 }
 
 struct Found {
@@ -851,6 +853,7 @@ impl AddOrders {
             config: config.iter().map(|c| c.name.clone()).collect(),
             graphs,
             found: OnceLock::new(),
+            real: OnceLock::new(),
         }
     }
 
@@ -862,6 +865,16 @@ impl AddOrders {
             Some(Found { visits, every })
         };
         self.found.get_or_init(find).as_ref()
+    }
+
+    /// What 11ty's graph makes of [`load_orders::real_orders`], with the order that is known first.
+    fn real(&self) -> Option<&[Visits]> {
+        let find = || {
+            let known: Vec<usize> = (0..self.entries.len()).collect();
+            let orders = load_orders::real_orders(&self.site)?;
+            Some(self.visited(std::iter::once(known).chain(orders).collect()))
+        };
+        self.real.get_or_init(find).as_deref()
     }
 
     /// Whether 11ty adds the template `a` before `b`, by index: in every order there is, or in none.
@@ -1005,11 +1018,21 @@ impl OtherOrders {
     /// The pages in each order. `None` when it can't be told, as when another order has other pages by
     /// the time the collection is made.
     pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
+        self.pages_in(&self.orders.found()?.visits)
+    }
+
+    /// The pages in orders that are all 11ty's: a pair that is one way round in these is in any.
+    pub fn of_pages_for_pairs(&self) -> Option<Vec<Vec<usize>>> {
+        self.pages_in(self.orders.real()?)
+    }
+
+    /// The pages in each of `visits` but the first, which is the order that is known.
+    fn pages_in(&self, visits: &[Visits]) -> Option<Vec<Vec<usize>>> {
         let mut pages: HashMap<usize, Vec<usize>> = HashMap::new();
         for (page, &of) in self.of.iter().enumerate() {
             pages.entry(of).or_default().push(page);
         }
-        let (known, others) = self.orders.found()?.visits.split_first()?;
+        let (known, others) = visits.split_first()?;
         let known: HashSet<usize> = self.before(known)?.iter().copied().collect();
         let mut seen = HashSet::new();
         let mut orders = Vec::new();
@@ -1927,6 +1950,7 @@ mod tests {
                 config: vec!["listed".to_string()],
                 graphs: Graphs::Current,
                 found: OnceLock::new(),
+                real: OnceLock::new(),
             }),
             node: (format!("{PREFIX}listed"), 0),
             of: (1..pages.len()).collect(),
@@ -2041,6 +2065,7 @@ mod tests {
                 config: vec!["listed".to_string()],
                 graphs,
                 found: OnceLock::new(),
+                real: OnceLock::new(),
             };
             let found = |orders: Vec<Vec<usize>>, every: bool| {
                 let known = (0..all.entries.len()).collect();
@@ -2053,8 +2078,10 @@ mod tests {
                     config: Vec::new(),
                     graphs,
                     found: OnceLock::from(Some(Found { visits, every })),
+                    real: OnceLock::new(),
                 })
             };
+            let sampled = found(load_orders::tests::sampled(&all.site, true), false);
             let (real, tried) = (found(real, true), found(tried, false));
             for _ in 0..6 {
                 let most = any(4);
@@ -2080,6 +2107,7 @@ mod tests {
                     continue;
                 };
                 let tried_orders = tried.clone();
+                let sampled = pages(&sampled).of_pages().expect("the same pages");
                 let real = pages(&real)
                     .of_pages()
                     .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
@@ -2114,7 +2142,7 @@ mod tests {
                 // Nor do those that keep each pair that is one way round in all that are tried,
                 // whichever way the list goes.
                 let keeping = |list: &[usize]| {
-                    ListInOrders::keeping(list, &tried_orders, |_, _| true).expect("a short list")
+                    ListInOrders::keeping(list, &sampled, |_, _| true).expect("a short list")
                 };
                 let some = told(&keeping(&list).lists, &kept);
                 let missed: Vec<_> = all.difference(&some).collect();
@@ -2179,6 +2207,76 @@ mod tests {
         println!("{together:?} together, {refused} refused, {kept_some} kept some");
         assert!(together.iter().all(|n| *n > 1000), "{together:?}");
         assert!(kept_some > 200 && refused < 20, "{kept_some}, {refused}");
+    }
+
+    /// Which of two pages always comes first is told from a sample of the orders. On random sites, the
+    /// sample has any two both ways round that are so in some order there is.
+    #[test]
+    fn a_pair_that_can_swap_does_in_the_sample() {
+        use load_orders::tests::{numbers, real_and_tried, sampled, some_site_of};
+        let sites = |name: &str, usual| {
+            let given = std::env::var(name).ok().and_then(|n| n.parse().ok());
+            given.unwrap_or(usual)
+        };
+        // Set these to try more, or larger, sites.
+        let (count, sets) = (sites("PAIR_SITES", 250), sites("PAIR_SETS", 4));
+        let mut any = numbers(1407 + sites("PAIR_SEED", 0) as u64);
+        let (mut fixed, mut swapped) = (0, 0);
+        for nth in 0..count {
+            let site = some_site_of(sets, &mut any);
+            let tags = ["t", "u", "v", "w", "x"];
+            let most = 2 + any(4);
+            let entries: Vec<Entry> = site
+                .templates
+                .iter()
+                .map(|t| {
+                    let mut own: Vec<&str> = (0..any(3)).map(|_| tags[any(most)]).collect();
+                    own.dedup();
+                    let from = (any(12) == 0).then(|| tags[any(most)]);
+                    entry(&t.rel.to_string_lossy(), m(&own, from))
+                })
+                .collect();
+            let all = AddOrders {
+                entries,
+                config: vec!["listed".to_string()],
+                graphs: [Graphs::Current, Graphs::Current, Graphs::Classic][any(3)],
+                found: OnceLock::new(),
+                real: OnceLock::new(),
+                site,
+            };
+            let n = all.entries.len();
+            // Whether each two are this way round in some order.
+            let before = |orders: Vec<Vec<usize>>| {
+                let mut before = vec![false; n * n];
+                for v in all.visited(orders) {
+                    for (i, a) in v.entries.iter().enumerate() {
+                        v.entries[i + 1..]
+                            .iter()
+                            .for_each(|b| before[a * n + b] = true);
+                    }
+                }
+                before
+            };
+            let real = before(real_and_tried(&all.site).0);
+            // As for few sets, and as for many.
+            let samples = [false, true].map(|many| before(sampled(&all.site, many)));
+            for a in 0..n {
+                for b in 0..a {
+                    let both = |o: &[bool]| o[a * n + b] && o[b * n + a];
+                    let of = [a, b].map(|t| &all.entries[t].input_path);
+                    for sample in &samples {
+                        assert_eq!(both(&real), both(sample), "{nth}: {of:?}");
+                    }
+                    *(if both(&real) {
+                        &mut swapped
+                    } else {
+                        &mut fixed
+                    }) += 1;
+                }
+            }
+        }
+        println!("{swapped} pairs swap, {fixed} don't");
+        assert!(swapped > 1000 && fixed > 1000, "{swapped}, {fixed}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its
