@@ -792,7 +792,10 @@ fn a_safestring_is_made_with_the_nunjucks_only_11ty_can_reach() {
                 "node_modules/@11ty/eleventy/package.json",
                 r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
             ),
-            ("node_modules/@11ty/eleventy/index.js", "module.exports = {};"),
+            (
+                "node_modules/@11ty/eleventy/index.js",
+                "module.exports = {};",
+            ),
             (
                 "node_modules/@11ty/eleventy/node_modules/nunjucks/index.js",
                 NUNJUCKS_STANDIN,

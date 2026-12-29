@@ -8090,6 +8090,21 @@ const NJK_WITHOUT_CTX = {
   shortcode: { filter: false, lazy: true, withheld: [] },
 };
 
+// Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: the class of
+// the `nunjucks` the installed 11ty loads, or undefined. Looked up from 11ty's folder, since pnpm
+// puts it beside 11ty and not in the site's own `node_modules`.
+let safeStringClass;
+function siteSafeString() {
+  if (safeStringClass === undefined) {
+    try {
+      safeStringClass = createRequire(path.join(siteEleventy()?.dir ?? root, "brrrty-resolve.js"))("nunjucks").runtime.SafeString;
+    } catch {
+      // Not installed.
+    }
+  }
+  return safeStringClass;
+}
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -8114,14 +8129,7 @@ function callFunction(req) {
         : fromWire(req.this);
   const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
   if (Array.isArray(req.safe) && req.safe.length > 0) {
-    // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
-    // it with the site's own `nunjucks`, which 11ty depends on.
-    let SafeString;
-    try {
-      SafeString = requireHere("nunjucks").runtime.SafeString;
-    } catch {
-      // Not installed.
-    }
+    const SafeString = siteSafeString();
     if (typeof SafeString !== "function") {
       return {
         refused:
