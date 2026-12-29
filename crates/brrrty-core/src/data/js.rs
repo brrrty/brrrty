@@ -897,6 +897,13 @@ impl JsCalls {
         lock(&self.runtime).as_mut()?.check_planned()
     }
 
+    /// See [`JsRuntime::waited`].
+    pub fn computed_waited(&self) -> bool {
+        lock(&self.runtime)
+            .as_ref()
+            .is_some_and(|rt| rt.computed_waited())
+    }
+
     /// See [`JsRuntime::starts`].
     pub fn starts(&self, orders: Vec<Vec<usize>>) {
         if let Some(rt) = lock(&self.runtime).as_mut() {

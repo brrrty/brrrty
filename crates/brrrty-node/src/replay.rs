@@ -69,9 +69,10 @@ use serde_json::{Value as Json, json};
 use crate::client::{Frame, LoadKind, LoadRecord, Record, RunMode, Worker, parse_reply};
 use crate::wire::{DynamicDef, Line};
 
-/// How a request says that it is one of the calls 11ty starts at once, before the number of its page.
-/// In a string, the quotes would be escaped.
-pub(crate) const ADDS: &str = r#","writes":"add","at":"#;
+/// Precedes the page's number in the request of a call that 11ty starts at once with the other
+/// pages' (see [`brrrty_js::traps::computed_page`]). A string can't hold it: its quotes would be
+/// escaped there.
+pub(crate) const AT: &str = r#","at":"#;
 
 /// With more orders than this to start them in, they aren't checked, and the check fails.
 const MOST_STARTS: usize = 32;
@@ -265,7 +266,10 @@ impl Handle {
         if many > MOST_STARTS {
             return Vec::new();
         }
-        let next = Arc::new(AtomicUsize::new(2));
+        // A serial build runs one of the two, and only to find what 11ty's orders of starting give:
+        // the rest of its calls stay as they are.
+        let first = if calls.serial { 1 } else { 2 };
+        let next = Arc::new(AtomicUsize::new(first));
         let starter = |_| {
             let (boot, loads, calls) = (boot.clone(), loads.clone(), calls.clone());
             let next = next.clone();
@@ -284,7 +288,7 @@ impl Handle {
                     }
                     let _ = tx.send(Msg::Run(calls.clone()));
                     let orders = Orders {
-                        reverse: true,
+                        reverse: !calls.serial,
                         start,
                         only_start: true,
                     };
@@ -297,7 +301,7 @@ impl Handle {
                 }
             })
         };
-        (0..many.saturating_sub(2).min(STARTERS))
+        (0..many.saturating_sub(first).min(STARTERS))
             .map(starter)
             .collect()
     }
@@ -446,6 +450,12 @@ fn work(
         // The build ended without the check.
         _ => Ok(Vec::new()),
     };
+    if crate::client::trace() {
+        eprintln!(
+            "note: the largest reply of a replay has {} bytes",
+            w.largest_reply
+        );
+    }
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Nothing of it is needed any more: no waiting for Node to wind down.
@@ -733,7 +743,7 @@ struct Together {
 }
 
 impl Together {
-    /// Those of `units`, which run in `order`, when one of them wrote.
+    /// Those of `units`, which run in `order`, when one of them wrote or waited.
     fn of(calls: &Calls, units: &[Unit], order: &[usize], start: usize) -> Together {
         let mut out = Together {
             before: Vec::new(),
@@ -754,7 +764,13 @@ impl Together {
             let (adds, before): (Vec<usize>, _) = records[..=last]
                 .iter()
                 .partition(|&&i| calls.adds(i).is_some());
-            out.before.extend(before);
+            // Where the pages share a unit, one closes before the next opens: they all stay open
+            // until the calls are made.
+            (out.before).extend(
+                before
+                    .into_iter()
+                    .filter(|&i| calls.records[i].op != "pageClose"),
+            );
             out.calls.extend(adds);
         }
         let place = |&i: &usize| calls.adds(i).and_then(|page| place.get(&page));
@@ -780,20 +796,163 @@ impl Together {
     }
 }
 
-/// The request that makes `calls` at once, from the text of each and its clock's values.
-fn together_text<'a>(calls: impl Iterator<Item = (String, Option<&'a str>)>) -> String {
-    let mut text = String::from(r#"{"op":"together","calls":["#);
-    for (n, (call, feed)) in calls.enumerate() {
-        if n > 0 {
-            text.push(',');
+/// Calls on their way that the worker makes all at once (see its `together`). Each has a reply of its
+/// own, which is compared as it comes and then dropped: together they may be more than fits in memory.
+struct AtOnce<'a> {
+    calls: &'a Calls,
+    /// The id of the request that makes them: its reply comes last.
+    id: u64,
+    /// By id, those whose reply hasn't come: the place in the order they start in, and the index
+    /// into [`Calls::records`].
+    waiting: HashMap<u64, (usize, usize)>,
+    /// What each added to pages in the first run, by its place.
+    added: Vec<Vec<Json>>,
+    /// The first run had no value from one of them.
+    failed: bool,
+}
+
+impl<'a> AtOnce<'a> {
+    /// The request for `order`, from the text of each, as a line to write.
+    fn new(
+        w: &mut Worker,
+        calls: &'a Calls,
+        order: &[usize],
+        texts: impl Iterator<Item = String>,
+    ) -> (AtOnce<'a>, String) {
+        let mut waiting = HashMap::with_capacity(order.len());
+        let mut text = String::from(r#"{"op":"together","calls":["#);
+        for (n, (&i, call)) in order.iter().zip(texts).enumerate() {
+            if n > 0 {
+                text.push(',');
+            }
+            let (id, call) = w.line_for(&call, calls.feed(i));
+            waiting.insert(id, (n, i));
+            text.push_str(&call);
         }
-        text.push_str("{\"feed\":");
-        text.push_str(feed.unwrap_or("null"));
-        text.push(',');
-        text.push_str(call.strip_prefix('{').unwrap_or(&call));
+        text.push_str("]}");
+        let (id, line) = w.line_for(&text, None);
+        let at_once = AtOnce {
+            calls,
+            id,
+            waiting,
+            added: vec![Vec::new(); order.len()],
+            failed: false,
+        };
+        (at_once, line)
     }
-    text.push_str("]}");
-    text
+
+    /// Reads every reply and compares it with the first run's, made one after another. `same`
+    /// compares two replies to one call. Gives the last reply, the request's own.
+    fn finish(
+        mut self,
+        w: &mut Worker,
+        mut same: impl FnMut(&Json, &Json) -> bool,
+    ) -> Result<Frame, Failure> {
+        // A computed function asks nothing.
+        w.answers_feed = None;
+        let mut wait = w.wait();
+        loop {
+            let got = w
+                .next_frame("a request of the replay check", &mut wait)
+                .map_err(failed)?;
+            if got.question {
+                w.answer(&got, &mut |_: &str, _: &[brrrty_js::Value]| {
+                    Err("asks for a filter in the replay check".to_string())
+                })
+                .map_err(runtime)?;
+                continue;
+            }
+            let got = heard(got)?;
+            if let Some((place, i)) = self.waiting.remove(&got.id) {
+                self.compare(place, i, &got.body, &mut same)?;
+            } else if got.id == self.id {
+                self.compare_left(&got.body)?;
+                return Ok(got);
+            } else {
+                return Err(runtime("the replay check got a reply out of order"));
+            }
+        }
+    }
+
+    fn compare(
+        &mut self,
+        place: usize,
+        i: usize,
+        got: &str,
+        same: &mut impl FnMut(&Json, &Json) -> bool,
+    ) -> Result<(), Failure> {
+        let r = &self.calls.records[i];
+        // The very same text says all, and a large one takes long to read. One that names what the
+        // call added is never the same: here that isn't in it.
+        let gave = [r#"{"ok":"#, r#"{"waits":true,"ok":"#];
+        if *r.body == *got && !r.made && gave.iter().any(|ok| got.starts_with(ok)) {
+            return Ok(());
+        }
+        let first = result(&r.body);
+        self.failed |= first.get("ok").is_none();
+        // Its page isn't written, for a reason the build gives. Here it ran on, for the others to
+        // find what it leaves.
+        if first.get("refused").is_some() {
+            return Ok(());
+        }
+        let (first, adds) = apart(first);
+        self.added[place] = adds;
+        if !r.unchecked && !same(&first, &result(got)) {
+            return Err(Failure::Differs(
+                difference(r, got),
+                r.handle.map(u64::from),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Compares what they left on the pages, once each has been compared by itself.
+    fn compare_left(&mut self, got: &str) -> Result<(), Failure> {
+        let got = parse(got);
+        if !self.waiting.is_empty() || got.get("ok").is_none() {
+            return Err(runtime("the replay check got a reply it can't read"));
+        }
+        // Then no call that wrote was kept (the build follows none after one that failed), so what
+        // they left on the pages here is only what the build has refused already.
+        if self.failed {
+            return Ok(());
+        }
+        if got["ok"]["running"] == true {
+            return Err(Failure::Differs(
+                "a computed function leaves something running that may still add to other pages' data"
+                    .into(),
+                None,
+            ));
+        }
+        let (mut left, unordered) = left_by(std::mem::take(&mut self.added));
+        let mut now = Left::new();
+        for w in got["ok"]["written"].as_array().into_iter().flatten() {
+            let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
+            now.insert(on, texts(&w[4]));
+        }
+        for on in &unordered {
+            for all in [&mut left, &mut now] {
+                if let Some(t) = all.get_mut(on) {
+                    t.sort_unstable();
+                }
+            }
+        }
+        if left != now {
+            let on = left
+                .iter()
+                .find(|(on, t)| now.get(*on) != Some(t))
+                .map(|(on, _)| on)
+                .or_else(|| now.keys().find(|on| !left.contains_key(*on)));
+            return Err(Failure::Differs(
+                format!(
+                    "what computed functions add to other pages' data ({}) is different when the pages' functions run at the same time, as 11ty runs them",
+                    on.map_or("", String::as_str)
+                ),
+                None,
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A reply's `ok` and what the call added to pages (see the worker's `pageAdds`), apart.
@@ -842,69 +1001,6 @@ fn left_by(added: Vec<Vec<Json>>) -> (Left, HashSet<String>) {
         (on, parts.into_iter().flat_map(|(_, t)| t).collect())
     });
     (left.collect(), unordered)
-}
-
-/// Compares the reply to `order`, calls made at once, with the first run's, made one after another.
-/// `same` compares two replies to one call.
-fn compare_together(
-    calls: &Calls,
-    order: &[usize],
-    got: &str,
-    mut same: impl FnMut(&Json, &Json) -> bool,
-) -> Result<(), Failure> {
-    let mut got = parse(got);
-    if got["ok"]["running"] == true {
-        return Err(Failure::Differs(
-            "a computed function leaves something running that may still add to other pages' data"
-                .into(),
-            None,
-        ));
-    }
-    let replies = got["ok"]["calls"].take();
-    let replies = replies.as_array().map_or(&[][..], Vec::as_slice);
-    if replies.len() != order.len() {
-        return Err(runtime("the replay check got a reply it can't read"));
-    }
-    let mut added = Vec::with_capacity(order.len());
-    for (&i, reply) in order.iter().zip(replies) {
-        let r = &calls.records[i];
-        let (first, adds) = apart(result(&r.body));
-        added.push(adds);
-        if !r.unchecked && !same(&first, reply) {
-            return Err(Failure::Differs(
-                difference(r, &reply.to_string()),
-                r.handle.map(u64::from),
-            ));
-        }
-    }
-    let (mut left, unordered) = left_by(added);
-    let mut now = Left::new();
-    for w in got["ok"]["written"].as_array().into_iter().flatten() {
-        let on = Json::from(w.as_array().map_or(&[][..], |w| &w[..4])).to_string();
-        now.insert(on, texts(&w[4]));
-    }
-    for on in &unordered {
-        for all in [&mut left, &mut now] {
-            if let Some(t) = all.get_mut(on) {
-                t.sort_unstable();
-            }
-        }
-    }
-    if left != now {
-        let on = left
-            .iter()
-            .find(|(on, t)| now.get(*on) != Some(t))
-            .map(|(on, _)| on)
-            .or_else(|| now.keys().find(|on| !left.contains_key(*on)));
-        return Err(Failure::Differs(
-            format!(
-                "what computed functions add to other pages' data ({}) is different when the pages' functions run at the same time, as 11ty runs them",
-                on.map_or("", String::as_str)
-            ),
-            None,
-        ));
-    }
-    Ok(())
 }
 
 /// One render's requests, in order.
@@ -995,7 +1091,7 @@ impl Calls {
     /// ([`Together`]).
     fn adds(&self, i: usize) -> Option<usize> {
         let r = &self.records[i];
-        let (_, page) = r.text.split_once(ADDS).filter(|_| r.op == "pageCall")?;
+        let (_, page) = r.text.split_once(AT).filter(|_| r.op == "pageCall")?;
         let end = page.find(|c: char| !c.is_ascii_digit());
         page[..end.unwrap_or(page.len())].parse().ok()
     }
@@ -1352,6 +1448,7 @@ fn ahead(
         });
         w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
+        let mut at_once: VecDeque<AtOnce> = VecDeque::new();
         let mut sent = 0;
         let mut handed = Handed::default();
         // What each kind of call cost this Node, which runs them one after another: the time
@@ -1369,11 +1466,9 @@ fn ahead(
                         &Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::End => break,
                         Step::Together(order) => {
-                            let texts = order
-                                .iter()
-                                .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
-                            let (id, line) = w.line_for(&together_text(texts), None);
-                            ids.push_back(id);
+                            let texts = order.iter().map(|&i| calls.records[i].text.to_string());
+                            let (group, line) = AtOnce::new(w, calls, order, texts);
+                            at_once.push_back(group);
                             line
                         }
                         Step::Unsteady(ask) => {
@@ -1426,8 +1521,15 @@ fn ahead(
                             Err(e) => break 'all Err(e),
                         }
                     }
-                    // Named by the first of them; a computed function asks nothing.
-                    Step::Together(order) => &calls.records[order[0]],
+                    Step::Together(_) => {
+                        let Some(group) = at_once.pop_front() else {
+                            break 'all Err(runtime("the replay check lost a request"));
+                        };
+                        match group.finish(w, same_result) {
+                            Ok(_) => continue,
+                            Err(e) => break 'all Err(e),
+                        }
+                    }
                     &Step::Call(i) => &calls.records[i],
                 };
                 if r.one_way {
@@ -1466,12 +1568,6 @@ fn ahead(
                     Ok(got) => got,
                     Err(e) => break 'all Err(e),
                 };
-                if let Step::Together(order) = step {
-                    match compare_together(calls, order, &got.body, same_result) {
-                        Ok(()) => continue,
-                        Err(e) => break 'all Err(e),
-                    }
-                }
                 let same = if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
                     && i >= planned.from
                 {
@@ -1744,16 +1840,11 @@ impl State<'_> {
     fn together(&mut self, w: &mut Worker, order: &[usize]) -> Result<(), Failure> {
         let mut texts = Vec::with_capacity(order.len());
         for &i in order {
-            texts.push((
-                self.request(w, i, &self.calls.records[i].text)?,
-                self.calls.feed(i),
-            ));
+            texts.push(self.request(w, i, &self.calls.records[i].text)?);
         }
-        let got = send(w, &together_text(texts.into_iter()), None)?;
-        let calls = self.calls;
-        compare_together(calls, order, &got.body, |a, b| {
-            self.same(a, b) || same_result(a, b)
-        })?;
+        let (group, line) = AtOnce::new(w, self.calls, order, texts.into_iter());
+        w.write_line(&line).map_err(Failure::Runtime)?;
+        let got = group.finish(w, |a, b| self.same(a, b) || same_result(a, b))?;
         self.forgotten(w, &got)
     }
 
@@ -1849,6 +1940,8 @@ fn result(body: &str) -> Json {
         o.remove("itemReads");
         o.remove("itemTraps");
         o.remove("itemKeys");
+        // What a call kept from an earlier one may spare it the wait; what it gives is compared.
+        o.remove("waits");
         // Which list of the site's own a filter gave, and what the next did with it.
         o.remove("lent");
         o.remove("took");

@@ -1,0 +1,366 @@
+//! A computed function that keeps something in a variable of its own across a wait (brrrty#1246).
+//! 11ty starts every page's function at once, so all of them have run up to the wait before any
+//! goes on. The expected pages are real 11ty 3.1.8's (probes `1246-two`, `1246-one`, `1246-mixed`:
+//! https://github.com/brrrty/corpus/actions/runs/52400736551). Brrrty may refuse the build, but
+//! never writes anything else.
+
+use std::fs;
+use std::process::Command;
+
+const POSTS: [&str; 4] = ["a/a1", "a/a2", "b/b1", "b/b2"];
+const DATA: &str = "module.exports = { tags: \"post\" };";
+/// A data file in each folder, so the order 11ty adds the pages in changes from build to build.
+const TWO: &[&str] = &["src/a/a.11tydata.js", "src/b/b.11tydata.js"];
+/// One data file for all the pages, so the order is known.
+const ONE: &[&str] = &["src/src.11tydata.js"];
+
+/// Builds the posts, each showing the `a` that `body` computes, and gives what each shows in the
+/// order of [`POSTS`], or what the build printed when it failed. `None` without Node.
+fn build(data_files: &[&str], body: &str) -> Option<Result<[String; 4], String>> {
+    build_after(data_files, "", body)
+}
+
+/// [`build`] with `before` in the config, ahead of the function.
+fn build_after(
+    data_files: &[&str],
+    before: &str,
+    body: &str,
+) -> Option<Result<[String; 4], String>> {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+        return None;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let config = format!(
+        "module.exports = (c) => {{
+  let last;
+  {before}
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};
+"
+    );
+    let mut files = vec![
+        (
+            "brrrty.config.rhai".to_string(),
+            "config.set_js_config(\"node\");\n".to_string(),
+        ),
+        ("eleventy.config.js".to_string(), config),
+        (
+            "package.json".to_string(),
+            "{\"type\":\"commonjs\"}".to_string(),
+        ),
+    ];
+    files.extend(data_files.iter().map(|f| (f.to_string(), DATA.to_string())));
+    files.extend(POSTS.iter().zip(1..).map(|(p, day)| {
+        (
+            format!("src/{p}.md"),
+            format!("---\ndate: 2020-01-0{day}\n---\n{{{{ a }}}}\n"),
+        )
+    }));
+    for (rel, body) in files {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    if !out.status.success() {
+        return Some(Err(String::from_utf8_lossy(&out.stderr)
+            .split_whitespace()
+            .filter(|w| *w != "│")
+            .collect::<Vec<_>>()
+            .join(" ")));
+    }
+    Some(Ok(POSTS.map(|p| {
+        let page = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap();
+        page.trim()
+            .trim_start_matches("<p>")
+            .trim_end_matches("</p>")
+            .to_string()
+    })))
+}
+
+/// The build writes `eleventy`'s pages, or is refused for the order of the calls.
+#[track_caller]
+fn as_11ty_or_refused(data_files: &[&str], body: &str, eleventy: [&str; 4]) {
+    match build(data_files, body) {
+        Some(Ok(pages)) => assert_eq!(pages, eleventy),
+        Some(Err(err)) => assert!(err.contains("run in another order"), "{err}"),
+        None => {}
+    }
+}
+
+const KEEPS: &str = "last = data.page.fileSlug;
+    await null;
+    return last;";
+
+#[test]
+fn a_variable_kept_across_a_wait_with_two_data_files() {
+    as_11ty_or_refused(TWO, KEEPS, ["b2"; 4]);
+}
+
+#[test]
+fn a_variable_kept_across_a_wait_with_one_data_file() {
+    as_11ty_or_refused(ONE, KEEPS, ["b2"; 4]);
+}
+
+/// Only one page waits, and reads what the others left.
+#[test]
+fn a_variable_read_after_a_timer_by_one_page() {
+    let body = "const s = data.page.fileSlug;
+    if (s === \"a1\") { await new Promise((r) => setTimeout(r, 5)); return last; }
+    last = s;
+    return s;";
+    for data_files in [TWO, ONE] {
+        as_11ty_or_refused(data_files, body, ["b2", "a2", "b1", "b2"]);
+    }
+}
+
+/// What waits and keeps nothing is built.
+#[test]
+fn a_function_that_waits_and_keeps_nothing_is_built() {
+    let body = "const s = data.page.fileSlug;
+    await new Promise((r) => setTimeout(r, 1));
+    return s;";
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build(data_files, body) {
+            assert_eq!(built, Ok(["a1", "a2", "b1", "b2"].map(String::from)));
+        }
+    }
+}
+
+/// The build that runs the pages one at a time, after the first found the difference, has to try
+/// every order too: whichever folder's page is named, it comes last in one of them only.
+#[test]
+fn a_difference_that_only_one_order_shows_is_refused() {
+    for last in ["a2", "b2"] {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    last = s;
+    await null;
+    return last === \"{last}\" && s !== last ? \"x\" : s;"
+        );
+        if let Some(built) = build(TWO, &body) {
+            let err = built.expect_err("the build is refused");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+        }
+    }
+}
+
+/// A page's later key reads its earlier one: 11ty starts the pages at once, not a page's keys.
+#[test]
+fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {
+    let before = "c.addGlobalData(\"eleventyComputed.first\", () => async (data) => {
+    if (!data.collections.all.length) return \"\";
+    await null;
+    return data.page.fileSlug;
+  });";
+    let body = "await null;
+    return data.first + \"!\";";
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build_after(data_files, before, body) {
+            assert_eq!(built, Ok(["a1!", "a2!", "b1!", "b2!"].map(String::from)));
+        }
+    }
+}
+
+/// The posts written with what they show, what the build printed, and how often the data loaded.
+type Folders = (Vec<(String, String)>, String, usize);
+
+/// Builds a site with one global data file, which notes each time it is loaded, and `folders`
+/// folders with a data file and `pages` posts each, showing the `a` that `body` computes. Gives the
+/// posts written with what they show, what the build printed, and how often the data was loaded.
+fn build_folders(folders: usize, pages: usize, own_data: bool, body: &str) -> Option<Folders> {
+    build_folders_with(&[], folders, pages, own_data, body, "{{ a }}")
+}
+
+/// [`build_folders`] with `env` set, and `post` as what each post has in it.
+fn build_folders_with(
+    env: &[(&str, &str)],
+    folders: usize,
+    pages: usize,
+    own_data: bool,
+    body: &str,
+    post_body: &str,
+) -> Option<Folders> {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+        return None;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("loads");
+    let write = |rel: &str, text: &str| {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("package.json", "{\"type\":\"commonjs\"}");
+    write(
+        "eleventy.config.js",
+        &format!(
+            "module.exports = (c) => {{
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};
+"
+        ),
+    );
+    write(
+        "src/_data/site.js",
+        &format!(
+            "require(\"fs\").appendFileSync({:?}, \"x\"); module.exports = {{}};",
+            log.to_str().unwrap()
+        ),
+    );
+    if !own_data {
+        write("src/src.11tydata.js", DATA);
+    }
+    let mut posts = Vec::new();
+    for f in 0..folders {
+        if own_data {
+            write(&format!("src/f{f:02}/f{f:02}.11tydata.js"), DATA);
+        }
+        for p in 0..pages {
+            let post = format!("f{f:02}/p{f:02}-{p}");
+            let day = f * pages + p + 1;
+            write(
+                &format!("src/{post}.md"),
+                &format!(
+                    "---\ndate: 2020-{:02}-{:02}\n---\n{post_body}\n",
+                    day / 28 + 1,
+                    day % 28 + 1
+                ),
+            );
+            posts.push(post);
+        }
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .envs(env.iter().copied())
+        .output()
+        .expect("run brrrty");
+    let written = posts.into_iter().filter_map(|p| {
+        let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).ok()?;
+        let shown = html.trim().trim_start_matches("<p>");
+        Some((p, shown.trim_end_matches("</p>").to_string()))
+    });
+    let err = String::from_utf8_lossy(&out.stderr)
+        .split_whitespace()
+        .filter(|w| *w != "│")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let loads = fs::read_to_string(&log).map_or(0, |l| l.len());
+    Some((written.collect(), err, loads))
+}
+
+/// A page that writes onto another after its wait is refused by itself: the check has nothing to
+/// say about a call the build refused, and the other pages are written.
+#[test]
+fn one_page_that_writes_after_a_wait_is_refused_alone() {
+    let body = "const s = data.page.fileSlug; await null;
+    if (s === \"p01-0\") {
+      const o = data.collections.post.find((p) => p.fileSlug === \"p00-0\");
+      o.data.mark = s;
+    }
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 2, false, body) {
+        let names: Vec<&str> = written.iter().map(|(_, shown)| &**shown).collect();
+        assert_eq!(names, ["p00-0", "p00-1", "p01-1"], "{err}");
+        assert!(err.contains("can't be followed: a computed"), "{err}");
+        assert!(!err.contains("js-data-impure"), "{err}");
+    }
+}
+
+/// Every page writes after its wait: each is refused for that, with no other error.
+#[test]
+fn pages_that_all_write_after_a_wait_get_no_other_error() {
+    let body = "const s = data.page.fileSlug; await null;
+    data.collections.post[0].data.mark = s;
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 2, false, body) {
+        assert_eq!(written, [], "{err}");
+        assert!(err.contains("can't be followed: a computed"), "{err}");
+        assert!(!err.contains("a different result"), "{err}");
+    }
+}
+
+/// With more folders than there are orders to try, what only waits is still built (11ty 3.1.8 gives
+/// the same: https://github.com/brrrty/corpus/actions/runs/52417318813, `1350-dirs18`).
+#[test]
+fn a_function_that_waits_is_built_with_many_data_files() {
+    let body = "const s = data.page.fileSlug; await null;
+    return s + \" \" + data.collections.post.length;";
+    if let Some((written, err, _)) = build_folders(18, 1, true, body) {
+        assert_eq!(written.len(), 18, "{err}");
+        for (i, (_, shown)) in written.iter().enumerate() {
+            assert_eq!(*shown, format!("p{i:02}-0 18"));
+        }
+    }
+}
+
+/// The site's data is loaded by the build and its two replays, however many orders 11ty has.
+#[test]
+fn a_function_that_waits_costs_no_more_loads_of_the_data() {
+    let body = "const s = data.page.fileSlug; await null; return s;";
+    if let Some((written, err, loads)) = build_folders(4, 1, true, body) {
+        assert_eq!(written.len(), 4, "{err}");
+        assert!((1..=3).contains(&loads), "loaded {loads} times");
+    }
+}
+
+/// What a function leaves running can't matter where none writes onto other pages.
+#[test]
+fn a_function_that_waits_and_leaves_a_socket_open_is_built() {
+    let body = "const s = data.page.fileSlug; await null;
+    require(\"net\").createServer().listen(0, \"127.0.0.1\");
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 1, false, body) {
+        assert_eq!(written.len(), 2, "{err}");
+    }
+}
+
+/// The calls start at once, but no message holds all their results, which for a site's list of its
+/// posts on every page may be more than fits in memory (jocile/digitalgarden). Each of the 20 pages
+/// here gives 20 kB of its own.
+#[test]
+fn results_of_calls_made_at_once_come_one_by_one() {
+    let body = "const s = data.page.fileSlug; await null;
+    return { s, text: s.padEnd(20000, s) };";
+    let env = [("BRRRTY_JS_TRACE", "1")];
+    for own_data in [true, false] {
+        let Some((written, err, _)) = build_folders_with(&env, 5, 4, own_data, body, "{{ a.s }}")
+        else {
+            return;
+        };
+        assert_eq!(written.len(), 20, "{err}");
+        for (post, shown) in written {
+            assert!(post.ends_with(&shown), "{post}: {shown}");
+        }
+        let largest: Vec<usize> = err
+            .split("the largest reply of a replay has ")
+            .skip(1)
+            .filter_map(|rest| rest.split(' ').next()?.parse().ok())
+            .collect();
+        assert_eq!(largest.len(), 2, "the check's two replays: {err}");
+        for bytes in largest {
+            assert!((20_000..40_000).contains(&bytes), "{bytes} bytes");
+        }
+    }
+}

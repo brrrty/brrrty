@@ -136,3 +136,31 @@ fn a_promise_an_unreferenced_timer_settles_is_waited_for() {
     assert_eq!(read(&t.path().join("_site/a/index.html")), "late\n");
     assert_eq!(read(&t.path().join("_site/b/index.html")), "later\n");
 }
+
+/// The order check makes the computed functions that 11ty starts at once in one request, where each
+/// has a reply of its own: one the first run gave up on has one too.
+#[test]
+fn a_computed_function_that_never_settles_among_others_is_the_only_error() {
+    if !has_node() {
+        return;
+    }
+    let post = "---\ntags: post\n---\n{{ a }}\n";
+    let (t, ok, said) = build(
+        "export default (c) => c.addGlobalData('eleventyComputed.a', () => async (data) => {\n\
+         \x20 if (!data.collections.all.length) return '';\n\
+         \x20 const s = data.page.fileSlug;\n\
+         \x20 if (s === 'stuck') await new Promise(() => {});\n\
+         \x20 await null;\n\
+         \x20 return s;\n\
+         });\n",
+        &[("a.md", post), ("b.md", post), ("stuck.md", post)],
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains(NEVER), "{said}");
+    assert!(said.contains("1 error, 0 warnings"), "{said}");
+    assert_eq!(
+        read(&t.path().join("_site/a/index.html")),
+        "<p>a</p>\n",
+        "{said}"
+    );
+}
