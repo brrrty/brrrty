@@ -1,0 +1,7 @@
+# 11ty's `renderTransforms` filter without a base URL (#1353), as in
+# `post.content | renderTransforms(post.data.page)`: the site's transforms run over the text with
+# the given page (or the caller's own), and the HTML `<base>` plugin's step runs only with a base
+# that isn't `/`, the call's or its own. A transform finds the call's base at `this.baseHref`.
+# Expected output from 11ty 3.1.8.
+node = true
+input = "src"

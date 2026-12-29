@@ -4408,19 +4408,7 @@ fn build_once(
     // 11ty's own `renderTransforms` filter runs the site's transforms on any string; the build
     // opens the hook once the transforms can run.
     let transforms_hook = crate::plugins::render_transforms::Hook::default();
-    let transforms_filter = || {
-        crate::plugins::render_transforms::filter(
-            transforms_hook.clone(),
-            opts.config.rss_filters
-                || !opts.config.feeds.is_empty()
-                || opts.config.html_base.is_some(),
-            // With `baseHref: ""` a call without a base is refused: the prefix is not its base.
-            opts.config
-                .path_prefix
-                .clone()
-                .filter(|_| opts.config.html_base != Some(crate::plugins::rss::HtmlBase::Empty)),
-        )
-    };
+    let transforms_filter = || crate::plugins::render_transforms::filter(transforms_hook.clone());
     engine.register_args_filter("renderTransforms", transforms_filter());
     for (name, f) in crate::plugins::collection_item::filters() {
         engine.register_args_filter(name, f);
@@ -6300,7 +6288,7 @@ fn build_once(
     // A feed's entries go through the same transforms as a written page (`renderTransforms`).
     // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
     // kept.
-    let entry_fn = |html: &str, page: &Value, base: &str| -> Result<String, FeedError> {
+    let entry_fn = |html: &str, page: &Value, base: &Value| -> Result<String, FeedError> {
         if brrrty_js::traps::is_draft() {
             return Ok(html.to_string());
         }
@@ -6310,10 +6298,6 @@ fn build_once(
             v => v.to_js_string(),
         };
         let extension = out.rsplit('.').next().unwrap_or("").to_string();
-        let url = match page.get("url") {
-            Value::String(s) => Some(s.to_string()),
-            _ => None,
-        };
         let map = opts
             .config
             .input_path_to_url
@@ -6327,10 +6311,9 @@ fn build_once(
             &TransformPage {
                 page,
                 output_path: page.get("outputPath"),
+                base_href: base.clone(),
             },
             &extension,
-            Some((base, url.as_deref())),
-            false,
         )
         .map_err(|f| {
             if f.code == codes::FEED_UNSUPPORTED {
@@ -6347,13 +6330,15 @@ fn build_once(
             }
         })
     };
+    let feed_entry_fn =
+        |html: &str, page: &Value, base: &str| entry_fn(html, page, &Value::String(base.into()));
     let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
         (!opts.config.js_transforms.is_empty()
             || opts.config.js_posthtml.is_some()
             || opts.config.id_attribute
             || opts.config.input_path_to_url
             || bundles.is_some())
-        .then_some(&entry_fn);
+        .then_some(&feed_entry_fn);
     let pipeline = Pipeline {
         langs: &langs,
         markdown,
@@ -6371,7 +6356,7 @@ fn build_once(
         custom_extensions: &opts.config.custom_extensions,
     };
     let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
-    let transforms_run = |html: &str, page: &Value, base: &str| {
+    let transforms_run = |html: &str, page: &Value, base: &Value| {
         entry_fn(html, page, base).map_err(|e| match e {
             FeedError::Failed(why) | FeedError::Unsupported { why, .. } => why,
         })
@@ -6985,6 +6970,7 @@ fn build_once(
             let on = TransformPage {
                 page: &page,
                 output_path: p.transform_path(&page),
+                base_href: Value::Undefined,
             };
             let html = first_transforms(
                 &opts.config,
@@ -6993,7 +6979,7 @@ fn build_once(
                 rendered.html,
                 &on,
                 p.page_extension(),
-                None,
+                false,
                 buffer,
             )
             .and_then(|(html, buffer)| {
@@ -7029,6 +7015,7 @@ fn build_once(
             let on = TransformPage {
                 page: &page,
                 output_path: p.transform_path(&page),
+                base_href: Value::Undefined,
             };
             let html = last_transforms(
                 &opts.config,
@@ -7052,6 +7039,7 @@ fn build_once(
             let on = TransformPage {
                 page: &page,
                 output_path: p.transform_path(&page),
+                base_href: Value::Undefined,
             };
             let stage = last_stage(&opts.config);
             if let Some(t) = stage.and_then(|s| transforms_at(&opts.config, s).next()) {
@@ -8521,10 +8509,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
 /// config's in Node, then the URL callbacks), then the bundles with a selector, the config's own
 /// transforms, the `delayed` bundles and the plugins' transforms. `on` is the page they are for, `extension` its output
-/// path's. A feed's entry runs the same pass (`renderTransforms`), with `base` as the entry
-/// feed's `metadata.base` and the page's `url`: 11ty's HTML `<base>` URL transform then
-/// runs last of the URL callbacks.
-#[allow(clippy::too_many_arguments)]
+/// path's. This is the pass of a string given to `renderTransforms` (a feed's entry, say); a written
+/// page's is the same in two halves, [`first_transforms`] and [`last_transforms`].
 pub(crate) fn run_transforms(
     config: &crate::options::ConfigOptions,
     bundles: Option<&crate::plugins::bundle::Bundles>,
@@ -8532,8 +8518,6 @@ pub(crate) fn run_transforms(
     html: String,
     on: &TransformPage<'_>,
     extension: &str,
-    base: Option<(&str, Option<&str>)>,
-    buffer: bool,
 ) -> Result<String, TransformFail> {
     let (html, buffer) = first_transforms(
         config,
@@ -8542,10 +8526,10 @@ pub(crate) fn run_transforms(
         html,
         on,
         extension,
-        base,
-        buffer,
+        true,
+        false,
     )?;
-    last_transforms(config, bundles, html, on, base.is_some(), buffer, None)
+    last_transforms(config, bundles, html, on, true, buffer, None)
 }
 
 /// Call `t` on `html`. `buffer`: the content is a Buffer 11ty hands the first transform as it is;
@@ -8651,7 +8635,7 @@ fn last_stage(config: &crate::options::ConfigOptions) -> Option<crate::options::
 }
 
 /// [`run_transforms`] but for its last calls into Node, which are [`last_transforms`]'s: the text
-/// they are given, and `buffer` for them.
+/// they are given, and `buffer` for them. `entry`: the text is `renderTransforms`'s, not a page's.
 #[allow(clippy::too_many_arguments)]
 fn first_transforms(
     config: &crate::options::ConfigOptions,
@@ -8660,7 +8644,7 @@ fn first_transforms(
     mut html: String,
     on: &TransformPage<'_>,
     extension: &str,
-    base: Option<(&str, Option<&str>)>,
+    entry: bool,
     mut buffer: bool,
 ) -> Result<(String, bool), TransformFail> {
     use crate::options::TransformStage;
@@ -8671,10 +8655,9 @@ fn first_transforms(
         Value::String(u) => u.to_string(),
         _ => String::new(),
     };
-    // A feed's entry (`base` is set) has no bundle of its own: it gets the bundles' HTML steps
+    // A feed's entry has no bundle of its own: it gets the bundles' HTML steps
     // (pruning, `eleventy:keep`, `eleventy:ignore`, the pluck) and the code its post collected,
     // and what it plucks goes into its post's bundle, ahead of what the post's page adds.
-    let entry = base.is_some();
     let _adding = bundles.map(|_| crate::plugins::bundle::adding_to(on.page.get("url")));
     // 11ty runs the bundle plugin's transform (placeholders resolved), then its HTML
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
@@ -8755,11 +8738,20 @@ fn first_transforms(
         };
         html = pass.map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
     }
-    // The HTML `<base>` plugin's URL callback runs last (priority -2): for a feed's entry with
-    // the feed's base, and for every page when the plugin's own base isn't `/` (a `pathPrefix`,
-    // or `baseHref: ""`).
-    let html_base = match base {
-        Some((base, page_url)) => Some((base, "/", page_url)),
+    // The HTML `<base>` plugin's URL callback runs last (priority -2), as 11ty has it with
+    // `this.baseHref || opts.baseHref`: with any base `renderTransforms` was given, `/` too, else
+    // when the plugin's own isn't `/` (a `pathPrefix`, or `baseHref: ""`).
+    let given = on
+        .base_href
+        .js_truthy()
+        .then(|| on.base_href.to_js_string());
+    let page_url = page_string("url");
+    let html_base = match &given {
+        Some(base) => {
+            config
+                .has_html_base()
+                .then_some((base.as_str(), "/", Some(page_url.as_str())))
+        }
         None => config.html_base.and_then(|plugin| {
             let prefix = config.path_prefix.as_deref().unwrap_or("/");
             let href = plugin.href(prefix);
