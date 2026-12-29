@@ -1478,6 +1478,51 @@ function withoutPool(file, source) {
   return NANOID_POOL.reduce((text, [written, ours]) => text.replace(written, ours), source);
 }
 
+{
+  // Every CommonJS file is compiled here: one that is imported, source compiled by hand
+  // (`module._compile`), and what a require hook gives.
+  // Under the walk every file runs as written, and nothing stands in.
+  const compile = nodeModule.prototype._compile;
+  if (typeof compile === "function" && !walkOnly && loadHooks) {
+    compileStandIn = function (content, ...rest) {
+      const written = content;
+      // Node compiles an ES module that is required here too, and says so: it is strict.
+      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
+        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
+        if (strict !== null) {
+          content = strict;
+        } else {
+          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
+        }
+      }
+      navigationText(rest[0], written, content);
+      imageText(rest[0], written, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  } else if (typeof compile === "function") {
+    // Under the walk, and on a Node without load hooks, nothing else is changed: the worker only learns
+    // which files ran.
+    compileStandIn = function (content, ...rest) {
+      navigationText(rest[0], content, content);
+      imageText(rest[0], content, content);
+      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
+      navigationCompiled(this, rest[0], content);
+      imageCompiled(this, rest[0]);
+      windowsCompiled(this, rest[0]);
+      return result;
+    };
+    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
+    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
+    nodeModule.prototype._compile = disguise(compileStandIn, compile);
+  }
+}
 if (loadHooks) {
   nodeModule.registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -1535,47 +1580,6 @@ if (loadHooks) {
       sawStrict("the site's code adds module hooks of its own");
       return original.apply(this, args);
     }, original);
-  }
-  // Source compiled by hand (`module._compile`), or by a require hook.
-  // Under the walk every file runs as written, and nothing stands in.
-  const compile = nodeModule.prototype._compile;
-  if (typeof compile === "function" && !walkOnly) {
-    compileStandIn = function (content, ...rest) {
-      const written = content;
-      // Node compiles an ES module that is required here too, and says so: it is strict.
-      if (unprovable === null && typeof content === "string" && rest[1] !== "module" && !isStrictSource(content)) {
-        const strict = asStrict(content, typeof rest[0] === "string" ? rest[0] : null);
-        if (strict !== null) {
-          content = strict;
-        } else {
-          cantVouch(`${typeof rest[0] === "string" ? relFile(rest[0]) : "a script"} is not in strict mode, and has code that strict mode changes`);
-        }
-      }
-      navigationText(rest[0], written, content);
-      imageText(rest[0], written, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      windowsCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
-  } else if (typeof compile === "function") {
-    // Under the walk nothing else is changed: the worker only learns which files ran.
-    compileStandIn = function (content, ...rest) {
-      navigationText(rest[0], content, content);
-      imageText(rest[0], content, content);
-      const result = compile.call(this, withoutPool(rest[0], content), ...rest);
-      navigationCompiled(this, rest[0], content);
-      imageCompiled(this, rest[0]);
-      windowsCompiled(this, rest[0]);
-      return result;
-    };
-    Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
-    Object.defineProperty(compileStandIn, "length", { value: compile.length, configurable: true });
-    nodeModule.prototype._compile = disguise(compileStandIn, compile);
   }
   // The same modules reached without a `require` or an `import`.
   if (typeof process.getBuiltinModule === "function") {
