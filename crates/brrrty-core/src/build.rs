@@ -7089,6 +7089,21 @@ fn build_once(
             }
         }
     }
+    // A page's call may have added the first `after` handler.
+    let late =
+        opts.config.js_late_events.as_ref().filter(|_| {
+            !mode.dry_run && !mode.survey && js_calls.is_some() && !report.has_errors()
+        });
+    let events = events.or_else(|| match late.map(|l| (l, (l.added)())) {
+        Some((l, Ok(true))) => Some(&l.events),
+        Some((_, Err(why))) => {
+            report
+                .problems
+                .push(Problem::error(codes::CONFIG_ERROR, why));
+            None
+        }
+        _ => None,
+    });
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.
@@ -7259,6 +7274,14 @@ fn build_once(
             made: &|list| turns.as_ref().and_then(|t| t.reorders.made(list)),
             item_reads: turns.is_some(),
             page_data: &|i| &prepared[i].data,
+            reads: &|i, name| {
+                // The layouts of a refused page may have none to tell.
+                let layouts = match &layout_drawn[i] {
+                    Some(l) => l.shows(name),
+                    None => !prepared[i].layouts().is_empty(),
+                };
+                layouts || contents.shows(i, name)
+            },
             folders: dir_data.ran_data().collect(),
         },
     );

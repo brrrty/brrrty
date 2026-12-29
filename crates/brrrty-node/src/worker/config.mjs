@@ -2443,6 +2443,8 @@ function configRecorder() {
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
   // `incremental`, and for the after events `results`).
   const runEvents = async (names, extra) => {
+    // No names: the build asks whether a page's call added an `after` handler.
+    if (names.length === 0) return { late: handlers.has("afterBuild") || handlers.has("eleventy.after") };
     const given = { ...(extra || {}) };
     if (given.results !== undefined) given.results = pagesWritten(given.results);
     const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
@@ -2639,7 +2641,11 @@ function configRecorder() {
       }
       values.ignores = [...ignores];
       await findWrappedWrite(returned);
+      // With nothing to run yet, a page's call may still add an `after` handler: its runner
+      // goes apart from the functions the config made.
+      let lateEvents;
       if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
+      else lateEvents = runEvents;
       if (urlTransforms.length > 0) functions.push({ kind: "urlTransformRunner", name: "urlTransforms", fn: runUrlTransforms });
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
@@ -2670,7 +2676,7 @@ function configRecorder() {
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
-      return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), unsupported, directories: { ...directories } };
+      return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
     },
   };
 }

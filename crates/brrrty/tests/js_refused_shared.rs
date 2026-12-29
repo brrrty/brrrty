@@ -80,6 +80,7 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("year", (d) => d.getUTCFullYear());
   c.addFilter("years", (l) => l.map((p) => p.date.getUTCFullYear()).join());
   c.addFilter("whenYear", (l) => l[0].data.site.when.getUTCFullYear());
+  c.addShortcode("ctxPage", function () { return this.ctx.page.date.getUTCFullYear(); });
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -850,4 +851,133 @@ fn a_macros_keyword_argument_that_is_undefined() {
     );
     refused_or(&w[..1], &["[1,2,3]"], &err);
     assert_eq!(w[1].as_deref(), Some("[]"), "{err}");
+}
+
+/// The date of a collection item is its page's `page.date`, which its layouts render with after
+/// every page's content.
+#[test]
+fn the_date_of_an_item_in_its_own_pages_layout() {
+    if !has_node() {
+        return;
+    }
+    let own = |day: u32| format!("---\ntags: own\ndate: 2020-01-0{day}\nlayout: l.njk\n---\nx");
+    let (z1, z2) = (own(1), own(2));
+    for a in [
+        "{{ collections.own[0].date | setYear }}",
+        "{{ collections.own[0].page.date | setYear }}",
+        "{{ collections.own[0].date.setUTCFullYear(1999) }}",
+        "{% for p in collections.own %}{% if loop.first %}{{ p.date | setYear }}{% endif %}{% endfor %}",
+        "---\npagination: { data: collections.own, size: 1, alias: p }\npermalink: \"a{{ pagination.pageNumber }}/\"\n---\n{% if pagination.pageNumber == 0 %}{{ p.date | setYear }}{% endif %}",
+        "---\nlayout: la.njk\n---\n",
+        "---js\n{ eleventyComputed: { when: (d) => d.collections.own[0]?.date } }\n---\n{{ when | setYear }}",
+    ] {
+        for l in [
+            "{{ page.date | year }}|{{ content | safe }}",
+            "{% ctxPage %}|{{ content | safe }}",
+        ] {
+            let (w, err) = posts(
+                &[
+                    ("src/_includes/l.njk", l),
+                    (
+                        "src/_includes/la.njk",
+                        "{{ collections.own[0].date | setYear }}",
+                    ),
+                    ("src/a.njk", a),
+                    ("src/z1.njk", &z1),
+                    ("src/z2.njk", &z2),
+                    // The same time, but `a` can't have it from any list it reads.
+                    ("src/d.njk", "---\ndate: 2020-01-01\nlayout: l.njk\n---\nx"),
+                ],
+                &["z1", "z2", "d"],
+            );
+            // The layouts of `a` render after those of `z1`.
+            let z1 = if a.contains("la.njk") {
+                "2020|x"
+            } else {
+                "1999|x"
+            };
+            refused_or(&w[..1], &[z1], &format!("{a} {l}: {err}"));
+            // A function that reads `this.ctx` in a layout may have read any collection, and what the
+            // layout of a refused page read isn't known, nor which item a computed date is from.
+            if l.contains("ctxPage") || a.contains("la.njk") || a.contains("eleventyComputed") {
+                refused_or(&w[1..], &["2020|x", "2020|x"], &err);
+            } else {
+                let written = Some("2020|x".to_string());
+                assert_eq!(w[1..], [written.clone(), written], "{a} {l}: {err}");
+            }
+        }
+    }
+}
+
+/// A template can change a date itself, with its own methods.
+#[test]
+fn a_date_a_template_sets() {
+    if !has_node() {
+        return;
+    }
+    let site = "module.exports = { when: new Date(\"2020-06-01T00:00:00Z\"), x: \"old\" };\n";
+    let (w, err) = posts(
+        &[
+            ("src/_data/site.js", site),
+            ("src/a.njk", "{{ site.when.setUTCFullYear(1999) }}"),
+            ("src/b.njk", "{{ site.when | year }}"),
+            ("src/c.njk", "{{ site.x }}"),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w[..1], &["1999"], &err);
+    assert_eq!(w[1].as_deref(), Some("old"), "{err}");
+}
+
+/// A macro sees none of the arguments of the macro it is in.
+#[test]
+fn a_macro_in_a_macro() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/b.njk",
+                "{% macro m(nums) %}{% macro n(nums=zz) %}{{ nums.list }}{% endmacro %}{{ n() }}{% endmacro %}[{{ m() }}]",
+            ),
+            (
+                "src/c.njk",
+                "{% macro m(nums) %}{% macro n() %}{{ nums.list }}{% endmacro %}{{ n() }}{% endmacro %}[{{ m() }}]",
+            ),
+            (
+                "src/d.njk",
+                "{% macro m(nums) %}{% macro n(x=nums) %}{{ x.list }}{% endmacro %}{{ n() }}{% endmacro %}[{{ m() }}]",
+            ),
+            (
+                "src/e.njk",
+                "{% macro m(nums) %}{% macro n(nums) %}{{ nums.list }}{% endmacro %}{{ n() }}{% endmacro %}[{{ m() }}]",
+            ),
+        ],
+        &["b", "c", "d", "e"],
+    );
+    refused_or(&w[..3], &["[1,2,3]", "[1,2,3]", "[1,2,3]"], &err);
+    assert_eq!(w[3].as_deref(), Some("[]"), "{err}");
+}
+
+/// Two items of the same time, each changed by another page of one template.
+#[test]
+fn the_dates_of_two_items_of_one_time() {
+    if !has_node() {
+        return;
+    }
+    let z = |tag: &str| format!("---\ntags: {tag}\ndate: 2020-01-01\nlayout: l.njk\n---\nx");
+    let a = "---\npagination: { data: xs, size: 1 }\nxs: [1, 2]\npermalink: \"a{{ pagination.pageNumber }}/\"\n---\n{% if pagination.pageNumber == 0 %}{{ collections.t1[0].date | setYear }}{% else %}{{ collections.t2[0].date | setYear }}{% endif %}";
+    check(
+        &[
+            ("src/_includes/l.njk", "{{ page.date | year }}"),
+            ("src/a.njk", a),
+            ("src/z1.njk", &z("t1")),
+            ("src/z2.njk", &z("t2")),
+            ("src/z3.njk", &z("t3")),
+        ],
+        &[("z1", None), ("z2", None), ("z3", Some("2020"))],
+    );
 }

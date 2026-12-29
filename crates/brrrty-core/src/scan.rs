@@ -37,6 +37,9 @@ struct Found {
     /// Each variable read with the properties read from it by a plain name (`site.nav[0].url`),
     /// what `bound` hides too, but not a macro's arguments.
     paths: BTreeSet<Vec<String>>,
+    /// Those its macros read: a macro sees nothing that is around it, so the arguments of one it is
+    /// in don't hide them.
+    macro_paths: BTreeSet<Vec<String>>,
     /// Of `partials`, those that see the variables of this template: not a macro file or what
     /// `{% render %}` names, which have only what they are given.
     seeing: Vec<String>,
@@ -69,6 +72,7 @@ pub(crate) fn text_reads(langs: &Langs<'_>, lang: Lang, source: &str) -> Option<
             nunjucks::nodes(&langs.nunjucks.parse("", source).ok()?.nodes, &mut found)
         }
     }
+    found.paths.append(&mut found.macro_paths);
     (!found.blind).then_some(TextReads {
         paths: found.paths,
         partials: found.seeing,
@@ -730,12 +734,17 @@ mod nunjucks {
                 for p in &m.args.keyword {
                     bind(&p.key, &mut inner);
                     expr(&p.value, f);
+                    // Its default is worked out inside the macro.
+                    let mut default = Found::default();
+                    expr(&p.value, &mut default);
+                    inner.paths.append(&mut default.paths);
                 }
                 nodes(&m.body, &mut inner);
                 inner.paths.retain(|p| !args.contains(&p[0]));
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
-                f.paths.extend(inner.paths);
+                f.macro_paths.append(&mut inner.paths);
+                f.macro_paths.append(&mut inner.macro_paths);
                 f.seeing.extend(inner.seeing);
                 f.blind |= inner.blind;
                 let bound = inner.bound;

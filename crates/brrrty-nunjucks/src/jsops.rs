@@ -1626,6 +1626,23 @@ pub(crate) fn to_fixed(x: f64, f: usize) -> String {
     brrrty_js::js_to_fixed(x, f as u32).expect("callers check the digits are 0-100")
 }
 
+/// Note that the method `name`, refused, would change data that isn't the template's own: 11ty keeps
+/// the change, so the build refuses the pages that could show it too.
+fn note_change(name: &str, why: &str, values: Vec<Value>, dates: Vec<f64>, other: bool) {
+    let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page) else {
+        return;
+    };
+    brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
+        page,
+        why: why.to_string(),
+        function: Some(format!("`{name}()`")),
+        handed: Vec::new(),
+        values,
+        dates,
+        other,
+    });
+}
+
 fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
     // Changing methods work on the array in place; the rest read a copy.
     let reads = !matches!(
@@ -1647,19 +1664,8 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
             Val::Arr(a) => Ok(a),
             _ => {
                 let why = format!("`{name}()` would change an array from the data");
-                // 11ty keeps the change: the build refuses the pages that could show it too.
-                if let Val::V(list) = this
-                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
-                {
-                    brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
-                        page,
-                        why: why.clone(),
-                        function: Some(format!("`{name}()`")),
-                        handed: Vec::new(),
-                        values: vec![list.clone()],
-                        dates: Vec::new(),
-                        other: false,
-                    });
+                if let Val::V(list) = this {
+                    note_change(name, &why, vec![list.clone()], Vec::new(), false);
                 }
                 Err(unsupported(why).with_help("Brrrty never changes the build's data; copy it first, for example with `.slice()`"))
             }
@@ -1855,10 +1861,13 @@ fn date_method(this: &Val, ms: f64, name: &str, args: &[Val], ops: Ops) -> R<Val
         "toISOString" | "toJSON" => brrrty_js::tz::iso_string(ms)
             .map(Val::str)
             .ok_or_else(|| js_err("RangeError", "Invalid time value")),
-        _ if name.starts_with("set") => Err(unsupported(format!(
-            "`{name}()` would change a date from the data"
-        ))
-        .with_help("Brrrty never changes the build's data")),
+        _ if name.starts_with("set") => {
+            let why = format!("`{name}()` would change a date from the data");
+            // No time finds an Invalid Date.
+            let dates = if ms.is_nan() { Vec::new() } else { vec![ms] };
+            note_change(name, &why, Vec::new(), dates, ms.is_nan());
+            Err(unsupported(why).with_help("Brrrty never changes the build's data"))
+        }
         _ => match name {
             "hasOwnProperty" | "propertyIsEnumerable" => object_method(this, name, &[], ops),
             _ => Err(no_method(this, name)),
