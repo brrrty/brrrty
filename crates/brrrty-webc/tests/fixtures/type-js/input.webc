@@ -1,0 +1,17 @@
+<ul>
+  <script webc:type="js">
+    function row(item) { return `<li :data-n="items.length">${item} ${page.url}</li>`; }
+    last = items.at(-1);
+    const rows = items.map((item) => row(item));
+    [...rows, `<li>${last} ${this.page.url}</li>`].join("\n");
+  </script>
+</ul>
+<my-list :items="items" label="L"></my-list>
+<my-badge></my-badge>
+<script webc:type="js" webc:if="items.length > 5">'no';</script>
+<script webc:type="js" webc:else>`<my-list label="${type}"></my-list>`;</script>
+<script webc:type="js" webc:for="i of items">i + 1;</script>
+<p><script webc:type="js">items.length;</script></p>
+<p><script webc:type="js">items;</script></p>
+<p><script webc:type="js">const unused = 1;</script></p>
+<p><script webc:type="js">"a & b";</script></p>
