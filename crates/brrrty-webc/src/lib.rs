@@ -11,7 +11,7 @@
 //! [`Webc::render`] returns the code next to the HTML.
 //!
 //! Expressions (`@text`, `@html`, `@raw`, `@attributes`, `:attr`, `webc:if`, `webc:elseif`,
-//! `webc:else`, `webc:for`, and a component's `<script webc:setup>`) run
+//! `webc:else`, `webc:for`, `<script webc:type="js">` and a component's `<script webc:setup>`) run
 //! through the [`Evaluator`] a render is given with the page's data; without
 //! one they return [`WebcError::Unsupported`] naming the construct, as do
 //! the CSS rewriter's `webc:type` and `webc:scoped`.

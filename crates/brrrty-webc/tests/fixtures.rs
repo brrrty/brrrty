@@ -183,6 +183,21 @@ fn unsupported_constructs_name_themselves() {
             "<link rel=\"stylesheet\" href=\"a.css\" webc:scoped>",
             "`webc:scoped`",
         ),
+        ("<script webc:type='js'>1</script>", "`webc:type=\"js\"`"),
+        ("<p webc:type='js'>1</p>", "`webc:type=\"js\"` on a <p>"),
+        (
+            "<script webc:type='js' webc:keep>1</script>",
+            "`webc:keep` on a",
+        ),
+        ("<script webc:type='js' :a='1'>a</script>", "`:a` on a"),
+        (
+            "<script webc:type='js'>slots.text.default</script>",
+            "`slots` in a",
+        ),
+        (
+            "<script webc:type='js'>[...this.helpers]</script>",
+            "`helpers` in a",
+        ),
     ];
     for (source, construct) in cases {
         match render_str(source) {
