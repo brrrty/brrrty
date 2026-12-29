@@ -395,6 +395,7 @@ function withInsides(use) {
 // the order of a `Map`'s or a `Set`'s entries counts.
 function notedText(value, insides, seen, budget, depth, out, ordered = true) {
   if (budget.left-- <= 0 || depth > NOTED_DEPTH) return;
+  if (typeof value === "function") value = standsFor.get(value) ?? value;
   if (value === null || (typeof value !== "object" && typeof value !== "function")) {
     out(`${typeof value}${typeof value === "string" ? JSON.stringify(value) : String(value)};`);
     return;
