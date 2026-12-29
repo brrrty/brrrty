@@ -115,6 +115,35 @@ fn the_workers_own_compiled_code_is_kept_for_the_next_build() {
     assert!(from_cache(), "the second build compiled it again");
 }
 
+/// The order check loads the config in two more Nodes: they get what the build's own compiled,
+/// also in the first build, which finds nothing kept (#1322).
+#[test]
+fn the_order_check_reuses_what_the_build_compiled() {
+    if !has_node() {
+        return;
+    }
+    let (t, cache) = (site(), tempfile::tempdir().unwrap());
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--order-check"])
+        .env("XDG_CACHE_HOME", cache.path())
+        .env("NODE_DEBUG_NATIVE", "COMPILE_CACHE")
+        .env_remove("NODE_COMPILE_CACHE")
+        .env_remove("NODE_DISABLE_COMPILE_CACHE")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    for file in ["eleventy.config.js", "lib.js"] {
+        let reused = err
+            .lines()
+            .filter(|l| l.contains(file) && l.contains("was accepted"))
+            .count();
+        assert_eq!(reused, 2, "{file}\n{err}");
+    }
+}
+
 /// The files in the user's `cache` folder that aren't Brrrty's own notes: the order check's record
 /// and the output folders.
 fn compiled(cache: &Path) -> usize {
