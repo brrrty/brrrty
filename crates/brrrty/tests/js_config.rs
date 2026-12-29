@@ -1091,6 +1091,139 @@ fn a_liquid_filter_is_refused_what_brrrty_lacks_of_this_context() {
     }
 }
 
+/// Data Brrrty can't hand over (a function, a class instance, what holds one) isn't missing for a
+/// filter that reads the template's variables: a read, an `in`, an own-property check or a listing
+/// refuses the page, in each engine and in what the page includes or is wrapped in. A filter that
+/// reads another key gets it.
+#[test]
+fn a_filter_is_refused_data_that_cant_cross_from_the_templates_variables() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const vars = (self) => (self.context ? self.context.environments : self.ctx);
+  c.addFilter("get", function (k) { return typeof vars(this)[k]; });
+  c.addFilter("has", function (k) { return String(k in vars(this)); });
+  c.addFilter("own", function (k) { return String(Object.prototype.hasOwnProperty.call(vars(this), k)); });
+  c.addFilter("keys", function () { return Object.keys(vars(this)).join(","); });
+};
+"#;
+    let build = |ext: &str, body: &str, part: &str, layout: &str| {
+        build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("_data/fn.js", "module.exports = () => () => 1;"),
+                (
+                    "_data/inst.js",
+                    "class A { constructor() { this.x = 1; } }\nmodule.exports = () => new A();",
+                ),
+                ("_data/list.js", "module.exports = () => [() => 1];"),
+                (
+                    "index.11tydata.js",
+                    "module.exports = { own: new WeakMap(), ok: \"fine\" };",
+                ),
+                (
+                    &format!("index.{ext}"),
+                    &format!("---\nlayout: base.{ext}\n---\n{body}"),
+                ),
+                (&format!("_includes/part.{ext}"), part),
+                (
+                    &format!("_includes/base.{ext}"),
+                    &format!("{{{{ content }}}}{layout}"),
+                ),
+            ],
+            &[],
+        )
+    };
+    let ok = r#"{{ "ok" | get }} {{ "ok" | has }} {{ "ok" | own }} {{ "none" | get }}"#;
+    let mut wrong = Vec::new();
+    for ext in ["liquid", "njk"] {
+        let include = format!("{{% include \"part.{ext}\" %}}");
+        let (t, o) = build(ext, &format!("{ok}{include}"), ok, ok);
+        assert!(o.status.success(), "{ext}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "string true true undefined".repeat(3),
+            "{ext}"
+        );
+        let mut reads = vec![(r#"{{ "x" | keys }}"#.to_string(), "`", false)];
+        for how in ["has", "own"] {
+            reads.push((format!("{{{{ \"fn\" | {how} }}}}"), "fn", false));
+        }
+        for key in ["fn", "inst", "list", "own"] {
+            let everywhere = key == "fn";
+            reads.push((format!("{{{{ \"{key}\" | get }}}}"), key, everywhere));
+        }
+        for (read, key, everywhere) in &reads {
+            for (place, body, part, layout) in [
+                ("page", read.as_str(), "", ""),
+                ("include", include.as_str(), read.as_str(), ""),
+                ("layout", "", "", read.as_str()),
+            ] {
+                if place != "page" && !everywhere {
+                    continue;
+                }
+                let (t, o) = build(ext, body, part, layout);
+                if o.status.success()
+                    || t.path().join("_site/index.html").exists()
+                    || !text(&o).contains(key)
+                {
+                    wrong.push(format!("{ext} {place}: {read}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+    // A variable the template sets is its own, whatever the data had.
+    let (t, o) = build("njk", r#"{% set fn = "mine" %}{{ "fn" | get }}"#, "", "");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "string"
+    );
+}
+
+/// A permalink and a computed value are rendered with the data too.
+#[test]
+fn a_filter_in_a_permalink_or_computed_value_is_refused_data_that_cant_cross() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("get", function (k) {
+    return typeof (this.context ? this.context.environments : this.ctx)[k];
+  });
+};
+"#;
+    for ext in ["liquid", "njk"] {
+        for (key, front) in [
+            ("fn", "permalink: '/{{ \"fn\" | get }}/'"),
+            ("fn", "eleventyComputed:\n  v: '{{ \"fn\" | get }}'"),
+            ("ok", "permalink: '/{{ \"ok\" | get }}/'"),
+            ("ok", "eleventyComputed:\n  v: '{{ \"ok\" | get }}'"),
+        ] {
+            let (_t, o) = build_with(
+                &[
+                    ("eleventy.config.js", config),
+                    ("_data/fn.js", "module.exports = () => () => 1;"),
+                    ("_data/ok.json", "\"fine\""),
+                    (
+                        &format!("index.{ext}"),
+                        &format!("---\n{front}\n---\n{{{{ v }}}}"),
+                    ),
+                ],
+                &[],
+            );
+            assert_eq!(
+                o.status.success(),
+                key == "ok",
+                "{ext} {front}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
 /// The data is still there after an await, and each page's filter gets its own.
 #[test]
 fn an_async_liquid_filter_reads_each_pages_data_after_an_await() {
