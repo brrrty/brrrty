@@ -34,6 +34,45 @@ struct Found {
     unnamed: bool,
     /// Names the template sets itself, which hide data of the same name.
     bound: BTreeSet<String>,
+    /// Each variable read with the properties read from it by a plain name (`site.nav[0].url`),
+    /// what `bound` hides too, but not a macro's arguments.
+    paths: BTreeSet<Vec<String>>,
+    /// Of `partials`, those that see the variables of this template: not a macro file or what
+    /// `{% render %}` names, which have only what they are given.
+    seeing: Vec<String>,
+    /// It reads a variable, or names a partial that sees its variables, that the text doesn't tell.
+    blind: bool,
+}
+
+/// What a template's own text reads of the data it renders with.
+#[derive(Debug, Default)]
+pub(crate) struct TextReads {
+    /// See [`Found::paths`].
+    pub paths: BTreeSet<Vec<String>>,
+    /// The partials it names that see its data.
+    pub partials: Vec<String>,
+}
+
+/// What `source` reads, or `None` when the text doesn't tell.
+pub(crate) fn text_reads(langs: &Langs<'_>, lang: Lang, source: &str) -> Option<TextReads> {
+    let mut found = Found::default();
+    match lang {
+        Lang::Webc => return None,
+        // The site's own engines render these, with tags of its own.
+        Lang::Liquid if langs.liquid_in_node(source) => return None,
+        Lang::Nunjucks if langs.js_njk.is_some() => return None,
+        Lang::Liquid => liquid::nodes(
+            &langs.liquid.parse_unchecked("", source).ok()?.nodes,
+            &mut found,
+        ),
+        Lang::Nunjucks => {
+            nunjucks::nodes(&langs.nunjucks.parse("", source).ok()?.nodes, &mut found)
+        }
+    }
+    (!found.blind).then_some(TextReads {
+        paths: found.paths,
+        partials: found.seeing,
+    })
 }
 
 /// What scanning one file gave.
@@ -346,7 +385,7 @@ pub(crate) fn liquid_partials(t: &brrrty_liquid::Template) -> (Vec<String>, bool
 mod liquid {
     use super::Found;
     use brrrty_liquid::ast::{
-        Expr, FilePath, FilterArg, FilteredValue, HashArg, Node, Segment, TagKind,
+        Expr, FilePath, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, TagKind,
     };
 
     pub fn nodes(nodes: &[Node], f: &mut Found) {
@@ -419,6 +458,7 @@ mod liquid {
                 nodes(body, f);
             }
             TagKind::Increment { name } | TagKind::Decrement { name } => {
+                f.paths.insert(vec![name.clone()]);
                 f.bound.insert(name.clone());
             }
             TagKind::Cycle { group, candidates } => {
@@ -430,21 +470,21 @@ mod liquid {
                 }
             }
             TagKind::Include(i) => {
-                file(&i.file, f);
+                file(&i.file, true, f);
                 if let Some(w) = &i.with {
                     expr(w, f);
                 }
                 args(&i.args, f);
             }
             TagKind::Render(r) => {
-                file(&r.file, f);
+                file(&r.file, false, f);
                 for b in [&r.with, &r.for_binding].into_iter().flatten() {
                     expr(&b.value, f);
                 }
                 args(&r.args, f);
             }
             TagKind::Layout(l) => {
-                file(&l.file, f);
+                file(&l.file, true, f);
                 args(&l.args, f);
                 nodes(&l.body, f);
             }
@@ -476,15 +516,23 @@ mod liquid {
         }
     }
 
-    fn file(path: &FilePath, f: &mut Found) {
+    /// `sees`: the partial has the variables of the template that names it.
+    fn file(path: &FilePath, sees: bool, f: &mut Found) {
         match path {
-            FilePath::Name(n) => f.partials.push(n.clone()),
+            FilePath::Name(n) => {
+                f.partials.push(n.clone());
+                if sees {
+                    f.seeing.push(n.clone());
+                }
+            }
             FilePath::Template(n) => {
                 f.unnamed = true;
+                f.blind |= sees;
                 nodes(n, f);
             }
             FilePath::Expr(e) => {
                 f.unnamed = true;
+                f.blind |= sees;
                 expr(e, f);
             }
             FilePath::None => {}
@@ -517,6 +565,21 @@ mod liquid {
         }
     }
 
+    fn plain_name(s: &Segment) -> Option<String> {
+        match s {
+            Segment::Key { name, .. } => Some(name.clone()),
+            Segment::Index(Expr::Literal {
+                value: Literal::String(s),
+                ..
+            }) => Some(s.clone()),
+            Segment::Index(Expr::Literal {
+                value: Literal::Number(n),
+                ..
+            }) => Some(n.to_string()),
+            Segment::Index(_) => None,
+        }
+    }
+
     fn expr(e: &Expr, f: &mut Found) {
         match e {
             Expr::Literal { .. } | Expr::Missing { .. } => {}
@@ -526,6 +589,11 @@ mod liquid {
                     None => {
                         if let Some(Segment::Key { span, name }) = segments.first() {
                             f.reads.push((name.clone(), span.line, span.column));
+                            f.paths
+                                .insert(segments.iter().map_while(plain_name).collect());
+                        } else {
+                            // `{{ [name] }}`
+                            f.blind = true;
                         }
                     }
                 }
@@ -572,13 +640,45 @@ mod nunjucks {
         }
     }
 
-    fn partial(e: &Expr, f: &mut Found) {
+    /// `sees`: the template named has the variables of the one that names it.
+    fn partial(e: &Expr, sees: bool, f: &mut Found) {
         match e {
             Expr::Literal {
                 value: Literal::String(s),
                 ..
-            } => f.partials.push(s.clone()),
-            other => expr(other, f),
+            } => {
+                f.partials.push(s.clone());
+                if sees {
+                    f.seeing.push(s.clone());
+                }
+            }
+            other => {
+                f.blind |= sees;
+                expr(other, f);
+            }
+        }
+    }
+
+    /// `a.b['c'][0]` as `a`, `b`, `c`, `0`.
+    fn path(e: &Expr) -> Option<Vec<String>> {
+        match e {
+            Expr::Symbol { name, .. } => Some(vec![name.clone()]),
+            Expr::Lookup { target, key, .. } => {
+                let mut to = path(target)?;
+                to.push(match &**key {
+                    Expr::Literal {
+                        value: Literal::String(s),
+                        ..
+                    } => s.clone(),
+                    Expr::Literal {
+                        value: Literal::Number(n),
+                        ..
+                    } => n.to_string(),
+                    _ => return None,
+                });
+                Some(to)
+            }
+            _ => None,
         }
     }
 
@@ -615,8 +715,8 @@ mod nunjucks {
                 }
             }
             Node::Block(b) => nodes(&b.body, f),
-            Node::Extends(e) => partial(&e.template, f),
-            Node::Include(i) => partial(&i.template, f),
+            Node::Extends(e) => partial(&e.template, true, f),
+            Node::Include(i) => partial(&i.template, true, f),
             Node::Macro(m) => {
                 bind(&m.name, f);
                 // A macro's arguments are its own; its body sees nothing else.
@@ -628,9 +728,15 @@ mod nunjucks {
                     bind(&p.key, &mut inner);
                     expr(&p.value, f);
                 }
+                // Given or not, an argument hides the data.
+                let args = inner.bound.clone();
                 nodes(&m.body, &mut inner);
+                inner.paths.retain(|p| !args.contains(&p[0]));
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
+                f.paths.extend(inner.paths);
+                f.seeing.extend(inner.seeing);
+                f.blind |= inner.blind;
                 let bound = inner.bound;
                 f.reads.extend(
                     inner
@@ -640,11 +746,11 @@ mod nunjucks {
                 );
             }
             Node::Import(i) => {
-                partial(&i.template, f);
+                partial(&i.template, i.with_context == Some(true), f);
                 bind(&i.target, f);
             }
             Node::FromImport(i) => {
-                partial(&i.template, f);
+                partial(&i.template, i.with_context == Some(true), f);
                 for n in &i.names {
                     bind(n.alias.as_ref().unwrap_or(&n.name), f);
                 }
@@ -685,7 +791,10 @@ mod nunjucks {
     fn expr(e: &Expr, f: &mut Found) {
         match e {
             Expr::Literal { .. } | Expr::Missing { .. } => {}
-            Expr::Symbol { span, name } => f.reads.push((name.clone(), span.line, span.column)),
+            Expr::Symbol { span, name } => {
+                f.reads.push((name.clone(), span.line, span.column));
+                f.paths.insert(vec![name.clone()]);
+            }
             Expr::Group { items, .. } | Expr::Array { items, .. } => {
                 for i in items {
                     expr(i, f);
@@ -697,8 +806,18 @@ mod nunjucks {
                 }
             }
             Expr::Lookup { target, key, .. } => {
-                expr(target, f);
-                expr(key, f);
+                let Some(to) = path(e) else {
+                    expr(target, f);
+                    return expr(key, f);
+                };
+                let mut root = e;
+                while let Expr::Lookup { target, .. } = root {
+                    root = target;
+                }
+                if let Expr::Symbol { span, name } = root {
+                    f.reads.push((name.clone(), span.line, span.column));
+                }
+                f.paths.insert(to);
             }
             Expr::Call {
                 callee, args: a, ..

@@ -326,26 +326,28 @@ fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
     }
 }
 
-/// A call refused for changing a collection's list: the page whose render
-/// made it (its place in the build's list), the refusal's text, and the
-/// names of the collections the call was handed, and what the function is
-/// called (`the filter \`by_date\``), when known.
-type SharedWrite = (usize, String, Vec<String>, Option<String>);
+/// A call refused for changing data it didn't make, which 11ty keeps for what renders after it.
+#[derive(Clone)]
+pub struct SharedWrite {
+    /// The page whose render made the call: its place in the build's list.
+    pub page: usize,
+    /// The refusal's text.
+    pub why: String,
+    /// What the function is called (`the filter \`by_date\``), when known.
+    pub function: Option<String>,
+    /// The collections whose lists the call was handed. It may have changed none of them.
+    pub handed: Vec<String>,
+    /// The lists and objects it changed.
+    pub values: Vec<Value>,
+    /// It changed something else too, and what isn't known.
+    pub other: bool,
+}
 
 static SHARED_WRITES: std::sync::Mutex<Vec<SharedWrite>> = std::sync::Mutex::new(Vec::new());
 
-/// Note that a call made while rendering page `page` was refused for
-/// changing the data it was given, which 11ty keeps for the pages after it.
-/// `why` is the refusal's text; `collections` the names of the collections
-/// whose lists the call was handed; `function` as [`SharedWrite`] says.
-pub fn note_shared_write(
-    page: usize,
-    why: &str,
-    collections: Vec<String>,
-    function: Option<String>,
-) {
+pub fn note_shared_write(write: SharedWrite) {
     if let Ok(mut v) = SHARED_WRITES.lock() {
-        v.push((page, why.to_string(), collections, function));
+        v.push(write);
     }
 }
 
@@ -353,13 +355,51 @@ pub fn note_shared_write(
 /// page first.
 pub fn shared_writes() -> Vec<SharedWrite> {
     let mut v = SHARED_WRITES.lock().map(|v| v.clone()).unwrap_or_default();
-    v.sort_by_key(|(p, ..)| *p);
+    v.sort_by_key(|w| w.page);
     v
+}
+
+/// What functions read of the data of the page they were called for (`this.ctx`), by the page (as
+/// [`SharedWrite::page`]) and whether a layout's render called them.
+static VARS_READ: LazyLock<RwLock<HashMap<(usize, bool), Reads>>> = LazyLock::new(RwLock::default);
+
+/// Note that a function the page being rendered calls read `key` of the page's data, or
+/// ([`EVERY_KEY`]) may have read any of it.
+pub fn note_vars_read(key: &str) {
+    let Some(unit) = crate::functions::unit() else {
+        return;
+    };
+    let Some(page) = unit.page else { return };
+    let at = (page, unit.layouts);
+    let known = VARS_READ
+        .read()
+        .is_ok_and(|v| v.get(&at).is_some_and(|r| r.reads(key)));
+    if !known && let Ok(mut v) = VARS_READ.write() {
+        let reads = v.entry(at).or_default();
+        if key == EVERY_KEY {
+            reads.all = true;
+        } else {
+            reads.names.insert(key.to_string());
+        }
+    }
+}
+
+/// What the functions called by the render of the page's content (or, with `layouts`, of its
+/// layouts) read of its data.
+pub fn vars_read(page: usize, layouts: bool) -> Reads {
+    VARS_READ
+        .read()
+        .ok()
+        .and_then(|v| v.get(&(page, layouts)).cloned())
+        .unwrap_or_default()
 }
 
 /// Forget what [`note_shared_write`] noted: a build starts.
 pub fn clear_shared_writes() {
     if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.clear();
+    }
+    if let Ok(mut v) = VARS_READ.write() {
         v.clear();
     }
     if let Ok(mut v) = COLLECTION_LISTS.write() {
@@ -470,9 +510,9 @@ pub fn swap_item_data(noted: bool) -> Reads {
         .unwrap_or_default()
 }
 
-/// What the site's code is said to have read of a collection item's `data` where that may be
-/// anything (see [`note_item_key`]).
-const EVERY_ITEM_KEY: &str = "\0every";
+/// In place of a key, that all of them may have been read (see [`note_item_key`] and
+/// [`note_vars_read`]).
+pub const EVERY_KEY: &str = "\0every";
 
 /// Which build [`item_key_read`] is about, 0 for none.
 static KEYS_BUILD: AtomicUsize = AtomicUsize::new(0);
@@ -592,7 +632,7 @@ fn note_build_key(key: Option<&str>) {
 /// Note that the site's code read the list or object `key` of a collection item's `data`, for the
 /// render on this thread.
 pub fn note_item_key(key: &str) {
-    note_build_key(Some(key).filter(|k| *k != EVERY_ITEM_KEY));
+    note_build_key(Some(key).filter(|k| *k != EVERY_KEY));
     ITEM_DATA.with(|d| {
         if let Some(d) = d.borrow_mut().as_mut()
             && !d.names.contains(key)
@@ -736,6 +776,13 @@ pub fn note_plain_data(key: &str, v: &Value) {
     if let Ok(mut d) = PLAIN_DATA.write() {
         d.push((key.to_string(), v.clone()));
     }
+}
+
+/// Whether a plain data file gives the pages' data `key`.
+pub fn is_plain_key(key: &str) -> bool {
+    PLAIN_DATA
+        .read()
+        .is_ok_and(|d| d.iter().any(|(k, _)| k == key))
 }
 
 /// The key of the plain data file that holds `list`, if one does.

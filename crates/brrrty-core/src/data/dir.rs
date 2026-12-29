@@ -73,6 +73,9 @@ pub(crate) struct DirDataIndex {
     pub warnings: Vec<Problem>,
     /// See [`DirDataIndex::waits`].
     waiting: HashSet<PathBuf>,
+    /// The files that give each template lists and objects of its own, which it has here in common
+    /// with the others.
+    anew: HashSet<PathBuf>,
 }
 
 impl DirDataIndex {
@@ -181,6 +184,10 @@ impl DirDataIndex {
         }
         for (shown, results) in runs {
             let full = input.join(shown.strip_prefix(input_rel).unwrap_or(&shown));
+            // The parser of a custom format reads the file for each template.
+            if is_custom(&shown, formats.data) || js.made_anew(&full) {
+                index.anew.insert(shown.clone());
+            }
             let (file, warning) = settle_js(&full, &shown, results);
             index.warnings.extend(warning);
             index.files.insert(shown, file);
@@ -206,6 +213,18 @@ impl DirDataIndex {
     /// for each template, so each is then added when its own call is done.
     pub fn waits(&self, file: &Path) -> bool {
         self.waiting.contains(file)
+    }
+
+    /// The data of each file that ran in Node, with whether 11ty has each template's lists and
+    /// objects from it be its own.
+    pub fn ran_data(&self) -> impl Iterator<Item = (&Data, bool)> {
+        self.files.iter().filter_map(|(p, f)| match f {
+            LocalFile::JsRan(Some(data), _) => Some((data, self.anew.contains(p))),
+            LocalFile::JsRan(None, _)
+            | LocalFile::Json(_)
+            | LocalFile::Js(_)
+            | LocalFile::Failed(_) => None,
+        })
     }
 
     /// The template and directory data files of the template at `rel`,

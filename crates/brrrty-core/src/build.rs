@@ -35,6 +35,7 @@ use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
+use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
@@ -48,6 +49,7 @@ use crate::render::{
     names_js, override_engines,
 };
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
+use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
@@ -6560,7 +6562,7 @@ fn build_once(
             // Each try is a render of its own to the replay check.
             let _unit = names
                 .is_some()
-                .then(|| UnitGuard::enter_page(format!("6 layout {}", p.label()), i));
+                .then(|| UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i));
             let _own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let _guard = traps::install(settled.clone());
             // A function that reads an item's content the worker wasn't sent
@@ -6648,7 +6650,7 @@ fn build_once(
         .filter(|&i| writes(&prepared[i]))
         .map(|i| -> Ready<'_> {
             let p = &prepared[i];
-            let _unit = UnitGuard::enter_page(format!("6 layout {}", p.label()), i);
+            let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
             let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
             let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
             if let Some(problem) = unsupported_layout(p) {
@@ -6710,7 +6712,14 @@ fn build_once(
                         return first;
                     }
                     let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
-                    traps::note_shared_write(i, why, turns.reorders.names_of(&made), None);
+                    traps::note_shared_write(traps::SharedWrite {
+                        page: i,
+                        why: why.to_string(),
+                        function: None,
+                        handed: Vec::new(),
+                        values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
+                        other: false,
+                    });
                     let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
                         .with_path(shown)
                         .with_help("Sort or reverse a copy (`[...list].reverse()`).");
@@ -6966,7 +6975,7 @@ fn build_once(
             let (i, p) = (r.page, &prepared[r.page]);
             let content = contents.content(i).ok()?;
             let label = format!("layout {}", p.label());
-            let _unit = UnitGuard::enter_page(format!("6 {label}"), i);
+            let _unit = UnitGuard::enter_layouts(format!("6 {label}"), i);
             // Nothing it gives is used, so its calls aren't the replay check's either.
             if let Some(u) = brrrty_js::functions::unit() {
                 brrrty_js::functions::supersede(u.id);
@@ -7229,7 +7238,24 @@ fn build_once(
             None => {}
         }
     }
-    let shared_calls = brrrty_js::traps::shared_writes();
+    // A page that rendered in the end wasn't refused: the call was made again, with the content of
+    // other pages it had read too early.
+    let mut shared_writes = traps::shared_writes();
+    if !shared_writes.is_empty() {
+        let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
+        shared_writes.retain(|w| !rendered.contains(&w.page));
+    }
+    let shared_calls = crate::shared_writes::changes(
+        shared_writes,
+        &crate::shared_writes::Shared {
+            global: &shared.global,
+            collections: page_collections.as_ref(),
+            made: &|list| turns.as_ref().and_then(|t| t.reorders.made(list)),
+            item_reads: turns.is_some(),
+            page_data: &|i| &prepared[i].data,
+            folders: dir_data.ran_data().collect(),
+        },
+    );
     if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
@@ -7251,30 +7277,36 @@ fn build_once(
                 reads,
                 through: &l.through,
             });
-            let hit = shared_calls.iter().find_map(|call| {
-                let (first, _, names, _) = call;
-                let shows = |n: &&String| {
-                    i > *first && reach.shows_collection(&content, n)
-                        || layouts
-                            .as_ref()
-                            .is_some_and(|l| reach.shows_collection(l, n))
-                };
-                (i != *first)
-                    .then(|| names.iter().find(shows))?
-                    .map(|n| (call, n))
-            });
-            if let Some(((first, why, _, function), name)) = hit {
+            let hit = shared_calls
+                .iter()
+                .filter(|c| c.page != i)
+                .find_map(|call| {
+                    let content = (i > call.page).then_some(&content);
+                    let mut views = content.into_iter().chain(layouts.as_ref());
+                    let what = views.find_map(|view| {
+                        let name = call.names.iter().find(|n| reach.shows_collection(view, n));
+                        if let Some(name) = name {
+                            let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
+                            let how = if reads {
+                                "this page reads"
+                            } else {
+                                "the data of this page holds"
+                            };
+                            return Some(format!("{how} the collection `{name}`"));
+                        }
+                        let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
+                        list.then(|| "this page reads a list from another page's data".to_string())
+                    })?;
+                    Some((call, what))
+                });
+            if let Some((call, what)) = hit {
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "{} the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
-                        if content_reads(name) || drawn.is_some_and(|l| l.shows(name)) {
-                            "this page reads"
-                        } else {
-                            "the data of this page holds"
-                        },
-                        prepared[*first].source.shown.display(),
-                        function.as_deref().unwrap_or("a function")
+                        "{what}, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {}",
+                        prepared[call.page].source.shown.display(),
+                        call.function.as_deref().unwrap_or("a function"),
+                        call.why
                     ),
                 )
                 .with_path(shown)
@@ -7284,6 +7316,109 @@ fn build_once(
                 }
                 *r = Err(Refused::Page(problem, None));
             }
+        }
+    }
+    // The others that show what changed, told by what their templates read of their data. Layouts
+    // render after every page's content.
+    let mut page_reads = PageReads::new(&langs);
+    let mut looked_for = HashSet::new();
+    for call in &shared_calls {
+        if !call.anywhere && call.values.is_empty() {
+            continue;
+        }
+        let source = &prepared[call.page].source;
+        // `shared_calls` has the first page's first.
+        if !looked_for.insert((Arc::as_ptr(source), call.key())) {
+            continue;
+        }
+        let mut shows = |i: usize, layouts: bool| {
+            let page = &prepared[i];
+            let by_functions = traps::vars_read(i, layouts);
+            let paths = if by_functions.all {
+                None
+            } else if layouts {
+                page_reads.layouts(page.layouts())
+            } else {
+                page_reads.page(
+                    &page.source.engines,
+                    page.source.real.as_deref(),
+                    &page.source.body,
+                )
+            };
+            let paths = paths.map(|mut p| {
+                if !by_functions.names.is_empty() {
+                    let named = by_functions.names.iter().map(|n| vec![n.clone()]);
+                    Arc::make_mut(&mut p).extend(named);
+                }
+                p
+            });
+            let through = if layouts {
+                layout_drawn[i].as_ref().map(|l| &l.through)
+            } else {
+                Some(contents.through(i))
+            };
+            let in_items = through.is_some_and(|through| {
+                let view = View {
+                    data: &page.data,
+                    reads: &|_| false,
+                    through,
+                };
+                let mut all = call.values.iter().flat_map(|v| v.addresses());
+                all.any(|v| reach.shows_in_items(&view, v))
+            });
+            in_items
+                || call.shown_by(&Rendering {
+                    data: &page.data,
+                    paths: paths.as_deref(),
+                    same_template: Arc::ptr_eq(source, &page.source),
+                    item_reads: turns.is_some(),
+                })
+        };
+        let mut shown_in: Vec<bool> = (0..prepared.len())
+            .map(|i| i > call.page && shows(i, false))
+            .collect();
+        // And those that show the content of one of them.
+        loop {
+            let more: Vec<usize> = (0..prepared.len())
+                .filter(|&i| !shown_in[i])
+                .filter(|&i| {
+                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
+                    read.iter().any(|&j| shown_in[j])
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for i in more {
+                shown_in[i] = true;
+            }
+        }
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let in_layouts = |i: usize| {
+                let read = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
+                read.iter().any(|&j| shown_in[j])
+            };
+            let wrapped = !prepared[i].layouts().is_empty();
+            if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
+                continue;
+            }
+            let by = prepared[call.page].source.shown.display();
+            let problem = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and this page may show it: {}",
+                    call.function.as_deref().unwrap_or("a function"),
+                    call.why
+                ),
+            )
+            .with_path(shown)
+            .following("Fix the problem reported above.");
+            if let Some(log) = log {
+                log.problem(shown, &problem);
+            }
+            *r = Err(Refused::Page(problem, None));
         }
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);

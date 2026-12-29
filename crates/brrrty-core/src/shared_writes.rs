@@ -1,0 +1,457 @@
+//! What a refused call changed ([`traps::SharedWrite`]), and so which pages would show it.
+//!
+//! 11ty keeps the change, so a page that shows it can't be written with the old value. What the call
+//! was handed doesn't say what it changed: that is told by the values it wrote to, each looked for
+//! in the data pages share.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use brrrty_js::Value;
+use brrrty_js::traps::{self, SharedWrite};
+
+use crate::data::json_text;
+use crate::frontmatter::Data;
+use crate::reorders::{List, Names};
+
+/// A refused call, and where what it changed shows.
+pub(crate) struct Change {
+    /// The page whose render made the call: its place in the build's list.
+    pub page: usize,
+    pub why: String,
+    pub function: Option<String>,
+    /// The collections that are, or hold, what it changed.
+    pub names: BTreeSet<String>,
+    /// The lists it changed that are in a page's own data: another page shows one only where it
+    /// reads it from that page's collection item.
+    pub lists: Vec<List>,
+    /// It changed something that isn't known.
+    pub anywhere: bool,
+    /// The lists and objects it changed that pages may have in their data.
+    pub values: Vec<Changed>,
+}
+
+/// A list or object a refused call changed.
+pub(crate) struct Changed {
+    /// Its address, and those of what may be the same one in 11ty.
+    at: HashSet<usize>,
+    /// It is in the global data.
+    global: bool,
+    /// Each template has one of its own in 11ty, where Brrrty has one for all.
+    anew: bool,
+    /// What was found not to hold it.
+    without: RefCell<HashSet<usize>>,
+}
+
+/// What a page's content or layouts are rendered with, and read.
+#[derive(Clone, Copy)]
+pub(crate) struct Rendering<'a> {
+    pub data: &'a Data,
+    /// `None`: anything.
+    pub paths: Option<&'a BTreeSet<Vec<String>>>,
+    /// The page is of the template whose page made the change.
+    pub same_template: bool,
+    /// What it read of the collection items' data is noted.
+    pub item_reads: bool,
+}
+
+impl Rendering<'_> {
+    /// Whether it reads a value that `is` one, or `holds` one.
+    fn reads(&self, is: &dyn Fn(&Value) -> bool, holds: &dyn Fn(&Value) -> bool) -> bool {
+        let Some(paths) = self.paths else {
+            return self.data.values().any(|v| is(v) || holds(v));
+        };
+        paths.iter().any(|p| {
+            p.split_first()
+                .is_some_and(|(k, rest)| self.at(k, rest, is, holds))
+        })
+    }
+
+    fn at(
+        &self,
+        key: &str,
+        rest: &[String],
+        is: &dyn Fn(&Value) -> bool,
+        holds: &dyn Fn(&Value) -> bool,
+    ) -> bool {
+        let Some(mut v) = self.data.get(key) else {
+            return false;
+        };
+        for k in rest {
+            if is(v) {
+                return true;
+            }
+            v = match v {
+                Value::Object(o) => match o.get(k) {
+                    Some(v) => v,
+                    None => return false,
+                },
+                Value::Array(l) => match k.parse::<usize>().ok().and_then(|i| l.get(i)) {
+                    Some(v) => v,
+                    // A method, or Liquid's `first`: it may give any of them.
+                    None => return holds(v),
+                },
+                // value-wildcard-ok: nothing else has a list or object to read.
+                _ => return false,
+            };
+        }
+        is(v) || holds(v)
+    }
+
+    fn reads_items(&self) -> bool {
+        self.paths
+            .is_none_or(|p| p.iter().any(|p| p[0] == "collections"))
+            || self.reads(&is_item, &|v| within(v).into_iter().any(is_item))
+    }
+}
+
+/// Whether pages may have `v` in common, and a change to it shows: not what is copied for each page,
+/// an object outside any list, and not what can't change.
+fn is_shared(v: &Value) -> bool {
+    match v {
+        Value::Array(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Refused(_) => true,
+        Value::Object(_)
+        | Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Url(_)
+        | Value::Printable(_) => false,
+    }
+}
+
+fn holds_shared(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.values().any(|v| is_shared(v) || holds_shared(v)),
+        // value-wildcard-ok: nothing else holds what isn't one itself.
+        _ => is_shared(v),
+    }
+}
+
+impl Changed {
+    /// Its addresses, for what a page read of the collection items' data.
+    pub fn addresses(&self) -> impl Iterator<Item = usize> {
+        self.at.iter().copied()
+    }
+
+    fn shown_by(&self, r: &Rendering<'_>) -> bool {
+        if self.anew && !r.same_template {
+            return false;
+        }
+        let is = |v: &Value| {
+            address(v).is_some_and(|at| {
+                self.at.contains(&at)
+                    || traps::stands_for(at).is_some_and(|e| e.iter().any(|e| self.at.contains(e)))
+            })
+        };
+        let holds = |v: &Value| {
+            let mut without = self.without.borrow_mut();
+            !is_item(v)
+                && !matches!(v, Value::Object(o) if traps::is_item_data(o))
+                && found_in(
+                    v,
+                    &self.at,
+                    &Global::default(),
+                    &mut without,
+                    &mut HashSet::new(),
+                )
+        };
+        self.global && !r.item_reads && r.reads_items() || r.reads(&is, &holds)
+    }
+}
+
+impl Change {
+    /// What tells which pages show it, besides its own: of two that agree, the first is shown by all
+    /// that show the second.
+    pub fn key(&self) -> (bool, Vec<(usize, bool)>) {
+        let values = self
+            .values
+            .iter()
+            .flat_map(|v| v.at.iter().map(|at| (*at, v.anew)));
+        let mut values: Vec<_> = values.collect();
+        values.sort_unstable();
+        (self.anywhere, values)
+    }
+
+    /// Whether a render shows what the call changed in the data of its page. (What it shows of a
+    /// collection, and of the data of a collection's items, is told by `reorders::Reach`.)
+    pub fn shown_by(&self, r: &Rendering<'_>) -> bool {
+        self.anywhere && r.reads(&is_shared, &holds_shared)
+            || self.values.iter().any(|v| v.shown_by(r))
+    }
+}
+
+/// The data pages share.
+pub(crate) struct Shared<'a> {
+    pub global: &'a Data,
+    pub collections: Option<&'a Names>,
+    /// The list that this one is another order of.
+    pub made: &'a dyn Fn(&List) -> Option<List>,
+    /// What each page reads of the collection items' data is noted.
+    pub item_reads: bool,
+    pub page_data: &'a dyn Fn(usize) -> &'a Data,
+    /// The data of each JavaScript directory and template data file, with whether each template has
+    /// its own in 11ty.
+    pub folders: Vec<(&'a Data, bool)>,
+}
+
+/// The lists and objects of the JavaScript data files, by address. Two files may export one, which
+/// Brrrty has as two.
+fn from_js<'a>(shared: &Shared<'a>) -> HashMap<usize, &'a Value> {
+    let global = shared
+        .global
+        .iter()
+        .filter(|(k, _)| !traps::is_plain_key(k) && !["eleventy", "pkg"].contains(&k.as_str()));
+    let folders = shared.folders.iter().filter(|(_, anew)| !anew);
+    let mut todo: Vec<&Value> = global.map(|(_, v)| v).collect();
+    todo.extend(folders.flat_map(|(d, _)| d.values()));
+    let mut all = HashMap::new();
+    while let Some(v) = todo.pop() {
+        if let Some(at) = address(v)
+            && all.insert(at, v).is_none()
+        {
+            todo.extend(within(v));
+        }
+    }
+    all
+}
+
+fn address(v: &Value) -> Option<usize> {
+    match v {
+        Value::Array(l) => Some(Arc::as_ptr(l) as usize),
+        Value::Object(o) => Some(Arc::as_ptr(o) as usize),
+        // value-wildcard-ok: nothing else can be written to and told from its equals.
+        _ => None,
+    }
+}
+
+/// The lists and objects directly in `v`.
+fn within(v: &Value) -> Vec<&Value> {
+    let mut out: Vec<&Value> = match v {
+        Value::Array(l) => l.iter().collect(),
+        Value::Object(o) => o.values().collect(),
+        // value-wildcard-ok: holds nothing to look in.
+        _ => Vec::new(),
+    };
+    out.retain(|v| address(v).is_some());
+    out
+}
+
+fn is_item(v: &Value) -> bool {
+    matches!(v, Value::Object(o) if ["inputPath", "url", "page"].iter().all(|k| o.contains_key(*k)))
+}
+
+/// The lists and objects in the global data, by address.
+#[derive(Default)]
+struct Global {
+    all: HashSet<usize>,
+    /// The lists, and the objects in them: 11ty gives every page the same ones, and a copy of its
+    /// own of any other object.
+    same: HashSet<usize>,
+}
+
+fn global_parts<'a>(global: impl Iterator<Item = &'a Value>) -> Global {
+    let mut parts = Global::default();
+    let mut seen = HashSet::new();
+    let mut todo: Vec<(&Value, bool)> = global.map(|v| (v, false)).collect();
+    while let Some((v, in_list)) = todo.pop() {
+        let Some(at) = address(v) else { continue };
+        let in_list = in_list || matches!(v, Value::Array(_));
+        if !seen.insert((at, in_list)) {
+            continue;
+        }
+        parts.all.insert(at);
+        if in_list {
+            parts.same.insert(at);
+        }
+        todo.extend(within(v).into_iter().map(|v| (v, in_list)));
+    }
+    parts
+}
+
+/// Which of the addresses `wanted` are in `v`, itself included, but not inside a collection item in
+/// it, nor in the global data. `without` remembers what holds none.
+fn found_in(
+    v: &Value,
+    wanted: &HashSet<usize>,
+    global: &Global,
+    without: &mut HashSet<usize>,
+    found: &mut HashSet<usize>,
+) -> bool {
+    let Some(at) = address(v).filter(|at| !without.contains(at) && !global.all.contains(at)) else {
+        return false;
+    };
+    let mut any = wanted.contains(&at);
+    if any {
+        found.insert(at);
+    }
+    // What the call was handed may be the item as it was before it was made again.
+    for earlier in traps::stands_for(at).iter().flat_map(|e| e.iter()) {
+        if wanted.contains(earlier) {
+            any = true;
+            found.insert(*earlier);
+        }
+    }
+    for v in within(v) {
+        if !is_item(v) {
+            any |= found_in(v, wanted, global, without, found);
+        }
+    }
+    if !any {
+        without.insert(at);
+    }
+    any
+}
+
+/// By address, the names of the collections with an item that holds it, for each of `wanted`.
+fn in_items(
+    collections: &Names,
+    wanted: &HashSet<usize>,
+    global: &Global,
+) -> HashMap<usize, BTreeSet<String>> {
+    let mut out: HashMap<usize, BTreeSet<String>> = HashMap::new();
+    let mut without = HashSet::new();
+    let mut items: HashMap<usize, HashSet<usize>> = HashMap::new();
+    for (name, list) in collections.iter() {
+        for item in within(list) {
+            let Some(at) = address(item) else { continue };
+            let held = items.entry(at).or_insert_with(|| {
+                let mut found = HashSet::new();
+                found_in(item, wanted, global, &mut without, &mut found);
+                found
+            });
+            for v in held.iter() {
+                out.entry(*v).or_default().insert(name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// A changed value to look for in the collections' items.
+struct Left {
+    /// The change's place in the list.
+    change: usize,
+    at: usize,
+    /// The collections the call was handed, where only who reads one of those is taken to show the
+    /// change: who reads it from an item otherwise is told apart ([`Change::lists`]).
+    handed: Option<Vec<String>>,
+}
+
+/// Where what each of `writes` changed shows. One that changed only what no other page has is left
+/// out.
+pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Change> {
+    if writes.is_empty() {
+        return Vec::new();
+    }
+    let global = global_parts(shared.global.values());
+    let js = from_js(shared);
+    let anew = shared.folders.iter().filter(|(_, anew)| *anew);
+    let anew = global_parts(anew.flat_map(|(d, _)| d.values()));
+    let changed = |v: &Value, at: usize| {
+        let mut all = HashSet::from([at]);
+        if js.contains_key(&at) {
+            let text = json_text(v);
+            let twins = js.iter().filter(|(_, w)| match (v, w) {
+                (Value::Array(a), Value::Array(b)) => a.len() == b.len() && json_text(w) == text,
+                (Value::Object(a), Value::Object(b)) => a.len() == b.len() && json_text(w) == text,
+                // value-wildcard-ok: a list and an object are never one.
+                _ => false,
+            });
+            all.extend(twins.map(|(at, _)| *at));
+        }
+        Changed {
+            at: all,
+            global: global.same.contains(&at),
+            anew: anew.all.contains(&at),
+            without: RefCell::default(),
+        }
+    };
+    let names_of = |v: &Value| match v {
+        Value::Array(l) => traps::collections_of(l),
+        // value-wildcard-ok: a collection is a list.
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    // What is still to look for in the collections' items.
+    let mut left: Vec<Left> = Vec::new();
+    for w in writes {
+        let mut change = Change {
+            page: w.page,
+            why: w.why,
+            function: w.function,
+            names: BTreeSet::new(),
+            lists: Vec::new(),
+            anywhere: w.other,
+            values: Vec::new(),
+        };
+        for v in &w.values {
+            let made = if let Value::Array(l) = v {
+                (shared.made)(l).map(Value::Array)
+            } else {
+                None
+            };
+            let v = made.as_ref().unwrap_or(v);
+            let Some(at) = address(v) else { continue };
+            let names = names_of(v);
+            if !names.is_empty() {
+                change.names.extend(names);
+            } else if global.same.contains(&at) {
+                change.values.push(changed(v, at));
+            } else if
+            // `collections` itself.
+            within(v).into_iter().any(|v| !names_of(v).is_empty()) {
+                change.anywhere = true;
+            } else {
+                // In a page's own data, and so in its collection item.
+                let wanted = HashSet::from([at]);
+                let mut without = HashSet::new();
+                let data = (shared.page_data)(w.page);
+                let of_page = || data.iter().filter(|(k, _)| *k != "collections");
+                let own = of_page().any(|(_, v)| {
+                    let found = &mut HashSet::new();
+                    !is_item(v) && found_in(v, &wanted, &global, &mut without, found)
+                });
+                // 11ty copies an object for each page, unless a list has it.
+                let mut parts = of_page().map(|(_, v)| v);
+                let copied =
+                    global.all.contains(&at) || own && !global_parts(&mut parts).same.contains(&at);
+                if matches!(v, Value::Array(_)) || !copied {
+                    change.values.push(changed(v, at));
+                }
+                let mut told = own;
+                if let Value::Array(l) = v {
+                    change.lists.push(l.clone());
+                    told |= shared.item_reads;
+                }
+                left.push(Left {
+                    change: out.len(),
+                    at,
+                    handed: told.then(|| w.handed.clone()),
+                });
+            }
+        }
+        out.push(change);
+    }
+    if let Some(collections) = shared.collections.filter(|_| !left.is_empty()) {
+        let held = in_items(collections, &left.iter().map(|l| l.at).collect(), &global);
+        for l in left {
+            let Some(names) = held.get(&l.at) else {
+                continue;
+            };
+            let told = |n: &&String| l.handed.as_ref().is_none_or(|h| h.contains(n));
+            let names = names.iter().filter(told).cloned();
+            out[l.change].names.extend(names);
+        }
+    }
+    out.retain(|c| {
+        c.anywhere || !c.values.is_empty() || !c.names.is_empty() || !c.lists.is_empty()
+    });
+    out
+}
