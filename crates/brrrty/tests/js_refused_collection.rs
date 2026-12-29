@@ -1745,6 +1745,58 @@ fn two_menus_are_tried_together_where_a_tag_joins_many_sets() {
     }
 }
 
+/// A menu for each of two languages, and a link to the page in the same place in the other one. Which
+/// that is follows the order the data files load in: 11ty 3.1.8 wrote `/f/1/ -> /c/2/` and
+/// `/f/1/ -> /f/2/` (https://github.com/brrrty/corpus/actions/runs/52443561934).
+#[test]
+fn two_menus_paired_by_position_are_refused_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (n, dir) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = { menu: true };\n".to_string(),
+        ));
+        let pages = [("1", "en", "t", "abde"), ("2", "fr", "u", "abcde")];
+        for (page, lang, tag, tagged) in pages {
+            let tags = match tagged.contains(dir) {
+                true => format!("tags: {tag}\n"),
+                false => String::new(),
+            };
+            files.push((
+                format!("src/{dir}/{page}.njk"),
+                format!(
+                    "---\ndate: 2024-01-01\norder: {}\nlang: {lang}\n{tags}---\nx",
+                    n + 1
+                ),
+            ));
+        }
+    }
+    let two = "(api) => api.getAll().filter((p) => p.data.lang === 'en'));\n  c.addCollection('fr', (api) => api.getAll().filter((p) => p.data.lang === 'fr')";
+    let beside = |order: usize, from_end: bool| {
+        let other = match from_end {
+            true => "(collections.fr | length) - loop.revindex",
+            false => "loop.index0",
+        };
+        format!(
+            "---\ndate: 2024-01-01\n---\n[{{% for p in collections.listed %}}{{% if p.data.order == {order} %}}{{{{ p.url }}}} -> {{{{ collections.fr[{other}].url }}}}{{% endif %}}{{% endfor %}}]"
+        )
+    };
+    for order in 1..=6 {
+        for from_end in [false, true] {
+            let page = beside(order, from_end);
+            let mut files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+            files.push(("src/names.njk", &page));
+            let t = site(two, "", &files);
+            let out = text(&brrrty(&t, &["build"]));
+            assert_eq!(shown(&t, "names"), None, "{order}, {from_end}: {out}");
+            assert!(out.contains(REFUSED), "{order}, {from_end}: {out}");
+        }
+    }
+}
+
 /// On a large site a page may make few calls in all of its tries. Those that all pages share are made
 /// once, so they count for less.
 #[test]
