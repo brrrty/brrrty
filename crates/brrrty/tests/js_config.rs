@@ -8882,6 +8882,146 @@ fn the_order_check_leaves_no_file_empty_that_a_handler_does_not_wait_for() {
     }
 }
 
+/// The `before` handler writes the file in the build's Node. A replay writes it again, without
+/// ending at once, and says so (`second`), which the `seq` filter of the build's Node waits for.
+/// `replay` is what a replay does to start it, and `then` what `seq` does after waiting.
+fn written_by_a_replay(replay: &str, then: &str) -> String {
+    format!(
+        r#"import fs from "node:fs";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const has = (f) => fs.readdirSync(".").includes(f);
+// The build's Node is the first to run the handler.
+let isReplay = false;
+globalThis.writeSlowly = async () => {{
+  fs.promises.writeFile("gen/s.css", (async function* () {{ await sleep(1500); yield "body{{}}"; }})());
+  await sleep(100);
+  fs.writeFileSync("second", "");
+}};
+export default function (c) {{
+  let n = 0;
+  c.addAsyncFilter("seq", async () => {{
+    const k = ++n;
+    if (!isReplay) for (let i = 0; i < 100 && !has("second"); i++) await sleep(10);
+    {then}
+    return k;
+  }});
+  c.on("eleventy.before", async () => {{
+    try {{ fs.mkdirSync("build"); }} catch {{ isReplay = globalThis.isReplay = true; }}
+    if (!isReplay) {{
+      fs.rmSync("second", {{ force: true }});
+      fs.mkdirSync("gen", {{ recursive: true }});
+      fs.writeFileSync("gen/s.css", "body{{}}");
+      return;
+    }}
+    {replay}
+  }});
+}}
+"#
+    )
+}
+
+/// A build made again one page at a time uses one of the order check's two Nodes. The other was
+/// stopped at once, and a file it was writing stayed empty. Its modules load in the reverse of
+/// the build's order, so it is the one that loads `z.11ty.js` first, and writes.
+#[test]
+fn the_order_check_node_a_serial_build_does_not_use_leaves_no_file_empty() {
+    if !has_node() {
+        return;
+    }
+    let config = written_by_a_replay("", "");
+    let module = |name: &str| {
+        let write = if name == "z" {
+            "if (globalThis.loaded.length === 1 && globalThis.isReplay) await globalThis.writeSlowly();\n"
+        } else {
+            ""
+        };
+        format!(
+            "(globalThis.loaded ??= []).push(\"{name}\");\n{write}export default () => \"{name}\";\n"
+        )
+    };
+    let (x, y, z) = (module("x"), module("y"), module("z"));
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", &config),
+            ("a.njk", "{{ \"x\" | seq }}"),
+            ("b.njk", "{{ \"x\" | seq }}"),
+            ("c.njk", "{{ \"x\" | seq }}"),
+            ("x.11ty.js", &x),
+            ("y.11ty.js", &y),
+            ("z.11ty.js", &z),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let css = fs::read_to_string(t.path().join("gen/s.css")).unwrap();
+    assert_eq!(css, "body{}", "{}", text(&o));
+}
+
+/// A build that fails ends without the order check: its Nodes finish what they were writing.
+#[test]
+fn a_failed_build_leaves_no_file_empty_that_the_order_check_was_writing() {
+    if !has_node() {
+        return;
+    }
+    let config = written_by_a_replay(
+        r#"try { fs.mkdirSync("taken"); } catch { return; }
+    await writeSlowly();"#,
+        r#"if (!isReplay) throw new Error("boom");"#,
+    );
+    let (t, o) = build_with(
+        &[
+            ("package.json", "{\"type\":\"module\"}\n"),
+            ("eleventy.config.js", &config),
+            ("a.njk", "{{ \"x\" | seq }}"),
+        ],
+        &[],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("boom"), "{}", text(&o));
+    let css = fs::read_to_string(t.path().join("gen/s.css")).unwrap();
+    assert_eq!(css, "body{}", "{}", text(&o));
+}
+
+/// A write that never ends is waited for once in the build's Node: it gives up on it, and the next
+/// wait (before the `after` handlers) doesn't start over. The order check's Node, which runs the
+/// handler again, has one wait of its own in between.
+#[test]
+fn a_write_that_never_ends_is_waited_for_once() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"import fs from "node:fs";
+export default function (c) {
+  let start;
+  c.on("eleventy.before", () => {
+    start = Date.now();
+    fs.promises.writeFile("never.txt", (async function* () { await new Promise(() => {}); })());
+  });
+  c.on("eleventy.after", () => fs.writeFileSync("took.txt", String(Date.now() - start)));
+}
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"module\"}\n"),
+        ("eleventy.config.js", config),
+        ("a.njk", "a"),
+    ]);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_FILES_WAIT_MS", "4000")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let took: u64 = fs::read_to_string(t.path().join("took.txt"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(took < 10000, "{took} ms: {}", text(&o));
+}
+
 /// A write goes on only between the calls of the site's functions, and a build can be over soon:
 /// the `after` handlers still find whole what the build wrote.
 #[test]
