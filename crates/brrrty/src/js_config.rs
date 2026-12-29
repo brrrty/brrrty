@@ -1660,10 +1660,10 @@ impl MenuKeys {
     fn of(input: &brrrty_core::CollectionInput) -> MenuKeys {
         let numbers = |of: &Value, within: &str, keys: &mut Vec<(String, String, u64)>| {
             let Value::Object(fields) = of else { return };
-            let parent = match fields.get("parent") {
-                Some(Value::String(s)) => s.to_string(),
-                _ => String::new(),
-            };
+            let mut parent = String::new();
+            if let Some(Value::String(s)) = fields.get("parent") {
+                parent = s.to_string();
+            }
             let mut add = |key: &str, n: f64| {
                 keys.push((format!("{within}{key}"), parent.clone(), n.to_bits()));
             };
