@@ -9566,7 +9566,7 @@ async function handle(req) {
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
       // not a ReferenceError; JavaScript's own globals (`Math`, `JSON`) still resolve.
       const scope = new Proxy(local, {
-        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || k in helpers || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && (k in t || k in setup || k in under || k === "$data" || fromPage(k) || k in helpers || k === "page" || k === "eleventy" || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
           if (k in t) return t[k];
