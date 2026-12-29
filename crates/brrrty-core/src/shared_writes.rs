@@ -286,7 +286,8 @@ pub(crate) struct Shared<'a> {
     /// What each page reads of the collection items' data is noted.
     pub item_reads: bool,
     pub page_data: &'a dyn Fn(usize) -> &'a Data,
-    /// Whether a page's render, its layouts' included, may have read the collection.
+    /// Whether a page's render, its layouts' included, may have read the collection, for more than
+    /// its length.
     pub reads: &'a dyn Fn(usize, &str) -> bool,
     /// The data of each JavaScript directory and template data file, with whether each template has
     /// its own in 11ty.
@@ -332,6 +333,25 @@ fn within(v: &Value) -> Vec<&Value> {
         _ => Vec::new(),
     };
     out.retain(|v| address(v).is_some());
+    out
+}
+
+/// The collection items in `v`, a collection: 11ty lets a config make one of any shape, such as a list
+/// of groups of pages.
+fn items_in(v: &Value) -> Vec<&Value> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut todo = vec![v];
+    while let Some(v) = todo.pop() {
+        if !address(v).is_some_and(|at| seen.insert(at)) {
+            continue;
+        }
+        if is_item(v) {
+            out.push(v);
+        } else {
+            todo.extend(within(v));
+        }
+    }
     out
 }
 
@@ -394,7 +414,7 @@ fn items_of(date: &ChangedDate, page: usize, shared: &Shared<'_>) -> HashSet<Arc
     }
     let mut any = HashSet::new();
     for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
-        let paths: Vec<_> = within(items).into_iter().filter_map(path_of).collect();
+        let paths: Vec<_> = items_in(items).into_iter().filter_map(path_of).collect();
         if (shared.reads)(page, name) {
             read.extend(paths.iter().cloned());
         }
@@ -484,7 +504,7 @@ fn in_items(
     let mut without = HashSet::new();
     let mut items: HashMap<usize, HashSet<usize>> = HashMap::new();
     for (name, list) in collections.iter() {
-        for item in within(list) {
+        for item in within(list).into_iter().chain(items_in(list)) {
             let Some(at) = address(item) else { continue };
             let held = items.entry(at).or_insert_with(|| {
                 let mut found = HashSet::new();
@@ -568,9 +588,8 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
                 let mut without = HashSet::new();
                 let skip = |at| global.all.contains(&at);
-                if let Value::Array(items) = items
-                    && items.iter().any(|i| date.held_by(i, &skip, &mut without))
-                {
+                let mut held = |v: &Value| date.held_by(v, &skip, &mut without);
+                if held(items) || items_in(items).into_iter().any(held) {
                     change.names.insert(name.clone());
                 }
             }

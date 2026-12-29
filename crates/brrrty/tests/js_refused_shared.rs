@@ -981,3 +981,393 @@ fn the_dates_of_two_items_of_one_time() {
         &[("z1", None), ("z2", None), ("z3", Some("2020"))],
     );
 }
+
+/// Build `files` with the config of the other tests, with `more` in it.
+fn build_with(more: &str, files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String) {
+    let config = UP.replacen("  return {", &format!("{more}\n  return {{"), 1);
+    let mut all = vec![("eleventy.config.js", config.as_str())];
+    all.extend_from_slice(files);
+    build(&all, pages)
+}
+
+/// The date of an item that a collection holds deeper than in its list, beside a page of the same
+/// time in a collection that the change can't be to.
+#[test]
+fn the_date_of_an_item_in_a_grouped_collection() {
+    if !has_node() {
+        return;
+    }
+    let groups = r#"
+  c.addCollection("groups", (api) => [{ year: 2020, posts: api.getFilteredByTag("own") }]);
+  c.addCollection("byYear", (api) => ({ y2020: api.getFilteredByTag("own") }));"#;
+    let z = |tag: &str, day: u32| {
+        format!("---\ntags: {tag}\ndate: 2020-01-0{day}\nlayout: l.njk\n---\nx")
+    };
+    let (z1, z2, z3) = (z("own", 1), z("other", 1), z("third", 2));
+    for (a, reads_other) in [
+        (
+            "{{ collections.other.length }}{{ collections.groups[0].posts[0].date | setYear }}",
+            false,
+        ),
+        (
+            "{{ collections.other.length }}{{ collections.byYear.y2020[0].date | setYear }}",
+            false,
+        ),
+        (
+            "{% for p in collections.other %}{{ p.url }}{% endfor %}{% for g in collections.groups %}{% for p in g.posts %}{{ p.date.setUTCFullYear(1999) }}{% endfor %}{% endfor %}",
+            true,
+        ),
+    ] {
+        let (w, err) = build_with(
+            groups,
+            &[
+                (
+                    "src/_includes/l.njk",
+                    "{{ page.date | year }}|{{ content | safe }}",
+                ),
+                ("src/a.njk", a),
+                ("src/b.njk", "{{ collections.groups[0].posts | years }}"),
+                ("src/c.njk", "{{ collections.byYear.y2020 | years }}"),
+                ("src/z1.njk", &z1),
+                ("src/z2.njk", &z2),
+                ("src/z3.njk", &z3),
+            ],
+            &["z1", "z2", "z3", "b", "c"],
+        );
+        refused_or(&w[..1], &["1999|x"], &format!("{a}: {err}"));
+        refused_or(&w[3..], &["1999", "1999"], &format!("{a}: {err}"));
+        // Where `a` may have had the date from `other`, nothing says that it didn't.
+        if reads_other {
+            refused_or(&w[1..2], &["2020|x"], &err);
+        } else {
+            assert_eq!(w[1].as_deref(), Some("2020|x"), "{a}: {err}");
+        }
+        assert_eq!(w[2].as_deref(), Some("2020|x"), "{a}: {err}");
+    }
+}
+
+/// A function reads the page as `this.page` too.
+#[test]
+fn a_layout_whose_function_shows_this_page() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  c.addShortcode("thisPage", function () { return this.page.date.getUTCFullYear(); });
+  c.addShortcode("inThisPage", function () { const { page: { date } } = this; return date.getUTCFullYear(); });
+  c.addShortcode("spread", function () { return { ...{ ...this }.page }.date.getUTCFullYear(); });
+  c.addFilter("ofThisPage", function () { return this.page.date.getUTCFullYear(); });
+  c.addShortcode("thisUrl", function () { return this.page.url; });"#;
+    let z = |tag: &str, l: &str| format!("---\ntags: {tag}\ndate: 2020-01-01\nlayout: {l}\n---\nx");
+    for (name, layout) in [
+        ("l.njk", "{% thisPage %}|{{ content | safe }}"),
+        ("l.njk", "{% inThisPage %}|{{ content | safe }}"),
+        ("l.njk", "{% spread %}|{{ content | safe }}"),
+        ("l.njk", "{{ '' | ofThisPage }}|{{ content | safe }}"),
+        ("l.liquid", "{% thisPage %}|{{ content }}"),
+        ("l.liquid", "{{ '' | ofThisPage }}|{{ content }}"),
+    ] {
+        let (z1, z2) = (z("own", name), z("other", name));
+        let (w, err) = build_with(
+            more,
+            &[
+                (&format!("src/_includes/{name}"), layout),
+                ("src/_includes/u.njk", "{% thisUrl %}|{{ content | safe }}"),
+                ("src/a.njk", "{{ collections.own[0].date | setYear }}"),
+                ("src/z1.njk", &z1),
+                ("src/z2.njk", &z2),
+                (
+                    "src/z3.njk",
+                    "---\ntags: own\ndate: 2020-01-02\nlayout: u.njk\n---\nx",
+                ),
+            ],
+            &["z1", "z2", "z3"],
+        );
+        refused_or(&w[..1], &["1999|x"], &format!("{layout}: {err}"));
+        if layout.contains("inThisPage") || layout.contains("spread") {
+            // It has all of its `this`, so it may have read any collection.
+            refused_or(&w[1..2], &["2020|x"], &err);
+        } else {
+            assert_eq!(w[1].as_deref(), Some("2020|x"), "{layout}: {err}");
+        }
+        assert_eq!(w[2].as_deref(), Some("/z3/|x"), "{layout}: {err}");
+    }
+    // The page the date is of doesn't show it.
+    let (w, err) = build_with(
+        more,
+        &[
+            ("src/_includes/u.njk", "{% thisUrl %}|{{ content | safe }}"),
+            ("src/a.njk", "{{ collections.own[0].date | setYear }}"),
+            ("src/z1.njk", &z("own", "u.njk")),
+        ],
+        &["z1"],
+    );
+    assert_eq!(w[0].as_deref(), Some("/z1/|x"), "{err}");
+}
+
+/// The render function an extension's `compile` gives is handed the page's data whole.
+#[test]
+fn a_change_by_an_extensions_render() {
+    if !has_node() {
+        return;
+    }
+    for (body, shows, eleventy) in [
+        (
+            "t + d.collections.all.reverse()[0].url",
+            "first",
+            ["/r/", "/r/", "/r/"],
+        ),
+        (
+            "{ const i = d.collections.all[0]; (i.data.seen ||= []).push(d.page.inputPath); return t + i.data.seen.length; }",
+            "seen",
+            ["./src/a.foo", "./src/a.foo", "./src/a.foo"],
+        ),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addFilter("names", (x) => Object.keys(x).join(","));
+  c.addFilter("first", (x) => x[0].url);
+  c.addFilter("seen", (x) => (x[0].data.seen || []).join());
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ outputFileExtension: "css", getData: async (p) => ({{ eleventyComputed: {{ eleventyExcludeFromCollections: true }} }}), compileOptions: {{ permalink: () => (d) => `${{d.page.filePathStem}}.css` }}, compile: (t) => (d) => {body} }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let page = |day: u32, tag: &str| {
+            format!(
+                "---\ndate: 2020-01-0{day}\ntags: [{tag}]\n---\n{{{{ collections.all | {shows} }}}}\n"
+            )
+        };
+        let (p, q, r) = (page(1, "one"), page(2, "two"), page(4, "two"));
+        let foo = "---\ndate: 2020-01-01\n---\nx{}";
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/a.foo", foo),
+                (
+                    "src/index.njk",
+                    "---\ndate: 2020-01-03\n---\n{{ collections | names }}",
+                ),
+                ("src/p.md", &p),
+                ("src/q.md", &q),
+                ("src/r.njk", &r),
+            ],
+            &["p", "q", "r"],
+        );
+        let strip =
+            |s: &Option<String>| s.as_ref().map(|s| s.replace("<p>", "").replace("</p>", ""));
+        let w: Vec<_> = w.iter().map(strip).collect();
+        refused_or(&w, &eleventy, &err);
+    }
+}
+
+/// Posts in the folders `a` and `b`, and a computed function `a` with this body, which has `slug`,
+/// `on(slug)` (the data of a page) and `data`. `known`: whether 11ty's order of the pages is, which
+/// two folders with a JavaScript data file each make it not.
+fn computed(
+    known: bool,
+    body: &str,
+    posts: &[(&str, &str)],
+    pages: &[&str],
+) -> (Vec<Option<String>>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addFilter("up", (l) => l.sort().join());
+  c.addFilter("marks", (l) => l.map((p) => p.data.mark || "").join());
+  c.addShortcode("ctxMark", function () {{ return this.ctx.mark; }});
+  c.addGlobalData("eleventyComputed.a", () => async function (data) {{
+    const all = data.collections.all;
+    if (!all.length) return 0;
+    const slug = data.page.fileSlug;
+    const on = (s) => all.find((p) => p.fileSlug === s).data;
+    {body}
+    return 1;
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let tags = "module.exports = { tags: \"post\" };\n";
+    let mut files: Vec<(&str, &str)> = vec![("eleventy.config.js", &config)];
+    if known {
+        files.push(("src/src.11tydata.js", tags));
+    } else {
+        files.extend([("src/a/a.11tydata.js", tags), ("src/b/b.11tydata.js", tags)]);
+    }
+    files.extend_from_slice(posts);
+    let (written, err) = build(&files, pages);
+    let text = |w: Option<String>| w.map(|w| w.replace("<p>", "").replace("</p>", ""));
+    (written.into_iter().map(text).collect(), err)
+}
+
+const DAYS: [&str; 6] = [
+    "---\ndate: 2020-01-01\n---\nx",
+    "---\ndate: 2020-01-02\n---\nx",
+    "---\ndate: 2020-01-03\n---\nx",
+    "---\ndate: 2020-01-04\n---\nx",
+    "---\ndate: 2020-01-05\n---\nx",
+    "---\ndate: 2020-01-06\n---\nx",
+];
+
+/// What computed functions wrote onto pages' data before a later page's is refused stays in 11ty.
+#[test]
+fn what_computed_functions_wrote_before_a_later_one_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let [_, a2, b1, _, b3, b4] = DAYS;
+    for known in [true, false] {
+        let (w, err) = computed(
+            known,
+            "if (slug === 'b4') { on('a2').s = new Set(['x']); return 0; } if (slug[0] !== 'l') data.mine = slug;",
+            &[
+                ("src/a/a1.md", "---\ndate: 2020-01-01\n---\nplain"),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                (
+                    "src/b/b2.md",
+                    "---\ndate: 2020-01-04\nmine: old\n---\n[{{ mine }}]",
+                ),
+                ("src/b/b3.md", b3),
+                ("src/b/b4.md", b4),
+            ],
+            &["b/b2", "a/a1"],
+        );
+        refused_or(&w[..1], &["[b2]"], &format!("{known}: {err}"));
+        assert_eq!(w[1].as_deref(), Some("plain"), "{known}: {err}");
+
+        let (w, err) = computed(
+            known,
+            "if (slug[0] === 'b') (on('a1').seen ??= []).push(slug); if (slug === 'b4') on('a2').s = new Set(['x']);",
+            &[
+                (
+                    "src/a/a1.md",
+                    "---\ndate: 2020-01-01\n---\n[{{ seen | join: '+' }}]",
+                ),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", DAYS[3]),
+                ("src/b/b3.md", b3),
+                ("src/b/b4.md", b4),
+            ],
+            &["a/a1"],
+        );
+        refused_or(&w, &["[b1+b2+b3+b4]"], &format!("{known}: {err}"));
+    }
+}
+
+/// The refused call's own writes stay too, whether or not it had waited, and however a page reads
+/// them. Pages that don't are written.
+#[test]
+fn what_a_refused_computed_function_wrote_itself() {
+    if !has_node() {
+        return;
+    }
+    let [_, _, b1, b2, ..] = DAYS;
+    for known in [true, false] {
+        for write in [
+            "on('a1').mark = slug;",
+            "on('a1').s = new Set(); on('a1').mark = slug;",
+            "Object.assign(on('a1'), { mark: slug });",
+            "Object.defineProperty(on('a1'), 'mark', { value: slug, enumerable: true });",
+        ] {
+            // Where the order isn't known, a plain write is followed after a wait too.
+            if !known && !write.contains("new Set") && !write.contains("defineProperty") {
+                continue;
+            }
+            let (w, err) = computed(
+                known,
+                &format!("await null; if (slug === 'b1') {{ {write} }}"),
+                &[
+                    (
+                        "src/a/a1.md",
+                        "---\ndate: 2020-01-01\n---\n{{ a }} [{{ mark }}]",
+                    ),
+                    ("src/a/a2.md", "---\ndate: 2020-01-02\n---\nplain"),
+                    ("src/b/b1.md", b1),
+                    ("src/b/b2.md", b2),
+                    (
+                        "src/c.njk",
+                        "---\ndate: 2020-01-07\ntags: []\n---\n{{ collections.post | marks }}",
+                    ),
+                ],
+                &["a/a1", "c", "a/a2"],
+            );
+            let what = format!("{known} {write}: {err}");
+            let c = if known { "b1,,,," } else { "b1,,," };
+            refused_or(&w[..2], &["1 [b1]", c], &what);
+            assert_eq!(w[2].as_deref(), Some("plain"), "{what}");
+        }
+        // Through the variables of a shortcode, and a list that was there before.
+        let (w, err) = computed(
+            known,
+            "await null; if (slug === 'b1') { on('a1').mark = slug; on('a1').list.push(slug); }",
+            &[
+                (
+                    "src/a/a1.njk",
+                    "---\ndate: 2020-01-01\nlist: [x]\n---\n{% ctxMark %}",
+                ),
+                (
+                    "src/a/a2.njk",
+                    "---\ndate: 2020-01-02\n---\n{{ collections.post[0].data.list }}",
+                ),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", b2),
+            ],
+            &["a/a1", "a/a2"],
+        );
+        refused_or(&w, &["b1", "x,b1"], &format!("{known}: {err}"));
+    }
+}
+
+/// The same where a function or a JavaScript template reads the key, and for what a config
+/// collection's callback wrote before it failed.
+#[test]
+fn a_lost_write_that_javascript_reads() {
+    if !has_node() {
+        return;
+    }
+    let computed = r#"c.addGlobalData("eleventyComputed.a", () => async function (data) {
+    const all = data.collections.all;
+    if (!all.length) return 0;
+    const on = (s) => all.find((p) => p.fileSlug === s).data;
+    if (data.page.fileSlug === "z") for (const s of "bcdef") { on(s).s = new Set(["x"]); on(s).mark = "new"; }
+    return 1;
+  });"#;
+    let callback = r#"c.addCollection("mine", (api) => {
+    const all = api.getAll();
+    for (const p of all) if (p.fileSlug !== "z") { p.data.mark = "new"; p.data.s = new Set(["x"]); }
+    return all;
+  });"#;
+    for lost in [computed, callback] {
+        let more = format!(
+            r#"{lost}
+  c.addShortcode("ctxMark", function () {{ return this.ctx.mark; }});
+  c.addShortcode("ctxAll", function () {{ return {{ ...this.ctx }}.mark; }});
+  c.addShortcode("ctxOther", function () {{ return this.ctx.other; }});"#
+        );
+        let (w, err) = build_with(
+            &more,
+            &[
+                ("src/b.njk", "---\nother: o\n---\n{% ctxMark %}"),
+                ("src/c.njk", "---\nother: o\n---\n{% ctxAll %}"),
+                (
+                    "src/d.11ty.js",
+                    "module.exports = (data) => String(data.mark);\n",
+                ),
+                ("src/_includes/l.njk", "{% ctxMark %}"),
+                ("src/e.njk", "---\nlayout: l.njk\n---\n"),
+                ("src/f.njk", "---\nother: o\n---\n{% ctxOther %}"),
+                ("src/z.njk", "z"),
+            ],
+            &["b", "c", "d", "e", "f"],
+        );
+        refused_or(
+            &w[..4],
+            &["new", "new", "new", "new"],
+            &format!("{lost}: {err}"),
+        );
+        assert_eq!(w[4].as_deref(), Some("o"), "{lost}: {err}");
+    }
+}

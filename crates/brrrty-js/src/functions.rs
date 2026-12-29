@@ -262,6 +262,30 @@ pub fn take_lost_writes() -> Vec<LostWrite> {
     LOST_WRITES.take()
 }
 
+/// A key of a page that a computed function wrote, or tried to. 11ty keeps it, and Brrrty takes it
+/// only where every such function's call can be followed.
+#[derive(Debug, Clone)]
+pub struct WroteOnto {
+    /// The item's `inputPath`, `url` and `outputPath`.
+    pub page: [crate::Value; 3],
+    /// A key of the item's `data`, not of the item.
+    pub in_data: bool,
+    pub key: String,
+}
+
+thread_local! {
+    static WROTE_ONTO: RefCell<Vec<WroteOnto>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn note_wrote_onto(wrote: impl IntoIterator<Item = WroteOnto>) {
+    WROTE_ONTO.with_borrow_mut(|w| w.extend(wrote));
+}
+
+/// What the computed functions called on this thread wrote onto pages since this was last asked.
+pub fn take_wrote_onto() -> Vec<WroteOnto> {
+    WROTE_ONTO.take()
+}
+
 /// The call that just returned gave the text of a Nunjucks `SafeString`: its caller says so
 /// to the filter's engine (see [`take_safe_result`]).
 pub fn mark_safe_result() {
