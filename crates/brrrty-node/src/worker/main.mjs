@@ -9288,6 +9288,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
+      if (!replaying) noteBeforeRenders();
       beginImages();
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }

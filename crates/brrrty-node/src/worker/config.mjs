@@ -1918,7 +1918,8 @@ function configRecorder() {
     };
     const run = (orders, ...input) => {
       S().lost = { items: input[0], log: [] };
-      return orders ? inEveryOrder(orders, ...input) : once(...input);
+      // Tried in several orders, it is called more than once, unlike in 11ty.
+      return orders ? inEveryOrder(orders, ...input) : asCollection(() => once(...input));
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
@@ -2346,6 +2347,7 @@ function configRecorder() {
       if (event === "beforeBuild" || event === "eleventy.before") hasBeforeWork(`the config's \`${event}\` handler`);
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
+      if (event === "afterBuild" || event === "eleventy.after") afterHandlers.push({ event, fn });
       if (surveySafe && event === "eleventy.before") {
         if (!handlers.has("beforeSurvey")) handlers.set("beforeSurvey", []);
         handlers.get("beforeSurvey").push(fn);
@@ -2436,6 +2438,8 @@ function configRecorder() {
     // The build's own work ends sooner than 11ty's, and what a handler or a page's call started to
     // write goes on only between calls: the last handlers must not read a file half written.
     if (names.includes("eleventy.after")) await filesWritten();
+    const noted = names.includes("eleventy.after") ? changedByRenders() : null;
+    if (noted) return { failed: { event: noted.event, noted: noted.name, at: fnPlace(noted.fn) ?? "" } };
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
       try {

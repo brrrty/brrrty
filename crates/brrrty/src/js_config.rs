@@ -2140,6 +2140,13 @@ fn events_run(
                 } else {
                     format!(" ({at})")
                 };
+                let noted = field("noted");
+                if !noted.is_empty() {
+                    return Err(format!(
+                        "{} handler{at} reads `{noted}`, which changed while the pages rendered: Brrrty doesn't render them in 11ty's order, or only once each, so it isn't run",
+                        field("event")
+                    ));
+                }
                 return Err(format!(
                     "{} handler threw {}{at}",
                     field("event"),
