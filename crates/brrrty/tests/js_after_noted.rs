@@ -234,6 +234,83 @@ fn what_a_collection_notes_is_as_11ty_would() {
     wrote(&t, &o, "made");
 }
 
+/// Two layouts of a page fill a `Map`, so the order of its entries isn't known. A handler that does
+/// the same for each entry, and lets no other see it, can't show that; the others are refused.
+#[test]
+fn a_registry_whose_order_does_not_show_is_built() {
+    if !has_node() {
+        return;
+    }
+    let page = "---\nlayout: in.njk\n---\nx";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{{ page.url | card('in') }}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{{ page.url | card('out') }}{{ content | safe }}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/package.json",
+            r#"{"name":"@11ty/eleventy-img","version":"6.0.0","main":"img.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/img.js",
+            "module.exports = async (text, o) => require('fs').writeFileSync(o.filenameFormat(), text);\n",
+        ),
+        (
+            "cards.js",
+            r#"const fs = require("fs"); const path = require("path"); const Image = require("@11ty/eleventy-img");
+const WIDTH = 9;
+exports.create = () => {
+  const jobs = new Map();
+  const lines = (t) => { const out = []; for (const w of t.split("/")) if (w) out.push(w); return out; };
+  const svg = ({ at, u }) => { let s = ""; for (const l of lines(u)) s += l; return `${at}${WIDTH}${s}`; };
+  const all = (run) => Promise.all([...jobs].map(run));
+  return {
+    register: (u, at) => { jobs.set(at + u.replace(/\//g, ""), { u, at }); return at; },
+    image: async (dir) => { const d = path.join(dir, "."); await Promise.all([...jobs].map(([name, job]) => Image(Buffer.from(svg(job)), { filenameFormat: () => path.join(d, `${name}.card`) }))); },
+    write: async () => { for (const [name, job] of jobs) { fs.writeFileSync(`${name}.card`, svg(job)); } },
+    sorted: () => { for (const name of [...jobs.keys()].sort()) fs.appendFileSync("n", name); },
+    looked: () => { if (jobs.has("iny") && jobs.size === 4) fs.writeFileSync("iny.card", svg(jobs.get("iny"))); },
+    joined: () => fs.writeFileSync("n", [...jobs.keys()].join()),
+    appended: () => { for (const [name] of jobs) fs.appendFileSync("n", name); },
+    last: () => { for (const [name] of jobs) fs.writeFileSync("n", name); },
+    pushed: () => { const out = []; const add = (x) => out.push(x); for (const [name] of jobs) add(name); fs.writeFileSync("n", out.join()); },
+    counted: () => { let i = 0; for (const [name] of jobs) fs.writeFileSync(name + ".card", String(i++)); },
+    given: () => all(([name]) => fs.appendFileSync("n", name)),
+  };
+};
+"#,
+        ),
+    ];
+    let run = |does: &str| {
+        let setup = format!(
+            "const {{ register, {does} }} = require(\"./cards.js\").create(); c.addFilter(\"card\", register);\n  c.on(\"eleventy.after\", () => {does}(\".\"));"
+        );
+        build(&setup, "", &files)
+    };
+    for does in ["image", "write", "sorted", "looked"] {
+        let (t, o) = run(does);
+        assert!(o.status.success(), "{does}: {}", text(&o));
+        // The order isn't even asked about.
+        assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
+        if does == "sorted" {
+            wrote(&t, &o, "inyinzoutyoutz");
+        } else {
+            let card = fs::read_to_string(t.path().join("iny.card")).unwrap();
+            assert_eq!(card, "in9y", "{does}");
+        }
+    }
+    for does in ["joined", "appended", "last", "pushed", "counted", "given"] {
+        let (_t, o) = run(does);
+        refused(&o, does);
+    }
+}
+
 /// 11ty renders every page's content before the first layout.
 #[test]
 fn a_log_of_contents_and_layouts_is_in_11tys_order() {
