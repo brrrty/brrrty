@@ -92,8 +92,8 @@ pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
 /// 11ty never gives. `None`: some template has no place that is known.
 pub(crate) fn real_orders(site: &Site) -> Option<Vec<Vec<usize>>> {
     let known = |t: &OrderTemplate| t.unplaced.is_none() && !t.waits(site.timing);
-    if !site.templates.iter().all(known) {
-        return None;
+    for t in site.templates.iter().filter(|t| !known(t)).take(400) {
+        eprintln!("KEPT unknown {:?} unplaced {:?} date {:?}", t.rel, t.unplaced, t.date);
     }
     let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
     for (i, set) in site.sets.iter().enumerate() {
