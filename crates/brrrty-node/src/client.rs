@@ -2545,8 +2545,6 @@ impl Worker {
         })
     }
 
-    /// The list one of a render's `moves` is about, and the same in its new order.
-    #[allow(clippy::type_complexity)]
     /// What a refused call wrote to, as its reply's `wrote` tells, and whether that isn't all.
     fn wrote_to(&self, wrote: &Json) -> (Vec<Value>, bool) {
         let ids = wrote.get("ids").and_then(Json::as_array);
@@ -2564,6 +2562,8 @@ impl Worker {
         )
     }
 
+    /// The list one of a render's `moves` is about, and the same in its new order.
+    #[allow(clippy::type_complexity)]
     fn moved_by_render(&self, moved: &Json) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
         let id = u32::try_from(moved.get("list")?.as_u64()?).ok()?;
         let Some(Value::Array(list)) = self.table.object_at(id) else {

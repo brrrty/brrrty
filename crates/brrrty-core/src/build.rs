@@ -7101,8 +7101,15 @@ fn build_once(
             *r = Err(Refused::Page(problem, None));
         }
     }
+    // A page that rendered in the end wasn't refused: the call was made again, with the content of
+    // other pages it had read too early.
+    let mut shared_writes = traps::shared_writes();
+    if !shared_writes.is_empty() {
+        let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
+        shared_writes.retain(|w| !rendered.contains(&w.page));
+    }
     let shared_calls = crate::shared_writes::changes(
-        traps::shared_writes(),
+        shared_writes,
         &crate::shared_writes::Shared {
             global: &shared.global,
             collections: page_collections.as_ref(),

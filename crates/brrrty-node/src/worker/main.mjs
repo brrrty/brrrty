@@ -2002,6 +2002,10 @@ function wroteTo(targets) {
   return { ids: [...ids].sort((a, b) => a - b), other };
 }
 
+function bothWrote(a, b) {
+  return a === null ? b : { ids: [...a.ids, ...b.ids], other: a.other || b.other };
+}
+
 // What takes the writes of the config collection callback that is running (see `addCollection`):
 // `follows` says whether Brrrty can follow one. Any other write is noted.
 let itemWrites = null;
@@ -7235,7 +7239,7 @@ function renderRefusal(inst, scope) {
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
   if (kept !== null) dropPersistent();
-  const wrote = { ids: [...own.ids, ...(kept?.ids ?? [])], other: own.other || (kept?.other ?? false) };
+  const wrote = bothWrote(kept, own);
   const told = { wrote, dropShared: kept === null ? undefined : true };
   if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}`, ...told };
   return kept === null ? null : { ...changesData(inst, wrote), ...told };
@@ -7716,6 +7720,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     return { okText: made };
   }
   let moved = null;
+  // The lists of `moved`: where the call is refused for something else, 11ty still keeps their order.
+  let movedLists = [];
+  const alsoMoved = (failed) => (movedLists.length === 0 ? {} : { wrote: bothWrote(failed.wrote ?? null, wroteTo(movedLists)) });
   const lists = link === null ? null : lentCall(link.render, ownedObj !== null && kept.lent !== null ? { value: ownedObj, token: link.owned } : null, link.open, linked, link.free);
   const took = ownedObj !== null && kept.lent !== null ? { took: true } : {};
   const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
@@ -7726,7 +7733,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     S().liveOwn = null;
     lists?.ended();
     const failed = callRefusal(fn);
-    if (failed) return { ...failed, ...chained() };
+    if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     throw e;
   };
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
@@ -7765,6 +7772,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
           moved = null;
           for (const l of reordered.keys()) markWrote(l);
         }
+        if (moved !== null) movedLists = [...reordered.keys()];
       }
     }
     if (settle === "await") {
@@ -7794,7 +7802,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     S().liveOwn = null;
     lists?.ended();
     const failed = callRefusal(fn);
-    if (failed) return { ...failed, ...chained() };
+    if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
