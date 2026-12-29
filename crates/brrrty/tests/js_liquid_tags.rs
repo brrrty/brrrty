@@ -1333,3 +1333,25 @@ fn a_shortcode_that_reads_this_ctx_through_a_helper_is_refused_not_given_nothing
     assert!(!ok, "{said}");
     assert!(said.contains("this.ctx"), "{said}");
 }
+
+#[test]
+fn the_sites_own_liquid_takes_what_javascript_takes_as_true_from_eleventy_4() {
+    let Some(m) = packages() else { return };
+    // Both the template, which renders in Node for its tag, and the engine the tag gets.
+    let config = r#"c.addLiquidTag("hi", (l) => ({ render: () => l.parseAndRender("{% if '' %}T{% else %}F{% endif %}") }));"#;
+    for (version, page) in [("3.1.8", "TT0"), ("4.0.0-alpha.10", "FFD")] {
+        let b = r#"{% hi %}{% if "" %}T{% else %}F{% endif %}{{ 0 | default: "D" }}"#;
+        let s = Site::new(config, "", &[("b.liquid", b)]);
+        let modules = s.0.path().join("node_modules");
+        fs::create_dir_all(modules.join("@11ty/eleventy")).unwrap();
+        std::os::unix::fs::symlink(m.join("liquidjs"), modules.join("liquidjs")).unwrap();
+        fs::write(
+            modules.join("@11ty/eleventy/package.json"),
+            format!(r#"{{"version":"{version}"}}"#),
+        )
+        .unwrap();
+        let (ok, text) = s.build(None);
+        assert!(ok, "{version}: {text}");
+        assert_eq!(s.page("b/index.html"), page, "{version}");
+    }
+}

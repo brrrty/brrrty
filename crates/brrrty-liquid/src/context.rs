@@ -62,11 +62,6 @@ impl Val {
         }
     }
 
-    /// Liquid truthiness: only `false`, null and undefined are falsy.
-    pub fn truthy(&self) -> bool {
-        self.to_value().liquid_truthy()
-    }
-
     /// JavaScript truthiness of the value as it is, so every drop is
     /// truthy. This is what `||` sees in LiquidJS's tag code.
     pub fn js_truthy(&self) -> bool {

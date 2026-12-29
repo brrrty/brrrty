@@ -23,13 +23,11 @@ pub(super) fn default(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     if value == Value::Bool(false) && allow_false(r, a.get(1..).unwrap_or(&[]))? {
         return Ok(Value::Bool(false));
     }
-    Ok(
-        if matches!(value, Value::Bool(false) | Value::Null | Value::Undefined) {
-            fallback
-        } else {
-            value
-        },
-    )
+    Ok(if r.truthy(&Val::V(value.clone())) {
+        value
+    } else {
+        fallback
+    })
 }
 
 /// `new Map(args).get('allow_false')`, which throws for an argument that is
