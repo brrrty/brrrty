@@ -1586,7 +1586,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let Some(orders) = input.other_orders() else {
             return first;
         };
-        match call(input, Some(orders.clone())) {
+        match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
             Err(CollectionFailure::Failed(p))
@@ -1610,7 +1610,10 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                         lists.lists.first().and_then(|list| {
                             let keys = MenuKeys::of(input);
                             let tie = |a, b| keys.tie(a, b);
-                            brrrty_core::ListInOrders::keeping(list, &orders, tie)
+                            match input.orders_for_pairs() {
+                                Some(o) => brrrty_core::ListInOrders::keeping(list, &o, tie),
+                                None => brrrty_core::ListInOrders::any(list),
+                            }
                         })
                     } else {
                         None
