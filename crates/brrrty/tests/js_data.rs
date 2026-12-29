@@ -250,16 +250,33 @@ fn a_function_that_throws_on_what_was_read_from_a_refused_value_names_the_value(
             "src/link.njk",
             "---\npermalink: \"{{ h.t(c.i.t) }}/\"\n---\nx",
         ),
+        // The whole data file is what can't cross.
+        (
+            "src/_data/top.js",
+            "class I { constructor() { this.t = { year: 7 }; } } module.exports = new I();",
+        ),
+        ("src/top.njk", "{{ h.t(top.t) }}"),
+        (
+            "src/toplink.njk",
+            "---\npermalink: \"{{ h.t(top.t) }}/\"\n---\nx",
+        ),
     ]);
     let o = build(t.path(), &[], &[]);
     assert_eq!(o.status.code(), Some(1));
     let out = text(&o);
     assert!(!out.contains("js-data-function"), "{out}");
     assert!(!out.contains("TypeError"), "{out}");
-    for page in ["throws.njk", "returns.njk", "layout.njk", "link.njk"] {
+    for (page, value) in [
+        ("throws.njk", "data.i"),
+        ("returns.njk", "data.i"),
+        ("layout.njk", "data.i"),
+        ("link.njk", "data.i"),
+        ("top.njk", "`top`"),
+        ("toplink.njk", "`top`"),
+    ] {
         let line = out.lines().find(|l| l.contains(&format!("src/{page}:")));
         let line = line.unwrap_or_else(|| panic!("{page}: {out}"));
-        assert!(line.contains("data.i"), "{page}: {out}");
+        assert!(line.contains(value), "{page}: {out}");
     }
     assert!(out.contains("js-data-value"), "{out}");
 }
