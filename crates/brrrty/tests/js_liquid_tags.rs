@@ -159,23 +159,169 @@ fn an_error_names_the_file_and_line_it_is_in() {
     assert!(text.contains("undefined filter: nofilter"), "{text}");
 }
 
+/// `{% set path key value %}` writes to the object at `path` in the page's data.
+const SET: &str = r#"c.addLiquidTag("set", () => ({
+  parse(t) { [this.p, this.k, this.v] = t.args.split(" "); },
+  render(ctx) { ctx.getSync(this.p.split("."))[this.k] = this.v; return ""; },
+}));"#;
+
+/// The start of the problem on a page whose tag writes to an object that isn't the page's alone.
+const SHARED: &str = "writes to an object in the page's data that";
+
+/// 11ty's merge gives each page its own plain objects, and nothing else. (What the pages that are
+/// built show is in the `js-config-liquid-tag-object-writes` fixture.) 11ty 3.1.8 shows each of these
+/// writes on another page too, or in another place of the same one.
 #[test]
-fn a_tag_that_changes_the_sites_data_is_refused() {
+fn a_tag_that_writes_to_what_pages_share_is_refused() {
     let Some(m) = packages() else { return };
+    let config = format!(
+        r#"{SET}
+        c.addLiquidTag("push", () => ({{ render(ctx) {{ ctx.getSync(["box", "list"]).push(9); return ""; }} }}));
+        c.addLiquidTag("move", () => ({{
+          render(ctx) {{ ctx.getSync(["box"]).o = ctx.getSync(["cfg"]); ctx.getSync(["cfg"]).z = "Z"; return ""; }},
+        }}));"#
+    );
     let s = Site::new(
-        r#"c.addLiquidTag("put", () => ({ render(ctx) { ctx.getSync(["o"]).z = 1; return ""; } }));"#,
+        &config,
         "",
-        &[("a.liquid", "---\no: {a: 1}\n---\n{% put %}{{ o.z }}")],
+        &[
+            ("_data/box.json", r#"{ "a": 1, "list": [1, 2] }"#),
+            ("_data/cfg.json", r#"{ "a": 1 }"#),
+            ("_data/objs.json", r#"[{ "a": 1 }]"#),
+            (
+                "_data/eleventyComputed.js",
+                "const one = { a: 1 }; module.exports = { comp: () => one, alias: (d) => d.cfg };",
+            ),
+            ("list.liquid", "{% push %}{{ box.list }}"),
+            ("inlist.liquid", "{% set objs.0 seen I %}{{ objs[0].seen }}"),
+            ("comp.liquid", "{% set comp seen C %}{{ comp.seen }}"),
+            ("alias.liquid", "{% set cfg seen A %}{{ alias.seen }}"),
+            ("move.liquid", "{% move %}{{ box.o.z }}"),
+            ("page.liquid", "{% set page url X %}"),
+            (
+                "paged.liquid",
+                "---\npagination: { data: n, size: 1, alias: x }\nn: [1, 2]\nown: { a: 1 }\npermalink: \"paged/{{ x }}/\"\n---\n{{ own.seen }}{% set own seen P %}",
+            ),
+            ("fine.liquid", "{% set box seen F %}{{ box.seen }}"),
+            (
+                "after.liquid",
+                "{{ box.seen }}|{{ box.list }}|{{ objs[0].seen }}|{{ comp.seen }}|{{ cfg.seen }}",
+            ),
+        ],
     );
     let (ok, text) = s.build(Some(&m));
     assert!(!ok, "{text}");
-    assert!(
-        text.contains(
-            "this template, or a tag, filter or shortcode it uses, changes the data it is given"
+    for name in ["list", "inlist"] {
+        assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
+        assert!(
+            text.contains(&format!("src/{name}.liquid")),
+            "{name}: {text}"
+        );
+    }
+    for name in ["comp", "alias", "move", "page"] {
+        assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
+    }
+    assert_eq!(s.page("paged/1/index.html"), "", "{text}");
+    assert_eq!(s.page("paged/2/index.html"), "", "{text}");
+    assert!(text.contains(SHARED), "{text}");
+    assert_eq!(s.page("fine/index.html"), "F", "{text}");
+    assert_eq!(s.page("after/index.html"), "|12|||", "{text}");
+}
+
+/// The collections hold the page's own data. (11ty 3.1.8: `early` is `[]`, and the others show `M`.)
+#[test]
+fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
+    let Some(m) = packages() else { return };
+    let read = "{% for p in collections.t %}[{{ p.data.box.seen }}]{% endfor %}";
+    let writer = "---\ntags: t\n---\n{% set box seen M %}{{ box.seen }}";
+    let boxes =
+        "c.addCollection('boxes', (api) => api.getFilteredByTag('t').map((p) => p.data.box));";
+    let kept = r#"let kept;
+        c.addCollection("k", (api) => { kept = api.getFilteredByTag("t")[0].data.box; return []; });
+        c.addFilter("kept", () => String(kept.seen));"#;
+    let titles = r#"c.addFilter("seen", (l) => l.map((p) => p.data.box.seen).join());"#;
+    let computed = "---js\n{ eleventyComputed: { got: (d) => d.collections.t[0].data.box } }\n---\n{{ got.seen }}";
+    let in_layout = "---\nlayout: r.liquid\n---\n";
+    for (more, name, reader) in [
+        (
+            "",
+            "early.liquid",
+            format!("---\ndate: 2001-01-01\n---\n{read}"),
         ),
-        "{text}"
+        ("", "z.liquid", read.to_string()),
+        (
+            "",
+            "z.njk",
+            "{% for p in collections.t %}{{ p.data.box.seen }}{% endfor %}".to_string(),
+        ),
+        ("", "z.liquid", in_layout.to_string()),
+        ("", "z.liquid", computed.to_string()),
+        (
+            "",
+            "z.11ty.js",
+            "module.exports = (d) => `${d.collections.t[0].data.box.seen}`;".to_string(),
+        ),
+        (titles, "z.liquid", "{{ collections.t | seen }}".to_string()),
+        (
+            boxes,
+            "z.liquid",
+            "{{ collections.boxes[0].seen }}".to_string(),
+        ),
+        (kept, "z.liquid", "{{ 1 | kept }}".to_string()),
+    ] {
+        let s = Site::new(
+            &format!("{SET}{more}"),
+            "",
+            &[
+                ("_data/box.json", r#"{ "a": 1 }"#),
+                ("_includes/r.liquid", read),
+                ("m.liquid", writer),
+                (name, &reader),
+            ],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{name} {reader}: {text}");
+        assert_eq!(s.page("m/index.html"), "", "{name} {reader}: {text}");
+        assert!(
+            text.contains("a tag here writes inside `box` in the page's data, which"),
+            "{name} {reader}: {text}"
+        );
+    }
+}
+
+/// A page's write is there when the page is rendered again, after content it waited for. (11ty 3.1.8
+/// writes `|M|yes`, then `yes|M|yes`.) A filter Brrrty runs itself is given the page's data as it was.
+#[test]
+fn a_write_to_an_object_brrrty_cant_follow_is_refused() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        SET,
+        "config.add_filter(\"rhai_seen\", |o| o.seen);",
+        &[
+            ("_data/box.json", r#"{ "a": 1 }"#),
+            (
+                "twice.liquid",
+                &format!(
+                    "---\neleventyExcludeFromCollections: true\n---\n{{{{ box.seen }}}}{{% set box seen yes %}}{CONTENT_OF_T}"
+                ),
+            ),
+            ("z.liquid", "---\ntags: t\n---\nM"),
+            ("host.liquid", "{% set box seen H %}{{ box | rhai_seen }}"),
+            (
+                "link.liquid",
+                "---\npermalink: \"link{% set box seen P %}/index.html\"\n---\n{{ box.seen }}",
+            ),
+        ],
     );
-    assert!(!text.contains("brrrty-worker-source"), "{text}");
+    let (ok, text) = s.build(Some(&m));
+    assert!(!ok, "{text}");
+    for name in ["twice", "host", "link"] {
+        assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
+        assert!(
+            text.contains(&format!("src/{name}.liquid")),
+            "{name}: {text}"
+        );
+    }
 }
 
 /// `{% put key value %}` writes to the top level of the data it renders with.

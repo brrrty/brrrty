@@ -1,0 +1,5 @@
+---
+layout: plain.liquid
+own: { a: 1 }
+---
+{% with own %}{{ a }}{% local a 2 %}{% local b 3 %}{{ a }}{{ b }}{% endwith %}|{{ own.a }}{{ own.b }}|{{ b }}
