@@ -272,11 +272,16 @@ const leaving = { on: false, why: null, beside: null };
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
 const filesChanging = new Set();
+// How long one is waited for. (The tests can't wait as long.)
+const FILES_WAIT = Number(process.env.BRRRTY_JS_FILES_WAIT_MS) || 15000;
 // Until there are none. A write empties its file first, so before that a file may be read empty.
-// Bounded, as `settled` is: one may write what never ends.
+// Bounded, as `settled` is: one may write what never ends. What was given up on is forgotten, so
+// that the next wait doesn't wait for it again.
 async function filesWritten() {
-  const until = rawNow() + 15000;
+  const before = [...filesChanging];
+  const until = rawNow() + FILES_WAIT;
   while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
+  if (filesChanging.size > 0) for (const change of before) filesChanging.delete(change);
 }
 // Until the file work that the site's code started, and what it goes on to, has ended: none is left
 // for a few turns. 11ty has work of its own between loading the config and its first event, in which

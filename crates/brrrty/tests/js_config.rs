@@ -8958,16 +8958,26 @@ fn the_order_check_node_a_serial_build_does_not_use_leaves_no_file_empty() {
     assert_eq!(css, "body{}", "{}", text(&o));
 }
 
-/// A build that fails ends without the order check: its Nodes finish what they were writing.
+/// A build can fail without the order check having run (a function throws), or because of what
+/// it found (only the build's Node throws): either way, its Nodes finish what they were writing.
 #[test]
 fn a_failed_build_leaves_no_file_empty_that_the_order_check_was_writing() {
     if !has_node() {
         return;
     }
+    for throw in [
+        r#"throw new Error("boom");"#,
+        r#"if (!isReplay) throw new Error("boom");"#,
+    ] {
+        a_failed_build_leaves_the_file_whole(throw);
+    }
+}
+
+fn a_failed_build_leaves_the_file_whole(throw: &str) {
     let config = written_by_a_replay(
         r#"try { fs.mkdirSync("taken"); } catch { return; }
     await writeSlowly();"#,
-        r#"if (!isReplay) throw new Error("boom");"#,
+        throw,
     );
     let (t, o) = build_with(
         &[

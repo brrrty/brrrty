@@ -757,7 +757,7 @@ pub struct Worker {
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
     /// worker's, and they are sent how it loaded the data once it has.
-    replays: Option<[crate::replay::Handle; 2]>,
+    replays: Option<crate::replay::Replays>,
     /// Those that only start the calls of [`JsRuntime::starts`] in the orders the two don't.
     starters: Vec<crate::replay::Handle>,
     /// See [`JsRuntime::starts`].
@@ -1369,7 +1369,10 @@ impl Worker {
             run_mode,
             walk: walk.clone(),
         });
-        let replays = boot.as_ref().map(crate::replay::Handle::pair);
+        let serial = replay.is_none() && brrrty_js::serial::requested(root);
+        let replays = boot
+            .as_ref()
+            .map(|b| crate::replay::Handle::pair(b, serial));
         Ok(Worker {
             _source: source,
             mux,
@@ -1419,7 +1422,7 @@ impl Worker {
             loaded: None,
             replays_started: false,
             order_check,
-            serial: replay.is_none() && brrrty_js::serial::requested(root),
+            serial,
             replay_exempt: HashSet::new(),
             drew_seeded: false,
             seeded: std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some(),
@@ -1693,7 +1696,7 @@ impl Worker {
                 && !handed
                 && let Some(replays) = &self.replays
             {
-                for r in replays {
+                for r in crate::replay::each(replays) {
                     r.line(line.text.clone());
                 }
             }
@@ -3219,7 +3222,7 @@ impl Worker {
             self.ahead = Some(ahead);
         }
         let calls = Arc::new(calls);
-        for r in self.replays.iter().flatten() {
+        for r in self.replays.iter().flat_map(crate::replay::each) {
             r.run(calls.clone());
         }
         // The computed functions that start together are all among the first calls sent.
@@ -3253,13 +3256,13 @@ impl Worker {
     }
 
     /// Two replays that begin now.
-    fn afresh(&self, why: &str) -> Option<[crate::replay::Handle; 2]> {
+    fn afresh(&self, why: &str) -> Option<crate::replay::Replays> {
         if trace() {
             eprintln!("note: the order check starts afresh: {why}");
         }
         let (boot, loads) = (self.boot.as_ref()?, self.loaded.as_ref()?);
-        let replays = crate::replay::Handle::pair(boot);
-        for r in &replays {
+        let replays = crate::replay::Handle::pair(boot, self.serial);
+        for r in crate::replay::each(&replays) {
             r.loads(loads.clone());
             for line in self.table.lines.iter().filter(|l| l.goes_ahead()) {
                 r.line(line.text.clone());
@@ -3327,13 +3330,13 @@ impl Worker {
             // none of it should take longer than all of it did here.
             took: self.stats.started.map(|t| t.elapsed()).unwrap_or_default(),
         });
-        for r in replays {
+        for r in crate::replay::each(replays) {
             r.loads(loads.clone());
         }
         self.loaded = Some(loads);
         for line in &self.table.lines {
             if line.goes_ahead() {
-                for r in replays {
+                for r in crate::replay::each(replays) {
                     r.line(line.text.clone());
                 }
             }
@@ -3506,55 +3509,56 @@ impl Worker {
             }
         }
         let checking = Instant::now();
-        let [a, b] = replays;
-        // A serial build made the calls in 11ty's order: the replay in the
-        // reverse of it would only find what 11ty's own order hides.
-        let (a, b) = if self.serial {
-            drop(a);
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
+        let (a, b) = replays;
+        // A serial build made the calls in 11ty's order, and has only the replay in that order.
+        let (a, b) = match a {
+            None => {
+                b.run(calls.clone());
+                if self.replayed == 0 {
+                    self.start_others(&calls);
+                }
+                self.list_loaded();
+                let mut a = Ok(Vec::new());
+                for r in self.starters.drain(..) {
+                    a = a.and_then(|a| r.finish().map(|_| a));
+                }
+                (a, b.finish())
             }
-            self.list_loaded();
-            let mut a = Ok(Vec::new());
-            for r in self.starters.drain(..) {
-                a = a.and_then(|a| r.finish().map(|_| a));
+            Some(a) => {
+                a.run(calls.clone());
+                b.run(calls.clone());
+                if self.replayed == 0 {
+                    self.start_others(&calls);
+                }
+                self.list_loaded();
+                let mut a = a.finish();
+                for r in self.starters.drain(..) {
+                    // They make none of the renders `left` is about.
+                    a = a.and_then(|a| r.finish().map(|_| a));
+                }
+                let doubt = |r: &Result<_, crate::replay::Failure>| match r {
+                    Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
+                    _ => None,
+                };
+                let mut why = doubt(&a);
+                let mut last = Ok(Vec::new());
+                if why.is_some() {
+                    drop(b);
+                } else {
+                    last = b.finish();
+                    why = doubt(&last);
+                }
+                if let Some(why) = why
+                    && let Some((Some(again), too)) = self.afresh(&why)
+                {
+                    let (calls, others) = calls_left(self, true, every);
+                    other = others;
+                    again.run(calls.clone());
+                    too.run(calls);
+                    (a, last) = (again.finish(), too.finish());
+                }
+                (a, last)
             }
-            (a, b.finish())
-        } else {
-            a.run(calls.clone());
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
-            }
-            self.list_loaded();
-            let mut a = a.finish();
-            for r in self.starters.drain(..) {
-                // They make none of the renders `left` is about.
-                a = a.and_then(|a| r.finish().map(|_| a));
-            }
-            let doubt = |r: &Result<_, crate::replay::Failure>| match r {
-                Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
-                _ => None,
-            };
-            let mut why = doubt(&a);
-            let mut last = Ok(Vec::new());
-            if why.is_some() {
-                drop(b);
-            } else {
-                last = b.finish();
-                why = doubt(&last);
-            }
-            if let Some(why) = why
-                && let Some([again, too]) = self.afresh(&why)
-            {
-                let (calls, others) = calls_left(self, true, every);
-                other = others;
-                again.run(calls.clone());
-                too.run(calls);
-                (a, last) = (again.finish(), too.finish());
-            }
-            (a, last)
         };
         if trace() {
             eprintln!(
@@ -4740,6 +4744,15 @@ impl JsRuntime for Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // All at once, so that what they are still writing is waited for together.
+        if let Some((a, b)) = &mut self.replays {
+            a.iter_mut()
+                .chain([b])
+                .for_each(crate::replay::Handle::stop);
+        }
+        self.starters
+            .iter_mut()
+            .for_each(crate::replay::Handle::stop);
         if let Some(mut stdin) = locked(&self.mux.stdin).take() {
             let _ = stdin.write_all(b"{\"op\":\"bye\"}\n");
         }

@@ -218,6 +218,9 @@ enum Msg {
 /// One of the replay check's workers, on a thread of its own.
 pub(crate) struct Handle {
     tx: Sender<Msg>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// When it was told to stop.
+    stopped: Option<Instant>,
     result: Receiver<Result<Vec<u64>, Failure>>,
     /// Its Node's process id while it runs, so a build that ends without
     /// the check stops it at once.
@@ -225,9 +228,30 @@ pub(crate) struct Handle {
     cancelled: Arc<AtomicBool>,
 }
 
+/// How long a replay that is stopped is given to end: its Node may be in the middle of a write,
+/// which leaves the file empty when it is killed. A little more than the worker's own wait for
+/// those (`filesWritten`).
+const STOP_WITHIN: Duration = Duration::from_secs(16);
+
+/// The order check's two workers: the one that loads in the reverse of the build's order, and the
+/// one that loads in its rotation. A serial build has no use for the first (the reverse of 11ty's
+/// order would only find what that order hides), so it never starts it.
+pub(crate) type Replays = (Option<Handle>, Handle);
+
+/// Those of `replays` that there are.
+pub(crate) fn each(replays: &Replays) -> impl Iterator<Item = &Handle> {
+    replays.0.iter().chain([&replays.1])
+}
+
+/// The one way a replay ends, whether it is done or not: it is asked to, and finishes what it
+/// started writing. Only one that doesn't in [`STOP_WITHIN`] is killed.
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::SeqCst);
+        self.stop();
+        let until = self.stopped.unwrap_or_else(Instant::now) + STOP_WITHIN;
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pid) = *live {
             crate::client::stop_pid(pid);
@@ -236,6 +260,14 @@ impl Drop for Handle {
 }
 
 impl Handle {
+    /// Ask it to stop, without waiting: it makes no more requests of the check's, and learns that
+    /// nothing more is coming.
+    pub fn stop(&mut self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.stopped.get_or_insert_with(Instant::now);
+        self.tx = mpsc::channel().0;
+    }
+
     /// Start a worker that loads the data again with the template and
     /// directory data modules in the reverse of the build's order
     /// ([`Orders::reverse`]) or rotated by one, then waits for the calls.
@@ -246,17 +278,17 @@ impl Handle {
         })
     }
 
-    /// The two that replay the whole build.
-    pub fn pair(boot: &Boot) -> [Handle; 2] {
+    /// Those that replay the whole build.
+    pub fn pair(boot: &Boot, serial: bool) -> Replays {
         let whole = |reverse, start| Orders {
             reverse,
             start,
             only_start: false,
         };
-        [
-            Handle::start(boot.clone(), whole(true, 1)),
+        (
+            (!serial).then(|| Handle::start(boot.clone(), whole(true, 1))),
             Handle::start(boot.clone(), whole(false, 0)),
-        ]
+        )
     }
 
     /// Start the replays for the orders in [`Calls::starts`] that the two of the whole build don't
@@ -328,13 +360,15 @@ impl Handle {
                     let _ = done.send(work(&live, &cancelled));
                 }
             });
-        if let Err(e) = spawned {
+        if let Err(e) = &spawned {
             let _ = done.send(Err(runtime(format!(
                 "the replay check couldn't start: {e}"
             ))));
         }
         Handle {
             tx,
+            thread: spawned.ok(),
+            stopped: None,
             result,
             live,
             cancelled,
@@ -364,6 +398,11 @@ impl Handle {
             }))
         })
     }
+}
+
+/// What a replay that is stopped before its end gives: nobody reads it.
+fn stopped() -> Failure {
+    Failure::Unsure("the replay check was stopped".to_string())
 }
 
 fn runtime(why: impl Into<String>) -> Failure {
@@ -441,11 +480,10 @@ fn work(
     let out = match rx.recv() {
         Ok(Msg::Loads(loads)) => {
             let out = work_with(&mut w, &loads, orders, rx, cancelled);
-            // Stopped in the middle of a write, it would leave the file empty. A Node that can't
-            // answer has nothing left to finish.
-            if !cancelled.load(Ordering::SeqCst) {
-                let _ = send(&mut w, r#"{"op":"filesWritten"}"#, None);
-            }
+            // Stopped in the middle of a write, it would leave the file empty, whether the check
+            // is done or the build has no more use for it. A Node that can't answer has nothing
+            // left to finish.
+            finish_writes(&mut w);
             out
         }
         // The build ended without the check.
@@ -462,6 +500,26 @@ fn work(
     // Nothing of it is needed any more: no waiting for Node to wind down.
     w.stop();
     out
+}
+
+/// Have the Node wait until what the site's code started writing is written. The replies to the
+/// requests a check that ended early had sent ahead come first, and are left unread.
+fn finish_writes(w: &mut Worker) {
+    let (id, line) = w.line_for(r#"{"op":"filesWritten"}"#, None);
+    if w.write_line(&line).is_err() {
+        return;
+    }
+    let mut wait = w.wait();
+    while let Ok(frame) = w.next_frame("the files the replay check wrote", &mut wait) {
+        if frame.question {
+            let none = |_: &str, _: &[brrrty_js::Value]| Err("the check has ended".to_string());
+            if w.answer(&frame, &mut { none }).is_err() {
+                return;
+            }
+        } else if frame.id == id {
+            return;
+        }
+    }
 }
 
 fn work_with(
@@ -522,7 +580,7 @@ fn work_with(
             Ok(Msg::Run(calls)) => {
                 early?;
                 if calls.planned.is_some() && !orders.only_start {
-                    let got = planned(w, &calls, orders).map_err(unsure)?;
+                    let got = planned(w, &calls, orders, cancelled).map_err(unsure)?;
                     waiting = Some((calls, got));
                     early = Ok(());
                     continue;
@@ -532,7 +590,7 @@ fn work_with(
                     compare_early(&calls, got)?;
                 }
                 let done = hide(w, &calls.missed, &calls.encoded)
-                    .and_then(|()| replay(w, &calls, orders, &mut Vec::new()));
+                    .and_then(|()| replay(w, &calls, orders, &mut Vec::new(), cancelled));
                 if !calls.more || orders.only_start {
                     return done;
                 }
@@ -554,7 +612,12 @@ fn unsure(f: Failure) -> Failure {
 }
 
 /// Replay `calls`, the last of which the build is yet to make.
-fn planned(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Early, Failure> {
+fn planned(
+    w: &mut Worker,
+    calls: &Calls,
+    orders: Orders,
+    cancelled: &AtomicBool,
+) -> Result<Early, Failure> {
     let leave = |w: &mut Worker, on: bool| {
         let text = json!({"op": "leaveFiles", "on": on}).to_string();
         let got = send(w, &text, None)?;
@@ -568,7 +631,7 @@ fn planned(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Early, Failu
     let mut got = Vec::new();
     leave(w, true)?;
     hide(w, &calls.missed, &calls.encoded)?;
-    replay(w, calls, orders, &mut got)?;
+    replay(w, calls, orders, &mut got, cancelled)?;
     leave(w, false)?;
     Ok(got)
 }
@@ -1297,6 +1360,7 @@ fn replay(
     calls: &Calls,
     orders: Orders,
     early: &mut Early,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u64>, Failure> {
     let interleave = orders.reverse;
     if let Some(starts) = &calls.starts
@@ -1347,7 +1411,7 @@ fn replay(
         } else {
             steps.push(Step::End);
         }
-        return ahead(w, calls, &steps, early);
+        return ahead(w, calls, &steps, early, cancelled);
     }
     let mut st = State {
         calls,
@@ -1359,6 +1423,9 @@ fn replay(
         moved: HashSet::new(),
     };
     for phase in &phases {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(stopped());
+        }
         for &i in &phase.lines {
             w.write_line(&calls.lines[i].text)
                 .map_err(Failure::Runtime)?;
@@ -1435,6 +1502,7 @@ fn ahead(
     calls: &Calls,
     steps: &[Step],
     early: &mut Early,
+    cancelled: &AtomicBool,
 ) -> Result<Vec<u64>, Failure> {
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
@@ -1471,6 +1539,9 @@ fn ahead(
         let mut wants: VecDeque<Json> = VecDeque::new();
         let out = 'all: {
             for (done, step) in steps.iter().enumerate() {
+                if cancelled.load(Ordering::SeqCst) {
+                    break 'all Err(stopped());
+                }
                 while sent < steps.len() && sent - done < AHEAD {
                     let line = match &steps[sent] {
                         &Step::Line(i) => calls.lines[i].text.to_string(),
@@ -1614,8 +1685,9 @@ fn ahead(
                 eprintln!("note:   replay: {n} {op}{of}, {:.3} s", took.as_secs_f64());
             }
         }
-        if out.is_err() {
-            // The writer may be blocked on a Node that no longer reads.
+        if matches!(out, Err(Failure::Runtime(_))) {
+            // The writer may be blocked on a Node that no longer reads. One that only gave
+            // another result still reads, and may be writing a file.
             w.stop();
         }
         (out, writer.join().ok())
