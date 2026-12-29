@@ -16,14 +16,130 @@ const FIXTURES: &str = "tests/fixtures/";
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Findings(BTreeMap<String, Vec<String>>);
 
+/// What git prints for `args`.
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .map_err(|e| format!("running git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "git {} failed (does the checkout have the base's history?): {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// The pages under `[refused]` in a fixture's `fixture.toml` at `commit`.
+fn refused(root: &Path, commit: &str, fixture: &str) -> Result<BTreeSet<String>, String> {
+    let file = format!("{commit}:{FIXTURES}{fixture}/fixture.toml");
+    let table: toml::Table = git(root, &["show", &file])?
+        .parse()
+        .map_err(|e| format!("bad {file}: {e}"))?;
+    Ok(table
+        .get("refused")
+        .and_then(|r| r.as_table())
+        .map(|r| r.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+/// The fixtures at `commit`: the folders the fixture test builds.
+fn fixtures(root: &Path, commit: &str) -> Result<BTreeSet<String>, String> {
+    let files = git(
+        root,
+        &["ls-tree", "-r", "-z", "--name-only", commit, "--", FIXTURES],
+    )?;
+    Ok(files
+        .split('\0')
+        .filter_map(|f| f.strip_prefix(FIXTURES)?.strip_suffix("/fixture.toml"))
+        .filter(|name| !name.contains('/'))
+        .map(str::to_string)
+        .collect())
+}
+
+/// The fixtures that a commit message gives a reason for.
+fn explained(messages: &str) -> BTreeSet<&str> {
+    messages
+        .lines()
+        .filter_map(|l| l.strip_prefix("Fixture-Changed:")?.split_once(':'))
+        .filter(|(_, why)| !why.trim().is_empty())
+        .map(|(fixture, _)| fixture.trim())
+        .collect()
+}
+
 /// Compare the fixtures at `HEAD` with those where it left `base`.
-fn check(_root: &Path, _base: &str) -> Result<Findings, String> {
-    Ok(Findings::default())
+fn check(root: &Path, base: &str) -> Result<Findings, String> {
+    let start = git(root, &["merge-base", base, "HEAD"])?;
+    let start = start.trim();
+    let before = fixtures(root, start)?;
+    let now = fixtures(root, "HEAD")?;
+    let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for fixture in before.difference(&now) {
+        found.insert(fixture.clone(), vec!["the fixture is gone".to_string()]);
+    }
+    // `<status>\0<path>\0`, again and again. A rename is a removal and an addition.
+    let changes = git(
+        root,
+        &[
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--name-status",
+            "-z",
+            start,
+            "HEAD",
+            "--",
+            FIXTURES,
+        ],
+    )?;
+    let mut fields = changes.split('\0');
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        let Some((fixture, file)) = path
+            .strip_prefix(FIXTURES)
+            .and_then(|rest| rest.split_once('/'))
+            .filter(|(fixture, _)| before.contains(*fixture) && now.contains(*fixture))
+        else {
+            continue;
+        };
+        let mut flag = |what: String| found.entry(fixture.to_string()).or_default().push(what);
+        if file == "fixture.toml" {
+            let old = refused(root, start, fixture)?;
+            for page in refused(root, "HEAD", fixture)?.difference(&old) {
+                flag(format!("`{page}` built and is now refused"));
+            }
+        } else if status == "D" && (file.starts_with("site/") || file.starts_with("expected/")) {
+            flag(format!("`{file}` was removed"));
+        } else if status != "A" && file.starts_with("site/") {
+            flag(format!("`{file}` was changed"));
+        }
+    }
+
+    let messages = git(root, &["log", "--format=%B", &format!("{start}..HEAD")])?;
+    let explained = explained(&messages);
+    found.retain(|fixture, _| !explained.contains(fixture.as_str()));
+    Ok(Findings(found))
 }
 
 /// `Ok(true)` when nothing is flagged.
 pub fn run(root: &Path, base: &str) -> Result<bool, String> {
-    Ok(check(root, base)?.0.is_empty())
+    let Findings(found) = check(root, base)?;
+    for (fixture, changes) in &found {
+        for change in changes {
+            eprintln!("{FIXTURES}{fixture}: {change}");
+        }
+    }
+    if found.is_empty() {
+        println!("every fixture that built is kept, or a commit says why not");
+    } else {
+        eprintln!(
+            "\nWhat one release built, the next one builds (site/docs/stability.md). If this is meant, say why in a commit message, one line per fixture:\nFixture-Changed: <fixture>: <why>"
+        );
+    }
+    Ok(found.is_empty())
 }
 
 #[cfg(test)]

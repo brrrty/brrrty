@@ -18,14 +18,18 @@ What 11ty itself writes differently from build to build, such as a [random filte
 
 Held by:
 
-- `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push: each fixture's expected files were written by real 11ty.
+- `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push, compares each fixture's build with files from real 11ty. `crates/brrrty/tests/stability.rs::no_fixture_is_marked_as_written_by_hand` fails on a fixture that says its files came from anywhere else.
 - The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It reports differences; it doesn't block a release.
 
 ## Refusals
 
 Brrrty [refuses](/docs/refusals/) what it can't match. A release may build what an earlier one refused.
 
-For what the test fixtures cover, a release keeps building what the one before it built: a fixture that stops building fails `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`. Your site may use something no fixture does, so run your build before you take a new version.
+For what the test fixtures cover, a release refuses something the one before it built only for a stated reason, such as a page that was wrong. Without one, it is a regression.
+
+Held by `cargo xtask check-fixtures-kept`, which `ci.yml` runs on every pull request. When a page of a fixture becomes refused, a fixture's sources change, or a fixture or one of its expected files goes away, it fails until a commit message says why.
+
+Your site may use something no fixture does, so run your build before you take a new version.
 
 ## Interfaces
 
@@ -54,7 +58,7 @@ Held by `crates/brrrty/tests/stability.rs::commands_and_flags_are_the_ones_liste
 
 ### Config functions
 
-The functions of the `config` object in `brrrty.config.rhai`, held by `crates/brrrty/tests/stability.rs::every_listed_config_function_runs`:
+The functions of the `config` object in `brrrty.config.rhai`, with the arguments [Configuration](/docs/configuration/) gives them. `crates/brrrty/tests/stability.rs::every_form_of_the_listed_config_functions_runs` calls each form, and `crates/brrrty/tests/stability.rs::every_registered_form_of_a_config_function_is_called` checks that none is left out:
 
 `config.add_passthrough_copy`, `config.add_filter`, `config.add_random_filter`, `config.add_nondeterministic_filter`, `config.add_collection`, `config.add_global_data`, `config.add_layout_alias`, `config.add_plugin`, `config.add_template_formats`, `config.set_template_formats`, `config.set_front_matter_excerpt`, `config.set_use_gitignore`, `config.set_js_data`, `config.set_js_config`, `config.set_order_check`, `config.amend_library`, `config.ignores.add`, `config.ignores.delete`.
 
@@ -85,6 +89,7 @@ Nothing checks these, so they aren't promises until something does:
 
 - that [a public site](https://github.com/brrrty/brrrty/issues/1373) which built keeps building;
 - that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
+- [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
 - matching output [on macOS](https://github.com/brrrty/brrrty/issues/1375);
 - [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
 - [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).

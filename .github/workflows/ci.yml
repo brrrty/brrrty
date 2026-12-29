@@ -30,5 +30,7 @@ jobs:
       - run: cargo xtask check-value-matches
       - if: github.event_name == 'pull_request'
         run: cargo xtask check-doc-displaced --base origin/${{ github.base_ref }}
+      - if: github.event_name == 'pull_request'
+        run: cargo xtask check-fixtures-kept --base origin/${{ github.base_ref }}
       - run: cargo test --workspace
       - run: node --test npm/test/launcher.test.mjs .github/scripts/release-retry.test.mjs
