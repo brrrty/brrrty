@@ -24,7 +24,7 @@ import threads from "node:worker_threads";
 import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -150,7 +150,17 @@ let heldTimer = null;
 const HOLDS = !(REPLAY_ROLE && process.env.BRRRTY_JS_TRACE);
 // The clock and timers as they are before the worker stands in for them.
 const realNow = Date.now.bind(Date);
-const realSetTimeout = setTimeout;
+// The worker's own waits, which are nothing the site's code does (see `watchWaits`).
+let workerWaits = false;
+const asWorker = (start) => (run, ms) => {
+  workerWaits = true;
+  try {
+    return start(run, ms);
+  } finally {
+    workerWaits = false;
+  }
+};
+const realSetTimeout = asWorker(setTimeout);
 const realClearTimeout = clearTimeout;
 const realNextTick = process.nextTick.bind(process);
 // A call that doesn't wait is running (`quickCall`): the next line starts right after it, or
@@ -2628,7 +2638,7 @@ function activeKinds() {
 // Waits until nothing runs that wasn't there `before`. False when that takes too long.
 async function settledSince(before) {
   const until = rawNow() + 5000;
-  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => realSetImmediate(r));
   // The wait's own timer is no longer listed when its promise goes on.
   for (;;) {
     const more = [...activeKinds()].some(([kind, n]) => n > (before.get(kind) ?? 0));
@@ -3557,7 +3567,7 @@ let ownTurn;
 let finding = null;
 const gcLeaves = process.env.BRRRTY_JS_TEST_GC_LEAVES !== undefined;
 delete process.env.BRRRTY_JS_TEST_GC_LEAVES;
-const realSetImmediate = setImmediate;
+const realSetImmediate = asWorker(setImmediate);
 
 // Whether to look for what the renders so far left. Each look costs a whole garbage collection, so
 // there are none while no render reorders a list, then one after each of the next renders, and then
@@ -9987,6 +9997,7 @@ async function handle(req) {
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
       if (!replaying) noteBeforeRenders();
+      if (req.control === true) watchWaits();
       beginImages();
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }

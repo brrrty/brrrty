@@ -2158,7 +2158,7 @@ fn events_run(
                 let noted = field("noted");
                 if !noted.is_empty() {
                     return Err(format!(
-                        "{} handler{at} reads `{noted}`, which the pages' renders change: another order of the pages leaves it otherwise, and Brrrty can't tell which 11ty's leaves, so the handler isn't run",
+                        "{} handler{at} reads `{noted}`, which the pages' renders change: its values come in another order when the pages render in another order, and Brrrty can't tell which one 11ty's is, so the handler isn't run",
                         field("event")
                     ));
                 }

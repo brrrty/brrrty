@@ -726,11 +726,7 @@ fn work_with(
     let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
-            if loads.plain {
-                r#"{"op":"callsBegin","plain":true}"#
-            } else {
-                r#"{"op":"callsBegin"}"#
-            },
+            &json!({"op": "callsBegin", "plain": loads.plain, "control": orders.control}).to_string(),
             None,
         )?;
         if begun.head.get("handles").and_then(Json::as_u64) != Some(loads.load_handles) {

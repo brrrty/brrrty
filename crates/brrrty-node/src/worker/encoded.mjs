@@ -156,7 +156,11 @@ function watchEncoder(addon, file, changes) {
     if (REPLAY_ROLE) {
       const info = madeImage(key);
       // Later, as the addon does, and in the order asked: the build got them as each was ready.
-      if (info !== null) return void realSetImmediate(() => done(null, info));
+      if (info !== null) {
+        // The package reads the image, in its own time.
+        ownTime = true;
+        return void realSetImmediate(() => done(null, info));
+      }
     }
     changes("sharp");
     if (REPLAY_ROLE || typeof options.fileOut !== "string") return pipeline.call(this, options, done, ...more);

@@ -26,6 +26,23 @@ let afterRefused = null;
 // What may not be as 11ty's order leaves it, as `{ event, fn, name }` each.
 let afterUnsure = [];
 
+// Whether a call started what ends in its own time (a child process, a timer, a file read), in a
+// replay that is to prove that what the handlers read follows the order of the calls. What is noted
+// once that is done comes in an order of its own, which no replay can tell from the calls'. So this
+// asks what the calls do, which is the same in every build, and not how it came out.
+let ownTime = false;
+function watchWaits() {
+  const hook = createHook({
+    init(_, type) {
+      // Those run in the order they are made.
+      if (workerWaits || ["PROMISE", "TickObject", "Microtask"].includes(type) || requestContext.getStore() === undefined) return;
+      ownTime = true;
+      hook.disable();
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: a call starts what ends in its own time (${type})\n`);
+    },
+  }).enable();
+}
+
 // The parsed text of a function, or null.
 function functionTree(src) {
   const acorn = acornParser();
@@ -713,8 +730,10 @@ async function notedNow(of) {
   return now.flatMap((hashes, i) => [...hashes].filter(([name, hash]) => of !== undefined || notedBefore?.[i]?.get(name) !== hash).map(([name, hash]) => [i, name, hash]));
 }
 
-// The same whole, for `of`, as the text of `[[handler, name, value], ...]`.
+// The same whole, for `of`, as the text of `[[handler, name, value], ...]`: none where they can't prove
+// anything (`ownTime`).
 async function notedWhole(of) {
+  if (ownTime) return "[]";
   await filesWritten();
   const now = noteHandlers(of, true) ?? [];
   const texts = now.flatMap((all, i) => [...all].map(([name, text]) => `[${i},${JSON.stringify(name)},${text}]`));
