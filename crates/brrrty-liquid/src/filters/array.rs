@@ -538,7 +538,7 @@ pub(super) fn sort_natural(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
 
 // ---- searching --------------------------------------------------------------------------
 
-/// `matches(value, expected)`.
+/// LiquidJS's `matches`: equal to `expected`, or truthy without one.
 fn matches(r: &Renderer<'_>, value: &Val, expected: Option<&Val>) -> bool {
     match expected {
         None | Some(Val::V(Value::Undefined)) => r.truthy(value),
