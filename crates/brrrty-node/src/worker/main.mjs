@@ -51,6 +51,8 @@ function freshState() {
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
     wrote: false,
+    // What it wrote to, `null` for something that isn't known (see `wroteTo`).
+    writes: new Set(),
     // The lists the call that is running reordered, each with its elements in the order before,
     // or null when a reorder is a write like any other (see `listReorder`).
     reordered: null,
@@ -1959,8 +1961,45 @@ function lostWrites({ items, log }, succeeded) {
 
 function noteWrite(target, key) {
   if (target !== undefined) noteLost(target, key);
+  markWrote(target ?? null);
+}
+
+function markWrote(target) {
   pageKeys = new WeakMap();
-  W().wrote = true;
+  const st = W();
+  st.wrote = true;
+  st.writes.add(target);
+}
+
+// What Brrrty is told of `targets`, which a refused call wrote to, so that it refuses the pages that
+// show them: the ids of the values it defined, and `other` where one can't be told. A value that came
+// in the request itself is the call's own, and no page has it.
+function wroteTo(targets) {
+  const ids = new Set();
+  let other = false;
+  const dates = new Set();
+  for (const t of targets) {
+    if (t === null) {
+      other = true;
+      continue;
+    }
+    const v = ownLists.get(t)?.of ?? t;
+    const id = idOf.get(v);
+    if (id !== undefined) ids.add(id);
+    else if (utilTypes.isDate(v)) dates.add(v);
+    else if (forgotten.has(v)) other = true;
+  }
+  // A date has no id: what holds it does.
+  if (dates.size > 0) {
+    objects.forEach((o, id) => {
+      if (!isObject(o) || utilTypes.isProxy(o)) return;
+      for (const k of Object.keys(o)) {
+        const d = reflectOwnDescriptor(o, k);
+        if (d && "value" in d && dates.has(d.value)) ids.add(id);
+      }
+    });
+  }
+  return { ids: [...ids].sort((a, b) => a - b), other };
 }
 
 // What takes the writes of the config collection callback that is running (see `addCollection`):
@@ -2490,6 +2529,7 @@ async function together(req) {
   for (const s of states) {
     s.closed = true;
     if (s.wrote) baseState.wrote = true;
+    for (const t of s.writes) baseState.writes.add(t);
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
   // One may still add to a list it made, which 11ty shows: the pages render later. Where none wrote,
@@ -2578,7 +2618,7 @@ function listReorder(native, t, r, see) {
       firstReorder ??= scopesEnded;
       // Too late to tell of it.
       if (own.scope.over) keepsList(own.of);
-    } else if (reordered === null) noteWrite();
+    } else if (reordered === null) markWrote(t);
     else if (!reordered.has(t)) reordered.set(t, before);
     for (let i = 0; i < after.length; i++) t[i] = after[i];
     return r;
@@ -2599,7 +2639,7 @@ function reorderOf(reordered, args, result) {
     // One list, an argument itself, that the site's code didn't make (`sentObjects`), and that the
     // result doesn't hold inside something else.
     if (reordered.size > 1 || arg === -1 || after.length !== before.length || sentObjects.has(list) || (result !== list && holds(result, list))) {
-      noteWrite();
+      for (const l of reordered.keys()) markWrote(l);
       return null;
     }
     const places = new Map();
@@ -2677,7 +2717,7 @@ const membrane = {
   set(t, k, v, r) {
     const follower = itemWrites ?? S().follower ?? S().drops;
     noteLost(t, k);
-    if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) noteWrite();
+    if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) markWrote(t);
     else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
@@ -2957,14 +2997,14 @@ class RenderScope {
     return moves;
   }
 
-  // The collections whose list the render left different.
-  changed() {
-    return (this.within ?? [])
-      .filter(([, of]) => {
-        const copy = this.copies.get(of);
-        return copy !== undefined && (copy.length !== of.length || copy.some((x, i) => !Object.is(x, of[i])));
-      })
-      .map(([name]) => name);
+  // The lists the render left different.
+  changedLists() {
+    const lists = [];
+    for (const [of, copy] of this.copies) {
+      const start = this.start(of);
+      if (copy.length !== of.length || copy.some((x, i) => !Object.is(x, start[i]))) lists.push(of);
+    }
+    return lists;
   }
 
   close() {
@@ -3738,9 +3778,11 @@ function ownKey(top) {
 // promise nothing waited for), so what the workers keep may have changed:
 // they forget it, and the build is refused.
 function lateWrite() {
-  if (!takeWrote()) return null;
+  const wrote = takeWrote();
+  if (wrote === null) return null;
   dropPersistent();
   return {
+    wrote,
     refused:
       "a function or a template changes the data it was given after it returns (in a timer, or a promise nothing waits for), which 11ty keeps for later pages and templates; Brrrty can't follow that",
     impure: true,
@@ -3748,21 +3790,25 @@ function lateWrite() {
   };
 }
 
-// After a call: whether it wrote to its data.
+// After a call: what it wrote to of its data (see `wroteTo`), or null.
 function takeWrote() {
   // A request's own, and what an earlier request left running wrote since.
   let out = false;
+  const targets = new Set();
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
       if (OriginalDate.prototype.getTime.call(d) === t || Number.isNaN(t)) continue;
       out = true;
       noteLost(d);
+      targets.add(d);
     }
     st.touchedDates = new Map();
     out ||= st.wrote;
     st.wrote = false;
+    for (const t of st.writes) targets.add(t);
+    st.writes = new Set();
   }
-  return out;
+  return out ? wroteTo(targets) : null;
 }
 
 // Forget the kept values: one was changed. Brrrty defines what it needs
@@ -7143,10 +7189,10 @@ async function renderWith(t, data, first, scope, follows) {
   }
   if (scope === null) return { okText: text };
   const moves = scope.end();
-  if (moves === null) noteWrite();
+  if (moves === null) for (const list of scope.changedLists()) markWrote(list);
   if (moves === null || (moves.length > 0 && !follows)) {
     // The lists it reordered are its own: what the worker keeps is as it was.
-    return renderRefusal(inst, scope) ?? changesData(inst, scope);
+    return renderRefusal(inst, scope) ?? changesData(inst, wroteTo(scope.changedLists()));
   }
   const reply = { okText: text, names: [...scope.names].filter((k) => typeof k === "string").sort() };
   if (moves.length > 0) reply.moves = moves;
@@ -7184,20 +7230,21 @@ function describeRender(inst) {
 }
 
 // Why a render that just ran can't be used, if it can't.
-function renderRefusal(inst, scope = null) {
-  const wroteData = takeWrote();
-  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}` };
-  if (wroteData) {
-    dropPersistent();
-    return { ...changesData(inst, scope), dropShared: true };
-  }
-  return null;
+function renderRefusal(inst, scope) {
+  // The lists of its own that it reordered: a change in 11ty, not here.
+  const own = wroteTo(scope?.changedLists() ?? []);
+  const kept = takeWrote();
+  if (kept !== null) dropPersistent();
+  const wrote = { ids: [...own.ids, ...(kept?.ids ?? [])], other: own.other || (kept?.other ?? false) };
+  const told = { wrote, dropShared: kept === null ? undefined : true };
+  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}`, ...told };
+  return kept === null ? null : { ...changesData(inst, wrote), ...told };
 }
 
-function changesData(inst, scope) {
+function changesData(inst, wrote) {
   return {
     refused: `${describeRender(inst)} changes the data it is given (a \`list.sort()\` or a property set on it), which 11ty's later pages then see changed; Brrrty can't follow that, so sort or change a copy instead (\`[...list].sort()\`)`,
-    changed: scope?.changed(),
+    wrote,
   };
 }
 
@@ -7716,7 +7763,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
         moved = reorderOf(reordered, args, waits ? null : unwrapProxy(value));
         if (moved !== null && waits) {
           moved = null;
-          noteWrite();
+          for (const l of reordered.keys()) markWrote(l);
         }
       }
     }
@@ -7863,12 +7910,15 @@ function safeStringText(v) {
 
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
-  const wroteData = takeWrote();
-  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}` };
-  if (wroteData) {
-    // Kept values may be what it changed: Brrrty sends them again.
-    dropPersistent();
+  const wrote = takeWrote();
+  // Kept values may be what it changed: Brrrty sends them again.
+  if (wrote !== null) dropPersistent();
+  if (S().refusedInCall !== null) {
+    return { refused: `${describeFn(fn)} ${S().refusedInCall}`, ...(wrote === null ? {} : { wrote, dropShared: true }) };
+  }
+  if (wrote !== null) {
     return {
+      wrote,
       refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
       dropShared: true,
     };
@@ -8256,7 +8306,7 @@ async function callReplyLater(r) {
 function callReply(r) {
   const { lent, took, resorted, outdated, mixed } = r;
   const lists = { took, resorted, outdated, mixed };
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, ...lists };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
@@ -8647,7 +8697,7 @@ async function handle(req) {
         } catch (e) {
           return { ...failedReply(e), at };
         }
-        if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, at };
+        if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
         checkAfterCall(() => describeFn(fn), fn);
@@ -9378,6 +9428,7 @@ function endRequest(req, run, reply) {
   if (overlapped) {
     s.closed = true;
     if (s.wrote) baseState.wrote = true;
+    for (const t of s.writes) baseState.writes.add(t);
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
 }

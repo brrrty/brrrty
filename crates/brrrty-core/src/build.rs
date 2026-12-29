@@ -6636,7 +6636,14 @@ fn build_once(
                         return first;
                     }
                     let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
-                    traps::note_shared_write(i, why, turns.reorders.names_of(&made), None);
+                    traps::note_shared_write(traps::SharedWrite {
+                        page: i,
+                        why: why.to_string(),
+                        function: None,
+                        handed: Vec::new(),
+                        values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
+                        other: false,
+                    });
                     let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
                         .with_path(shown)
                         .with_help("Sort or reverse a copy (`[...list].reverse()`).");
@@ -7094,7 +7101,16 @@ fn build_once(
             *r = Err(Refused::Page(problem, None));
         }
     }
-    let shared_calls = brrrty_js::traps::shared_writes();
+    let shared_calls = crate::shared_writes::changes(
+        traps::shared_writes(),
+        &crate::shared_writes::Shared {
+            global: &shared.global,
+            collections: page_collections.as_ref(),
+            made: &|list| turns.as_ref().and_then(|t| t.reorders.made(list)),
+            item_reads: turns.is_some(),
+            page_data: &|i| &prepared[i].data,
+        },
+    );
     if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
@@ -7116,34 +7132,36 @@ fn build_once(
                 reads,
                 through: &l.through,
             });
-            let hit = shared_calls.iter().find_map(|call| {
-                let (first, _, names, _) = call;
-                // A computed value may be the list itself, under a name of its own.
-                let computed = !prepared[i].deferred.is_empty()
-                    && (i > *first || !prepared[i].layouts().is_empty());
-                let shows = |n: &&String| {
-                    computed
-                        || i > *first && reach.shows_collection(&content, n)
-                        || layouts
-                            .as_ref()
-                            .is_some_and(|l| reach.shows_collection(l, n))
-                };
-                (i != *first)
-                    .then(|| names.iter().find(shows))?
-                    .map(|n| (call, n))
-            });
-            if let Some(((first, why, _, function), name)) = hit {
+            let hit = shared_calls
+                .iter()
+                .filter(|c| c.page != i)
+                .find_map(|call| {
+                    let content = (i > call.page).then_some(&content);
+                    let mut views = content.into_iter().chain(layouts.as_ref());
+                    let what = views.find_map(|view| {
+                        let name = call.names.iter().find(|n| reach.shows_collection(view, n));
+                        if let Some(name) = name {
+                            let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
+                            let how = if reads {
+                                "this page reads"
+                            } else {
+                                "the data of this page holds"
+                            };
+                            return Some(format!("{how} the collection `{name}`"));
+                        }
+                        let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
+                        list.then(|| "this page reads a list from another page's data".to_string())
+                    })?;
+                    Some((call, what))
+                });
+            if let Some((call, what)) = hit {
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "{} the collection `{name}`, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {why}",
-                        if content_reads(name) || drawn.is_some_and(|l| l.shows(name)) {
-                            "this page reads"
-                        } else {
-                            "the data of this page holds"
-                        },
-                        prepared[*first].source.shown.display(),
-                        function.as_deref().unwrap_or("a function")
+                        "{what}, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {}",
+                        prepared[call.page].source.shown.display(),
+                        call.function.as_deref().unwrap_or("a function"),
+                        call.why
                     ),
                 )
                 .with_path(shown)
@@ -7155,25 +7173,22 @@ fn build_once(
             }
         }
     }
-    // Where the call was handed no collection's list, what it changed isn't known: a data file's
-    // list, one reached through `this.ctx`. It may show anywhere 11ty renders afterwards, so none
-    // of those pages is written. Layouts render after every page's content.
-    if let Some((first, why, _, function)) = shared_calls
-        .iter()
-        .find(|(_, _, names, _)| names.is_empty())
-    {
-        let by = prepared[*first].source.shown.display();
+    // Global data shows anywhere, and which pages read it isn't noted, so none that 11ty renders
+    // afterwards is written. Layouts render after every page's content.
+    if let Some(call) = shared_calls.iter().find(|c| c.anywhere) {
+        let by = prepared[call.page].source.shown.display();
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            if i <= *first && prepared[i].layouts().is_empty() {
+            if i <= call.page && prepared[i].layouts().is_empty() {
                 continue;
             }
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
-                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and Brrrty can't tell whether this page shows it: {why}",
-                    function.as_deref().unwrap_or("a function")
+                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and Brrrty can't tell whether this page shows it: {}",
+                    call.function.as_deref().unwrap_or("a function"),
+                    call.why
                 ),
             )
             .with_path(shown)

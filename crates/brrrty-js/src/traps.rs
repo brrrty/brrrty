@@ -326,26 +326,28 @@ fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
     }
 }
 
-/// A call refused for changing a collection's list: the page whose render
-/// made it (its place in the build's list), the refusal's text, and the
-/// names of the collections the call was handed, and what the function is
-/// called (`the filter \`by_date\``), when known.
-type SharedWrite = (usize, String, Vec<String>, Option<String>);
+/// A call refused for changing data it didn't make, which 11ty keeps for what renders after it.
+#[derive(Clone)]
+pub struct SharedWrite {
+    /// The page whose render made the call: its place in the build's list.
+    pub page: usize,
+    /// The refusal's text.
+    pub why: String,
+    /// What the function is called (`the filter \`by_date\``), when known.
+    pub function: Option<String>,
+    /// The collections whose lists the call was handed. It may have changed none of them.
+    pub handed: Vec<String>,
+    /// The lists and objects it changed.
+    pub values: Vec<Value>,
+    /// It changed something else too, and what isn't known.
+    pub other: bool,
+}
 
 static SHARED_WRITES: std::sync::Mutex<Vec<SharedWrite>> = std::sync::Mutex::new(Vec::new());
 
-/// Note that a call made while rendering page `page` was refused for
-/// changing the data it was given, which 11ty keeps for the pages after it.
-/// `why` is the refusal's text; `collections` the names of the collections
-/// whose lists the call was handed; `function` as [`SharedWrite`] says.
-pub fn note_shared_write(
-    page: usize,
-    why: &str,
-    collections: Vec<String>,
-    function: Option<String>,
-) {
+pub fn note_shared_write(write: SharedWrite) {
     if let Ok(mut v) = SHARED_WRITES.lock() {
-        v.push((page, why.to_string(), collections, function));
+        v.push(write);
     }
 }
 
@@ -353,7 +355,7 @@ pub fn note_shared_write(
 /// page first.
 pub fn shared_writes() -> Vec<SharedWrite> {
     let mut v = SHARED_WRITES.lock().map(|v| v.clone()).unwrap_or_default();
-    v.sort_by_key(|(p, ..)| *p);
+    v.sort_by_key(|w| w.page);
     v
 }
 

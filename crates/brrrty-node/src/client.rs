@@ -557,8 +557,6 @@ struct Sent {
     on_collection: Vec<String>,
     /// See [`Request::lists`].
     lists: Vec<Option<Arc<Vec<Value>>>>,
-    /// See [`Request::handed`].
-    handed: Vec<Value>,
     /// [`Record::stood`].
     stood: usize,
     /// Which call of its function this is, in one of several renders of a page
@@ -839,8 +837,6 @@ struct Request<'a> {
     /// The arguments that are lists, by place, for a call that may reorder one
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
-    /// The arguments that are lists or objects.
-    handed: Vec<Value>,
     /// Where in `text` the template's variables are (see [`SentVars`]).
     ctx: Option<Ctx>,
     /// The link of a call.
@@ -1043,17 +1039,6 @@ impl SentVars {
     }
 }
 
-/// Whether what a refused call changed is something of its own: it was handed lists or objects,
-/// and no collection's list or plain data file's among them. A call handed none reached what it
-/// changed some other way (`this.ctx`).
-fn changed_its_own(handed: &[Value]) -> bool {
-    !handed.is_empty()
-        && !handed.iter().any(|v| {
-            matches!(v, Value::Array(l) if !brrrty_js::traps::collections_of(l).is_empty()
-                || brrrty_js::traps::plain_data_key(l).is_some())
-        })
-}
-
 /// The list a reply's `reordered` is about, and the same in its new order.
 #[allow(clippy::type_complexity)]
 fn reordered(
@@ -1144,7 +1129,6 @@ impl<'a> Request<'a> {
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
-            handed: Vec::new(),
             ctx: None,
             link: Link::default(),
         }
@@ -1748,7 +1732,6 @@ impl Worker {
                     dynamic: req.added.dynamic,
                     on_collection: req.on_collection,
                     lists: req.lists,
-                    handed: req.handed,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
@@ -1819,7 +1802,6 @@ impl Worker {
         for req in sent {
             let on_collection = req.on_collection;
             let lists = req.lists;
-            let handed = req.handed;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -2019,12 +2001,11 @@ impl Worker {
                     })
                 }));
             }
-            let frame_dropped = frame.head.get("dropShared").is_some();
+            let wrote = frame.head.get("wrote").cloned();
             let render = (req.op == "render").then(|| {
                 (
                     frame.head.get("names").cloned(),
                     frame.head.get("moves").cloned(),
-                    frame.head.get("changed").cloned(),
                 )
             });
             let moved = frame.head.get("reordered").cloned();
@@ -2051,8 +2032,7 @@ impl Worker {
                     None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
                 }
             }
-            let mut changed: Vec<String> = Vec::new();
-            if let Some((names, moves, handed)) = render {
+            if let Some((names, moves)) = render {
                 match names.as_ref().and_then(Json::as_array) {
                     Some(names) => brrrty_js::traps::note_reads(
                         names.iter().filter_map(Json::as_str).map(str::to_string),
@@ -2060,13 +2040,6 @@ impl Worker {
                     ),
                     None => brrrty_js::traps::note_unnamed(),
                 }
-                changed = handed
-                    .as_ref()
-                    .and_then(Json::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|n| n.as_str().map(str::to_string))
-                    .collect();
                 for moved in moves
                     .as_ref()
                     .and_then(Json::as_array)
@@ -2091,17 +2064,19 @@ impl Worker {
             // The call changed data 11ty shares, and was refused: the pages that could show the
             // change are refused too (see `build_once`). A computed function's call has no page
             // here: its writes are followed, or refused, on their own.
-            if frame_dropped
+            if let Some(wrote) = wrote
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
-                && !changed_its_own(&handed)
             {
-                brrrty_js::traps::note_shared_write(
+                let (values, other) = self.wrote_to(&wrote);
+                brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
                     page,
-                    why,
-                    changed.into_iter().chain(on_collection).collect(),
-                    brrrty_js::functions::calling().filter(|_| req.op != "render"),
-                );
+                    why: why.clone(),
+                    function: brrrty_js::functions::calling().filter(|_| req.op != "render"),
+                    handed: on_collection,
+                    values,
+                    other,
+                });
             }
             let failed = matches!(r, JsResult::Failed(_));
             results.push(r);
@@ -2393,11 +2368,6 @@ impl Worker {
                 let req = Request {
                     added,
                     lists,
-                    handed: args
-                        .iter()
-                        .filter(|a| matches!(a, Value::Array(_) | Value::Object(_)))
-                        .cloned()
-                        .collect(),
                     ctx,
                     link,
                     handle: Some(f.0),
@@ -2577,6 +2547,23 @@ impl Worker {
 
     /// The list one of a render's `moves` is about, and the same in its new order.
     #[allow(clippy::type_complexity)]
+    /// What a refused call wrote to, as its reply's `wrote` tells, and whether that isn't all.
+    fn wrote_to(&self, wrote: &Json) -> (Vec<Value>, bool) {
+        let ids = wrote.get("ids").and_then(Json::as_array);
+        let (mut values, mut other) = (Vec::new(), ids.is_none());
+        for id in ids.into_iter().flatten() {
+            let id = id.as_u64().and_then(|id| u32::try_from(id).ok());
+            match id.and_then(|id| self.table.object_at(id)) {
+                Some(v) => values.push(v),
+                None => other = true,
+            }
+        }
+        (
+            values,
+            other || wrote.get("other").and_then(Json::as_bool) != Some(false),
+        )
+    }
+
     fn moved_by_render(&self, moved: &Json) -> Option<(Arc<Vec<Value>>, Arc<Vec<Value>>)> {
         let id = u32::try_from(moved.get("list")?.as_u64()?).ok()?;
         let Some(Value::Array(list)) = self.table.object_at(id) else {

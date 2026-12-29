@@ -65,6 +65,8 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("firstRow", (l) => l[0].sort().join());
   c.addFilter("pushWith", (l, posts) => { l.push(9); return posts.length; });
   c.addFilter("objSort", (o) => o.list.sort().join());
+  c.addFilter("showMine", (l) => l[0].data.mine.join());
+  c.addFilter("sortMine", (l) => l[0].data.mine.sort().join());
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -194,6 +196,12 @@ fn a_change_to_something_else_than_the_call_was_handed() {
             "{{ collections.all | titles }}",
             "x,one,three,,",
         ),
+        // The page's own list, which its collection item has too.
+        (
+            "---\nmine: [3, 1, 2]\ntags: own\n---\n{{ mine | up }}",
+            "{{ collections.own | showMine }}",
+            "1,2,3",
+        ),
     ] {
         let (w, err) = posts(&[NUMS, ("src/a.njk", a), ("src/b.njk", b)], &["b"]);
         assert!(!err.is_empty(), "{a}");
@@ -256,6 +264,13 @@ fn pages_that_do_not_show_the_change_are_written() {
             "{{ rel | titles }}",
             "d.collections.post.filter(() => true)",
             "two,one,three",
+        ),
+        // A list in an item's data, which only a page that reads it there shows.
+        (
+            "---\nmine: [3, 1, 2]\ntags: own\n---\n{{ collections.own | sortMine }}".to_string(),
+            "{{ collections.all | titles }}",
+            "0",
+            "two,one,three,,",
         ),
         // A list of the page's own, whatever else the call is handed.
         (
