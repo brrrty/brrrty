@@ -6718,6 +6718,7 @@ fn build_once(
                         function: None,
                         handed: Vec::new(),
                         values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
+                        dates: Vec::new(),
                         other: false,
                     });
                     let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
@@ -7323,7 +7324,7 @@ fn build_once(
     let mut page_reads = PageReads::new(&langs);
     let mut looked_for = HashSet::new();
     for call in &shared_calls {
-        if !call.anywhere && call.values.is_empty() {
+        if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
             continue;
         }
         let source = &prepared[call.page].source;
@@ -7363,8 +7364,7 @@ fn build_once(
                     reads: &|_| false,
                     through,
                 };
-                let mut all = call.values.iter().flat_map(|v| v.addresses());
-                all.any(|v| reach.shows_in_items(&view, v))
+                call.addresses().any(|v| reach.shows_in_items(&view, v))
             });
             in_items
                 || call.shown_by(&Rendering {

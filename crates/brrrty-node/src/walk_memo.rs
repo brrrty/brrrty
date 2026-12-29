@@ -142,6 +142,9 @@ pub(crate) struct Walk {
     /// A property a call sets on a collection item is refused: something else looks at it (see
     /// `itemDrops` in the worker).
     pub refuse_item_writes: bool,
+    /// What a page was given is compared after each of its calls: a change couldn't be told from
+    /// another page's (see `changedGiven` in the worker).
+    pub each_call: bool,
 }
 
 impl Walk {
@@ -150,6 +153,7 @@ impl Walk {
             why: why.to_string(),
             shared_lists: false,
             refuse_item_writes: false,
+            each_call: false,
         }
     }
 
@@ -159,6 +163,7 @@ impl Walk {
             why: why.as_str().unwrap_or("").to_string(),
             shared_lists: reply.get("shared").is_some(),
             refuse_item_writes: reply.get("noDrops").is_some(),
+            each_call: reply.get("eachCall").is_some(),
         }
     }
 }
@@ -280,6 +285,7 @@ impl WalkMemo {
         if let Some(said) = self.reruns.get_mut(root) {
             said.shared_lists |= walk.shared_lists;
             said.refuse_item_writes |= walk.refuse_item_writes;
+            said.each_call |= walk.each_call;
             return;
         }
         let why = walk.why.clone();
@@ -439,13 +445,14 @@ mod tests {
         let shared = Walk {
             shared_lists: true,
             refuse_item_writes: true,
+            each_call: true,
             ..Walk::because("kept")
         };
         m.sent_back(root, 1, folder, Walk::because("why"));
         // Another request of the same build.
         m.sent_back(root, 1, folder, shared);
         let rerun = m.starting(root, 1, folder).unwrap();
-        assert!(rerun.shared_lists && rerun.refuse_item_writes);
+        assert!(rerun.shared_lists && rerun.refuse_item_writes && rerun.each_call);
         m.walked(root, 1, folder, "walked".to_string());
         let next = WalkMemo::default().starting(root, 1, folder);
         assert_eq!(next, Some(Walk::because("walked")));

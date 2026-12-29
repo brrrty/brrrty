@@ -105,6 +105,12 @@ pub trait Caller: Send + Sync {
     /// Tell the runtime that [`Caller::call_chain`] will be asked for this
     /// ([`crate::runtime::JsRuntime::plan`]). Nothing is called.
     fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]);
+
+    /// The render `unit` ([`Unit::id`]) is over. `Err` is why its page can't be used: a call changed
+    /// what the page was given before.
+    fn render_over(&self, _unit: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Why [`Caller::call_chain`] stopped at a function.
@@ -491,6 +497,8 @@ pub struct Unit {
     pub layouts: bool,
     /// The lists the config's filters gave it.
     pub lists: GivenLists,
+    /// Whether the runtime follows what it was given, until [`render_over`].
+    given: Arc<AtomicBool>,
 }
 
 /// For each list a render was given by the config's filters, whether the config is known to keep it
@@ -509,6 +517,23 @@ impl GivenLists {
             .lock()
             .is_ok_and(|l| l.iter().any(|u| u.load(Ordering::Relaxed)))
     }
+}
+
+/// Note that the runtime follows what the render this thread is in was given.
+pub fn note_given() {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow() {
+            u.given.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+/// The render this thread is in shows nothing more of what it was given so far. The trap to record
+/// when one of its calls changed that after the page had it: the page may show how it was before.
+pub fn render_over() -> Option<String> {
+    let u = unit().filter(|u| u.given.swap(false, Ordering::Relaxed))?;
+    let why = installed()?.render_over(u.id).err()?;
+    Some(format!("{FUNCTION_PREFIX}{why}"))
 }
 
 /// Note that the render this thread is in was given a list, with what is known of it.
@@ -531,6 +556,7 @@ impl Unit {
             page: None,
             layouts: false,
             lists: GivenLists::default(),
+            given: Arc::default(),
         }
     }
 }
