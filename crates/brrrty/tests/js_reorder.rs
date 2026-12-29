@@ -1911,6 +1911,81 @@ fn what_a_page_does_before_it_reads_the_content_of_a_later_page_comes_first() {
     expect(read("o"), "b", &out);
 }
 
+/// 11ty stops such a page at the content that isn't there and renders it again after every other
+/// page, so the calls before the read come twice (brrrty#1282). Real 11ty 3.1.8: corpus probes
+/// `1204q-c-remember`, `1204q-c-count` and `1204q-c-seen`.
+#[test]
+fn a_page_that_reads_the_content_of_a_later_page_runs_its_calls_as_11ty_does() {
+    if !has_node() {
+        return;
+    }
+    for (config, seen, z, b, o) in [
+        (
+            "let last = \"none\"; c.addFilter(\"f\", (s) => { const l = last; last = s; return l; });",
+            "",
+            false,
+            "o;b",
+            "b",
+        ),
+        (
+            "let n = 0; c.addFilter(\"f\", (s) => s + ++n);",
+            "",
+            true,
+            "b4;o2",
+            "o2",
+        ),
+        (
+            "const seen = []; c.addFilter(\"f\", (s) => { seen.push(s); return \"\"; });
+  c.addFilter(\"seen\", () => seen.join());",
+            "{{ \"\" | seen }}",
+            false,
+            "b,o",
+            "b,o",
+        ),
+    ] {
+        let first = "{{ \"b\" | f }};{{ collections.other[0].templateContent }}";
+        // The `seen` probe's first page shows only the other one's content.
+        let first = if seen.is_empty() {
+            first.to_string()
+        } else {
+            first.replace("};{{", "}{{")
+        };
+        let other = format!("---\ntags: other\n---\n{{{{ \"o\" | f }}}}{seen}");
+        let mut pages = vec![("b.njk", first.as_str()), ("o.njk", other.as_str())];
+        if z {
+            pages.push(("z.njk", "{{ \"z\" | f }}"));
+        }
+        for _ in 0..5 {
+            let (read, out) = built(config, &pages);
+            // All as 11ty: not even the page that reads the content is refused.
+            assert_eq!(read("b").as_deref(), Some(b), "{out}");
+            assert_eq!(read("o").as_deref(), Some(o), "{out}");
+        }
+    }
+}
+
+/// Where Brrrty can't make 11ty's calls, it refuses: a call after the content that isn't there
+/// (11ty stops before it), and a template with more pages (11ty stops and repeats them all).
+#[test]
+fn a_page_that_reads_later_content_is_never_wrong_where_11tys_calls_are_not_brrrtys() {
+    if !has_node() {
+        return;
+    }
+    let config =
+        "let last = \"none\"; c.addFilter(\"f\", (s) => { const l = last; last = s; return l; });";
+    let other = "---\ntags: other\n---\n{{ \"o\" | f }}";
+    let after = "{{ \"b\" | f }};{{ collections.other[0].templateContent }};{{ \"c\" | f }}";
+    let paged = "---\npagination:\n  data: list\n  size: 1\n  alias: item\nlist: [b, c]\npermalink: \"{{ item }}.html\"\n---\n{{ item | f }}{% if item == \"b\" %};{{ collections.other[0].templateContent }}{% endif %}";
+    for _ in 0..3 {
+        let (read, out) = built(config, &[("b.njk", after), ("o.njk", other)]);
+        expect(read("b"), "o;b;b", &out);
+        expect(read("o"), "b", &out);
+        let (read, out) = built(config, &[("a.njk", paged), ("o.njk", other)]);
+        expect(read("o"), "b", &out);
+        assert_ne!(read("o").as_deref(), Some("c"), "{out}");
+    }
+}
+
 /// Lists no filter keeps go through a chain beside another page's content, as in a feed.
 #[test]
 fn a_new_list_beside_the_content_of_another_page_is_built() {
