@@ -246,7 +246,8 @@ const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: f
 // worker only notes both, so that no replay is begun for nothing.
 // `load`: the replays load the config while the build's own worker does. Then they use no network
 // either: they may take a port that the build's config is about to, or ask a server twice at once.
-const leaving = { on: false, why: null, beside: null, load: false };
+// `changed`: in the build's worker, that anything at all changed on the disk, a folder made too.
+const leaving = { on: false, why: null, beside: null, load: false, changed: false };
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
@@ -511,6 +512,24 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
       }
     }
     replace(fs, "createWriteStream", wrote);
+    const changed = (real) => function (...args) {
+      leaving.changed = true;
+      return real.apply(this, args);
+    };
+    for (const n of ["mkdtemp", "chmod", "lchmod", "fchmod", "chown", "lchown", "fchown", "utimes", "lutimes", "futimes", "ftruncate", "write", "writev"]) {
+      for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
+        if (typeof obj[name] === "function") replace(obj, name, changed);
+      }
+    }
+    const makes = (real) => function (p, ...rest) {
+      try {
+        if (!there(p)?.isDirectory()) leaving.changed = true;
+      } catch {
+        // The call itself says what is wrong.
+      }
+      return real.call(this, p, ...rest);
+    };
+    for (const [obj, name] of [[fs, "mkdir"], [fs, "mkdirSync"], [fs.promises, "mkdir"]]) replace(obj, name, makes);
     const opens = (real) => function (p, flags, ...rest) {
       const { O_WRONLY, O_RDWR, O_CREAT } = fs.constants;
       if (typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & (O_WRONLY | O_RDWR | O_CREAT)) !== 0) {
@@ -9201,7 +9220,7 @@ function endRequest(req, run, reply) {
     if (clockRecord.length > loadStart && req.op !== "callsBegin") clock = clockRecord.slice(loadStart);
     // Whether the site's code may have changed a file by now: a replay that still loaded the config
     // then may have met it (see `load_ahead` in replay.rs).
-    if (!REPLAY_ROLE && (leaving.why ?? leaving.beside) !== null) reply.changes = true;
+    if (!REPLAY_ROLE && (leaving.changed || (leaving.why ?? leaving.beside) !== null)) reply.changes = true;
     clockSeal = clockRecord.length;
   }
   activeIds.delete(req.id);
