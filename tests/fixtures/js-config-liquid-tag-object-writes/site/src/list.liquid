@@ -1,0 +1,4 @@
+---
+kept: { a: 1 }
+---
+{% put kept b 2 %}{% for p in collections.t %}{{ p.data.page.url }}{{ p.data.tags }},{% endfor %}{{ kept.b }}

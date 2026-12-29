@@ -1,0 +1,5 @@
+---
+layout: outer.liquid
+of: { a: L }
+---
+{{ of.seen }}/{% with of %}{% local seen in %}{{ seen }}{{ a }}{% endwith %}/{{ of.seen }}[{{ content }}]

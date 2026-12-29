@@ -200,6 +200,8 @@ let unwrapHook = (v) => v;
 // item holds all the data of its page, and a function may return them
 // all); the worker sets it.
 let refHook = () => -1;
+// Told of each plain object the site froze.
+let frozenHook = () => {};
 
 // The lists and objects the worker forgot when a call changed data (see `dropPersistent`):
 // one a function kept and returns later is no longer the object Brrrty holds.
@@ -468,7 +470,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     // Decided once, here: only a by-reference occurrence is recorded in `seen`
     // or looked up in it. A copy always encodes fresh, as 11ty's `{}` does.
     const plainObject = proto === Object.prototype || proto === null;
-    const byReference = !plainObject || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    const frozen = plainObject && objectIsFrozen(v) && !frozenByUs.has(v);
+    if (frozen) frozenHook(v);
+    const byReference = !plainObject || shared || frozen;
     const before = byReference ? seen.get(v) : undefined;
     if (before) return { $i: before.id };
     const given = sendApart === null || stack.length === 0 ? undefined : givenValues.get(v);
