@@ -2088,6 +2088,13 @@ impl JsCalls {
             }
             JsResult::Refused(r) => {
                 self.note_refusal(&r);
+                // A render that is only tried is given up at the first refusal.
+                if !r.impure
+                    && !r.why.contains(brrrty_js::functions::NEEDS_CTX)
+                    && matches!(traps::trying(), None | Some(Trying::Kept))
+                {
+                    brrrty_js::functions::note_refused_call();
+                }
                 Err(r.why)
             }
             JsResult::Failed(f) => Err(format!("JavaScript data stopped: {}", f.message)),

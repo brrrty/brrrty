@@ -53,6 +53,7 @@ fn eval_on(r: &mut Renderer<'_>, path: Option<&Expr>, item: &Value) -> R<Val> {
         ctx: Context::new(item),
         partials: Default::default(),
         stack: Vec::new(),
+        gone_on: Default::default(),
     };
     let result = sub.eval(path);
     // The sub-evaluation reads the item as its variables, which records

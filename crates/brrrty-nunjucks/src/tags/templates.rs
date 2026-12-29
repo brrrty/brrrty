@@ -170,10 +170,10 @@ impl Renderer<'_> {
                         def.name
                     )));
                 };
-                let s = self.invoke_block(&next, context, tpl.frame())?;
+                let s = self.held(|r| r.invoke_block(&next, context, tpl.frame()))?;
                 scope.put(0, slot, Val::safe(s));
             }
-            self.capture(&def.body.stmts, &scope)
+            self.capture_shown(&def.body.stmts, &scope)
         })();
         self.templates -= 1;
         r

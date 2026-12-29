@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use brrrty_js::functions::GoneOn;
 
 use crate::ast::{
     BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span, Template,
@@ -88,6 +89,8 @@ pub(crate) struct Renderer<'a> {
     pub partials: HashMap<String, Rc<Template>>,
     /// The partials being rendered: `(resolved path, name as written)`.
     pub stack: Vec<(String, String)>,
+    /// See [`GoneOn`].
+    pub gone_on: GoneOn<RenderErr>,
 }
 
 impl<'a> Renderer<'a> {
@@ -109,6 +112,7 @@ impl<'a> Renderer<'a> {
             },
             partials: HashMap::new(),
             stack: Vec::new(),
+            gone_on: GoneOn::default(),
         }
     }
 
@@ -121,9 +125,13 @@ impl<'a> Renderer<'a> {
         brrrty_js::traps::clear();
         let result = self.render_nodes(nodes, &mut out);
         let traps = brrrty_js::traps::take();
+        let (result, before) = match std::mem::take(&mut self.gone_on).end() {
+            Some((e, undefined)) => (Err(e), Some(undefined)),
+            None => (result, None),
+        };
         let mut undefined = self.ctx.undefined.into_inner();
         undefined.extend(traps);
-        let undefined: Vec<String> = undefined.into_iter().collect();
+        let undefined = before.unwrap_or_else(|| undefined.into_iter().collect());
         match result {
             Ok(()) => Ok(Rendered {
                 output: out,
@@ -145,13 +153,29 @@ impl<'a> Renderer<'a> {
     /// `break` or `continue`, leaving the flag for the enclosing loop.
     pub fn render_nodes(&mut self, nodes: &[Node], out: &mut String) -> R<()> {
         for node in nodes {
-            grow(|| self.render_node(node, out))
-                .map_err(|e| e.locate(node.span(), &self.template))?;
+            let scopes = self.ctx.scopes.len();
+            if let Err(e) = grow(|| self.render_node(node, out)) {
+                let e = e.locate(node.span(), &self.template);
+                let gives = matches!(node, Node::Tag(t) if t.kind.sets());
+                let undefined = &self.ctx.undefined;
+                self.gone_on
+                    .after(e, gives, || undefined.borrow().iter().cloned().collect())?;
+                self.ctx.scopes.truncate(scopes);
+            }
             if self.ctx.interrupted() {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Renders `nodes` for whatever takes the text (see [`GoneOn::held`]).
+    pub fn render_held(&mut self, nodes: &[Node]) -> R<String> {
+        let mut out = String::new();
+        let before = std::mem::replace(&mut self.gone_on.held, true);
+        let ran = self.render_nodes(nodes, &mut out);
+        self.gone_on.held = before;
+        ran.map(|()| out)
     }
 
     fn render_node(&mut self, node: &Node, out: &mut String) -> R<()> {

@@ -29,13 +29,15 @@ impl Renderer<'_> {
     pub(crate) fn for_loop(&mut self, f: &ForStmt, scope: &Rc<Scope>, out: &mut String) -> R<()> {
         let tpl = scope.tpl.clone();
         tpl.set_frame(tpl.frame().push(false));
-        let arr = self.eval(&f.iter, scope)?;
-        let over = arr.clone();
-        self.steady_loop(f, &over, scope, out, |r, out| {
-            r.loop_over(f, arr, scope, out)
-        })?;
+        let ran = self.eval(&f.iter, scope).and_then(|arr| {
+            let over = arr.clone();
+            self.steady_loop(f, &over, scope, out, |r, out| {
+                r.loop_over(f, arr, scope, out)
+            })
+        });
+        // Where it failed too: the render may go on.
         tpl.set_frame(tpl.frame().pop());
-        Ok(())
+        ran
     }
 
     /// The loop itself, in its frame.

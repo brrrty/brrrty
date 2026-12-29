@@ -2116,18 +2116,22 @@ impl Worker {
                 }
             }
             // The call changed data 11ty shares, and was refused: the pages that could show the
-            // change are refused too (see `build_once`). A computed function's call has no page
-            // here: its writes are followed, or refused, on their own.
+            // change are refused too (see `build_once`). A computed function (which isn't a `call`)
+            // and a collection's callback have no page here: their writes are followed, or refused,
+            // on their own.
             if let Some(wrote) = wrote
                 && let JsResult::Refused(Refusal { why, .. }) = &r
-                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                && let Some(by) = brrrty_js::functions::unit().map(|u| u.writer())
+                && (by.page().is_some()
+                    || req.op == "call" && !brrrty_js::functions::in_collection())
             {
                 let (values, dates, other) = self.wrote_to(&wrote);
                 brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
-                    page,
+                    by,
                     why: why.clone(),
                     function: brrrty_js::functions::calling().filter(|_| req.op != "render"),
                     handed: on_collection,
+                    collections: brrrty_js::traps::collections_among(&values),
                     values,
                     dates,
                     other,

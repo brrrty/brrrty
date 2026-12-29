@@ -290,6 +290,84 @@ pub fn take_wrote_onto() -> Vec<WroteOnto> {
     WROTE_ONTO.take()
 }
 
+thread_local! {
+    static CALL_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The call that just ended is refused, but 11ty goes on after it. So does the render, for what its
+/// later calls change ([`GoneOn`]): that shows on other pages.
+pub fn note_refused_call() {
+    CALL_REFUSED.set(true);
+}
+
+/// Whether [`note_refused_call`] was told of a call since this was last asked.
+fn take_refused_call() -> bool {
+    CALL_REFUSED.take()
+}
+
+/// A render that goes on after a call that is refused. It gives nothing in the end but that error.
+#[derive(Debug)]
+pub struct GoneOn<E> {
+    first: Option<Refused<E>>,
+    /// What renders now is given to something else than the output, which must not get it without
+    /// what the refused call gave.
+    pub held: bool,
+}
+
+#[derive(Debug)]
+struct Refused<E> {
+    error: E,
+    /// What had been read by then that isn't there: the error may come from it.
+    undefined: BTreeSet<String>,
+    /// How many reads of other pages' content were noted: the later ones aren't the page's.
+    item_reads: usize,
+}
+
+impl<E> Default for GoneOn<E> {
+    fn default() -> Self {
+        // One from an earlier render on this thread says nothing of this one.
+        take_refused_call();
+        GoneOn {
+            first: None,
+            held: false,
+        }
+    }
+}
+
+impl<E> GoneOn<E> {
+    /// Keeps `error`, which a statement ended with, where the render can go on with the next one.
+    /// `gives`: a later statement may use what this one makes.
+    pub fn after(
+        &mut self,
+        error: E,
+        gives: bool,
+        undefined: impl FnOnce() -> BTreeSet<String>,
+    ) -> Result<(), E> {
+        // One that is held is for the statement that holds it.
+        if self.held && !gives || !take_refused_call() || gives {
+            return Err(error);
+        }
+        if self.first.is_none() {
+            let mut undefined = undefined();
+            undefined.extend(crate::traps::hits());
+            self.first = Some(Refused {
+                error,
+                undefined,
+                item_reads: crate::traps::recorded().0,
+            });
+        }
+        Ok(())
+    }
+
+    /// The error of the first refused call the render went on after, with what had been read by
+    /// then that isn't there.
+    pub fn end(self) -> Option<(E, Vec<String>)> {
+        let first = self.first?;
+        crate::traps::forget_item_reads_after(first.item_reads);
+        Some((first.error, first.undefined.into_iter().collect()))
+    }
+}
+
 /// The call that just returned gave the text of a Nunjucks `SafeString`: its caller says so
 /// to the filter's engine (see [`take_safe_result`]).
 pub fn mark_safe_result() {
@@ -570,6 +648,16 @@ pub struct Unit {
     given: Arc<AtomicBool>,
 }
 
+impl Unit {
+    /// Whose change to shared data a call of this render makes.
+    pub fn writer(&self) -> crate::traps::Writer {
+        match self.page {
+            Some(page) => crate::traps::Writer::Page(page),
+            None => crate::traps::Writer::Data,
+        }
+    }
+}
+
 /// For each list a render was given by the config's filters, whether the config is known to keep it
 /// and to change its order: other pages' calls may tell so later ([`note_list`]).
 #[derive(Clone, Default)]
@@ -727,6 +815,8 @@ pub fn call(f: FnHandle, this: This<'_>, args: &[Value], settle: Settle) -> Valu
     match caller.call(f, this, args, settle) {
         Ok(v) => v,
         Err(why) => {
+            // No statement fails for it.
+            take_refused_call();
             crate::traps::record(format!("{FUNCTION_PREFIX}{why}"));
             Value::Undefined
         }

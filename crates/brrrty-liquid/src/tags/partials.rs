@@ -48,8 +48,7 @@ fn file_name(r: &mut Renderer<'_>, file: &FilePath, tag: &str) -> R<String> {
     let value = match file {
         FilePath::Name(name) => return non_empty(name.clone()),
         FilePath::Template(nodes) => {
-            let mut name = String::new();
-            r.render_nodes(nodes, &mut name)?;
+            let name = r.render_held(nodes)?;
             return non_empty(name);
         }
         FilePath::None => Val::undefined(),

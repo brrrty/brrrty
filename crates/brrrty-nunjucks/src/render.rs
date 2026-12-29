@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use brrrty_js::functions::GoneOn;
 use brrrty_js::{Loader, Value};
 
 use crate::ast::Span;
@@ -195,6 +196,8 @@ pub(crate) struct Renderer<'a> {
     /// The `asyncAll` loops over more than one item that are running. In Nunjucks, an
     /// asynchronous call inside one lets the next item start before this one ends.
     pub interleaved: usize,
+    /// See [`GoneOn`].
+    gone_on: GoneOn<RenderErr>,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -256,6 +259,7 @@ impl<'a> Renderer<'a> {
             trace: None,
             chunk: Chunk::default(),
             interleaved: 0,
+            gone_on: GoneOn::default(),
         }
     }
 
@@ -284,6 +288,11 @@ impl<'a> Renderer<'a> {
             gc.sweep();
         }
         let traps = brrrty_js::traps::take();
+        if let Some((e, undefined)) = std::mem::take(&mut self.gone_on).end() {
+            let mut error = e.into_error(&program.name);
+            error.undefined = Some(Box::new(undefined));
+            return Err(error);
+        }
         match result {
             Ok(output) => {
                 let mut undefined = self.undefined;
@@ -439,17 +448,52 @@ impl<'a> Renderer<'a> {
 
     pub fn exec(&mut self, stmts: &[Stmt], scope: &Rc<Scope>, out: &mut String) -> R<()> {
         for s in stmts {
-            grow(|| self.stmt(s, scope, out))
-                .map_err(|e| e.locate(stmt_span(s), &scope.tpl.program.name))?;
+            let open = (self.templates, self.calls, self.interleaved);
+            if let Err(e) = grow(|| self.stmt(s, scope, out)) {
+                let e = e.locate(stmt_span(s), &scope.tpl.program.name);
+                let gives = match s {
+                    Stmt::Text(_)
+                    | Stmt::Output { .. }
+                    | Stmt::If { .. }
+                    | Stmt::For(_)
+                    | Stmt::Switch { .. }
+                    | Stmt::Block { .. }
+                    | Stmt::Include { .. } => false,
+                    Stmt::Set { .. }
+                    | Stmt::SetAsync { .. }
+                    | Stmt::Extends { .. }
+                    | Stmt::Macro { .. }
+                    | Stmt::Import { .. }
+                    | Stmt::FromImport { .. } => true,
+                };
+                let undefined = &self.undefined;
+                self.gone_on.after(e, gives, || undefined.clone())?;
+                (self.templates, self.calls, self.interleaved) = open;
+                // A loop's result isn't what it gives.
+                self.other();
+            }
         }
         Ok(())
     }
 
-    /// Runs `stmts` into a new buffer.
-    pub fn capture(&mut self, stmts: &[Stmt], scope: &Rc<Scope>) -> R<String> {
+    /// Runs `stmts` into a new buffer, for the page's output.
+    pub fn capture_shown(&mut self, stmts: &[Stmt], scope: &Rc<Scope>) -> R<String> {
         let mut out = String::new();
         self.exec(stmts, scope, &mut out)?;
         Ok(out)
+    }
+
+    /// Runs `stmts` into a new buffer, for whatever takes it.
+    pub fn capture(&mut self, stmts: &[Stmt], scope: &Rc<Scope>) -> R<String> {
+        self.held(|r| r.capture_shown(stmts, scope))
+    }
+
+    /// Runs `f`, whose output may go anywhere (see [`GoneOn::held`]).
+    pub fn held<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let before = std::mem::replace(&mut self.gone_on.held, true);
+        let made = f(self);
+        self.gone_on.held = before;
+        made
     }
 
     fn stmt(&mut self, s: &Stmt, scope: &Rc<Scope>, out: &mut String) -> R<()> {

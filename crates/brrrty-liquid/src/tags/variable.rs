@@ -16,8 +16,7 @@ pub(super) fn assign(r: &mut Renderer<'_>, name: &str, value: &FilteredValue) ->
 }
 
 pub(super) fn capture(r: &mut Renderer<'_>, name: &str, body: &[Node]) -> R<()> {
-    let mut buf = String::new();
-    r.render_nodes(body, &mut buf)?;
+    let buf = r.render_held(body)?;
     r.ctx.scopes[0].insert(name.to_string(), Val::string(buf));
     Ok(())
 }
@@ -104,8 +103,7 @@ pub(super) fn shortcode(
         argv.push(a.to_value());
     }
     if let Some(body) = body {
-        let mut buf = String::new();
-        r.render_nodes(body, &mut buf)?;
+        let buf = r.render_held(body)?;
         argv.insert(0, Value::String(buf.as_str().into()));
     }
     brrrty_js::functions::check_filter_args(name, argv.iter());

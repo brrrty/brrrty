@@ -228,28 +228,31 @@ impl Renderer<'_> {
         } else {
             Frame::new()
         });
-        let frame = tpl.frame();
-        if let Some(c) = kwargs.get("caller") {
-            frame.set("caller", c, false)?;
-        }
-        for ((name, slot), v) in names.iter().zip(positional) {
-            frame.set(name, v.clone(), false)?;
-            scope.put(0, *slot, v);
-        }
-        for (name, default) in &def.kwargs {
-            let v = match kwargs.get(name) {
-                Some(v) => v,
-                None => self.eval(default, &scope)?,
-            };
-            tpl.frame().set(name, v, false)?;
-        }
-        let out = self.capture(&def.body, &scope)?;
-        tpl.set_frame(if def.keep_frame {
+        let out = (|| {
+            let frame = tpl.frame();
+            if let Some(c) = kwargs.get("caller") {
+                frame.set("caller", c, false)?;
+            }
+            for ((name, slot), v) in names.iter().zip(positional) {
+                frame.set(name, v.clone(), false)?;
+                scope.put(0, *slot, v);
+            }
+            for (name, default) in &def.kwargs {
+                let v = match kwargs.get(name) {
+                    Some(v) => v,
+                    None => self.eval(default, &scope)?,
+                };
+                tpl.frame().set(name, v, false)?;
+            }
+            self.capture(&def.body, &scope)
+        })();
+        // Where it failed too: the render may go on.
+        tpl.set_frame(if def.keep_frame && out.is_ok() {
             tpl.frame().pop()
         } else {
             caller_frame
         });
-        Ok(Val::safe(out))
+        Ok(Val::safe(out?))
     }
 
     /// The `range` global.
