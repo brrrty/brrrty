@@ -16029,3 +16029,84 @@ fn a_virtual_layout_is_read_by_the_configs_yaml_parser() {
         }
     }
 }
+
+/// A function changes a list or object it keeps after the template was given it: 11ty's template
+/// holds the same object and shows the change, which Brrrty's copy can't (#1174).
+#[test]
+fn a_change_to_a_kept_value_a_page_already_has_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+const reg = [];
+const plain = { v: "p1" };
+class Box { constructor() { this.v = "c1"; } }
+const box = new Box();
+const marks = [{ t: "a" }];
+module.exports = (c) => {
+  c.addFilter("reg", (t) => { reg.push({ name: t }); return reg; });
+  c.addFilter("plain", (t) => { if (t === "set") plain.v = "new"; return plain; });
+  c.addFilter("box", (t) => { if (t === "set") box.v = "new"; return box; });
+  c.addFilter("marks", () => marks);
+  c.addShortcode("mark", () => { marks[0].s = "!"; return ""; });
+};
+"#;
+    for (name, page) in [
+        (
+            "reg",
+            "{% set l = 'a' | reg %}{{ l.length }}{% set m = 'b' | reg %}{{ m.length }}{{ m[1].name }}|{{ l.length }}",
+        ),
+        (
+            "ztouchplain",
+            "{% set a = 'get' | plain %}{{ a.v }}{% set b = 'set' | plain %}{{ a.v }}",
+        ),
+        (
+            "touch",
+            "{% set a = 'get' | box %}{{ a.v }}{% set b = 'set' | box %}{{ a.v }}",
+        ),
+        ("shortcode", "{% set a = 1 | marks %}{% mark %}{{ a[0].s }}"),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+            ("eleventy.config.js", CONFIG),
+            ("page.njk", page),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{name}: {out}");
+        assert!(out.contains("was given before"), "{name}: {out}");
+        assert!(!t.path().join("_site/page/index.html").exists(), "{name}");
+    }
+}
+
+/// A kept list that nothing changes while a page has it still builds, as does one that grows from
+/// page to page: each page has it only as it was for that page.
+#[test]
+fn a_kept_value_that_no_later_call_of_the_page_changes_builds() {
+    if !has_node() {
+        return;
+    }
+    const CONFIG: &str = r#"
+const kept = [{ name: "k" }];
+const memo = {};
+module.exports = (c) => {
+  c.addFilter("kept", () => kept);
+  c.addFilter("memo", (k) => (memo[k] ??= { k, list: [k] }));
+};
+"#;
+    let page = "{% set l = 1 | kept %}{{ l.length }}{% set m = 'x' | memo %}{% set n = 'y' | memo %}{% set o = 'x' | memo %}{{ m.list[0] }}{{ n.list[0] }}{{ o.k }}{{ (2 | kept)[0].name }}";
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");"),
+        ("eleventy.config.js", CONFIG),
+        ("a.njk", page),
+        ("b.njk", page),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for p in ["a", "b"] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap(),
+            "1xyxk"
+        );
+    }
+}
