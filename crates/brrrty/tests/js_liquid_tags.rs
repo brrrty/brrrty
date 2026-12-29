@@ -303,6 +303,61 @@ fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
     }
 }
 
+/// In 11ty the lists of an item's `template.frontMatter.data` are those of the page's data.
+#[test]
+fn a_write_in_a_list_that_is_read_through_an_items_front_matter_is_refused() {
+    let Some(m) = packages() else { return };
+    let writer = "---\ntags: t\nlist: [{ a: 1 }]\n---\n{% set list.0 seen M %}{{ list[0].seen }}";
+    let front =
+        r#"c.addFilter("front", (l) => String(l[0].template.frontMatter.data.list[0].seen));"#;
+    for (reader, refused) in [
+        ("{{ collections.t | front }}", true),
+        ("{{ collections.t | size }}", false),
+    ] {
+        let s = Site::new(
+            &format!("{SET}{front}"),
+            "",
+            &[("m.liquid", writer), ("z.liquid", reader)],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert_eq!(ok, !refused, "{text}");
+        assert_eq!(
+            s.page("m/index.html"),
+            if refused { "" } else { "M" },
+            "{text}"
+        );
+        assert!(
+            !refused || text.contains("a tag here writes inside `list`"),
+            "{text}"
+        );
+    }
+}
+
+/// Pages render side by side, and each has only its own writes, however long its tags wait.
+#[test]
+fn pages_that_write_to_the_same_data_at_once_dont_see_each_other() {
+    let Some(m) = packages() else { return };
+    let wait = r#"c.addLiquidTag("wait", () => ({
+        async render() { await new Promise((r) => setTimeout(r, 5)); return ""; },
+    }));"#;
+    let pages: Vec<(String, String)> = (0..30)
+        .map(|n| {
+            (
+                format!("p{n}.liquid"),
+                format!("{{{{ box.seen }}}}{{% wait %}}{{% set box seen v{n} %}}{{% wait %}}{{{{ box.seen }}}}"),
+            )
+        })
+        .collect();
+    let mut files = vec![("_data/box.json", r#"{ "a": 1 }"#)];
+    files.extend(pages.iter().map(|(n, b)| (n.as_str(), b.as_str())));
+    let s = Site::new(&format!("{SET}{wait}"), "", &files);
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    for n in 0..30 {
+        assert_eq!(s.page(&format!("p{n}/index.html")), format!("v{n}"));
+    }
+}
+
 /// A page's write is there when the page is rendered again, after content it waited for. (11ty 3.1.8
 /// writes `|M|yes`, then `yes|M|yes`.) A filter Brrrty runs itself is given the page's data as it was.
 #[test]
