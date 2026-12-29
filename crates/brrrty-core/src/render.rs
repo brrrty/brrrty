@@ -774,8 +774,8 @@ impl Pipeline<'_> {
     /// the reason the page failed, not the error it caused.
     pub fn content(&self, job: &Job<'_>) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
-        self.content_into(job, &mut undefined)
-            .map_err(|p| (p, undefined))
+        let r = self.content_into(job, &mut undefined);
+        over(r, undefined)
     }
 
     fn content_into(
@@ -944,8 +944,8 @@ impl Pipeline<'_> {
         reads: &mut Vec<LayoutReads>,
     ) -> Result<Output, (Problem, BTreeSet<String>)> {
         let mut undefined = BTreeSet::new();
-        self.layouts_into(job, content, reversed, writes, &mut undefined, reads)
-            .map_err(|p| (p, undefined))
+        let r = self.layouts_into(job, content, reversed, writes, &mut undefined, reads);
+        over(r, undefined)
     }
 
     fn layouts_into(
@@ -1211,13 +1211,13 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         mode: ChunkMode,
     ) -> Result<Rendered, Problem> {
-        let mut r = self
-            .langs
-            .render_chunked(t, data, mode, job.own_keys)
-            .map_err(|e| {
-                undefined.extend(e.undefined().iter().cloned());
-                self.problem(&e, job)
-            })?;
+        let r = self.langs.render_chunked(t, data, mode, job.own_keys);
+        // The next layout is given the text, and nothing the functions gave this template.
+        undefined.extend(brrrty_js::functions::render_over());
+        let mut r = r.map_err(|e| {
+            undefined.extend(e.undefined().iter().cloned());
+            self.problem(&e, job)
+        })?;
         undefined.extend(std::mem::take(&mut r.undefined));
         Ok(r)
     }
@@ -1239,6 +1239,25 @@ impl Pipeline<'_> {
             )
         };
         self.langs.problem(e, path, offset, Some(job.shown))
+    }
+}
+
+/// What a page's content or layouts gave, with what is found now that they are over (see
+/// [`brrrty_js::functions::render_over`]): not every engine goes through `Pipeline::render`.
+fn over(
+    r: Result<Output, Problem>,
+    mut undefined: BTreeSet<String>,
+) -> Result<Output, (Problem, BTreeSet<String>)> {
+    let why = brrrty_js::functions::render_over();
+    match r {
+        Ok(mut o) => {
+            o.undefined.extend(why);
+            Ok(o)
+        }
+        Err(p) => {
+            undefined.extend(why);
+            Err((p, undefined))
+        }
     }
 }
 

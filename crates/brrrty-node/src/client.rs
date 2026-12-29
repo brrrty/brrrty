@@ -136,6 +136,7 @@ fn logged(op: &str) -> bool {
             | "isPure"
             | "noted"
             | "refuseAfter"
+            | "renderOver"
     )
 }
 
@@ -1293,6 +1294,9 @@ impl Worker {
             if walk.refuse_item_writes {
                 cmd.env("BRRRTY_JS_ITEM_WRITES", "refuse");
             }
+            if walk.each_call {
+                cmd.env("BRRRTY_JS_GIVEN", "each");
+            }
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
@@ -1898,7 +1902,11 @@ impl Worker {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
             }
-            let left_out = frame.as_ref().is_some_and(|f| f.state_free)
+            // A replay has no refusal to repeat for a call that changed what its page was given:
+            // the build fails on it as it is.
+            let left_out = frame
+                .as_ref()
+                .is_some_and(|f| f.state_free || f.head.get("changedGiven").is_some())
                 || (req.op == "call"
                     && req.handle.is_some_and(|h| self.replay_exempt.contains(&h)));
             // The replays have the text of a planned call: one copy is enough.
@@ -2353,6 +2361,14 @@ impl Worker {
                 {
                     let _ = write!(text, ",\"render\":{unit}");
                 }
+                // Whose lists and objects the call may change (`noteGiven` in the worker):
+                // those of a page's content or layouts, which shows what it was given.
+                if let Some(unit) = brrrty_js::functions::unit()
+                    .filter(|u| u.page.is_some())
+                    .map(|u| u.id)
+                {
+                    let _ = write!(text, ",\"unit\":{unit}");
+                }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
@@ -2431,6 +2447,13 @@ impl Worker {
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
+            }
+            Op::RenderOver { unit } => {
+                let text = op_text("renderOver", |t| {
+                    let _ = write!(t, ",\"unit\":{unit}");
+                });
+                let req = Request::new("renderOver", text);
+                (vec![req], Shape::List, None, "what a page was given")
             }
             Op::Chain { fns, this, args } => {
                 let mut added = Added::default();
@@ -2986,6 +3009,9 @@ impl Worker {
             f.again = true;
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
+        }
+        if reply.get("noted").is_some() {
+            brrrty_js::functions::note_given();
         }
         if reply.get("waits").is_some() {
             self.computed_waited = true;
