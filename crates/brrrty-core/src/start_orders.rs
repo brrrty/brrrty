@@ -9,6 +9,7 @@
 //!   which is last;
 //! - how many pages come before each, where that is few (what is done for the first pages only), and
 //!   otherwise the fewest and the most (a count that is compared with a number);
+//! - which pages come somewhere before which others (whether another's call has written yet);
 //! - which pages are between which others.
 
 use std::collections::{HashMap, HashSet};
@@ -23,6 +24,8 @@ enum Shown {
     Place(usize, usize),
     /// One right after the other. `None`: the start, or the end.
     Next(Option<usize>, Option<usize>),
+    /// The first somewhere before the second.
+    Before(usize, usize),
     /// The second between the two others, whichever of those is first.
     Between(usize, usize, usize),
 }
@@ -144,6 +147,7 @@ fn shown(order: &[usize], sizes: &[usize]) -> HashSet<Shown> {
         out.insert(Shown::Place(pages, group));
         out.insert(Shown::Next(last, Some(group)));
         for &a in &order[..at] {
+            out.insert(Shown::Before(a, group));
             let sides = order[at + 1..].iter();
             out.extend(sides.map(|&c| Shown::Between(a.min(c), group, a.max(c))));
         }
