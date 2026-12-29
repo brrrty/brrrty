@@ -7116,8 +7116,12 @@ fn build_once(
             });
             let hit = shared_calls.iter().find_map(|call| {
                 let (first, _, names, _) = call;
+                // A computed value may be the list itself, under a name of its own.
+                let computed = !prepared[i].deferred.is_empty()
+                    && (i > *first || !prepared[i].layouts().is_empty());
                 let shows = |n: &&String| {
-                    i > *first && reach.shows_collection(&content, n)
+                    computed
+                        || i > *first && reach.shows_collection(&content, n)
                         || layouts
                             .as_ref()
                             .is_some_and(|l| reach.shows_collection(l, n))
@@ -7147,6 +7151,35 @@ fn build_once(
                 }
                 *r = Err(Refused::Page(problem, None));
             }
+        }
+    }
+    // Where the call was handed no collection's list, what it changed isn't known: a data file's
+    // list, one reached through `this.ctx`. It may show anywhere 11ty renders afterwards, so none
+    // of those pages is written. Layouts render after every page's content.
+    if let Some((first, why, _, function)) = shared_calls
+        .iter()
+        .find(|(_, _, names, _)| names.is_empty())
+    {
+        let by = prepared[*first].source.shown.display();
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            if i <= *first && prepared[i].layouts().is_empty() {
+                continue;
+            }
+            let problem = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "{by} changed data that pages share, with {}, which 11ty then shows to what it renders afterwards, and Brrrty can't tell whether this page shows it: {why}",
+                    function.as_deref().unwrap_or("a function")
+                ),
+            )
+            .with_path(shown)
+            .following("Fix the problem reported above.");
+            if let Some(log) = log {
+                log.problem(shown, &problem);
+            }
+            *r = Err(Refused::Page(problem, None));
         }
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);

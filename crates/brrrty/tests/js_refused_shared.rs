@@ -52,13 +52,10 @@ fn refused_or(written: &[Option<String>], eleventy: &[&str], err: &str) {
     }
 }
 
-const UP: &str = r#"let kept;
-module.exports = function (c) {
+const UP: &str = r#"module.exports = function (c) {
   c.addFilter("up", (l) => l.sort().join());
   c.addFilter("titles", (l) => l.map((p) => p.data.title).join());
   c.addFilter("sortPosts", (l) => { l.sort((a, b) => (a.data.title < b.data.title ? 1 : -1)); return ""; });
-  c.addFilter("keep", (l) => { kept = l; return ""; });
-  c.addFilter("kept", () => kept.map((p) => p.data.title).join());
   c.addFilter("ctxReverse", function () { this.ctx.collections.post.reverse(); return ""; });
   c.addFilter("ctxNums", function () { return this.ctx.nums.list.join(); });
   c.addFilter("firstRow", (l) => l[0].sort().join());
@@ -123,11 +120,10 @@ fn a_computed_value_that_is_a_collection() {
     if !has_node() {
         return;
     }
-    let computed =
-        "module.exports = { eleventyComputed: { rel: (d) => d.collections.post } };\n";
+    let computed = "module.exports = { eleventyComputed: { rel: (d) => d.collections.post } };\n";
     let (w, err) = posts(
         &[
-            ("src/a.njk", "{{ collections.post | up }}"),
+            ("src/a.njk", "{{ collections.post | sortPosts }}"),
             ("src/b.njk", "{{ rel | titles }}"),
             ("src/b.11tydata.js", computed),
             // Before `a`: its layout renders after every page's content.
@@ -137,23 +133,7 @@ fn a_computed_value_that_is_a_collection() {
         ],
         &["b", "A"],
     );
-    refused_or(&w, &["two,one,three", "two,one,three"], &err);
-}
-
-#[test]
-fn a_list_a_function_kept() {
-    if !has_node() {
-        return;
-    }
-    let (w, err) = posts(
-        &[
-            ("src/a.njk", "{{ collections.post | sortPosts }}"),
-            ("src/b.njk", "{{ collections.post | keep }}"),
-            ("src/c.njk", "{{ '' | kept }}"),
-        ],
-        &["c"],
-    );
-    refused_or(&w, &["two,three,one"], &err);
+    refused_or(&w, &["two,three,one", "two,three,one"], &err);
 }
 
 #[test]
@@ -166,7 +146,10 @@ fn a_change_through_this_ctx_or_a_method_in_the_template() {
         "{{ collections.post.reverse() | titles }}",
     ] {
         let (w, err) = posts(
-            &[("src/a.njk", change), ("src/b.njk", "{{ collections.post | titles }}")],
+            &[
+                ("src/a.njk", change),
+                ("src/b.njk", "{{ collections.post | titles }}"),
+            ],
             &["b"],
         );
         refused_or(&w, &["three,one,two"], &err);

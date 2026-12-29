@@ -557,6 +557,8 @@ struct Sent {
     on_collection: Vec<String>,
     /// See [`Request::lists`].
     lists: Vec<Option<Arc<Vec<Value>>>>,
+    /// See [`Request::handed`].
+    handed: Vec<Value>,
     /// [`Record::stood`].
     stood: usize,
     /// Which call of its function this is, in one of several renders of a page
@@ -837,6 +839,8 @@ struct Request<'a> {
     /// The arguments that are lists, by place, for a call that may reorder one
     /// ([`brrrty_js::traps::Reorder`]).
     lists: Vec<Option<Arc<Vec<Value>>>>,
+    /// The arguments that are lists or objects.
+    handed: Vec<Value>,
     /// Where in `text` the template's variables are (see [`SentVars`]).
     ctx: Option<Ctx>,
     /// The link of a call.
@@ -1039,6 +1043,17 @@ impl SentVars {
     }
 }
 
+/// Whether what a refused call changed is something of its own: it was handed lists or objects,
+/// and no collection's list or plain data file's among them. A call handed none reached what it
+/// changed some other way (`this.ctx`).
+fn changed_its_own(handed: &[Value]) -> bool {
+    !handed.is_empty()
+        && !handed.iter().any(|v| {
+            matches!(v, Value::Array(l) if !brrrty_js::traps::collections_of(l).is_empty()
+                || brrrty_js::traps::plain_data_key(l).is_some())
+        })
+}
+
 /// The list a reply's `reordered` is about, and the same in its new order.
 #[allow(clippy::type_complexity)]
 fn reordered(
@@ -1129,6 +1144,7 @@ impl<'a> Request<'a> {
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
+            handed: Vec::new(),
             ctx: None,
             link: Link::default(),
         }
@@ -1732,6 +1748,7 @@ impl Worker {
                     dynamic: req.added.dynamic,
                     on_collection: req.on_collection,
                     lists: req.lists,
+                    handed: req.handed,
                     text: req.text,
                     stood: brrrty_js::traps::stood(),
                     nth,
@@ -1802,6 +1819,7 @@ impl Worker {
         for req in sent {
             let on_collection = req.on_collection;
             let lists = req.lists;
+            let handed = req.handed;
             let mut frame = if req.one_way {
                 None
             } else {
@@ -2025,7 +2043,8 @@ impl Worker {
                     None => r = JsResult::Failed(self.fail("a new order for a list never sent")),
                 }
             }
-            if let Some((names, moves, changed)) = render {
+            let mut changed: Vec<String> = Vec::new();
+            if let Some((names, moves, handed)) = render {
                 match names.as_ref().and_then(Json::as_array) {
                     Some(names) => brrrty_js::traps::note_reads(
                         names.iter().filter_map(Json::as_str).map(str::to_string),
@@ -2033,19 +2052,13 @@ impl Worker {
                     ),
                     None => brrrty_js::traps::note_unnamed(),
                 }
-                let changed: Vec<String> = changed
+                changed = handed
                     .as_ref()
                     .and_then(Json::as_array)
                     .into_iter()
                     .flatten()
                     .filter_map(|n| n.as_str().map(str::to_string))
                     .collect();
-                if !changed.is_empty()
-                    && let JsResult::Refused(Refusal { why, .. }) = &r
-                    && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
-                {
-                    brrrty_js::traps::note_shared_write(page, why, changed, None);
-                }
                 for moved in moves
                     .as_ref()
                     .and_then(Json::as_array)
@@ -2067,16 +2080,19 @@ impl Worker {
                     }
                 }
             }
-            if !on_collection.is_empty()
-                && frame_dropped
+            // The call changed data 11ty shares, and was refused: the pages that could show the
+            // change are refused too (see `build_once`). A computed function's call has no page
+            // here: its writes are followed, or refused, on their own.
+            if frame_dropped
                 && let JsResult::Refused(Refusal { why, .. }) = &r
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                && !changed_its_own(&handed)
             {
                 brrrty_js::traps::note_shared_write(
                     page,
                     why,
-                    on_collection,
-                    brrrty_js::functions::calling(),
+                    changed.into_iter().chain(on_collection).collect(),
+                    brrrty_js::functions::calling().filter(|_| req.op != "render"),
                 );
             }
             let failed = matches!(r, JsResult::Failed(_));
@@ -2369,6 +2385,11 @@ impl Worker {
                 let req = Request {
                     added,
                     lists,
+                    handed: args
+                        .iter()
+                        .filter(|a| matches!(a, Value::Array(_) | Value::Object(_)))
+                        .cloned()
+                        .collect(),
                     ctx,
                     link,
                     handle: Some(f.0),

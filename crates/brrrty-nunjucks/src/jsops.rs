@@ -1645,10 +1645,28 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
     let own = || -> R<&Rc<std::cell::RefCell<Vec<Val>>>> {
         match this {
             Val::Arr(a) => Ok(a),
-            _ => Err(unsupported(format!(
-                "`{name}()` would change an array from the data"
-            ))
-            .with_help("Brrrty never changes the build's data; copy it first, for example with `.slice()`")),
+            _ => {
+                let why = format!("`{name}()` would change an array from the data");
+                // 11ty keeps the change: the build refuses the pages that could show it too.
+                let changed = match this {
+                    Val::V(Value::Array(a)) => brrrty_js::traps::collections_of(a),
+                    _ => Vec::new(),
+                };
+                // A list the site's code made is left out: nothing says which pages share it.
+                let shared = !changed.is_empty()
+                    || matches!(this, Val::V(Value::Array(a)) if brrrty_js::traps::plain_data_key(a).is_some());
+                if let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                    && shared
+                {
+                    brrrty_js::traps::note_shared_write(
+                        page,
+                        &why,
+                        changed,
+                        Some(format!("`{name}()`")),
+                    );
+                }
+                Err(unsupported(why).with_help("Brrrty never changes the build's data; copy it first, for example with `.slice()`"))
+            }
         }
     };
     match name {
