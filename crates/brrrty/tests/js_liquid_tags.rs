@@ -203,6 +203,19 @@ fn a_tag_that_writes_to_what_pages_share_is_refused() {
                 "---\npagination: { data: n, size: 1, alias: x }\nn: [1, 2]\nown: { a: 1 }\npermalink: \"paged/{{ x }}/\"\n---\n{{ own.seen }}{% set own seen P %}",
             ),
             ("fine.liquid", "{% set box seen F %}{{ box.seen }}"),
+            // A list that something else gives too is joined to that one's.
+            (
+                "joined.liquid",
+                "---\nobjs: [{ b: 1 }]\n---\n{% set objs.1 seen J %}{{ objs[1].seen }}",
+            ),
+            (
+                "front.liquid",
+                "---\nlist: [{ a: 1, in: [{ b: 1 }] }]\n---\n{% set list.0 seen L %}{% set list.0.in.0 b 2 %}{{ list[0].seen }}{{ list[0].in[0].b }}{{ list | size }}",
+            ),
+            (
+                "twice.liquid",
+                "---\nlist: [&o { a: 1 }, *o]\n---\n{% set list.0 seen T %}{{ list[1].seen }}",
+            ),
             (
                 "after.liquid",
                 "{{ box.seen }}|{{ box.list }}|{{ objs[0].seen }}|{{ comp.seen }}|{{ cfg.seen }}",
@@ -218,13 +231,14 @@ fn a_tag_that_writes_to_what_pages_share_is_refused() {
             "{name}: {text}"
         );
     }
-    for name in ["comp", "alias", "move", "page"] {
+    for name in ["comp", "alias", "move", "page", "joined", "twice"] {
         assert_eq!(s.page(&format!("{name}/index.html")), "", "{name}: {text}");
     }
     assert_eq!(s.page("paged/1/index.html"), "", "{text}");
     assert_eq!(s.page("paged/2/index.html"), "", "{text}");
     assert!(text.contains(SHARED), "{text}");
     assert_eq!(s.page("fine/index.html"), "F", "{text}");
+    assert_eq!(s.page("front/index.html"), "L21", "{text}");
     assert_eq!(s.page("after/index.html"), "|12|||", "{text}");
 }
 

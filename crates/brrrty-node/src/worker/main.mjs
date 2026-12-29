@@ -2735,15 +2735,15 @@ function holdsAny(v, objects) {
   return walkObjects(v, (o) => objects.has(o));
 }
 
-// Each object in `root`, a value of a page's data, with the object and key it is under; null for one
-// that 11ty doesn't copy for the page (it is in a list), or that is in two places. Kept: the values
-// pages share don't change.
+// Each object in `root`, a value of a page's data, with what it is under and whether 11ty doesn't
+// copy it for the page (it is in a list); null for one that is in two places. Kept: the values pages
+// share don't change.
 const placesIn = new WeakMap();
 function objectPlaces(root) {
   let places = placesIn.get(root);
   if (places !== undefined) return places;
   places = new Map();
-  const todo = [[root, { of: null, key: null }]];
+  const todo = [[root, { of: null, listed: false }]];
   while (todo.length !== 0) {
     const [o, place] = todo.pop();
     const known = places.get(o);
@@ -2751,19 +2751,20 @@ function objectPlaces(root) {
     const own = known === undefined ? place : null;
     places.set(o, own);
     if (isItem(o)) continue;
-    const copied = own !== null && isPlainObject11ty(o);
+    const listed = own?.listed || !isPlainObject11ty(o);
     for (const key of Reflect.ownKeys(o)) {
       const d = openDescriptor(o, key);
       const v = d !== undefined && "value" in d ? unwrapProxy(d.value) : null;
-      if (isObject(v) && !utilTypes.isProxy(v)) todo.push([v, copied ? { of: o, key } : null]);
+      if (isObject(v) && !utilTypes.isProxy(v)) todo.push([v, own === null ? null : { of: o, listed }]);
     }
   }
   placesIn.set(root, places);
   return places;
 }
 
-// The writes of one render to the objects in its data.
-function objectWrites() {
+// The writes of one render to the objects in its data. What is under `ownKeys` is the page's alone,
+// in a list too: only its own front matter gives it.
+function objectWrites(ownKeys) {
   // The render's own copy of each object it wrote to.
   const copies = new Map();
 
@@ -2776,7 +2777,8 @@ function objectWrites() {
       const places = objectPlaces(root);
       for (const o of copies.keys()) {
         if (!places.has(o)) continue;
-        if (keyOf.has(o) || places.get(o) === null) throw refuse(`${SHARED_OBJECT} is in more than one place there, or in a list, which 11ty's pages share`);
+        if (keyOf.has(o) || places.get(o) === null) throw refuse(`${SHARED_OBJECT} is in more than one place there`);
+        if (places.get(o).listed && !ownKeys.includes(key)) throw refuse(`${SHARED_OBJECT} is in a list there (\`${key}\`), which 11ty's pages share`);
         keyOf.set(o, key);
       }
     }
@@ -2848,7 +2850,7 @@ function objectWrites() {
             if (was === undefined || !("value" in was) || unwrapProxy(was.value) !== v) moved(v);
             else if (changed.has(v)) d.value = now(v);
           }
-          return Object.create(Object.getPrototypeOf(o), all);
+          return Array.isArray(o) ? Object.defineProperties([], all) : Object.create(Object.getPrototypeOf(o), all);
         };
         for (const key of new Set(keyOf.values())) inside.push([key, now(unwrapProxy(before.get(key).value))]);
       } else {
@@ -6192,7 +6194,15 @@ function fromMarker(w, tag, def) {
       // As many promise steps as 11ty's, which returns a promise it keeps (see `pageAdds`).
       const kept = Promise.resolve(read);
       const template = { read: async () => kept };
-      if (front !== undefined) template.frontMatter = front;
+      if (front !== undefined && !writesFollowed) template.frontMatter = front;
+      else if (front !== undefined) {
+        // In 11ty its lists are those of the page's data, which a tag may write inside.
+        const get = () => {
+          S().itemKeys.add("\0every");
+          return front;
+        };
+        defineProperty(template, "frontMatter", { get, enumerable: true, configurable: true });
+      }
       return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
     case "$as":

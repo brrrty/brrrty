@@ -576,6 +576,8 @@ pub(crate) struct Job<'a> {
     pub gap: Option<&'a str>,
     /// The page is in the collections, which hold its data.
     pub in_collections: bool,
+    /// The keys of `data` that only the page's own front matter gives.
+    pub own_keys: &'a [String],
 }
 
 impl Job<'_> {
@@ -1209,10 +1211,13 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         mode: ChunkMode,
     ) -> Result<Rendered, Problem> {
-        let mut r = self.langs.render_chunked(t, data, mode).map_err(|e| {
-            undefined.extend(e.undefined().iter().cloned());
-            self.problem(&e, job)
-        })?;
+        let mut r = self
+            .langs
+            .render_chunked(t, data, mode, job.own_keys)
+            .map_err(|e| {
+                undefined.extend(e.undefined().iter().cloned());
+                self.problem(&e, job)
+            })?;
         undefined.extend(std::mem::take(&mut r.undefined));
         Ok(r)
     }

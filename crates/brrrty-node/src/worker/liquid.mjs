@@ -189,7 +189,8 @@ function refusalIn(e) {
   return null;
 }
 
-// `run(source, data, file, host)` renders one template. `host` is what Brrrty adds to the engine
+// `run(source, data, file, host, ownKeys)` renders one template. `ownKeys` are the keys of `data`
+// that only the page's own front matter gives. `host` is what Brrrty adds to the engine
 // besides the config's own functions (`LiquidHost` in Rust): `filters` it runs itself, the
 // `bundles`, whether it has the plugin's `{% highlight %}`, and the tags it can't run here.
 //
@@ -342,7 +343,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset, 
     return t;
   };
 
-  const run = async (source, data, file, host) => {
+  const run = async (source, data, file, host, ownKeys) => {
     const missing = new Set();
     const reads = { all: false, names: new Set() };
     // A copy of the top level for the template to write to (`increment` does, and a tag may): see
@@ -380,7 +381,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset, 
     const state = S();
     const outer = state.noteChanges;
     state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
-    const written = copiesObjects && !frozenData ? objectWrites() : null;
+    const written = copiesObjects && !frozenData ? objectWrites(ownKeys) : null;
     const outerWrites = state.objectWrites;
     state.objectWrites = written;
     try {

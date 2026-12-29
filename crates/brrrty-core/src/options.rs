@@ -1026,11 +1026,12 @@ pub type NjkFn = std::sync::Arc<
 pub struct JsLiquid {
     /// The tags' names.
     pub tags: Vec<String>,
-    /// `run(source, data, file, host)`: LiquidJS's render of one template.
+    /// `run(source, data, file, host, own_keys)`: LiquidJS's render of one template.
     pub run: LiquidFn,
 }
 
-/// `(template source, its data, its file, what Brrrty adds to the engine) -> what it gave`:
+/// `(template source, its data, its file, what Brrrty adds to the engine, the keys of the data only
+/// the page's own front matter gives) -> what it gave`:
 /// `{ html, undefined }`, or `{ brrrtyThrew, line, column, file }` (the site's own code threw).
 pub type LiquidFn = std::sync::Arc<
     dyn Fn(
@@ -1038,6 +1039,7 @@ pub type LiquidFn = std::sync::Arc<
             &brrrty_js::Value,
             Option<&str>,
             &brrrty_js::Value,
+            &[String],
         ) -> Result<brrrty_js::Value, String>
         + Send
         + Sync,

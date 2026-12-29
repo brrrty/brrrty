@@ -151,6 +151,9 @@ struct Source {
     unpreprocessed: Option<String>,
     /// The page's own front matter, as `template.frontMatter.data` gives it.
     raw_front: Arc<IndexMap<String, Value>>,
+    /// The keys of the data that come from the page's own front matter and from nowhere else, so
+    /// that nothing in them is another page's too, lists included.
+    own_keys: Vec<String>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -1857,6 +1860,22 @@ fn load_page_inner(
     }
     layout_data.shift_remove("layout");
 
+    // What the site's code gave it may keep and give again.
+    let own_front = virt.is_none() && js.is_none() && !shared.front_js.gave(&full);
+    let elsewhere = |k: &str| {
+        let sources = [&shared.global, &layout_data, &local.data];
+        sources.iter().any(|d| {
+            d.contains_key(k)
+                || (d.keys()).any(|o| o.strip_prefix(crate::data::OVERRIDE_PREFIX) == Some(k))
+        }) || shared.withheld.iter().any(|(w, _)| w == k)
+            || local.js.iter().any(|(w, _)| w == k)
+            || local.js_values.iter().any(|j| j.key == k)
+    };
+    let own_keys: Vec<String> = front
+        .keys()
+        .filter(|k| own_front && shared.langs.js_liquid.is_some() && !elsewhere(k))
+        .cloned()
+        .collect();
     let mut data = page_data(&shared.global, &layout_data, &local.data, &front);
     if let Some(log) = shared.survey
         && data.contains_key("pagination")
@@ -2318,6 +2337,7 @@ fn load_page_inner(
         body: js_text.unwrap_or(body).to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
+        own_keys,
         body_line: source_body_line,
         engines,
         layouts,
@@ -6286,6 +6306,7 @@ fn build_once(
                 traps: &p.source.traps,
                 gap: gap.as_ref().map(|g| g.why.as_str()),
                 in_collections: page_in_collections[i],
+                own_keys: &p.source.own_keys,
             },
             template: page_template[i],
             page_number: p.page_number,

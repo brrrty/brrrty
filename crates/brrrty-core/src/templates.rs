@@ -418,7 +418,7 @@ impl Langs<'_> {
     /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
     /// collections see what a permalink or a computed value wrote).
     pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
-        let r = self.render_chunked(t, data, ChunkMode::Free)?;
+        let r = self.render_chunked(t, data, ChunkMode::Free, &[])?;
         if let (Some(key), Compiled::JsLiquid(w)) = (r.writes.changed(), t) {
             return Err(TplError::Liquid(LiquidError {
                 kind: brrrty_liquid::ErrorKind::Render,
@@ -436,12 +436,14 @@ impl Langs<'_> {
     }
 
     /// Renders `t` with `data`, treating the page's pagination chunk as
-    /// `mode` says (Nunjucks only; Liquid has no such rule).
+    /// `mode` says (Nunjucks only; Liquid has no such rule). `own_keys` are the keys of `data` that
+    /// only the page's own front matter gives.
     pub fn render_chunked(
         &self,
         t: &Compiled,
         data: &Value,
         mode: ChunkMode,
+        own_keys: &[String],
     ) -> Result<Rendered, TplError> {
         match t {
             Compiled::Liquid(t) => self
@@ -472,7 +474,8 @@ impl Langs<'_> {
             }
             Compiled::JsLiquid(w) => {
                 let node = self.js_liquid.as_ref().expect("compiled for LiquidJS");
-                self.run_js_liquid(node, w, data).map_err(TplError::Liquid)
+                self.run_js_liquid(node, w, data, own_keys)
+                    .map_err(TplError::Liquid)
             }
             Compiled::JsNunjucks(w) => {
                 let js = self.js_njk.expect("compiled for the site's environment");
@@ -632,6 +635,7 @@ impl Langs<'_> {
         node: &LiquidInNode<'_>,
         w: &WebcSource,
         data: &Value,
+        own_keys: &[String],
     ) -> Result<Rendered, LiquidError> {
         let error = |message: String, at: Option<(String, usize, usize)>, help: &str| {
             let (template, line, column) = at.unwrap_or_else(|| (w.name.clone(), 1, 1));
@@ -646,7 +650,7 @@ impl Langs<'_> {
             }
         };
         let file = w.path.as_ref().map(|p| p.display().to_string());
-        let out = (node.js.run)(&w.source, data, file.as_deref(), &node.host).map_err(|why| {
+        let out = (node.js.run)(&w.source, data, file.as_deref(), &node.host, own_keys).map_err(|why| {
             let why = why.strip_prefix(brrrty_js::REFUSAL_PREFIX).unwrap_or(&why);
             error(
                 format!(
@@ -898,7 +902,7 @@ mod tests {
     fn node(tags: &[&str]) -> crate::options::JsLiquid {
         crate::options::JsLiquid {
             tags: tags.iter().map(|t| t.to_string()).collect(),
-            run: Arc::new(|_, _, _, _| Err("not run".to_string())),
+            run: Arc::new(|_, _, _, _, _| Err("not run".to_string())),
         }
     }
 

@@ -2028,7 +2028,7 @@ fn liquid_run(
 ) -> brrrty_core::LiquidFn {
     use brrrty_js::functions::{Settle, This};
     std::sync::Arc::new(
-        move |source: &str, data: &Value, file: Option<&str>, host: &Value| {
+        move |source: &str, data: &Value, file: Option<&str>, host: &Value, own: &[String]| {
             let Some(caller) = brrrty_js::functions::installed() else {
                 return Err("Node isn't running".to_string());
             };
@@ -2037,6 +2037,11 @@ fn liquid_run(
                 data.clone(),
                 file.map_or(Value::Undefined, |f| Value::String(f.into())),
                 host.clone(),
+                Value::Array(std::sync::Arc::new(
+                    own.iter()
+                        .map(|k| Value::String(k.as_str().into()))
+                        .collect(),
+                )),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);
