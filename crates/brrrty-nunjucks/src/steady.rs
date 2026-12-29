@@ -64,6 +64,7 @@ impl Held {
             (Held::V(Value::Map(a)), Val::V(Value::Map(b))) => Arc::ptr_eq(a, b),
             (Held::V(a), Val::V(b)) => traps::identical(a, b),
             (Held::Safe(a), Val::Safe(b)) => *a == b.0,
+            // value-wildcard-ok: a value and a `SafeString` are never one
             _ => false,
         }
     }
