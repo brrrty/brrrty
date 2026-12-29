@@ -26,6 +26,9 @@
 //! the definition says which (`{"$as":id,"v":...}`) and the worker changes
 //! that one: what a function kept of it is what the pages have.
 //!
+//! An object 11ty has one of for all pages, not one for each, is defined with `"s":1`
+//! ([`brrrty_js::traps::is_everybodys`]), where the worker goes by that.
+//!
 //! A list or object nothing else holds (one a template made for a call)
 //! goes in the request itself and is forgotten.
 //!
@@ -980,7 +983,12 @@ impl Writer<'_> {
                 return Err(why);
             }
         };
-        let _ = write!(text, ",\"n\":{}}}", self.table.flags.len() - start);
+        let _ = write!(text, ",\"n\":{}", self.table.flags.len() - start);
+        // The worker may get an element before the list it is in: it can't tell whose it is.
+        if matches!(v, Value::Object(o) if !is_page_data(o)) && brrrty_js::traps::is_everybodys(p) {
+            text.push_str(",\"s\":1");
+        }
+        text.push('}');
         self.table.holds.push(v.clone());
         let line: Arc<str> = Arc::from(text);
         let dynamic = flags & DYNAMIC != 0;
