@@ -240,7 +240,7 @@ fn what_a_callback_writes_onto_pages_in_an_unknown_order_is_withheld() {
 const WITH_ORIGIN: [(&str, &str); 3] = [
     (
         "_data/eleventyComputed.js",
-        "module.exports = { origin: (data) => data.page.filePathStem.startsWith(\"/p/\")
+        "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
   ? ({ data: { settings: { iso: { slug: \"iso-100\", readable: \"100\" } }, list: [{ a: 1 }], title: \"T\" } })
   : null };\n",
     ),
