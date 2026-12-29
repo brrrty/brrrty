@@ -209,6 +209,8 @@ const forgotten = new WeakSet();
 // stand for: a value that holds one crosses with that key `undefined`,
 // which Brrrty traps when a template reads it, as in a page of its own.
 const trapGetters = new WeakSet();
+// The values `trapOnUse` put under such a key: a copy of the object holds the value itself.
+const useTraps = new WeakSet();
 // The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
 // value it gave, and no longer shows that reading it ran code.
 const getterKeys = new Set();
@@ -388,7 +390,9 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
         if (key !== was) return false;
         const d = ownDescriptor(v, key);
         if (!d.enumerable) return false;
-        if (!("value" in d)) {
+        if (useTraps.has(d.value) && TRAP_KEYS.has(key)) {
+          if (item === null || item.$u !== 1) return false;
+        } else if (!("value" in d)) {
           if (d.get === undefined || !trapGetters.has(d.get) || !TRAP_KEYS.has(key) || item === null || item.$u !== 1) return false;
         } else if (key === "eleventyComputed") {
           // Its objects are noted by the way there: only one Brrrty has is known to be the same.
@@ -547,7 +551,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
           item = { $x: "a key with a lone surrogate" };
         } else {
           const desc = ownDescriptor(v, key);
-          if (desc && desc.get && trapGetters.has(desc.get) && TRAP_KEYS.has(key)) {
+          if (desc && TRAP_KEYS.has(key) && (trapGetters.has(desc.get) || useTraps.has(desc.value))) {
             item = { $u: 1 };
           } else if (desc && desc.get) {
             getterKeys.add(key);

@@ -1302,7 +1302,8 @@ pub struct CollectionPage {
     pub tags: Vec<String>,
 }
 
-/// A page in a [`CollectionInput`] that Brrrty can't date.
+/// A page Brrrty left out of a [`CollectionInput`], so it has no place in it: it can't date it, or
+/// it paginates a collection that failed.
 #[derive(Debug, Clone)]
 pub struct UndatedPage {
     pub input_path: String,

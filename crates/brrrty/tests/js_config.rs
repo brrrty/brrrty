@@ -10330,7 +10330,42 @@ fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
     );
     let said = text(&o);
     assert!(!t.path().join("_site/list.txt").exists(), "{said}");
-    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+    assert!(said.contains("a page Brrrty couldn't build"), "{said}");
+}
+
+/// A paginator of a collection that failed is left out, and so is every list it would be in. Its
+/// date is fine, so the refusal must not blame one (brrrty#1128).
+#[test]
+fn a_list_holding_a_refused_paginator_does_not_blame_its_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("broken", (col) => { throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/pages.njk",
+                "---\npagination: {data: collections.broken, size: 1, alias: one}\npermalink: \"pages/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.all %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    assert!(!t.path().join("_site/list.txt").exists(), "{said}");
+    assert!(
+        said.contains("holds src/pages.njk, a page Brrrty couldn't build"),
+        "{said}"
+    );
+    assert!(!said.contains("date"), "{said}");
 }
 
 /// `getFilter("slugify")` while the config loads is 11ty's own filter, callable later in a

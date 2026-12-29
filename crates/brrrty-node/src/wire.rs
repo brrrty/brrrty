@@ -595,6 +595,14 @@ fn trap_on_use(out: &mut String, why: &str) {
     out.push_str(",\"u\":1}");
 }
 
+/// A key that is `""` while the config's collection callbacks run, and a trap after: a computed
+/// function sets it once the collections are made.
+fn trap_after_collections(out: &mut String, why: &str) {
+    out.push_str("{\"$t\":");
+    string(out, why);
+    out.push_str(",\"u\":2}");
+}
+
 /// Why reading a [`Value::Refused`] refuses.
 pub(crate) fn refused_reason(what: &str) -> String {
     format!("reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly")
@@ -1135,9 +1143,14 @@ impl Writer<'_> {
             }
         }
         if let Some(keys) = brrrty_js::traps::withheld_keys(o) {
+            let empty = brrrty_js::traps::empty_until_run_keys(o);
             for k in keys.iter().filter(|k| !o.contains_key(k.as_str())) {
                 entry(out, k);
-                trap(out, &withheld_reason(k));
+                if empty.as_ref().is_some_and(|e| e.contains(k)) {
+                    trap_after_collections(out, &withheld_reason(k));
+                } else {
+                    trap(out, &withheld_reason(k));
+                }
                 if escaped {
                     out.push(']');
                 }
