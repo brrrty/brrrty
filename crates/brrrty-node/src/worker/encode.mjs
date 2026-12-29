@@ -35,6 +35,7 @@ const ownDescriptors = Object.getOwnPropertyDescriptors;
 // code may put something else in the global one's place, or delete it.
 // eslint-disable-next-line no-shadow-restricted-names, no-redeclare
 const Error = globalThis.Error;
+const errorToString = Error.prototype.toString;
 const reflectOwnDescriptor = Reflect.getOwnPropertyDescriptor;
 const objectIsFrozen = Object.isFrozen;
 const objectFreeze = Object.freeze;
@@ -153,13 +154,15 @@ function inheritedNames(v) {
 
 // The text `String(v)` gives for an instance of a class the site (or a package) wrote, whose
 // `toString` is JavaScript code (not a built-in's), or undefined for any other object. A template
-// can print it as 11ty does; every other use of it is refused, as its parts don't cross.
+// can print it as 11ty does; every other use of it is refused, as its parts don't cross. An
+// `Error` too, whose built-in `toString` gives its name and message.
 function classInstanceText(v) {
   try {
-    if (!isSiteInstance(v)) return undefined;
+    const error = utilTypes.isNativeError(v);
+    if (!error && !isSiteInstance(v)) return undefined;
     const fn = v.toString;
     if (typeof fn !== "function" || fn === Object.prototype.toString) return undefined;
-    if (Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
+    if (!(error && fn === errorToString) && Function.prototype.toString.call(fn).includes("[native code]")) return undefined;
     // Each engine prints it its own way (LiquidJS with `String(v)`, which runs `Symbol.toPrimitive`
     // first; Nunjucks with `toString()` on every print): refuse unless all of them agree.
     const text = fn.call(v);

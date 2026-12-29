@@ -69,10 +69,14 @@ pub struct NunjucksThis<'a> {
 }
 
 /// How a call's result is used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Settle {
     /// Await a promise, as Liquid and 11ty's computed data do.
     Await,
+    /// Await a promise, and where it rejects take the reason as the result, as Liquid filters do
+    /// before LiquidJS 10.9.1 (see [`crate::liquidjs_keeps_rejections`]). A function that throws
+    /// before it returns still fails.
+    AwaitOrReason,
     /// Take the result as it is, as Nunjucks does: a promise can't cross.
     AsIs,
 }

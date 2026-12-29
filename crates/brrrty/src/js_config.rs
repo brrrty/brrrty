@@ -914,6 +914,12 @@ fn add_filters(
         return;
     };
     let version = brrrty_js::eleventy_version(root);
+    // LiquidJS awaits what a filter returns; an older one takes a rejection's reason as the value.
+    let liquid_filter = if brrrty_js::liquidjs_keeps_rejections(root) {
+        Settle::AwaitOrReason
+    } else {
+        Settle::Await
+    };
     let mut eleventy = Value::from_json(&serde_json::json!({
         "version": version.coerced(),
         "generator": version.generator(),
@@ -1234,7 +1240,11 @@ fn add_filters(
         }
         if engine != FilterEngine::Nunjucks {
             let run = make(
-                Settle::Await,
+                if shortcode.is_some() {
+                    Settle::Await
+                } else {
+                    liquid_filter
+                },
                 if shortcode.is_some() {
                     LIQUID_SHORTCODE_THIS
                 } else {

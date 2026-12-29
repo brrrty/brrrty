@@ -8289,6 +8289,17 @@ function describeFn(fn) {
   return text;
 }
 
+// What a Liquid filter's promise gives before LiquidJS 10.9.1: its `toPromise` takes the reason of
+// a rejection on a generator's last step as the value. (An async function returns it, so a reason
+// that is itself a promise is awaited, and fails if it rejects.)
+async function orReason(promise) {
+  try {
+    return await promise;
+  } catch (e) {
+    return e;
+  }
+}
+
 // Run one call, once, as 11ty does. The reply's `refused` when it can't
 // be used exactly. With `stays`, plain text comes back as `value` alone, not encoded.
 // A promise of that only where the call gives something to wait for: a site may make tens of
@@ -8368,7 +8379,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
         if (moved !== null) movedLists = [...reordered.keys()];
       }
     }
-    if (settle === "await") {
+    if (settle === "await" || settle === "awaitOrReason") {
       if (isObject(value)) return waitFor(value);
     } else if (value && typeof value.then === "function" && typeof value.catch === "function") {
       // Not awaited, as Nunjucks doesn't: don't let a rejection end Node.
@@ -8383,7 +8394,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   async function waitFor(value) {
     lists?.waits();
     try {
-      value = await value;
+      value = await (settle === "awaitOrReason" ? orReason(value) : value);
     } catch (e) {
       return use(threw(e));
     }
@@ -8906,7 +8917,7 @@ function callFunction(req) {
   }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
-  const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
+  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
   const waited = utilTypes.isPromise(r);
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);
