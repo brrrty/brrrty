@@ -5619,6 +5619,43 @@ if (!walkOnly) {
   setFn(process, "emit", disguise(standIn, original));
 }
 
+// A promise nothing can settle any more (`new Promise(() => {})`, a callback never called)
+// would leave its request unanswered for ever: 11ty's Node exits there, but stdin keeps this
+// one up. So once requests wait and Brrrty has sent nothing for a while, stdin stops holding
+// Node up, and `beforeExit` says whether anything else does. It must say so twice, a while
+// apart: the first time, a timer the site let go of (`unref`) may still be due.
+const IDLE_CHECK_MS = 5000;
+let heard = 0; // Pieces of stdin read.
+let heardAtCheck = -1;
+let idleAt = -1; // `heard` when Node was last found with nothing to do.
+let letGo = false;
+function checkIdle() {
+  // A question's answer comes on stdin: Brrrty is working on it.
+  if (waiting.size > 0 && laterAnswers.size === 0 && heard === heardAtCheck) {
+    letGo = true;
+    process.stdin.unref?.();
+  }
+  heardAtCheck = heard;
+  realSetTimeout(checkIdle, IDLE_CHECK_MS).unref();
+}
+realSetTimeout(checkIdle, IDLE_CHECK_MS).unref();
+
+function holdOn() {
+  if (!letGo) return;
+  letGo = false;
+  process.stdin.ref?.();
+}
+
+process.on("beforeExit", () => {
+  if (!letGo) return;
+  holdOn();
+  if (idleAt !== heard) {
+    idleAt = heard;
+    return;
+  }
+  for (const stop of waiting) stop({ refused: "a function returned a promise that never settles: nothing is left running that could settle it" });
+});
+
 // What `run` replies, or that the build is sent back, whichever is first.
 function untilSentBack(run) {
   return new Promise((resolve, reject) => {
@@ -9246,6 +9283,8 @@ recordImageBuiltIns();
 {
   let pieces = [];
   process.stdin.on("data", (chunk) => {
+    heard++;
+    holdOn();
     let from = 0;
     for (;;) {
       const nl = chunk.indexOf(10, from);
