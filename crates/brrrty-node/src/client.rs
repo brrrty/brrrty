@@ -2928,6 +2928,7 @@ impl Worker {
                 brrrty_js::traps::note_item_key(key);
             }
         }
+        note_kept_writes(&reply);
         for id in reply
             .get("held")
             .and_then(Json::as_array)
@@ -4811,6 +4812,14 @@ fn kill_group(pid: u32) {
         unsafe {
             libc::killpg(pid, libc::SIGKILL);
         }
+    }
+}
+
+/// The pages a reply says wrote to an object the site's code kept (`noteKept` in the worker).
+pub(crate) fn note_kept_writes(reply: &Json) {
+    let pages = reply.get("keptWrites").and_then(Json::as_array);
+    for page in pages.into_iter().flatten().filter_map(Json::as_str) {
+        brrrty_js::traps::note_kept_write(page);
     }
 }
 

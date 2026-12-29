@@ -435,7 +435,7 @@ fn add_links(own: &mut Data, n: usize, count: usize, l: &Links) {
 /// keys first, then the overlay's own; plain objects on both sides merge.
 fn overlay_data(fallback: &Data, overlay: &Data) -> Data {
     let mut out = Data::with_capacity(fallback.len() + overlay.len());
-    for (k, f) in Value::js_entries(fallback) {
+    for (k, f) in Value::js_entries_unseen(fallback) {
         let v = match overlay.get(k.as_str()) {
             None => f.clone(),
             Some(Value::Object(o)) => match f {

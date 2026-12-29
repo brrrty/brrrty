@@ -77,7 +77,8 @@ class ComputedDataProxy {
     return Array.isArray(data) || isPlainObject11ty(data);
   }
 
-  getProxyData(data, keyRef) {
+  // `seen` is `data` as the function is to see it.
+  getProxyData(data, keyRef, seen = data) {
     // WARNING: SIDE EFFECTS (as in 11ty): keys not set yet become "".
     if (this.computedKeys) {
       for (const key of this.computedKeys) {
@@ -86,7 +87,7 @@ class ComputedDataProxy {
         }
       }
     }
-    return this._getProxyData(data, keyRef);
+    return this._getProxyData(seen, keyRef);
   }
 
   _getProxyForObject(dataObj, keyRef, parentKey = "") {
@@ -154,9 +155,9 @@ class ComputedDataProxy {
   }
 
   // The list, or a promise of it where `fn` returns a promise.
-  findVarsUsed(fn, data = {}) {
+  findVarsUsed(fn, data = {}, seen = data) {
     const keyRef = new Set();
-    const proxyData = this.getProxyData(data, keyRef);
+    const proxyData = this.getProxyData(data, keyRef, seen);
     const result = fn(proxyData);
     const list = () => Array.from(keyRef);
     return typeof result?.then === "function" ? Promise.resolve(result).then(list) : list();

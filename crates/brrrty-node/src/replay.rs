@@ -882,6 +882,7 @@ impl<'a> AtOnce<'a> {
         same: &mut impl FnMut(&Json, &Json) -> bool,
     ) -> Result<(), Failure> {
         let r = &self.calls.records[i];
+        note_kept(got);
         // The very same text says all, and a large one takes long to read. One that names what the
         // call added is never the same: here that isn't in it.
         let gave = [r#"{"ok":"#, r#"{"waits":true,"ok":"#];
@@ -1627,6 +1628,7 @@ struct Handed(HashMap<u64, (Arc<Record>, Box<str>)>);
 impl Handed {
     /// Whether the replay may go on after a reply. `same`: it is the first run's.
     fn judge(&mut self, r: &Arc<Record>, got: &str, same: bool) -> Result<(), Failure> {
+        note_kept(got);
         let both = |key: &str| {
             [&*r.body, got]
                 .iter()
@@ -1669,6 +1671,13 @@ fn steady(got: &Frame) -> Result<(), Failure> {
             None,
         )),
         None => Err(runtime("the replay check got a reply it can't read")),
+    }
+}
+
+/// See [`crate::client::note_kept_writes`].
+fn note_kept(got: &str) {
+    if got.contains("\"keptWrites\"") {
+        crate::client::note_kept_writes(&parse(got));
     }
 }
 
@@ -1949,6 +1958,7 @@ fn result(body: &str) -> Json {
         // Told once each, by the build's worker alone.
         o.remove("held");
         o.remove("itemWrites");
+        o.remove("keptWrites");
         // What a render read isn't what it gives: one that remembers a text reads less.
         o.remove("names");
     }
