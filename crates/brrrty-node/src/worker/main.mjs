@@ -8292,10 +8292,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   const linked = link !== null && (link.keep !== null || link.owned !== null);
   const menu = page === null && !linked ? navigationReply(fn, args) : null;
   const made = menu?.replies.get(menu.key);
-  if (made !== undefined) {
-    navigationHits++;
-    return { okText: made };
-  }
+  if (made !== undefined) return navigationAgain(made);
   let moved = null;
   // The lists of `moved`: where the call is refused for something else, 11ty still keeps their order.
   let movedLists = [];
@@ -8442,7 +8439,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
-    if (menu !== null) menu.replies.set(menu.key, text);
+    if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
     return { okText: text, value: result, moved, ...chained() };
   }
 }
@@ -9038,14 +9035,16 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
   if (r.refused !== undefined) return without({ refused: r.refused, impure: r.impure, dropShared: r.dropShared });
   let writes = null;
   if (follower !== null) {
-    const cant = { refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` };
-    if (!follower.settle()) return without(cant);
+    // Worded only where it is needed: finding a function's place takes the inspector about a second
+    // where many files are loaded.
+    const cant = () => without({ refused: `${describeFn(fn)} puts something on another page's data that Brrrty can't follow` });
+    if (!follower.settle()) return cant();
     if (returnsWritten(r.value)) {
       return without({ refused: `${describeFn(fn)} returns a list or object it wrote onto a page's data, which later pages may add to; return a copy instead` });
     }
     if (adds || req.writes === "all") {
       writes = follower.all();
-      if (writes === null) return without(cant);
+      if (writes === null) return cant();
       if (writes.length === 0) writes = null;
     } else if (follower.wrote) {
       writes = [];
