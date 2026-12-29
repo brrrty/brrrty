@@ -3053,13 +3053,22 @@ impl Worker {
     /// The files the site's code looked for and didn't find since this was last asked, and that
     /// are there now: what the replay check's workers must not find either (see the worker's
     /// `fileMisses`).
-    fn missed_files(&mut self) -> Result<Json, RuntimeFailure> {
+    ///
+    /// `left_out`: they don't run eleventy-img's passes, whose lookups then don't count. The
+    /// second value is whether there were any such.
+    fn missed_files(&mut self, left_out: bool) -> Result<(Json, bool), RuntimeFailure> {
         if self.replays.is_none() {
-            return Ok(Json::Array(Vec::new()));
+            return Ok((Json::Array(Vec::new()), false));
         }
-        let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
+        let text = op_text("missedFiles", |t| {
+            if left_out {
+                t.push_str(",\"leftOut\":true");
+            }
+        });
+        let mut frame = self.exchange(&text, None, "the files")?;
         self.encoded = frame.head["encoded"].take();
-        Ok(frame.head["missed"].take())
+        let passed = frame.head.get("passed").and_then(Json::as_bool) == Some(true);
+        Ok((frame.head["missed"].take(), passed))
     }
 
     /// Have the replays run the calls made so far, and not run yet, while the build goes on. How
@@ -3165,7 +3174,7 @@ impl Worker {
 
     /// Why what the replays made of the planned calls says nothing, if so. `missed` is
     /// [`Worker::missed_files`] now.
-    fn unsure(&self, missed: &Json, left: &[u64]) -> Option<String> {
+    fn unsure(&self, missed: &Json, passed: bool, left: &[u64]) -> Option<String> {
         let a = self.ahead.as_ref()?;
         let sent = || a.made.values();
         let why = if let Some(why) = &a.unsure {
@@ -3174,7 +3183,7 @@ impl Worker {
             "not every call was made"
         } else if sent().zip(sent().skip(1)).any(|(a, b)| a >= b) {
             "the calls weren't made in their order"
-        } else if missed.as_array().is_none_or(|m| !m.is_empty()) {
+        } else if passed || missed.as_array().is_none_or(|m| !m.is_empty()) {
             "a file was looked for before it was there"
         } else if !left.is_empty()
             || (self.call_log.iter()).any(|r| brrrty_js::functions::is_superseded(r.unit))
@@ -3310,7 +3319,7 @@ impl Worker {
         // Nothing to check: no page called a function, and no template or
         // template or directory data file loaded.
         self.note_walk();
-        let missed = match self.missed_files() {
+        let (missed, passed) = match self.missed_files(images_held) {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
@@ -3340,7 +3349,7 @@ impl Worker {
             }
         }
         // Those checked while they were made aren't checked again, unless that says nothing.
-        let unsure = self.unsure(&missed, left);
+        let unsure = self.unsure(&missed, passed, left);
         let ahead = self.ahead.take();
         let done: HashSet<u64> = ahead
             .into_iter()
@@ -4291,8 +4300,8 @@ impl JsRuntime for Worker {
     }
 
     fn begin_calls(&mut self) -> JsResult<()> {
-        self.load_missed = match self.missed_files() {
-            Ok(m) => m,
+        self.load_missed = match self.missed_files(false) {
+            Ok((m, _)) => m,
             Err(f) => return JsResult::Failed(f),
         };
         let frame = match self.exchange(&op_text("callsBegin", |_| {}), None, "the data files") {

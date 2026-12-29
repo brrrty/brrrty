@@ -50,6 +50,8 @@ function freshState() {
     imagePass: false,
     // It ended, and needs no replay if `imagesHeld`.
     imageOnly: false,
+    // The files an `imagePass` was told aren't there, until it ends (see `fileMisses`).
+    imageMisses: null,
     wrote: false,
     // What it wrote to, `null` for something that isn't known (see `wroteTo`).
     writes: new Set(),
@@ -253,7 +255,10 @@ const root = process.cwd();
 // Only the answers count, never a file's time: it doesn't say who wrote the file, or whether the
 // build had seen it (a handler's tool may leave a file it made before as it is).
 // `wrote`: the site's code changed a file, or ran a program that may have.
-const fileMisses = { counts: new Map(), hide: new Map(), paused: false, wrote: false };
+// `images`: the counts of the passes that are replayed only if eleventy-img's are (`imagesHeld`).
+// A pass left out repeats no lookup, so its count would hide the image from whoever asks next.
+const fileMisses = { counts: new Map(), images: new Map(), hide: new Map(), paused: false, wrote: false };
+const countMiss = (map, p, n = 1) => map.set(p, (map.get(p) ?? 0) + n);
 // The replays run the layouts' calls and the transforms while the build's own transforms run, and
 // may come to one before the build does (`leaveFiles`). Meanwhile they change no file: a write that
 // would change nothing is left out, and any other throws. What the replay gave is then not used
@@ -302,7 +307,10 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   const missed = (p) => {
     if (replay || fileMisses.paused) return;
     const abs = counted(p);
-    if (abs !== null) fileMisses.counts.set(abs, (fileMisses.counts.get(abs) ?? 0) + 1);
+    if (abs === null) return;
+    const pass = S().imageMisses;
+    if (pass !== null) pass.push(abs);
+    else countMiss(fileMisses.counts, abs);
   };
   // A call that failed for a file that is there (one it may not read) found it.
   const failed = (p) => {
@@ -9600,6 +9608,10 @@ async function handle(req) {
       // The replays start on what is asked here. One that finds a file emptied and not written yet
       // would write it too, and empty it again when it is whole.
       await filesWritten();
+      // `leftOut`: the order check leaves eleventy-img's passes out. `passed`: they missed some.
+      const passed = req.leftOut === true && fileMisses.images.size > 0;
+      if (req.leftOut !== true) for (const [p, n] of fileMisses.images) countMiss(fileMisses.counts, p, n);
+      fileMisses.images.clear();
       const missed = [...fileMisses.counts].filter(([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
@@ -9610,7 +9622,7 @@ async function handle(req) {
       });
       fileMisses.counts.clear();
       fileMisses.wrote = false;
-      return { ok: null, missed, wrote, encoded: encodedSoFar() };
+      return { ok: null, missed, passed, wrote, encoded: encodedSoFar() };
     }
     case "filesWritten": {
       await filesWritten();
@@ -10234,6 +10246,7 @@ function beginRequest(req, overlapped) {
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
+  s.imageMisses = null;
   s.pageOwner = null;
   s.reached = new WeakSet();
   activeIds.add(req.id);
@@ -10307,7 +10320,12 @@ function endRequest(req, run, reply) {
   // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
   // follows the time.
   const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
-  frame(s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r", req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
+  const kind = s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r";
+  if (s.imageMisses !== null) {
+    for (const p of s.imageMisses) countMiss(kind === "i" ? fileMisses.images : fileMisses.counts, p);
+    s.imageMisses = null;
+  }
+  frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
   // `together` isn't here: only a replay is sent it, and a replay doesn't look at the data.

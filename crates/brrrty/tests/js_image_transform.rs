@@ -260,7 +260,7 @@ fn a_later_transform_finds_the_images_of_a_pass_left_out() {
         return;
     }
     for (read, want) in [
-        ("fs.statSync('_site' + m[1]).size", "9"),
+        ("fs.statSync('_site' + m[1]).size", "10"),
         ("fs.existsSync('_site' + m[1])", "true"),
     ] {
         let t = site(
