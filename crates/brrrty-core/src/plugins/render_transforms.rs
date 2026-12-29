@@ -10,8 +10,8 @@ use std::sync::{Arc, RwLock};
 
 use brrrty_js::Value;
 
-/// `(html, the entry's page, the base URL)`, as the build runs a feed entry's transforms.
-pub(crate) type Run<'a> = dyn Fn(&str, &Value, &str) -> Result<String, String> + Sync + 'a;
+/// `(html, the page, the base URL as given)`, as the build runs a feed entry's transforms.
+pub(crate) type Run<'a> = dyn Fn(&str, &Value, &Value) -> Result<String, String> + Sync + 'a;
 
 struct Raw(*const Run<'static>);
 
@@ -46,7 +46,7 @@ impl Hook {
         Guard(self.clone())
     }
 
-    fn call(&self, html: &str, page: &Value, base: &str) -> Result<String, String> {
+    fn call(&self, html: &str, page: &Value, base: &Value) -> Result<String, String> {
         let slot = self.0.read().unwrap_or_else(|e| e.into_inner());
         match slot.as_ref() {
             // SAFETY: see `open`; the read lock is held for the call.
@@ -59,14 +59,23 @@ impl Hook {
 }
 
 /// The filter: `content | renderTransforms(page, base)`. `page` is the template's own `page`
-/// when left out. `url_step` says whether 11ty's HTML `<base>` plugin is on (its URL callback is
-/// what `base` is for) and `path_prefix` is the plugin's own base when `base` is left out.
-pub fn filter(
-    hook: Hook,
-    url_step: bool,
-    path_prefix: Option<String>,
-) -> brrrty_liquid::ArgsFilterFn {
+/// when left out. The HTML `<base>` plugin falls back to its own base when `base` is left out.
+pub fn filter(hook: Hook) -> brrrty_liquid::ArgsFilterFn {
     Arc::new(move |input, args, ctx| {
+        // 11ty gives its transforms the value as it is; the ones here take text.
+        let what = match input {
+            Value::String(_) => None,
+            Value::Undefined => Some("undefined"),
+            Value::Null => Some("null"),
+            Value::Bool(_) => Some("a boolean"),
+            Value::Number(_) => Some("a number"),
+            _ => Some("an object"),
+        };
+        if let Some(what) = what {
+            return Err(format!(
+                "`renderTransforms` was given {what}, not text: 11ty hands that to the site's transforms as it is, which Brrrty can't do yet"
+            ));
+        }
         let html = input.to_js_string();
         let page = match args.first() {
             Some(p) if p.js_truthy() => p.clone(),
@@ -74,15 +83,8 @@ pub fn filter(
             _ if brrrty_js::functions::js_caller().is_some() => brrrty_js::functions::this_page()?,
             _ => ctx.page.clone().unwrap_or(Value::Undefined),
         };
-        // `this.baseHref || opts.baseHref`: the plugin only runs when one of them isn't `/`.
-        let base = match args.get(1) {
-            Some(b) if b.js_truthy() => b.to_js_string(),
-            _ => path_prefix.clone().unwrap_or_else(|| "/".to_string()),
-        };
-        if !url_step || base == "/" {
-            return Err("Brrrty runs `renderTransforms` only with the HTML `<base>` plugin (or the RSS plugin) and a base URL, which the filter's third argument gives: this call has neither, and Brrrty doesn't run the site's other transforms on their own yet".to_string());
-        }
-        hook.call(&html, &page, &base)
+        let base = args.get(1).unwrap_or(&Value::Undefined);
+        hook.call(&html, &page, base)
             .map(|s| Value::String(s.into()))
     })
 }
