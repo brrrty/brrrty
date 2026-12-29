@@ -8313,20 +8313,25 @@ function heldBy(o) {
 
 // Whether `o` still holds `held`. Lists and objects without a getter, nearly all there are, are
 // compared where they are: this runs after every call that may change one.
+// The worker's view of an item is the item: `lentCall` may put one where the other was.
+function isStill(a, b) {
+  return Object.is(a, b) || Object.is(unwrapProxy(a), unwrapProxy(b));
+}
+
 function stillHolds({ o, plain }, held) {
   if (Array.isArray(o)) {
     if (o.length !== held.length) return false;
-    for (let i = 0; i < held.length; i++) if (!Object.is(o[i], held[i])) return false;
+    for (let i = 0; i < held.length; i++) if (!isStill(o[i], held[i])) return false;
     return true;
   }
   if (plain) {
     const keys = Object.keys(o);
     if (keys.length * 2 !== held.length) return false;
-    for (let i = 0; i < keys.length; i++) if (keys[i] !== held[2 * i] || !Object.is(o[keys[i]], held[2 * i + 1])) return false;
+    for (let i = 0; i < keys.length; i++) if (keys[i] !== held[2 * i] || !isStill(o[keys[i]], held[2 * i + 1])) return false;
     return true;
   }
   const now = heldBy(o);
-  return now.length === held.length && now.every((x, i) => Object.is(x, held[i]));
+  return now.length === held.length && now.every((x, i) => isStill(x, held[i]));
 }
 
 // Whether `o` is an object whose properties can be read without running code.
