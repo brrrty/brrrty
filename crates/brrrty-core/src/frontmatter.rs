@@ -515,6 +515,31 @@ mod tests {
         m["v"].clone()
     }
 
+    /// The closing quote alone on its line, indented less than the block: what 11ty 2.0.1 and
+    /// 3.1.8 give. 2.0.1 also keeps the blank before the break.
+    #[test]
+    fn closing_quote_alone_at_column_zero() {
+        for (text, old, new) in [
+            ("\"one two. \n\"", "one two.  ", "one two. "),
+            ("'one two. \n'", "one two.  ", "one two. "),
+            ("\"one two.\n\"", "one two. ", "one two. "),
+            ("'one two.\n'", "one two. ", "one two. "),
+            ("\"one\ntwo\n\"", "one two ", "one two "),
+            ("\"one\n\n\"", "one\n", "one\n"),
+            ("\"one\r\n\"", "one ", "one "),
+            ("\n  e: \"one\n\"", "one ", "one "),
+            ("\n  - \"one\n\"\n  - two", "one ", "one "),
+        ] {
+            let scalar = |v: Value| match v {
+                Value::Object(o) => o["e"].clone(),
+                Value::Array(a) => a[0].clone(),
+                v => v,
+            };
+            assert_eq!(scalar(vk(text)), Value::String(old.into()), "2.x: {text:?}");
+            assert_eq!(scalar(v(text)), Value::String(new.into()), "3.x: {text:?}");
+        }
+    }
+
     #[test]
     fn multiline_flow_scalar_continuation_at_column_zero() {
         let (m, _) = split_front_matter(
