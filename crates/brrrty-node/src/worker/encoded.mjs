@@ -51,9 +51,11 @@ function encodedIs(file) {
 // The sources hashed last, newest first: `[copy, hash]`. A site makes several files of one, each from
 // a copy of its bytes, and each is looked at before and after: comparing takes far less than hashing.
 // The copies are Brrrty's own, so what the site does to its bytes shows.
+// Many are made at the same time, so what is kept is limited by its size.
 const sourcesHashed = [];
-const SOURCES_KEPT = 8;
-const SOURCE_KEPT_MAX = 16 * 1024 * 1024;
+const SOURCES_KEPT = 256;
+const SOURCE_BYTES_KEPT = 64 * 1024 * 1024;
+let sourceBytes = 0;
 function sourceHash(bytes) {
   const at = sourcesHashed.findIndex(([copy]) => copy.length === bytes.length && copy.equals(bytes));
   if (at !== -1) {
@@ -62,13 +64,14 @@ function sourceHash(bytes) {
     return known[1];
   }
   encodedHashes++;
-  if (bytes.length > SOURCE_KEPT_MAX) return sha256(bytes);
+  if (bytes.length > SOURCE_BYTES_KEPT / 4) return sha256(bytes);
   // Memory of its own, not Node's shared pool.
   const copy = Buffer.allocUnsafeSlow(bytes.length);
   bytes.copy(copy);
   const hash = sha256(copy);
   sourcesHashed.unshift([copy, hash]);
-  if (sourcesHashed.length > SOURCES_KEPT) sourcesHashed.pop();
+  sourceBytes += copy.length;
+  while (sourcesHashed.length > SOURCES_KEPT || sourceBytes > SOURCE_BYTES_KEPT) sourceBytes -= sourcesHashed.pop()[0].length;
   return hash;
 }
 
