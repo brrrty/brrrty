@@ -67,6 +67,18 @@ fn wrote(t: &tempfile::TempDir, o: &Output, want: &str) {
     assert_eq!(got, want, "{}", text(o));
 }
 
+/// The handler ran, and one warning names what it reads.
+fn warned(o: &Output, name: &str) {
+    let out = text(o);
+    assert!(o.status.success(), "{out}");
+    let warnings: Vec<_> = (out.lines())
+        .filter(|l| l.contains("Brrrty can't tell whether"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{out}");
+    assert!(warnings[0].contains(&format!("reads `{name}`")), "{out}");
+    assert!(!out.contains("one page at a time"), "{out}");
+}
+
 const WRITES_LOG: &str = r#"c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|")));"#;
 const URLS: &str = "/a/|/b/|/c/|/d/|/e/|/f/|/g/|/h/";
 
@@ -716,40 +728,69 @@ exports.launch = () => new Browser();
     }
 }
 
-/// The parts of a value that aren't the process's still count, in one text with it too.
+/// Texts that hold what is the process's differ in every replay: that proves nothing of the order, so
+/// the handler runs, with a warning, in every build alike.
 #[test]
-fn a_log_with_the_process_in_it_is_in_11tys_order_or_refused() {
+fn what_may_be_the_processs_is_run_with_a_warning() {
     if !has_node() {
         return;
     }
-    for push in [
-        "log.push(d.page.url + process.pid);",
-        "log.push({ u: d.page.url, pid: process.pid, toString() { return this.u + this.pid; } });",
+    for (state, render, after) in [
+        (
+            "const v = [];",
+            "v.push(d.page.url + process.pid);",
+            "v.join();",
+        ),
+        // A temporary folder for each page, whose names have any shape.
+        (
+            "const v = {};",
+            r#"v[d.page.url] = fs.mkdtempSync(require("path").join(require("os").tmpdir(), "nt-"));"#,
+            "for (const k in v) fs.rmSync(v[k], { recursive: true });",
+        ),
+        (
+            "const v = new Map();",
+            r#"v.set(d.page.url, fs.mkdtempSync(require("path").join(require("os").tmpdir(), "nt-")));"#,
+            "for (const f of v.values()) fs.rmSync(f, { recursive: true });",
+        ),
+        // The order of its keys is lost, and its values are the process's.
+        (
+            "const v = {};",
+            "v[d.page.url] = process.pid;",
+            "Object.keys(v).join();",
+        ),
+        ("let v;", "v ??= process.pid;", "if (!v) throw 1;"),
     ] {
-        let setup = r#"const log = [];
-  c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|").replaceAll(String(process.pid), "")));"#;
-        let (t, o) = build(setup, push, &[]);
-        wrote(&t, &o, URLS);
+        let setup = format!(
+            "{state}\n  c.on(\"eleventy.after\", () => {{ {after} fs.writeFileSync(\"n\", \"ran\"); }});"
+        );
+        let (t, o) = build(&setup, render, &[]);
+        wrote(&t, &o, "ran");
+        warned(&o, "v");
     }
-    let setup = format!(
-        "const log = []; c.addFilter(\"note\", (u, at) => {{ log.push(at + u + process.pid); return u; }});\n  {WRITES_LOG}"
-    );
-    let page = "---\nlayout: in.njk\n---\nx";
-    let files = [
-        ("src/y.njk", page),
-        ("src/z.njk", page),
-        (
-            "src/_includes/in.njk",
-            "---\nlayout: out.njk\n---\n{{ page.url | note('in') }}{{ content | safe }}",
-        ),
-        (
-            "src/_includes/out.njk",
-            "{{ page.url | note('out') }}{{ content | safe }}",
-        ),
-    ];
-    let (t, o) = build(&setup, "", &files);
-    refused(&o, "log");
-    assert!(!t.path().join("n").exists());
+}
+
+/// The same values under the same keys: one page at a time gives the keys 11ty's order.
+#[test]
+fn the_keys_of_an_object_are_in_11tys_order() {
+    if !has_node() {
+        return;
+    }
+    let setup = r#"const by = {};
+  c.on("eleventy.after", () => fs.writeFileSync("n", Object.keys(by).join("|")));"#;
+    let (t, o) = build(setup, "by[d.page.url] = 1;", &[]);
+    wrote(&t, &o, URLS);
+}
+
+/// Instances of one class share a prototype, which is no part of what tells them apart.
+#[test]
+fn a_log_of_instances_is_in_11tys_order() {
+    if !has_node() {
+        return;
+    }
+    let setup = r#"class Note { constructor(u) { this.u = u; } toString() { return this.u; } }
+  const log = []; c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|")));"#;
+    let (t, o) = build(setup, "log.push(new Note(d.page.url));", &[]);
+    wrote(&t, &o, URLS);
 }
 
 /// The handler loads the state itself.
