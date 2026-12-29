@@ -576,6 +576,8 @@ pub(crate) struct Job<'a> {
     pub gap: Option<&'a str>,
     /// The page is in the collections, which hold its data.
     pub in_collections: bool,
+    /// The keys of `data` that only the page's own front matter gives.
+    pub own_keys: &'a [String],
 }
 
 impl Job<'_> {
@@ -661,8 +663,8 @@ pub(crate) struct Output {
     pub reversed: bool,
     /// The page's own render resolved to a Buffer. Only a content render sets it.
     pub buffer: bool,
-    /// What the page's own render changed in the page's data, for its layouts. Only a content
-    /// render sets it.
+    /// What the page's own render changed in the page's data, for its layouts. Of the layouts'
+    /// render, what they wrote inside its objects.
     pub writes: Writes,
 }
 
@@ -670,13 +672,18 @@ pub(crate) struct Output {
 /// transforms get `page`, and `content` and `collections` are what 11ty puts there.
 const KEYS_11TY_READS: &[&str] = &["layout", "page", "content", "collections"];
 
+/// The help on a page whose tag writes inside an object in its data that others may show.
+pub(crate) const WRITES_INSIDE_HELP: &str = "11ty builds this page; Brrrty can't show the change everywhere 11ty does yet. Have the tag write to an object of its own instead (`ctx.push({ ...object })`).";
+
 /// Refuses writes to the page's data that Brrrty doesn't follow: those 11ty itself acts on, and any
 /// on a page in the collections. They hold that same data, and other pages have more ways to it than
 /// Brrrty sees (a computed value, a list the config kept), so it is the page that writes that is
 /// refused, whoever reads it.
 fn check_writes(writes: &Writes, job: &Job<'_>, file: &Path) -> Result<(), Problem> {
     let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
-        return match writes.changed() {
+        // What it wrote inside an object is looked at once every page has rendered
+        // ([`brrrty_js::traps::item_key_read`]).
+        return match writes.changed_top() {
             Some(key) if job.in_collections => Err(Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
@@ -952,6 +959,8 @@ impl Pipeline<'_> {
     ) -> Result<Output, Problem> {
         let mut content = content.clone();
         let mut page_data = writes.over(job.data);
+        let mut made = writes.made();
+        let mut inside = Writes::default();
         // 11ty 3 gives each layout a copy of the page's data, which its writes end with. Before,
         // the page's layouts share the page's own.
         let shares_data = !self.layout_content_keys.is_empty();
@@ -1007,6 +1016,9 @@ impl Pipeline<'_> {
                 if shares_data {
                     check_writes(&r.writes, job, &layout.shown)?;
                     wrote = r.writes;
+                } else {
+                    // An object's copy is made for the page, so all its layouts have the same one.
+                    wrote = r.writes.only_inside();
                 }
                 Ok::<String, Problem>(r.output)
             };
@@ -1027,9 +1039,21 @@ impl Pipeline<'_> {
                 Kind::Unrenderable(p) => return Err(p.clone()),
             };
             reads.push(reading.finish(matches!(layout.kind, Kind::Js(_))));
-            if !wrote.is_empty() {
+            if let (true, Some(key)) = (made, wrote.inside().next()) {
+                return Err(Problem::error(
+                    codes::DATA_UNSUPPORTED,
+                    format!(
+                        "a tag here writes inside `{key}` in the page's data, after a tag put an object of its own there, which 11ty may show on other pages"
+                    ),
+                )
+                .with_path(&layout.shown)
+                .with_help(WRITES_INSIDE_HELP));
+            }
+            made |= wrote.made();
+            if wrote.changed().is_some() {
                 page_data = std::borrow::Cow::Owned(wrote.over(&page_data).into_owned());
             }
+            inside.add_inside(wrote.only_inside());
         }
         Ok(match content {
             Value::String(s) => Output {
@@ -1038,7 +1062,7 @@ impl Pipeline<'_> {
                 js: None,
                 reversed: false,
                 buffer: false,
-                writes: Writes::default(),
+                writes: inside,
             },
             other => Output {
                 html: String::new(),
@@ -1046,7 +1070,7 @@ impl Pipeline<'_> {
                 js: Some(other),
                 reversed: false,
                 buffer: false,
-                writes: Writes::default(),
+                writes: inside,
             },
         })
     }
@@ -1187,7 +1211,7 @@ impl Pipeline<'_> {
         job: &Job<'_>,
         mode: ChunkMode,
     ) -> Result<Rendered, Problem> {
-        let r = self.langs.render_chunked(t, data, mode);
+        let r = self.langs.render_chunked(t, data, mode, job.own_keys);
         // The next layout is given the text, and nothing the functions gave this template.
         undefined.extend(brrrty_js::functions::render_over());
         let mut r = r.map_err(|e| {

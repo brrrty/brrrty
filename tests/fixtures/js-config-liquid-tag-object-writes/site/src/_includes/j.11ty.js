@@ -1,0 +1,1 @@
+module.exports = (d) => `<${d.box.seen}|${d.box.deep.c}|${JSON.stringify(d.box)}|${d.content}>`;

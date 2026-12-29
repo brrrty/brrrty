@@ -189,14 +189,15 @@ function refusalIn(e) {
   return null;
 }
 
-// `run(source, data, file, host)` renders one template. `host` is what Brrrty adds to the engine
+// `run(source, data, file, host, ownKeys)` renders one template. `ownKeys` are the keys of `data`
+// that only the page's own front matter gives. `host` is what Brrrty adds to the engine
 // besides the config's own functions (`LiquidHost` in Rust): `filters` it runs itself, the
 // `bundles`, whether it has the plugin's `{% highlight %}`, and the tags it can't run here.
 //
 // Gives `{ html, undefined, set, removed, readAll, reads }`: the variables read that nothing defined,
 // what of `collections` was read (`notingReads`), what the render changed at the top level of its
 // data, as `[key, value]` pairs and names, and `changed`, a key it had changed when it read content,
-// also when it put it back; or
+// also when it put it back, and what it wrote inside its data's objects (`objectWrites`); or
 // `{ brrrtyThrew, line, column, file }` when the site's code or template threw: 11ty stops there.
 function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) {
   let engine = null;
@@ -340,7 +341,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     return t;
   };
 
-  const run = async (source, data, file, host) => {
+  const run = async (source, data, file, host, ownKeys) => {
     const missing = new Set();
     const reads = { all: false, names: new Set() };
     // A copy of the top level for the template to write to (`increment` does, and a tag may): see
@@ -378,6 +379,9 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     const state = S();
     const outer = state.noteChanges;
     state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
+    const written = writesFollowed ? objectWrites(ownKeys) : null;
+    const outerWrites = state.objectWrites;
+    state.objectWrites = written;
     try {
       if (engine === null) {
         try {
@@ -390,7 +394,8 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       }
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
       const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
-      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...topLevelChanges(env, before) };
+      const top = topLevelChanges(env, before);
+      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...top, ...written?.end(data, before, top.set.map(([, v]) => v)) };
     } catch (e) {
       const refused = refusalIn(e);
       if (refused) throw refused;
@@ -398,6 +403,8 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       return { brrrtyThrew: String(e?.originalError?.message ?? e?.message ?? e), line, column, file: e?.token?.file };
     } finally {
       state.noteChanges = outer;
+      state.objectWrites = outerWrites;
+      written?.close();
     }
   };
   // What a refusal says was running: a template of the site's, not this function.

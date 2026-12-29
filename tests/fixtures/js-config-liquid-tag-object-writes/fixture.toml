@@ -1,0 +1,11 @@
+# `addLiquidTag` tags that write to an object in the page's data: straight to it, inside another
+# object, by deleting from it, and through a scope pushed on LiquidJS's stack (what a component tag
+# does). The rest of the page sees the write, and so do its layouts, whatever renders them. No other
+# page does, though they have the same data file, folder data, layout data or template behind the
+# object: 11ty merges plain objects into new ones for each page. `blocks`
+# has it done, by its layout, to the objects in a list that only its own front matter gives. The pages
+# are in the collections, and `list` reads their data there, under keys no tag writes. Built by
+# 11ty 3.1.8.
+node = true
+input = "src"
+tz = "America/Chicago"

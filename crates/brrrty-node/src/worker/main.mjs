@@ -74,8 +74,14 @@ function freshState() {
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
     noteChanges: null,
+    // What such a render wrote to objects in that data (see `objectWrites`).
+    objectWrites: null,
     // The keys of the lists and objects the request read from collection items' data.
     itemKeys: new Set(),
+    // The page the request is for (its `inputPath`), and the data it was given, as far as it has read
+    // it, where tags may write to that (see `noteKept`).
+    pageOwner: null,
+    reached: new WeakSet(),
     closed: false,
   };
 }
@@ -2702,6 +2708,451 @@ const membrane = {
   },
 };
 
+// --- What a render writes to an object in its page's data. ---
+//
+// 11ty merges the data files, the layouts' front matter and the page's into new objects for each
+// page. So a page's plain object, reached through plain objects only, is that page's own: a tag that
+// writes to it changes it for the rest of the page and for its layouts. Lists are passed as they are,
+// so an object in one is the same on every page.
+//
+// Here pages share one of each, and render side by side. So the writes of a render (`liquidRunner`)
+// go to copies that only it reads: `objectMembrane` looks them up by the object they are of. When
+// the render ends, `end` says what is left under the top-level keys, and refuses what 11ty shows in
+// more places than that.
+
+// How many renders have such copies: with none, a read needn't ask.
+let writtenRenders = 0;
+// The keys whose value 11ty itself goes by, or gives every page.
+const NOT_THE_PAGES = new Set(["page", "collections", "content", "layout", "pagination", "pkg"]);
+// Whether a render of this site may write to such an object at all. Where none may, the wrappers do
+// without the traps for it, which make listing an object's keys slower, and each object has one for
+// all pages. None may where a data file gave an object it froze: 11ty's merge doesn't copy that, and
+// which it was isn't known here.
+let writesFollowed = false;
+frozenHook = (o) => {
+  if (clockPhase === "load" && !frozenArgument.has(o)) writesFollowed = false;
+};
+const SHARED_OBJECT = "writes to an object in the page's data that";
+
+// `o` as the running render has it.
+function asWritten(o) {
+  if (writtenRenders === 0) return o;
+  return S().objectWrites?.copies.get(o) ?? o;
+}
+
+// The site's code may keep an object of a page's data and read it in another call, or once every page
+// is written. In 11ty it is still that page's own, with all that its tags wrote. Here those writes are
+// in copies one render sees. So each page is given wrappers of its own (`ownedBy`), a request notes
+// what it reaches from the data it was given (`reached`), and a read of anything else is a read of
+// something kept: a page that wrote to that, before or after, is refused. Brrrty is told which
+// (`newlyKept`) and looks when all is over.
+
+// Each object read that way, with the pages whose it was: null where that can't be told.
+const keptReads = new WeakMap();
+const keptOwners = new Set();
+// Each object a render wrote to, with the pages it was for.
+const wroteIn = new WeakMap();
+const wroteOwners = new Set();
+// The kept values were forgotten (`dropPersistent`): one that is sent again is another object now.
+let identitiesLost = false;
+const keptFlagged = new Set();
+let newlyKept = [];
+
+function flagKept(page) {
+  if (keptFlagged.has(page)) return;
+  keptFlagged.add(page);
+  newlyKept.push(page);
+}
+
+function noteKept(t, owner) {
+  let owners = keptReads.get(t);
+  if (owners === undefined) keptReads.set(t, (owners = new Set()));
+  else if (owners.has(owner)) return;
+  owners.add(owner);
+  keptOwners.add(owner);
+  for (const page of (identitiesLost ? wroteOwners : wroteIn.get(t)) ?? []) {
+    if (owner === null || owner === page) flagKept(page);
+  }
+}
+
+function noteWrote(t, page) {
+  let pages = wroteIn.get(t);
+  if (pages === undefined) wroteIn.set(t, (pages = new Set()));
+  pages.add(page);
+  wroteOwners.add(page);
+  const owners = identitiesLost ? keptOwners : keptReads.get(t);
+  if (owners !== undefined && (owners.has(null) || owners.has(page))) flagKept(page);
+}
+
+// Whether the running request `s` came to `t` from the data it was given.
+const cameTo = (s, t) => !s.closed && s.reached.has(t);
+
+// Starts what the running request reaches, for the page whose data's key is `key` (see `dataKeyOf`).
+function startReach(key) {
+  if (!writesFollowed) return;
+  S().pageOwner = key === null ? null : key.split("\0")[0];
+}
+
+// Whose an object is: everybody's when it is in here, and else the page's whose data it was reached
+// from. Those in a list are, with all in them, as 11ty passes a list as it is: `share` puts them here
+// as they are decoded, before anything can be given one. An object that comes without its list says so
+// itself (`define`). So are `page` and the like, and what the site's code made. `ownedBy` is the one place that goes by it, so that every way to an object gives
+// the same wrapper.
+const listed = new WeakSet();
+
+// `v` was put in a list, or in something that is in one.
+function share(v) {
+  if (!writesFollowed || !isObject(v)) return;
+  const todo = [v];
+  while (todo.length !== 0) {
+    const o = todo.pop();
+    if (!isObject(o) || listed.has(o) || utilTypes.isProxy(o) || o instanceof OriginalDate || isItem(o) || pageOfData(o)) continue;
+    listed.add(o);
+    if (utilTypes.isMap(o)) Map.prototype.forEach.call(o, (x) => todo.push(x));
+    // One still held as text is marked when it is read (`placeUnread`).
+    for (const k of Object.keys(o)) todo.push(reflectOwnDescriptor(o, k).value);
+  }
+}
+
+// Each page's wrappers, by the object they are of, and whose each is.
+const ownedWrappers = new Map();
+const ownerOf = new WeakMap();
+
+// `v` as an object of the page `owner`: a plain object is that page's own, any other value
+// everybody's.
+function ownedBy(owner, v) {
+  if (owner === null || !isObject(v) || Array.isArray(v) || targetOf.has(v) || utilTypes.isProxy(v)) return watch(v);
+  if (v instanceof OriginalDate || !isPlainObject11ty(v) || isItem(v)) return watch(v);
+  // What the site's code made is one object, whichever page it is given to. (Of what Brrrty defined,
+  // the definition says.)
+  if (!idOf.has(v) && sentObjects.has(v)) share(v);
+  if (listed.has(v)) return watch(v);
+  let page = ownedWrappers.get(owner);
+  if (page === undefined) ownedWrappers.set(owner, (page = { wrappers: new WeakMap(), handler: ownedObject(owner) }));
+  let p = page.wrappers.get(v);
+  if (p === undefined) {
+    p = new Proxy(v, page.handler);
+    page.wrappers.set(v, p);
+    targetOf.set(p, v);
+    ownerOf.set(p, owner);
+  }
+  return p;
+}
+
+// `v` as the running request is given it, of its page's data.
+function handOwned(v) {
+  if (!writesFollowed || !isObject(v)) return watch(v);
+  const s = S();
+  s.reached.add(unwrapProxy(v));
+  return ownedBy(s.pageOwner, v);
+}
+
+// `v`, a page's data or an argument from it, as `handOwned` gives it.
+function handData(v) {
+  if (!writesFollowed || !isObject(v)) return pageObject(v);
+  const raw = unwrapProxy(v);
+  S().reached.add(raw);
+  if (raw !== v || Array.isArray(v) || pageKeyOf(v) !== null) return pageObject(v);
+  return ownedBy(S().pageOwner, v);
+}
+
+// Whether `p`, a wrapper, is of something the running request didn't reach, and whose it was.
+function keptBy(p) {
+  const t = targetOf.get(p);
+  if (t === undefined || isItem(t)) return undefined;
+  const s = S();
+  const view = viewHandlers.get(p);
+  if (view !== undefined) return viewKept(view, s) ? ownerOfView(view) : undefined;
+  const owner = ownerOf.get(p) ?? null;
+  return cameTo(s, t) && (owner === null || owner === s.pageOwner) ? undefined : owner;
+}
+
+// `p` goes to what looks past the wrappers: if it was kept, all in it is read.
+function noteEscape(p) {
+  if (!isObject(p) || !targetOf.has(p)) return;
+  const owner = keptBy(p);
+  if (owner !== undefined) walkObjects(p, (o) => void noteKept(o, owner));
+}
+
+// The same for each wrapper in `values`, and in what the site's code made around them.
+function noteEscapes(values) {
+  const seen = new Set();
+  const todo = [...values];
+  while (todo.length !== 0) {
+    const v = todo.pop();
+    if (!isObject(v) || seen.has(v)) continue;
+    seen.add(v);
+    if (targetOf.has(v)) noteEscape(v);
+    else if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
+    else if (!utilTypes.isProxy(v) && !ArrayBuffer.isView(v)) {
+      for (const k of Reflect.ownKeys(v)) {
+        const d = reflectOwnDescriptor(v, k);
+        if (d !== undefined && "value" in d) todo.push(d.value);
+      }
+    }
+  }
+}
+
+// Refuses `what` with values that hold an object the running render wrote to: what looks past the
+// wrappers would find it as it was.
+function refuseWritten(values, what) {
+  if (writtenRenders === 0) return;
+  const { copies = null } = S().objectWrites ?? {};
+  if (copies !== null && copies.size !== 0 && values.some((v) => holdsAny(v, copies))) {
+    throw refuse(`${what} an object in the page's data that it wrote to`);
+  }
+}
+
+// A collection item, or its `data`, among `values` is read whole by what looks past the wrappers.
+function noteDataPassed(values) {
+  if (!writesFollowed) return;
+  noteEscapes(values);
+  if ( values.some((v) => isObject(v) && (rootOfData.has(unwrapProxy(v)) || walkObjects(v, isItem)))) S().itemKeys.add("\0every");
+}
+
+// What is in `v`, itself first, not going into collection items. `each` may return true to stop.
+function walkObjects(v, each) {
+  const seen = new Set();
+  const todo = [v];
+  while (todo.length !== 0) {
+    const o = unwrapProxy(todo.pop());
+    if (!isObject(o) || seen.has(o) || utilTypes.isProxy(o)) continue;
+    seen.add(o);
+    if (each(o) === true) return true;
+    if (isItem(o)) continue;
+    for (const k of Reflect.ownKeys(o)) {
+      const d = openDescriptor(o, k);
+      if (d !== undefined && "value" in d && isObject(d.value)) todo.push(d.value);
+    }
+  }
+  return false;
+}
+
+function holdsAny(v, objects) {
+  return walkObjects(v, (o) => objects.has(o));
+}
+
+// Each object in `root`, a value of a page's data, with what it is under and whether 11ty doesn't
+// copy it for the page (it is in a list); null for one that is in two places. Kept: the values pages
+// share don't change.
+const placesIn = new WeakMap();
+function objectPlaces(root) {
+  let places = placesIn.get(root);
+  if (places !== undefined) return places;
+  places = new Map();
+  const todo = [[root, { of: null, listed: false }]];
+  while (todo.length !== 0) {
+    const [o, place] = todo.pop();
+    const known = places.get(o);
+    if (known === null) continue;
+    const own = known === undefined ? place : null;
+    places.set(o, own);
+    if (isItem(o)) continue;
+    const listed = own?.listed || !isPlainObject11ty(o);
+    for (const key of Reflect.ownKeys(o)) {
+      const d = openDescriptor(o, key);
+      const v = d !== undefined && "value" in d ? unwrapProxy(d.value) : null;
+      if (isObject(v) && !utilTypes.isProxy(v)) todo.push([v, own === null ? null : { of: o, listed }]);
+    }
+  }
+  placesIn.set(root, places);
+  return places;
+}
+
+// The writes of one render to the objects in its data. What is under `ownKeys` is the page's alone,
+// in a list too: only its own front matter gives it.
+function objectWrites(ownKeys) {
+  // The render's own copy of each object it wrote to.
+  const copies = new Map();
+
+  // The top-level key of `data` that each of them is under, as its values were `before`.
+  const keysOf = (before) => {
+    const keyOf = new Map();
+    for (const [key, d] of before) {
+      const root = "value" in d && key !== "collections" ? unwrapProxy(d.value) : null;
+      if (!isObject(root) || utilTypes.isProxy(root)) continue;
+      const places = objectPlaces(root);
+      for (const o of copies.keys()) {
+        if (!places.has(o)) continue;
+        if (keyOf.has(o) || places.get(o) === null) throw refuse(`${SHARED_OBJECT} is in more than one place there`);
+        if (listed.has(o) && !places.get(o).listed) throw refuse(`${SHARED_OBJECT} Brrrty can't tell the page of (\`${key}\`)`);
+        if (places.get(o).listed && !ownKeys.includes(key)) throw refuse(`${SHARED_OBJECT} is in a list there (\`${key}\`), which 11ty's pages share`);
+        keyOf.set(o, key);
+      }
+    }
+    return keyOf;
+  };
+
+  const check = (data, keyOf) => {
+    const valueOf = (key) => {
+      const d = reflectOwnDescriptor(data, key);
+      const v = d !== undefined && "value" in d ? unwrapProxy(d.value) : null;
+      return isObject(v) ? v : {};
+    };
+    const paged = valueOf("pagination");
+    if (Array.isArray(unwrapProxy(paged.items))) throw refuse(`${SHARED_OBJECT} 11ty gives every page of its pagination`);
+    const computed = new Set(Object.keys(valueOf("eleventyComputed")).map((k) => k.split(".")[0]));
+    for (const o of copies.keys()) {
+      const key = keyOf.get(o);
+      if (key === undefined) throw refuse(`${SHARED_OBJECT} didn't come with it, which 11ty may show on other pages`);
+      if (NOT_THE_PAGES.has(key) || key.startsWith("eleventy")) throw refuse(`${SHARED_OBJECT} 11ty goes by, or gives every page (\`${key}\`)`);
+      if (computed.has(key)) throw refuse(`${SHARED_OBJECT} a computed value gave (\`${key}\`), which 11ty may show on other pages`);
+    }
+  };
+
+  return {
+    copies,
+    // Whether the write to `t`, through `r`, is to an object that may be the page's own. It then
+    // has a copy, to write to.
+    follows(t, key, r) {
+      const s = S();
+      if (typeof key !== "string" || key === "__proto__" || targetOf.get(r) !== t || !cameTo(s, t)) return false;
+      if ((ownerOf.get(r) ?? s.pageOwner) !== s.pageOwner) return false;
+      if (copies.has(t)) return true;
+      if (!isPlainObject11ty(t) || isItem(t) || iced.has(t) || sitesOwn.has(t) || !Object.isExtensible(t)) return false;
+      const keys = Reflect.ownKeys(t);
+      // Values still held as text are opened first.
+      if (!keys.every((k) => openDescriptor(t, k).configurable)) return false;
+      if (copies.size === 0) writtenRenders++;
+      copies.set(t, Object.create(Object.getPrototypeOf(t), ownDescriptors(t)));
+      return true;
+    },
+    // The render ended. `before` is each property of its `data` as it was, `top` the values it set
+    // at the top level. Gives `{ inside, made }`: the new value of each key it wrote inside, as
+    // `[key, value]`, and whether it put an object of the site's own anywhere in the data, which
+    // the site's code may hold too.
+    end(data, before, top) {
+      let made = false;
+      const ownObject = (o) => !idOf.has(o) && !Array.isArray(o);
+      const inside = [];
+      if (copies.size !== 0) {
+        const keyOf = keysOf(before);
+        check(data, keyOf);
+        const { pageOwner } = S();
+        if (pageOwner === null) throw refuse(`${SHARED_OBJECT} Brrrty can't tell the page of`);
+        for (const o of copies.keys()) noteWrote(o, pageOwner);
+        // Those, and the objects they are in.
+        const changed = new Set();
+        for (const [o, key] of keyOf) {
+          const places = objectPlaces(unwrapProxy(before.get(key).value));
+          for (let at = o; at !== null; at = places.get(at).of) changed.add(at);
+        }
+        const moved = (v) => {
+          if (holdsAny(v, changed)) throw refuse(`${SHARED_OBJECT} it also puts in another place there`);
+          made ||= walkObjects(v, ownObject);
+        };
+        for (const v of top) if (isObject(v)) moved(v);
+        // `o` with every change in it.
+        const now = (o) => {
+          const all = ownDescriptors(copies.get(o) ?? o);
+          for (const key of Reflect.ownKeys(all)) {
+            const d = all[key];
+            const v = "value" in d ? unwrapProxy(d.value) : null;
+            if (!isObject(v)) continue;
+            const was = reflectOwnDescriptor(o, key);
+            if (was === undefined || !("value" in was) || unwrapProxy(was.value) !== v) moved(v);
+            else if (changed.has(v)) d.value = now(v);
+          }
+          return Array.isArray(o) ? Object.defineProperties([], all) : Object.create(Object.getPrototypeOf(o), all);
+        };
+        for (const key of new Set(keyOf.values())) inside.push([key, now(unwrapProxy(before.get(key).value))]);
+      } else {
+        made = top.some((v) => isObject(v) && walkObjects(v, ownObject));
+      }
+      return { inside, made };
+    },
+    close() {
+      if (copies.size !== 0) writtenRenders--;
+    },
+  };
+}
+
+// `membrane` for a plain object, which a render may have a copy of. `seen(t, r)` notes a look at `t`
+// and says how to read it: `of`, the object as the running render has it, and `see`, which wraps what
+// it holds.
+const writtenMembrane = (seen) => ({
+  ...membrane,
+  get(t, k, r) {
+    const { of, see } = seen(t);
+    return readThrough(of, k, r, see(k));
+  },
+  has: (t, k) => Reflect.has(seen(t).of, k),
+  ownKeys: (t) => Reflect.ownKeys(seen(t).of),
+  getOwnPropertyDescriptor(t, k) {
+    const { of, see } = seen(t);
+    const d = openDescriptor(of, k);
+    if (d && "value" in d && d.configurable) d.value = see(k)(d.value);
+    return d;
+  },
+  set(t, k, v, r) {
+    const own = S().objectWrites;
+    if (own === null || !own.follows(t, k, r)) return membrane.set(t, k, v, r);
+    return Reflect.set(own.copies.get(t), k, unwrapProxy(v));
+  },
+});
+
+// What `list`, or an object in one, holds.
+const seeListed = (v) => {
+  if (!isObject(v)) return v;
+  const raw = unwrapProxy(v);
+  listed.add(raw);
+  S().reached.add(raw);
+  return watch(v);
+};
+const seeKeptListed = (v) => {
+  if (isObject(v)) listed.add(unwrapProxy(v));
+  return watch(v);
+};
+
+const objectMembrane = writtenMembrane((t) => {
+  const s = S();
+  const reached = cameTo(s, t);
+  const inList = listed.has(t);
+  if (!reached || !inList) noteKept(t, null);
+  const see = !inList ? watch : reached ? seeListed : seeKeptListed;
+  return { of: reached ? asWritten(t) : t, see: () => see };
+});
+objectMembrane.deleteProperty = (t, k) => deleteWritten(t, k, membraneOf.get(t));
+
+const listMembrane = {
+  ...membrane,
+  get: (t, k, r) => readThrough(t, k, r, cameTo(S(), t) ? seeListed : seeKeptListed),
+  getOwnPropertyDescriptor(t, k) {
+    const d = openDescriptor(t, k);
+    if (d && "value" in d && d.configurable) d.value = (cameTo(S(), t) ? seeListed : seeKeptListed)(d.value);
+    return d;
+  },
+};
+
+// The handler for the objects of the page `owner`.
+function ownedObject(owner) {
+  const live = (v) => {
+    if (!isObject(v)) return v;
+    S().reached.add(unwrapProxy(v));
+    return ownedBy(owner, v);
+  };
+  const kept = (v) => ownedBy(owner, v);
+  const handler = writtenMembrane((t) => {
+    const s = S();
+    const reached = s.pageOwner === owner && cameTo(s, t);
+    if (!reached) noteKept(t, owner);
+    const see = reached ? live : kept;
+    return { of: reached ? asWritten(t) : t, see: (k) => (SHARED_AT_ROOT.has(k) && pageOfData(t) ? seeListed : see) };
+  });
+  handler.deleteProperty = (t, k) => deleteWritten(t, k, ownedWrappers.get(owner).wrappers.get(t));
+  return handler;
+}
+
+// Whether `t` is all of a page's data.
+const pageOfData = (t) => hasOwn.call(t, "page") && hasOwn.call(t, "eleventy");
+
+function deleteWritten(t, k, r) {
+  const own = S().objectWrites;
+  if (own === null || !own.follows(t, k, r)) return membrane.deleteProperty(t, k);
+  return Reflect.deleteProperty(own.copies.get(t), k);
+}
+
 // `membrane` for a collection item, whose every look that could tell of a property is noted (see
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
@@ -2836,6 +3287,7 @@ class RenderScope {
     this.copies = new Map();
     // The collections it read.
     this.names = new Set();
+    this.state = S();
     // The name and list of every one of `collections`, once it was given that.
     this.within = null;
     const scope = this;
@@ -2844,10 +3296,12 @@ class RenderScope {
       ...membrane,
       get(t, k, r) {
         if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
+        scope.look(t);
         return readThrough(t, k, r, scope.see);
       },
       getOwnPropertyDescriptor(t, k) {
         if (scope.over) scope.late(ownLists.get(t)?.of ?? t);
+        scope.look(t);
         const d = reflectOwnDescriptor(t, k);
         if (d && "value" in d && d.configurable) d.value = scope.see(d.value);
         return d;
@@ -2864,6 +3318,13 @@ class RenderScope {
         return scope.handler.getOwnPropertyDescriptor(t, k);
       },
     };
+  }
+
+  // A look at `t`, an object or this scope's copy of a list, maybe by what kept it.
+  look(t) {
+    if (!writesFollowed) return;
+    if (this.over || S() !== this.state) noteKept(t, null);
+    else for (const v of Array.isArray(t) ? t : []) if (isObject(v)) this.state.reached.add(unwrapProxy(v));
   }
 
   // A read of `of` after the render ended.
@@ -3371,6 +3832,8 @@ function plainOf(v) {
     return p;
   }
   if (plainKeys(v, 1) === null) return null;
+  // A read of what a stand-in holds isn't seen, and a tag may write to an object in a list.
+  if (writesFollowed && v.some((x) => isObject(x) && !isDateValue(x) && !isItem(x))) return null;
   const p = new Array(v.length);
   // Before its elements: a list may hold itself.
   membraneOf.set(v, p);
@@ -3448,10 +3911,10 @@ function noteHeldList(v) {
 // `pageObject(v)` for the argument at `i` of a call of `fn`.
 function handArgument(fn, v, i) {
   const list = unwrapProxy(v);
-  if (!Array.isArray(list) || !letsListsGo(fn, i)) return pageObject(v);
+  if (!Array.isArray(list) || !letsListsGo(fn, i)) return handData(v);
   lettingGo = list;
   try {
-    return pageObject(v);
+    return handData(v);
   } finally {
     lettingGo = null;
   }
@@ -3470,7 +3933,7 @@ function watch(v) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = new Proxy(v, isItem(v) ? itemMembrane : membrane);
+  const p = new Proxy(v, isItem(v) ? itemMembrane : !writesFollowed ? membrane : Array.isArray(v) ? listMembrane : objectMembrane);
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;
@@ -3553,6 +4016,8 @@ function pageSays(page) {
 }
 
 function pageObject(v) {
+  // One for everybody, as what is in a list.
+  if (writesFollowed && isObject(v)) seeListed(v);
   const known = pageObjectOf.get(v);
   if (known !== undefined) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
@@ -3596,19 +4061,46 @@ function dataOfItem(v) {
   return p;
 }
 
+// The handler of each view, by the view.
+const viewHandlers = new WeakMap();
+
+// Whether what `handler` views isn't the data of what `s` runs. What is read through a collection
+// item is noted by its key instead (`itemKeys`).
+function viewKept({ top }, s) {
+  if (top === null || top.item) return false;
+  const live = s.liveRoot;
+  return s.closed || live === null || viewHandlers.get(live.view)?.top !== top;
+}
+
+const ownerOfView = ({ top }) => ownKey(top)?.split("\0")[0] ?? null;
+
+// Before a look at `t` through its view: whether the request reaches what it holds.
+function lookAt(handler, t) {
+  if (!writesFollowed) return true;
+  if (!viewKept(handler, S())) return true;
+  noteKept(t, ownerOfView(handler));
+  return false;
+}
+
 const ownHandler = {
   __proto__: null,
   get(t, k, r) {
     if (++readMeter.n > readMeter.max) throw readMeter.over();
+    const reaches = lookAt(this, t);
     const v = Reflect.get(t, k, r);
     if (v === null || typeof v !== "object") return v;
+    if (writesFollowed && reaches) S().reached.add(unwrapProxy(v));
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
     return this.child(k, v);
   },
   getOwnPropertyDescriptor(t, k) {
+    const reaches = lookAt(this, t);
     const d = openDescriptor(t, k);
-    if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") d.value = this.child(k, d.value);
+    if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") {
+      if (writesFollowed && reaches) S().reached.add(unwrapProxy(d.value));
+      d.value = this.child(k, d.value);
+    }
     return d;
   },
   set: membrane.set,
@@ -3653,10 +4145,16 @@ const ownHandler = {
     // (see `liveOwn`): the same object here as there.
     const lo = S().liveOwn;
     if (lo !== null && lo.args.has(v) && ownKey(this.top) === lo.key) return lo.args.get(v);
+    // An object of the page's own, as `this.ctx` and an argument give it.
+    if (writesFollowed) {
+      if (listed.has(v)) return see(v);
+      const owner = scope === null && !this.top?.item ? ownerOfView(this) : null;
+      if (owner !== null) return ownedBy(owner, v);
+    }
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
-    const p = view(v, { __proto__: ownHandler, root: false, paged: false, fresh: false, same: null, kids: null, top: this.top, scope });
+    const p = view(v, { __proto__: viewHandler(), root: false, paged: false, fresh: false, same: null, kids: null, top: this.top, scope });
     scope?.gave(p, v);
     kids.set(k, { t: v, p });
     return p;
@@ -3676,8 +4174,23 @@ function iceReserved(v) {
   objectFreeze(v);
 }
 
+// The same where tags may write to a page's data: a look at its keys counts too.
+const followedHandler = {
+  __proto__: ownHandler,
+  has(t, k) {
+    lookAt(this, t);
+    return Reflect.has(t, k);
+  },
+  ownKeys(t) {
+    lookAt(this, t);
+    return Reflect.ownKeys(t);
+  },
+};
+const viewHandler = () => (writesFollowed ? followedHandler : ownHandler);
+
 function view(v, handler) {
   const p = new Proxy(v, handler);
+  if (writesFollowed && handler.top) viewHandlers.set(p, handler);
   targetOf.set(p, unwrapProxy(v));
   return p;
 }
@@ -3714,9 +4227,10 @@ function rootView(data, same, plain = false, item = false, scope = null) {
       if (cv !== null && typeof cv === "object") for (const k of Object.keys(cv)) keys.add(k);
     }
   }
-  const handler = { __proto__: ownHandler, root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item, scope };
+  const handler = { __proto__: viewHandler(), root: true, paged, fresh: false, same: keys, kids: null, top: null, data, key: undefined, item, scope };
   handler.top = handler;
   const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
+  if (writesFollowed) viewHandlers.set(p, handler);
   return scope === null ? p : scope.gave(p, data);
 }
 
@@ -3770,6 +4284,7 @@ function takeWrote() {
 // Forget the kept values: one was changed. Brrrty defines what it needs
 // again, under new ids.
 function dropPersistent() {
+  if (writesFollowed) identitiesLost = true;
   for (const o of objects) if (o !== null && typeof o === "object") forgotten.add(o);
   objects = [];
   idOf = new Map();
@@ -4054,6 +4569,8 @@ if (typeof nativeStructuredClone === "function") {
   globalThis.structuredClone = function structuredClone(value, ...rest) {
     if (holdsItem([value])) noteItemListed();
     try {
+      refuseWritten([value], "clones");
+      noteDataPassed([value]);
       return nativeStructuredClone(unwrapProxy(value), ...rest);
     } catch (e) {
       if (e && e.name === "DataCloneError") return nativeStructuredClone(unwrapDeep(value, new Map()), ...rest);
@@ -4623,6 +5140,8 @@ function forPrinting(v, seen = new Map()) {
 // What to print for `args`: it goes by an object's properties, not by reading them.
 function printed(args) {
   if (heldIn.length !== 0) openFor(args);
+  refuseWritten(args, "prints");
+  noteDataPassed(args);
   return plainReads ? args.map((x) => forPrinting(x)) : args;
 }
 for (const name of ["inspect", "format", "formatWithOptions"]) {
@@ -5847,6 +6366,7 @@ function placeUnread(o, k, read) {
   noteHeldIn(o);
   const get = () => {
     const v = read();
+    if (writesFollowed && (Array.isArray(o) || listed.has(o))) share(v);
     const d = ownDescriptor(o, k);
     if (d !== undefined && d.get === get && d.configurable) {
       defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
@@ -6016,6 +6536,7 @@ function decodeWire(w, def) {
       const v = decodeWire(x, def);
       if (v !== x) place(w, i, v);
     }
+    if (writesFollowed) for (const x of w) share(x);
     return w;
   }
   const keys = Object.keys(w);
@@ -6089,7 +6610,15 @@ function fromMarker(w, tag, def) {
       // As many promise steps as 11ty's, which returns a promise it keeps (see `pageAdds`).
       const kept = Promise.resolve(read);
       const template = { read: async () => kept };
-      if (front !== undefined) template.frontMatter = front;
+      if (front !== undefined && !writesFollowed) template.frontMatter = front;
+      else if (front !== undefined) {
+        // In 11ty its lists are those of the page's data, which a tag may write inside.
+        const get = () => {
+          S().itemKeys.add("\0every");
+          return front;
+        };
+        defineProperty(template, "frontMatter", { get, enumerable: true, configurable: true });
+      }
       return guarded(template, { missing: `reads \`template.{key}\` ${what}`, list: `lists the members of \`template\` ${what}` });
     }
     case "$as":
@@ -6200,6 +6729,7 @@ function define(req) {
   try {
     nextObject = req.id;
     fromWire(req.v, true);
+    if (req.s === 1) share(objects[req.id]);
     if (nextObject - req.id !== req.n) defProblem = `definition ${req.id} holds ${nextObject - req.id} values, not ${req.n}`;
   } catch (e) {
     // It refers to a value this worker forgot (a call here changed
@@ -6243,9 +6773,13 @@ function argumentPrint() {
 // function changes the argument, which stops the build.
 let argumentText;
 
+// What 11ty itself freezes of the argument (`eleventy` and `pkg`).
+const frozenArgument = new WeakSet();
+
 function deepFreeze(o) {
   if (o && typeof o === "object" && !objectIsFrozen(o)) {
     objectFreeze(o);
+    frozenArgument.add(o);
     for (const k of Object.keys(o)) deepFreeze(o[k]);
   }
   return o;
@@ -6894,6 +7428,8 @@ function askFilter(name, args, caller = {}) {
     throw refuse(`calls \`this.${name}\`, one of the filters 11ty gives a JavaScript template, which Brrrty can't run here`);
   }
   S().noteChanges?.();
+  if (writesFollowed) noteEscapes(args);
+  refuseWritten(args, `gives \`${name}\`, which Brrrty runs itself,`);
   let text;
   try {
     text = JSON.stringify(encodeValue([...args.map(unwrapProxy), caller], register));
@@ -7097,6 +7633,7 @@ async function renderWith(t, data, first, scope, follows) {
   const wdata = rootView(data, null, false, false, scope);
   const before = S().liveRoot;
   setLiveRoot({ key: dataKeyOf(data), view: wdata });
+  startReach(dataKeyOf(data));
   let value;
   let isBuffer = false;
   try {
@@ -7132,6 +7669,7 @@ async function renderWith(t, data, first, scope, follows) {
     if (failed) return failed;
     throw e;
   }
+  if (writesFollowed) noteEscapes([value]);
   setLiveRoot(before);
   const failed = renderRefusal(inst, scope);
   if (failed) return failed;
@@ -7556,10 +8094,10 @@ function nunjucksThis(target, sent, set, njk) {
   const { own } = sent;
   const at = own === null ? (t) => t : (t, k) => (hasOwn.call(own, k) ? own : t);
   const ctx = new Proxy(sent.vars, {
-    get: (t, k, r) => (withheld.has(k) ? failKey(k) : watch(Reflect.get(at(t, k), k, r))),
+    get: (t, k, r) => (withheld.has(k) ? failKey(k) : k === "page" ? watch(Reflect.get(at(t, k), k, r)) : handOwned(Reflect.get(at(t, k), k, r))),
     getOwnPropertyDescriptor: (t, k) => {
       const d = openDescriptor(at(t, k), k);
-      if (d && "value" in d && d.configurable) d.value = watch(d.value);
+      if (d && "value" in d && d.configurable) d.value = k === "page" ? watch(d.value) : handOwned(d.value);
       return d;
     },
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
@@ -7685,6 +8223,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     throw e;
   };
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
+  startReach(page !== null ? dataKeyOf(page.data) : (own?.key ?? null));
   let given;
   try {
     // A frozen value needs no watching, and a stack trace names the call
@@ -7745,6 +8284,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
 
   function gave(value) {
+    // While what the call was given is still its own.
+    if (writesFollowed) noteEscapes([value]);
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
@@ -8587,15 +9128,26 @@ function pageVars(req) {
   const proxy = new ComputedDataProxy(req.keys);
   const thisArg = filtersThis(true);
   S().refusedInCall = null;
+  // 11ty's proxy is around the page's data itself, and the function may keep that: where a tag may
+  // write to it, it is given the data as every other call is.
+  const before = S().liveRoot;
+  if (writesFollowed) {
+    setLiveRoot({ key: dataKeyOf(p.data), view: p.view });
+    startReach(dataKeyOf(p.data));
+  }
   const threw = (e) => {
+    setLiveRoot(before);
     const failed = callRefusal(fn);
     if (failed) return failed;
     throw e;
   };
-  const read = (vars) => callRefusal(fn) || { ok: vars.map((v) => toWellFormed(String(v))) };
+  const read = (vars) => {
+    setLiveRoot(before);
+    return callRefusal(fn) || { ok: vars.map((v) => toWellFormed(String(v))) };
+  };
   let vars;
   try {
-    vars = proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data);
+    vars = proxy.findVarsUsed((d) => fn.call(thisArg, d), p.data, writesFollowed ? p.view : p.data);
   } catch (e) {
     return threw(e);
   }
@@ -9586,6 +10138,8 @@ function beginRequest(req, overlapped) {
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
+  s.pageOwner = null;
+  s.reached = new WeakSet();
   activeIds.add(req.id);
   return { s, calling, overlapped, loadStart, savedFeed };
 }
@@ -9633,6 +10187,12 @@ function endRequest(req, run, reply) {
     reply.itemKeys = [...s.itemKeys].filter((k) => typeof k === "string");
     s.itemKeys.clear();
   }
+  if (newlyKept.length) {
+    // A replay's too: it makes the calls in 11ty's order, where one may read what the build's own
+    // calls hadn't kept yet.
+    reply.keptWrites = newlyKept;
+    newlyKept = [];
+  }
   if (newlyHeld.length) {
     if (!REPLAY_ROLE) reply.held = newlyHeld;
     newlyHeld = [];
@@ -9665,6 +10225,7 @@ function endRequest(req, run, reply) {
   if (calling && req.op === "render") {
     checkAfterCall(() => (templates[req.template] ? describeRender(templates[req.template].inst) : "a JavaScript template"), templates[req.template]);
   }
+  s.reached = new WeakSet();
   // What the request left running writes to the base state from here on.
   if (overlapped) {
     s.closed = true;

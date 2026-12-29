@@ -32,6 +32,11 @@ impl FrontJs {
         }
     }
 
+    /// Whether the site's code gave the front matter of `file`, not Brrrty's own parser.
+    pub fn gave(&self, file: &std::path::Path) -> bool {
+        self.yaml_engine || self.files.contains_key(&Self::key(file))
+    }
+
     /// Keep the `data` evaluated from the front matter of `source`, the text of `file`.
     pub fn insert(&mut self, file: &std::path::Path, source: &str, data: Result<Data, Problem>) {
         let source = source.strip_prefix('\u{feff}').unwrap_or(source);
