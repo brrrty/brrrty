@@ -252,12 +252,16 @@ function eachAlone(nodes, found, insides, within) {
     if (n.type === "FunctionDeclaration") declared.add(n.id.name);
     if (n.type !== "VariableDeclarator" || n.id.type !== "Identifier" || !n.init) return;
     if (["ArrowFunctionExpression", "FunctionExpression"].includes(n.init.type)) declared.add(n.id.name);
-    if (["ArrayExpression", "ObjectExpression", "NewExpression"].includes(n.init.type)) made.add(n.id.name);
+    // These give a new list, whatever they are called on.
+    const does = n.init.type === "CallExpression" && n.init.callee.type === "MemberExpression" && !n.init.callee.computed ? n.init.callee.property.name : null;
+    if (["ArrayExpression", "ObjectExpression", "NewExpression"].includes(n.init.type) || ["concat", "filter", "map", "slice", "split", "toSorted"].includes(does)) made.add(n.id.name);
   });
+  // A function given by its name may be called: as if it were here, with what isn't known.
+  const mayGive = (n) => n.type !== "Identifier" || own.has(n.name) || typeof outer(n.name) !== "function" || mayCall({ callee: n, arguments: [] });
   let alone = true;
   each(nodes, (n) => {
     if (!alone) return;
-    if (n.type === "CallExpression") alone = mayCall(n);
+    if (n.type === "CallExpression") alone = mayCall(n) && n.arguments.every(mayGive);
     else if (n.type === "NewExpression") alone = n.callee.type === "Identifier" && ["Map", "Set", "Date", "URL", "Error", "Array", "RegExp"].includes(n.callee.name) && !own.has(n.callee.name);
     else if (n.type === "AssignmentExpression" || n.type === "UpdateExpression") {
       const to = n.left ?? n.argument;
