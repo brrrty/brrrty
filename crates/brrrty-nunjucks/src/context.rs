@@ -129,6 +129,35 @@ impl Frame {
         }
         Ok(())
     }
+
+    /// `frame.set("loop.index", ...)` and so on for each of `props`, without resolving. False when
+    /// `loop` is a value those would have to be set on one by one.
+    pub fn set_loop(self: &Rc<Frame>, props: [(&str, Val); 7]) -> bool {
+        let mut vars = self.vars.borrow_mut();
+        let cur = vars.get("loop").filter(|v| v.truthy());
+        let on = match cur {
+            Some(Val::Obj(o)) => o.clone(),
+            Some(_) => return false,
+            None => {
+                let o = Rc::new(Obj::default());
+                vars.insert("loop".to_string(), Val::Obj(o.clone()));
+                o
+            }
+        };
+        {
+            let mut own = on.props.borrow_mut();
+            for (name, v) in props {
+                match own.get_mut(name) {
+                    Some(old) => *old = v,
+                    None => {
+                        own.insert(name.to_string(), v);
+                    }
+                }
+            }
+        }
+        crate::render::note_mutation(&Val::Obj(on));
+        true
+    }
 }
 
 /// Setting property `prop` on something that isn't an object the template

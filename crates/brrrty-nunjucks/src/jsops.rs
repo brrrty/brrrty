@@ -884,6 +884,21 @@ pub(crate) fn raw_index(obj: &Val, key: &Val, ops: Ops) -> R<Val> {
             "Cannot read properties of {what}{reading}"
         )));
     }
+    // An item a list has, as every turn of a loop reads it: no need to make its place a text.
+    if let Val::V(Value::Number(n)) = key
+        && *n >= 0.0
+        && n.fract() == 0.0
+    {
+        let at = *n as usize;
+        let item = match obj {
+            Val::V(Value::Array(a)) => a.get(at).cloned().map(Val::V),
+            Val::Arr(a) => a.borrow().get(at).cloned(),
+            _ => None,
+        };
+        if let Some(v) = item.filter(|v| !matches!(v, Val::Func(_))) {
+            return Ok(v);
+        }
+    }
     // A function from the data comes back as itself, not wrapped as
     // `memberLookup` wraps it, so it keeps its identity.
     if let Some(f) = raw_function(obj, &property_key(key, ops)?) {
