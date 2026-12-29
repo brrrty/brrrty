@@ -5186,6 +5186,44 @@ fn a_seeded_math_random_is_drawn_in_11tys_page_order() {
     );
 }
 
+/// That build is made again one page at a time, so what the first run does after its first draw is
+/// thrown away: it stops there (brrrty#1142).
+#[test]
+fn a_seeded_draw_stops_the_run_that_is_made_again() {
+    if !has_node() {
+        return;
+    }
+    // Outside the project: a run made again starts without the files the one before it wrote.
+    let log = tempfile::tempdir().unwrap();
+    let log = log.path().join("calls.txt");
+    let draws = "const fs = require('fs');\n\
+        module.exports = { draw(i) { fs.appendFileSync(process.env.CALLS, process.pid + '\\n'); \
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2); return i + (Math.random() < 2 ? 'x' : ''); } };";
+    let pages: Vec<(String, String)> = (0..400)
+        .map(|i| (format!("src/p{i:03}.njk"), format!("{{{{ h.draw({i}) }}}}")))
+        .collect();
+    let mut files = vec![("brrrty.config.rhai", ON), ("src/_data/h.js", draws)];
+    files.extend(pages.iter().map(|(n, t)| (n.as_str(), t.as_str())));
+    let t = site(&files);
+    let env = [
+        ("BRRRTY_JS_RANDOM_SEED", "1"),
+        ("CALLS", log.to_str().unwrap()),
+        TRACE,
+    ];
+    let o = build(t.path(), &[], &env);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("seeded random numbers were drawn"), "{out}");
+    for i in [0, 200, 399] {
+        let page = written(&t, &format!("p{i:03}/index.html"));
+        assert_eq!(page.as_deref(), Some(format!("{i}x").as_str()), "{out}");
+    }
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let first = calls.lines().next().unwrap();
+    let made = calls.lines().filter(|l| *l == first).count();
+    assert!(made < 200, "the first run made {made} of its 400 calls");
+}
+
 /// The same for `crypto`'s draws (brrrty#1198), as nanoid makes its ids.
 #[test]
 fn a_seeded_crypto_draws_the_same_bytes_as_11tys_in_page_order() {
