@@ -1998,7 +1998,8 @@ mod tests {
         let mut more = numbers(1142);
         let mut several = numbers(1400);
         let (mut covered, mut pairs_only) = (0, 0);
-        let mut together = [0; 2];
+        let mut together = [0; 3];
+        let (mut kept_some, mut refused) = (0, 0);
         for nth in 0..300 {
             let site = some_site(&mut any);
             let tagged = 1 + any(4);
@@ -2110,6 +2111,24 @@ mod tests {
                 let (all, any) = (told(&all_real, &kept), told(&any, &kept));
                 let missed: Vec<_> = all.difference(&any).collect();
                 assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+                // Nor do those that keep each pair that is one way round in all that are tried,
+                // whichever way the list goes.
+                let keeping = |list: &[usize]| {
+                    ListInOrders::keeping(list, &tried_orders, |_, _| true).expect("a short list")
+                };
+                let some = told(&keeping(&list).lists, &kept);
+                let missed: Vec<_> = all.difference(&some).collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?}");
+                kept_some += usize::from(some.len() < any.len());
+                let turned = |orders: &[Vec<usize>]| -> Vec<Vec<usize>> {
+                    let turned = |o: &Vec<usize>| o.iter().rev().copied().collect();
+                    orders.iter().map(turned).collect()
+                };
+                let back: Vec<usize> = list.iter().rev().copied().collect();
+                let back = told(&keeping(&back).lists, &kept);
+                let all = told(&turned(&all_real), &kept);
+                let missed: Vec<_> = all.difference(&back).collect();
+                assert!(missed.is_empty(), "{nth}: {missed:?} of {shown:?} reversed");
                 // A page may read another list too, with its own made-up orders or 11ty's.
                 let most = more(4);
                 let other: Vec<bool> = of.iter().map(|_| more(4) >= most).collect();
@@ -2128,6 +2147,7 @@ mod tests {
                 };
                 let any = |list: &[usize]| ListInOrders::any(list).expect("a short list");
                 for (made_up, read) in [
+                    (3, [keeping(&list), keeping(&second)]),
                     (2, [any(&list), any(&second)]),
                     (1, [any(&list), theirs(&other)]),
                 ] {
@@ -2140,7 +2160,11 @@ mod tests {
                         by_order: &l.by_order,
                         made_up: l.made_up,
                     });
-                    let tries = crate::list_pairs::together(&orders, 10_000).expect("tries");
+                    let Some(tries) = crate::list_pairs::together(&orders, 10_000) else {
+                        // A page that reads both is refused.
+                        refused += 1;
+                        continue;
+                    };
                     let tried = tries
                         .iter()
                         .map(|t| (&read[0].lists[t[0]], &read[1].lists[t[1]]));
@@ -2152,7 +2176,9 @@ mod tests {
             }
         }
         assert!(covered > 300 && pairs_only > 100, "{covered}, {pairs_only}");
+        println!("{together:?} together, {refused} refused, {kept_some} kept some");
         assert!(together.iter().all(|n| *n > 1000), "{together:?}");
+        assert!(kept_some > 200 && refused < 20, "{kept_some}, {refused}");
     }
 
     /// 11ty 3.0.0 (read from its source): `all` lists every template in its

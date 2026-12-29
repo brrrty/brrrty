@@ -1319,7 +1319,7 @@ pub struct ListInOrders {
     pub lists: Vec<Vec<usize>>,
     /// Which of `lists` each order gives.
     pub by_order: Vec<usize>,
-    /// The orders are those of [`ListInOrders::any`], not 11ty's.
+    /// The orders are those of [`ListInOrders::any`] or [`ListInOrders::keeping`], not 11ty's.
     pub made_up: bool,
 }
 
@@ -1332,6 +1332,47 @@ impl ListInOrders {
             return None;
         }
         let orders = crate::load_orders::any_orders(list.len());
+        let lists = orders.iter().map(|o| o.iter().map(|&i| list[i]).collect());
+        Some(ListInOrders {
+            lists: lists.collect(),
+            by_order: (0..orders.len()).collect(),
+            made_up: true,
+        })
+    }
+
+    /// The same, but that two pages which `tie` keep their order where none of `orders` changes it:
+    /// 11ty never does then either, and a menu that sorts them by what they tie in shows it.
+    ///
+    /// `list` has the pages in the order they are numbered in, the reverse of it, or by their dates
+    /// with those of one date in either. `orders` are those of [`CollectionInput::other_orders`],
+    /// which have any two pages both ways round where 11ty can. Only pairs that tie are kept, as
+    /// keeping many takes too many orders. Where it still does, none are.
+    pub fn keeping(
+        list: &[usize],
+        orders: &[Vec<usize>],
+        tie: impl Fn(usize, usize) -> bool,
+    ) -> Option<ListInOrders> {
+        use crate::kept_orders::{Kept, orders_that_keep};
+        let any = ListInOrders::any(list)?;
+        let places: Vec<Vec<usize>> = orders
+            .iter()
+            .map(|order| {
+                let mut places = vec![0; order.len()];
+                for (place, &page) in order.iter().enumerate() {
+                    places[page] = place;
+                }
+                places
+            })
+            .collect();
+        let kept = Kept::of(list.len(), |a, b| {
+            let (a, b) = (list[a], list[b]);
+            tie(a, b) && places.iter().all(|p| (p[a] < p[b]) == (a < b))
+        });
+        // A page is rendered in each, so not many more than it would be with none kept.
+        let most = any.lists.len() + any.lists.len() / 8 + 4;
+        let Some(orders) = orders_that_keep(&kept, most.min(crate::any_order::MOST_TRIES)) else {
+            return Some(any);
+        };
         let lists = orders.iter().map(|o| o.iter().map(|&i| list[i]).collect());
         Some(ListInOrders {
             lists: lists.collect(),

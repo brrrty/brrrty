@@ -7,7 +7,7 @@
 //! place as each page of the other, counted from the start and from the end, and in a place before
 //! and after it ([`together`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The orders of one list.
 #[derive(Clone, Copy)]
@@ -28,7 +28,12 @@ pub(crate) fn together(read: &[Orders<'_>], most: usize) -> Option<Vec<Vec<usize
     for (b, second) in units.iter().enumerate() {
         for (a, first) in units[..b].iter().enumerate() {
             for &x in &first.of {
-                pairs.extend(second.of.iter().map(|&y| Pair::of(read, (a, x), (b, y))));
+                for &y in &second.of {
+                    if apart_by_chance(&read[x], &read[y]) {
+                        return None;
+                    }
+                    pairs.push(Pair::of(read, (a, x), (b, y)));
+                }
             }
         }
     }
@@ -101,6 +106,38 @@ pub(crate) fn together(read: &[Orders<'_>], most: usize) -> Option<Vec<Vec<usize
             return None;
         }
     }
+}
+
+/// Whether a page of the one is in no place that a page of the other has, though it can be: one whose
+/// orders are made up can be in any place from its first to its last, and these may skip some.
+fn apart_by_chance(x: &Orders<'_>, y: &Orders<'_>) -> bool {
+    // By page, the places it has, and those it can have.
+    let places = |l: &Orders<'_>, end: bool| {
+        let mut places: Vec<BTreeSet<usize>> = Vec::new();
+        for list in l.lists {
+            for (i, &page) in list.iter().enumerate() {
+                places.resize_with(places.len().max(page + 1), BTreeSet::new);
+                places[page].insert(if end { list.len() - 1 - i } else { i });
+            }
+        }
+        let can = |had: &BTreeSet<usize>| match (l.made_up, had.first(), had.last()) {
+            (true, Some(&first), Some(&last)) => (first..=last).collect(),
+            _ => had.clone(),
+        };
+        let mut both: Vec<_> = places.into_iter().map(|had| (can(&had), had)).collect();
+        both.sort();
+        both.dedup();
+        both
+    };
+    [false, true].iter().any(|&end| {
+        let of_y = places(y, end);
+        let of_x = places(x, end);
+        let apart = |(can, had): &(BTreeSet<usize>, BTreeSet<usize>)| {
+            let mut others = of_y.iter();
+            others.any(|(can_y, had_y)| had.is_disjoint(had_y) && !can.is_disjoint(can_y))
+        };
+        of_x.iter().any(apart)
+    })
 }
 
 /// How many are seen for the first time when unit `u` stays in the order `row` while `other` goes

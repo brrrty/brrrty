@@ -21,6 +21,7 @@ pub mod ignore_files;
 pub mod io_threads;
 mod item_links;
 pub mod js;
+mod kept_orders;
 mod layout;
 mod list_pairs;
 mod load_orders;

@@ -1586,7 +1586,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let Some(orders) = input.other_orders() else {
             return first;
         };
-        match call(input, Some(orders)) {
+        match call(input, Some(orders.clone())) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
             Err(CollectionFailure::Failed(p))
@@ -1607,10 +1607,11 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     let lists = if !lists.by_order.is_empty() && input.orders_cover(&pages) {
                         Some(lists)
                     } else if same_pages {
-                        lists
-                            .lists
-                            .first()
-                            .and_then(|l| brrrty_core::ListInOrders::any(l))
+                        lists.lists.first().and_then(|list| {
+                            let keys = MenuKeys::of(input);
+                            let tie = |a, b| keys.tie(a, b);
+                            brrrty_core::ListInOrders::keeping(list, &orders, tie)
+                        })
                     } else {
                         None
                     };
@@ -1643,6 +1644,71 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         })
     };
     std::sync::Arc::new(run)
+}
+
+/// The numbers a menu may sort its pages by, to tell which pages can tie in it.
+///
+/// This decides which pairs of pages are worth keeping in order (see
+/// [`brrrty_core::ListInOrders::keeping`]), and nothing else: a pair it misses is taken to come either
+/// way round.
+struct MenuKeys(Vec<Vec<(String, String, u64)>>);
+
+impl MenuKeys {
+    /// Of each page: the numbers in its data, and in the objects there, such as
+    /// `eleventyNavigation.order`, each with the `parent` beside it. Those that all pages share, as
+    /// from global data, tell nothing.
+    fn of(input: &brrrty_core::CollectionInput) -> MenuKeys {
+        let numbers = |of: &Value, within: &str, keys: &mut Vec<(String, String, u64)>| {
+            let Value::Object(fields) = of else { return };
+            let parent = match fields.get("parent") {
+                Some(Value::String(s)) => s.to_string(),
+                _ => String::new(),
+            };
+            let mut add = |key: &str, n: f64| {
+                keys.push((format!("{within}{key}"), parent.clone(), n.to_bits()));
+            };
+            for (key, v) in fields.iter() {
+                if let Value::Number(n) = v {
+                    add(key, *n);
+                }
+            }
+            // The navigation plugin takes a page without one to have 0.
+            if within == "eleventyNavigation." && !fields.contains_key("order") {
+                add("order", 0.0);
+            }
+        };
+        let of = |page: &brrrty_core::CollectionPage| {
+            let mut keys = Vec::new();
+            let Some(data) = get(&page.item, "data") else {
+                return keys;
+            };
+            numbers(data, "", &mut keys);
+            if let Value::Object(fields) = data {
+                let own = fields
+                    .iter()
+                    .filter(|(k, _)| !["collections", "page", "pagination"].contains(&k.as_str()));
+                for (key, v) in own {
+                    numbers(v, &format!("{key}."), &mut keys);
+                }
+            }
+            keys
+        };
+        let mut pages: Vec<_> = input.pages.iter().map(of).collect();
+        let mut times: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+        for key in pages.iter().flatten() {
+            *times.entry(key.clone()).or_default() += 1;
+        }
+        let all = pages.len();
+        for keys in &mut pages {
+            keys.retain(|key| times[key] < all);
+        }
+        MenuKeys(pages)
+    }
+
+    /// Whether these two pages have one of them alike.
+    fn tie(&self, a: usize, b: usize) -> bool {
+        self.0[a].iter().any(|key| self.0[b].contains(key))
+    }
 }
 
 /// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config), and
