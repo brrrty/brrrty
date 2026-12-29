@@ -7150,6 +7150,21 @@ fn build_once(
             }
         }
     }
+    // A page's call may have added the first `after` handler.
+    let late =
+        opts.config.js_late_events.as_ref().filter(|_| {
+            !mode.dry_run && !mode.survey && js_calls.is_some() && !report.has_errors()
+        });
+    let events = events.or_else(|| match late.map(|l| (l, (l.added)())) {
+        Some((l, Ok(true))) => Some(&l.events),
+        Some((_, Err(why))) => {
+            report
+                .problems
+                .push(Problem::error(codes::CONFIG_ERROR, why));
+            None
+        }
+        _ => None,
+    });
     // Nothing more is asked of the JavaScript runtime: it winds down while
     // the pages are written.
     // With `after` handlers to run, it stays up until the pages are written.

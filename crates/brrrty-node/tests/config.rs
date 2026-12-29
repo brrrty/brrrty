@@ -96,8 +96,10 @@ fn the_config_loads_against_a_recorder_and_replies_with_what_it_set() {
     assert_eq!(names, [&s("upper"), &s("slow")]);
     assert_eq!(get(&funcs[0], "kind"), &s("filter"));
     assert_eq!(get(&funcs[1], "async"), &Value::Bool(true));
-    // Each function is a handle, at `functions[i].fn`.
-    assert_eq!(d.functions.len(), 2);
+    // Each function is a handle, at `functions[i].fn`. With no event handler, the runner for one
+    // a page's call may add comes apart from them.
+    assert_eq!(d.functions.len(), 3);
+    assert_eq!(d.functions[2].0, vec![PathPart::Key("lateEvents".into())]);
     assert_eq!(
         d.functions[0].0,
         vec![

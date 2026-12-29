@@ -1350,6 +1350,14 @@ fn add_filters(
             run: events_run(runner, shown, run_mode),
         });
     }
+    if let Some(&Value::Function(runner)) = get(v, "lateEvents") {
+        config.js_late_events = Some(brrrty_core::JsLateEvents {
+            added: late_events_added(runner),
+            events: brrrty_core::JsEvents {
+                run: events_run(runner, shown, run_mode),
+            },
+        });
+    }
     transforms.sort_by_key(|(n, _)| index(n).map_or((1, 0), |i| (0, i)));
     // The integer-named ones run before Brrrty's own passes, each with a check of its own; the
     // rest follow one another, so a page's run goes to Node together. A `delayed` bundle's swap
@@ -2149,6 +2157,22 @@ fn events_run(
             Ok(())
         },
     )
+}
+
+/// Ask the event runner whether an `after` handler has been added since the config loaded.
+fn late_events_added(runner: brrrty_js::FnHandle) -> brrrty_core::LateEventsFn {
+    use brrrty_js::functions::{Settle, This};
+    std::sync::Arc::new(move || {
+        let caller = brrrty_js::functions::installed().ok_or("Node isn't running")?;
+        let none = Value::Array(Default::default());
+        let reply = caller.call(
+            runner,
+            This::Value(&Value::Undefined),
+            &[none],
+            Settle::Await,
+        )?;
+        Ok(get(&reply, "late") == Some(&Value::Bool(true)))
+    })
 }
 
 /// The `addDateParsing` callbacks of the config, called in Node as 11ty's `Template.getMappedDate`
