@@ -26,7 +26,8 @@ const PACKAGES: &[(&str, &str)] = &[
 }
 exports.JSDOM = class {
   constructor(html) {
-    const found = [...html.matchAll(/<a href="([^"]*)"/g)].map((m) => new Anchor(m[1]));
+    process.stderr.write(`\nwindow ${process.pid} ${JSON.stringify(html.trim())}\n`);
+    const found = [...html.matchAll(/<a href="([^"]*)"/gi)].map((m) => new Anchor(m[1]));
     this.window = { document: { getElementsByTagName: () => found } };
   }
 };
@@ -222,4 +223,89 @@ fn every_order_is_tried_where_a_call_may_follow_another() {
     let (all, two) = build(t.path());
     assert!(!two, "an edited plugin\n{all}");
     assert_eq!(why(&all), "the plugin isn't a published one", "{all}");
+}
+
+/// The texts the build made a window for, sorted, by the process that made them.
+fn windows(all: &str) -> Vec<Vec<String>> {
+    let mut by_process = std::collections::BTreeMap::<&str, Vec<String>>::new();
+    for l in all.lines() {
+        if let Some((pid, text)) = l.strip_prefix("window ").and_then(|l| l.split_once(' ')) {
+            by_process.entry(pid).or_default().push(text.to_string());
+        }
+    }
+    let mut out: Vec<_> = by_process.into_values().collect();
+    out.iter_mut().for_each(|w| w.sort());
+    out
+}
+
+/// The plugin has jsdom parse each page to look for its links. Where a text has no tag that could be
+/// one, there is nothing to find, and making the window is most of what the plugin costs.
+#[test]
+fn no_window_is_made_for_a_text_without_links() {
+    if !has_node() {
+        return;
+    }
+    let plain = "<P>one <img src=\"/x.png\"> <!-- a --> 1 < 2 &lt;a href=\"/a/a1/\"></P>";
+    let upper = "<p><A href=\"/b/b2/\">x</A></p>";
+    // jsdom says so when it can't read a style, so it must see one.
+    let style = "<style>p {</style>";
+    for (c1, seen) in [(plain, false), (upper, true), (style, true)] {
+        let t = site("", "", c1);
+        let (all, _) = build(t.path());
+        let made = windows(&all);
+        // The build's own Node and the check's.
+        assert!(made.len() >= 3, "{made:?}\n{all}");
+        for texts in &made {
+            assert_eq!(texts.len(), if seen { 3 } else { 2 }, "{c1}: {texts:?}");
+            assert!(
+                texts
+                    .iter()
+                    .all(|x| x.contains("<a") || x.contains("<A") || x.contains("<style")),
+                "{texts:?}"
+            );
+        }
+        assert_eq!(list(t.path()), every_window(c1), "{c1}\n{all}");
+    }
+}
+
+/// The page that shows who links to each page.
+fn list(root: &Path) -> String {
+    fs::read_to_string(root.join("_site/list/index.html")).unwrap()
+}
+
+/// What the list shows with an edited plugin, which may do anything with its windows: it makes them all.
+fn every_window(c1: &str) -> String {
+    let t = site("", "", c1);
+    let file = t.path().join(PLUGIN).join("src/html-link-parser.js");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{text}\n// edited\n")).unwrap();
+    let (all, _) = build(t.path());
+    let made = windows(&all);
+    assert!(made.len() >= 3, "{made:?}\n{all}");
+    for texts in made {
+        assert_eq!(texts.len(), 5, "{texts:?}\n{all}");
+    }
+    let list = list(t.path());
+    assert!(list.contains("b/b1 b/b2 ;"), "{list}");
+    list
+}
+
+/// Another package may be installed under jsdom's name, and do anything with a text.
+#[test]
+fn a_stand_in_for_jsdom_makes_every_window() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "", C1);
+    write(
+        t.path(),
+        "node_modules/jsdom/package.json",
+        r#"{"name":"other-dom","main":"./index.js"}"#,
+    );
+    let (all, _) = build(t.path());
+    let made = windows(&all);
+    assert!(made.len() >= 3, "{made:?}\n{all}");
+    for texts in made {
+        assert_eq!(texts.len(), 5, "{texts:?}\n{all}");
+    }
 }

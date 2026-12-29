@@ -2646,6 +2646,7 @@ function configRecorder() {
         values.globalData[name] = await writeWrapper.globalData(() => data());
         linkerGave(data, values.globalData[name]);
       }
+      await linkerReads(Object.values(values.globalData || {}));
       values.ignores = [...ignores];
       values.replacedFilters = replacedFilters();
       await findWrappedWrite(returned);

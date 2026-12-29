@@ -9478,11 +9478,41 @@ function callReply(r) {
 
 // --- The request loop. ---
 
+// The traps Brrrty sent for `data`, and its marks for what 11ty 2.x hides: a paginated page's key
+// that computed data set over the template's is made non-enumerable (see `computed::HIDDEN_MARK`).
+// Gives the keys that a new value set there would hide.
+function setTraps(data, traps) {
+  let under = null;
+  for (const [k, why] of traps || []) {
+    if (why === "\0hidden") hideKey(data, k);
+    else if (why === "\0under") (under ??= new Set()).add(k);
+    else trapKey(data, k, why);
+  }
+  return under;
+}
+
+function hideKey(data, k) {
+  if (hasOwn.call(data, k)) defineProperty(data, k, { enumerable: false });
+}
+
+// A computed value, set on the page's data. `lodash.set` leaves a value that is equal where it is,
+// which hides nothing.
+function setOnPage(p, key, value) {
+  const under = p.under?.has(key) === true;
+  const held = under ? ownDescriptor(p.data, key) : undefined;
+  ownPath(p.data, key);
+  lodashSet(p.data, key, value);
+  if (!under) return;
+  const next = unwrapProxy(value);
+  const old = held !== undefined && "value" in held ? unwrapProxy(held.value) : held;
+  if (old !== next && !(Number.isNaN(old) && Number.isNaN(next))) hideKey(p.data, key);
+}
+
 // The steps of a page with computed data. None waits where the site's function gives nothing to
 // wait for, so that `quickCall` answers them in one turn.
 function pageOpen(req) {
   const data = fromWire(req.data);
-  for (const [k, why] of req.traps || []) trapKey(data, k, why);
+  const under = setTraps(data, req.traps);
   // The computed names the template's data doesn't have: on a
   // paginated page their values are the values themselves.
   const same = [];
@@ -9498,15 +9528,14 @@ function pageOpen(req) {
     }
   }
   // Brrrty numbers the pages, so a replay's are the first run's.
-  pages.set(req.page, { data, view: rootView(data, (req.defaults || []).length ? same : null) });
+  pages.set(req.page, { data, under, view: rootView(data, (req.defaults || []).length ? same : null) });
   return { ok: null };
 }
 
 function pageSet(req) {
   const p = getPage(req.page);
   if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
-  ownPath(p.data, req.key);
-  lodashSet(p.data, req.key, fromWire(req.value));
+  setOnPage(p, req.key, fromWire(req.value));
   return { ok: null };
 }
 
@@ -9644,8 +9673,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     const held = ownDescriptor(p.data, req.set);
     if (isObject(r.value) && held !== undefined && "value" in held && unwrapProxy(held.value) === r.value) kept = true;
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
-    ownPath(p.data, req.set);
-    lodashSet(p.data, req.set, r.value);
+    setOnPage(p, req.set, r.value);
   }
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
@@ -10210,7 +10238,7 @@ async function handle(req) {
       const t = templates[req.template];
       if (!t) throw new Error(`no template ${req.template}`);
       const data = fromWire(req.data);
-      for (const [k, why] of req.traps || []) trapKey(data, k, why);
+      setTraps(data, req.traps);
       const first = req.first === undefined ? undefined : fromWire(req.first);
       return renderTemplate(t, data, first, req.follows === true, req.left);
     }

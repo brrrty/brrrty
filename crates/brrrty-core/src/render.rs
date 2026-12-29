@@ -14,7 +14,7 @@ use brrrty_liquid::{ErrorKind, LiquidError};
 use brrrty_markdown::MarkdownRenderer;
 use indexmap::IndexMap;
 
-use crate::data::without_hidden;
+use crate::data::{marked, without_hidden};
 use crate::layout::{Kind, LayoutFile};
 use crate::options::{FormatEngine, TemplateEngines};
 use crate::plugins::rss::feed::FeedError;
@@ -333,6 +333,11 @@ fn js_traps<'a>(job: &Job<'a>) -> Cow<'a, brrrty_js::Lacks> {
         traps.to_mut().push(gap);
     }
     traps
+}
+
+/// [`js_traps`] for a JavaScript template or layout, which also gets the keys its data hides.
+fn js_data_traps<'a>(job: &Job<'a>) -> Cow<'a, brrrty_js::Lacks> {
+    marked(js_traps(job), job.hidden, &[])
 }
 
 /// Render the JavaScript template or layout `id` with `data` in the site's
@@ -837,7 +842,8 @@ impl Pipeline<'_> {
         let html = match job.engines {
             Engines::Js(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                let (made, buffer) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let (made, buffer) =
+                    js_render(id, &data, job.first, &js_data_traps(job), job.shown)?;
                 return match made {
                     Value::String(s) => Ok(Output {
                         html: s.to_string(),
@@ -859,7 +865,8 @@ impl Pipeline<'_> {
             }
             Engines::JsMarkdown(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                let (made, buffer) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let (made, buffer) =
+                    js_render(id, &data, job.first, &js_data_traps(job), job.shown)?;
                 let what = match &made {
                     Value::String(_) if buffer => "a Buffer".to_string(),
                     Value::String(s) => {
@@ -885,7 +892,7 @@ impl Pipeline<'_> {
             }
             Engines::MarkdownJs(id) | Engines::HtmlJs(id) => {
                 let data = Value::Object(Arc::new(job.data.clone()));
-                let (made, _) = js_render(id, &data, job.first, &js_traps(job), job.shown)?;
+                let (made, _) = js_render(id, &data, job.first, &js_data_traps(job), job.shown)?;
                 let Value::String(s) = &made else {
                     return Err(Problem::error(
                         codes::JS_TEMPLATE_INVALID,
@@ -1034,7 +1041,7 @@ impl Pipeline<'_> {
                 }
                 Kind::Raw => text(layout.body.clone()),
                 Kind::Js(id) => {
-                    js_render(*id, &layout_data, None, &js_traps(job), &layout.shown)?.0
+                    js_render(*id, &layout_data, None, &js_data_traps(job), &layout.shown)?.0
                 }
                 // Pages with such a layout are refused before they get here.
                 Kind::Unrenderable(p) => return Err(p.clone()),

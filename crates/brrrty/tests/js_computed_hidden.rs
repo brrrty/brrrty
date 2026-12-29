@@ -174,3 +174,112 @@ fn a_function_that_reads_the_collections_hides_only_a_new_list_or_object() {
         );
     }
 }
+
+/// brrrty#1304: what 11ty 2.x hides is non-enumerable, so JavaScript reads it by name but doesn't
+/// copy or list it. Probed on 2.0.1 and 3.0.0.
+const SEEN_JS: &str = r#"module.exports = (data) =>
+  `${data.title}|${({ ...data }).title}|${Object.keys(data).includes("title")}|${"title" in data}`;
+"#;
+
+const LAYOUT_JS: &str = r#"const seen = require("../../seen.js");
+module.exports = class {
+  data() { return { title: "base" }; }
+  render(data) { return `${seen(data)}\n${data.content}`; }
+};
+"#;
+
+const PAGE: &str = r#"---
+pagination:
+  data: list
+  size: 1
+  alias: it
+layout: l.11ty.js
+eleventyComputed:
+  title: T {{ it }}
+permalink: /njk/{{ it }}/
+---
+x
+"#;
+
+/// `after` runs once `title` is set, in Node.
+const TEMPLATE_JS: &str = r#"const seen = require("../seen.js");
+module.exports = class {
+  data() {
+    return {
+      pagination: { data: "list", size: 1, alias: "it" },
+      title: "own",
+      eleventyComputed: {
+        title: (d) => "F " + d.it,
+        after: (d) => `${d.title}|${({ ...d }).title}|${Object.keys(d).includes("title")}`,
+      },
+      permalink: (d) => `/fn/${d.it}/`,
+    };
+  }
+  render(data) { return `${seen(data)}\n${data.after}`; }
+};
+"#;
+
+/// The same where the computed functions run after the collections.
+const LATE_TEMPLATE_JS: &str = r#"const seen = require("../seen.js");
+module.exports = class {
+  data() {
+    return {
+      pagination: { data: "list", size: 1, alias: "it" },
+      title: "own",
+      eleventyComputed: {
+        title: (d) => (d.collections.posts.length > 900 ? "" : "F " + d.it),
+        after: (d) => `${d.title}|${({ ...d }).title}|${d.collections.posts.length}`,
+      },
+      permalink: (d) => `/lfn/${d.it}/`,
+    };
+  }
+  render(data) { return `${seen(data)}\n${data.after}`; }
+};
+"#;
+
+#[test]
+fn javascript_reads_a_hidden_key_but_doesnt_copy_or_list_it() {
+    if !has_node() {
+        return;
+    }
+    for (version, njk, function, late) in [
+        (
+            "2.0.1",
+            "T p|undefined|false|true\nx",
+            "F p|undefined|false|true\nF p|undefined|false",
+            "F p|undefined|false|true\nF p|undefined|1",
+        ),
+        (
+            "3.0.0",
+            "T p|T p|true|true\nx",
+            "F p|F p|true|true\nF p|F p|true",
+            "F p|F p|true|true\nF p|F p|1",
+        ),
+    ] {
+        let t = site(version);
+        for (rel, body) in [
+            ("seen.js", SEEN_JS),
+            ("src/_includes/l.11ty.js", LAYOUT_JS),
+            ("src/page.njk", PAGE),
+            ("src/fn.11ty.js", TEMPLATE_JS),
+            ("src/late-fn.11ty.js", LATE_TEMPLATE_JS),
+        ] {
+            fs::write(t.path().join(rel), body).unwrap();
+        }
+        let o = build(t.path());
+        assert!(
+            o.status.success(),
+            "{version}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let read = |url: &str| {
+            fs::read_to_string(t.path().join("_site").join(url).join("index.html"))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(read("njk/p"), njk, "{version} njk/p");
+        assert_eq!(read("fn/p"), function, "{version} fn/p");
+        assert_eq!(read("lfn/p"), late, "{version} lfn/p");
+    }
+}
