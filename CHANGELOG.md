@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.207 - 2026-12-29
+
+- A JavaScript layout that calls `this.locale_url` on pages that render at once now builds when every language in the site's URLs would give the same answer. One test site is now byte-identical (#1355, #1428).
+- With LiquidJS 9.42.0 to 10.9.0, a Liquid filter whose promise rejects now prints the reason, as in 11ty, instead of failing the page (#1425).
+- WebC: `webc:setup` scripts can call the config's filters and shortcodes, a setup script that reads data is shared between pages that give it the same data, expressions may end in `;`, and `<script webc:type="js">` now works (#1352, #1422).
+- `renderTransforms` now works without a base URL. A transform now finds the call's base at `this.baseHref`, which was always `undefined`. With a base URL, a value that isn't text is now refused, where it could be silently written as the word "undefined". One test site gets past this refusal, but its `feed.xml` is now written with wrong dates, a separate open bug (#1080, #1353, #1424).
+- After a function's change to shared data is refused, other pages that could show the change are refused in more cases, among them through a collection item's date, a date changed by a template, and a macro inside a macro. Before, they were written with the old value (#1168, #1411, #1421).
+- The output folder that a passthrough copy goes into is now made before pages render, so code that writes into it no longer fails with `ENOENT` in a clean build (#1280, #1419).
+- An `eleventy.after` handler added by a call made while pages render now runs when the config had no build event handler. Before, it was silently never run (#1278, #1415).
+- A list changed by a timer after its function returned is now waited for and refused in the order check, where it could be written without the change (#1268, #1408).
+- Faster builds with the order check: menus are remembered on Node versions older than 22.15, images are hashed once, and jsdom windows and the interlinker plugin cost less to check. One test site went from about 2 to about 1.3 times 11ty's build time (#1268, #1408, #1416).
+
 ## 0.2.206 - 2026-12-29
 
 - A function that changes a list or object it keeps, after a page was given it, now has that page refused. Before, the page was silently written with the old value, where 11ty shows the change (#1174, #1395).
