@@ -4916,6 +4916,12 @@ fn build_once(
         report.problems.push(p);
         return finish(report, strict, start);
     }
+    // 11ty's passthrough copy is under way by now, so code that writes into the output folder
+    // finds the folders it has made. Where `copy_passthrough_avoiding` copies nothing, or 11ty's
+    // copy is only emulated, make none.
+    if writes && unported.is_none() && opts.run_mode == crate::options::RunMode::Build {
+        crate::passthrough::make_target_parents(opts);
+    }
     // `---js` front matter runs now, in file order, in the one session: the pages read what it
     // made.
     let mut front_js = FrontJs::new(opts.config.front_matter_yaml_js, fm_delimiters.clone());

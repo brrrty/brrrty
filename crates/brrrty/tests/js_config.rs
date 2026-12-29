@@ -123,6 +123,7 @@ fn doctor_lists_unsupported_methods_with_file_and_line() {
     }
     let t = fixture("config.set_js_config(\"node\");\n");
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(s.contains("setQuietMode"), "{s}");
     assert!(s.contains("eleventy.config.js:4"), "{s}");
@@ -2779,6 +2780,7 @@ export default function (eleventyConfig) {
         ("index.md", "# hi\n"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(!s.contains("config-error"), "{s}");
     assert!(!s.contains("threw"), "{s}");
@@ -6534,6 +6536,7 @@ fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
     let mut before = Vec::new();
     files_outside_node_modules(t.path(), Path::new(""), &mut before);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     let mut after = Vec::new();
@@ -15164,6 +15167,7 @@ fn doctor_loads_webc_as_the_plugin_does() {
         ("b.njk", "{{ 1 | count }}"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     assert!(!s.contains("not a constructor"), "{s}");
@@ -16492,4 +16496,84 @@ fn render_transforms_on_what_is_not_text_is_refused_by_name() {
         );
         assert!(!t.path().join("_site/x.html").exists(), "{given}");
     }
+}
+
+/// A site whose shortcode makes a folder in the output folder without `recursive`, built from a
+/// clean output folder. What it throws is the page's text.
+fn makes_a_folder(passthrough: &str, folder: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"const fs = require('fs');
+module.exports = function (c) {{
+  {passthrough}
+  c.on('eleventy.before', () => fs.writeFileSync('before.txt', String(fs.existsSync('_site'))));
+  c.addShortcode('makes', () => {{
+    try {{ fs.mkdirSync('{folder}'); return 'made'; }} catch (e) {{ return e.code; }}
+  }});
+}};
+"#
+    );
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", &config),
+        ("index.njk", "{% makes %}"),
+        ("public/a.txt", "a"),
+    ])
+}
+
+#[test]
+fn a_passthrough_target_has_its_parent_folder_before_pages_render() {
+    if !has_node() {
+        return;
+    }
+    // 11ty 3.1.8 makes these before any template renders (corpus probes `mkdir*-1280-*`).
+    for (passthrough, folder) in [
+        ("c.addPassthroughCopy('public');", "_site/made"),
+        (
+            "c.addPassthroughCopy({ 'public/a.txt': 'img/a.txt' });",
+            "_site/img/made",
+        ),
+        (
+            "c.addPassthroughCopy({ public: 'one/two' });",
+            "_site/one/made",
+        ),
+    ] {
+        let t = makes_a_folder(passthrough, folder);
+        let o = run(t.path(), "build", &["--no-order-check"]);
+        assert!(o.status.success(), "{passthrough}: {}", text(&o));
+        let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(page, "made", "{passthrough}");
+        // 11ty makes none of them before its `eleventy.before` handlers.
+        let before = fs::read_to_string(t.path().join("before.txt")).unwrap();
+        assert_eq!(before, "false", "{passthrough}");
+    }
+}
+
+#[test]
+fn no_folder_is_made_where_11ty_has_none_when_pages_render() {
+    if !has_node() {
+        return;
+    }
+    for passthrough in [
+        "",
+        "c.addPassthroughCopy({ public: '/' });",
+        "c.addPassthroughCopy('public/*.txt');",
+        "c.addPassthroughCopy('nothere');",
+    ] {
+        let t = makes_a_folder(passthrough, "_site/made");
+        let o = run(t.path(), "build", &["--no-order-check"]);
+        assert!(o.status.success(), "{passthrough}: {}", text(&o));
+        let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+        assert_eq!(page, "ENOENT", "{passthrough}");
+    }
+}
+
+#[test]
+fn doctor_makes_no_folder_for_passthrough_targets() {
+    if !has_node() {
+        return;
+    }
+    let t = makes_a_folder("c.addPassthroughCopy('public');", "_site/made");
+    let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site").exists());
 }
