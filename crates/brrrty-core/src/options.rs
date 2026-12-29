@@ -1286,10 +1286,10 @@ impl CollectionInput {
         self.orders.as_ref()?.of_pages()
     }
 
-    /// Orders that are all 11ty's, in which any two pages are both ways round where 11ty can have them
-    /// so (see [`ListInOrders::keeping`]). `None` when they can't be told.
-    pub fn orders_for_pairs(&self) -> Option<Vec<Vec<usize>>> {
-        self.orders.as_ref()?.of_pages_for_pairs()
+    /// Every order 11ty may have added `pages` in (see [`ListInOrders::keeping`]). `None` when they
+    /// can't be told, or are too many.
+    pub fn every_order(&self) -> Option<Vec<Vec<usize>>> {
+        self.orders.as_ref()?.every_order()
     }
 
     /// Whether `other_orders` cover what a page can tell of a list of these `pages`, such as which two
@@ -1351,7 +1351,7 @@ impl ListInOrders {
     ///
     /// `list` has the pages in the order they are numbered in, the reverse of it, or by their dates
     /// with those of one date in either. `orders` are those of
-    /// [`CollectionInput::orders_for_pairs`]. Only pairs that tie are kept, as
+    /// [`CollectionInput::every_order`]. Only pairs that tie are kept, as
     /// keeping many takes too many orders. Where it still does, none are.
     pub fn keeping(
         list: &[usize],

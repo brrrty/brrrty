@@ -1610,7 +1610,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                         lists.lists.first().and_then(|list| {
                             let keys = MenuKeys::of(input);
                             let tie = |a, b| keys.tie(a, b);
-                            match input.orders_for_pairs() {
+                            match input.every_order() {
                                 Some(o) => brrrty_core::ListInOrders::keeping(list, &o, tie),
                                 None => brrrty_core::ListInOrders::any(list),
                             }
