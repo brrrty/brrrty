@@ -23,7 +23,10 @@ fn build(files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String
         fs::create_dir_all(path.parent().unwrap_or(Path::new(""))).unwrap();
         fs::write(path, text).unwrap();
     };
-    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write(
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    );
     for (name, text) in files {
         write(name, text);
     }
@@ -57,8 +60,12 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("titles", (l) => l.map((p) => p.data.title).join());
   c.addFilter("sortPosts", (l) => { l.sort((a, b) => (a.data.title < b.data.title ? 1 : -1)); return ""; });
   c.addFilter("ctxReverse", function () { this.ctx.collections.post.reverse(); return ""; });
+  c.addFilter("ctxNumsSort", function () { this.ctx.nums.list.sort(); return ""; });
   c.addFilter("ctxNums", function () { return this.ctx.nums.list.join(); });
   c.addFilter("firstRow", (l) => l[0].sort().join());
+  c.addFilter("pushWith", (l, posts) => { l.push(9); return posts.length; });
+  c.addFilter("objSort", (o) => o.list.sort().join());
+  c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
 "#;
@@ -153,5 +160,132 @@ fn a_change_through_this_ctx_or_a_method_in_the_template() {
             &["b"],
         );
         refused_or(&w, &["three,one,two"], &err);
+    }
+}
+
+/// What a call was handed says nothing of what it changed: another list, one inside an object, or
+/// one reached through `this.ctx`.
+#[test]
+fn a_change_to_something_else_than_the_call_was_handed() {
+    if !has_node() {
+        return;
+    }
+    for (a, b, eleventy) in [
+        (
+            "{{ nums.list | pushWith(collections.post) }}",
+            "{{ nums.list }}",
+            "3,1,2,9",
+        ),
+        (
+            "{{ [1] | ctxReverse }}",
+            "{{ collections.post | titles }}",
+            "three,one,two",
+        ),
+        ("{{ page | ctxNumsSort }}", "{{ nums.list }}", "1,2,3"),
+        (
+            "{{ collections.post | ctxNumsSort }}",
+            "{{ nums.list }}",
+            "1,2,3",
+        ),
+        ("{{ nums | objSort }}", "{{ nums.list }}", "1,2,3"),
+        // The same pages, in another collection.
+        (
+            "{{ collections.post | retitle }}",
+            "{{ collections.all | titles }}",
+            "x,one,three,,",
+        ),
+    ] {
+        let (w, err) = posts(&[NUMS, ("src/a.njk", a), ("src/b.njk", b)], &["b"]);
+        assert!(!err.is_empty(), "{a}");
+        refused_or(&w, &[eleventy], &err);
+    }
+}
+
+#[test]
+fn a_list_from_a_javascript_data_file() {
+    if !has_node() {
+        return;
+    }
+    for (a, eleventy) in [
+        ("{{ site.list | up }}", "1,2,3"),
+        ("{{ site.list.reverse() }}", "2,1,3"),
+    ] {
+        let (w, err) = posts(
+            &[
+                (
+                    "src/_data/site.js",
+                    "module.exports = { list: [3, 1, 2] };\n",
+                ),
+                ("src/a.njk", a),
+                ("src/b.njk", "{{ site.list }}"),
+            ],
+            &["b"],
+        );
+        refused_or(&w, &[eleventy], &err);
+    }
+}
+
+/// Pages that can't show the change are written.
+#[test]
+fn pages_that_do_not_show_the_change_are_written() {
+    if !has_node() {
+        return;
+    }
+    let sort = "{{ collections.post | sortPosts }}";
+    let own = "---\nmine: [3, 1, 2]\n---\n";
+    let with_own = |a: &str| format!("{own}{a}");
+    let computed =
+        |f: &str| format!("module.exports = {{ eleventyComputed: {{ rel: (d) => {f} }} }};\n");
+    let both = "{{ nums.list }} {{ collections.post | titles }}";
+    for (a, b, rel, eleventy) in [
+        // A computed value made from a collection isn't the collection's list.
+        (
+            sort.to_string(),
+            "{{ rel }}",
+            "d.collections.post.length",
+            "3",
+        ),
+        (
+            sort.to_string(),
+            "{{ rel }}",
+            "d.collections.post.map((p) => p.data.title).join()",
+            "two,one,three",
+        ),
+        (
+            sort.to_string(),
+            "{{ rel | titles }}",
+            "d.collections.post.filter(() => true)",
+            "two,one,three",
+        ),
+        // A list of the page's own, whatever else the call is handed.
+        (
+            with_own("{{ mine | up }}"),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+        (
+            with_own("{{ mine | pushWith(collections.post) }}"),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+        (
+            "{% set l = [3, 1, 2] %}{{ l | pushWith(collections.post) }}{{ l }}".to_string(),
+            both,
+            "0",
+            "3,1,2 two,one,three",
+        ),
+    ] {
+        let (w, err) = posts(
+            &[
+                NUMS,
+                ("src/a.njk", a.as_str()),
+                ("src/b.njk", b),
+                ("src/b.11tydata.js", computed(rel).as_str()),
+            ],
+            &["b"],
+        );
+        assert_eq!(w, [Some(eleventy.to_string())], "{a}: {err}");
     }
 }
