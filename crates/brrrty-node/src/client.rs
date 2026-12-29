@@ -130,6 +130,7 @@ fn logged(op: &str) -> bool {
             | "exportsFinal"
             | "describe"
             | "isPure"
+            | "renderOver"
     )
 }
 
@@ -1270,6 +1271,9 @@ impl Worker {
             if walk.refuse_item_writes {
                 cmd.env("BRRRTY_JS_ITEM_WRITES", "refuse");
             }
+            if walk.each_call {
+                cmd.env("BRRRTY_JS_GIVEN", "each");
+            }
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
@@ -2320,7 +2324,7 @@ impl Worker {
                 {
                     let _ = write!(text, ",\"render\":{unit}");
                 }
-                // Whose lists and objects the call may change (`changesGiven` in the worker):
+                // Whose lists and objects the call may change (`noteGiven` in the worker):
                 // those of a page's content or layouts, which shows what it was given.
                 if let Some(unit) = brrrty_js::functions::unit()
                     .filter(|u| u.page.is_some())
@@ -2406,6 +2410,13 @@ impl Worker {
                     ..Request::new("call", text)
                 };
                 (vec![req], Shape::List, None, "a data function")
+            }
+            Op::RenderOver { unit } => {
+                let text = op_text("renderOver", |t| {
+                    let _ = write!(t, ",\"unit\":{unit}");
+                });
+                let req = Request::new("renderOver", text);
+                (vec![req], Shape::List, None, "what a page was given")
             }
             Op::Chain { fns, this, args } => {
                 let mut added = Added::default();
@@ -2932,6 +2943,9 @@ impl Worker {
             f.again = true;
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
+        }
+        if reply.get("noted").is_some() {
+            brrrty_js::functions::note_given();
         }
         if reply.get("waits").is_some() {
             self.computed_waited = true;
