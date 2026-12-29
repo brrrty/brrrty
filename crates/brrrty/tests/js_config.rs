@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
@@ -8991,6 +8992,118 @@ fn a_failed_build_leaves_the_file_whole(throw: &str) {
     assert!(text(&o).contains("boom"), "{}", text(&o));
     let css = fs::read_to_string(t.path().join("gen/s.css")).unwrap();
     assert_eq!(css, "body{}", "{}", text(&o));
+}
+
+/// `brrrty build` with these files, stopped after `limit`: `None`.
+fn build_within(files: &[(String, String)], limit: Duration) -> (tempfile::TempDir, Option<bool>) {
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"module\"}\n"),
+    ];
+    all.extend(files.iter().map(|(rel, body)| (&**rel, &**body)));
+    let t = site(&all);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return (t, Some(status.success()));
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return (t, None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The order check finds a difference (`seq`) with more requests on their way than the pipe to
+/// Node holds, and Node stops reading them while a template waits for one of Brrrty's filters:
+/// somebody has to answer it, or neither side ever goes on.
+#[test]
+fn a_difference_while_a_template_asks_for_a_filter_ends_the_build() {
+    if !has_node() {
+        return;
+    }
+    let mut files = vec![(
+        "eleventy.config.js".to_string(),
+        r#"export default function (c) {
+  let n = 0, last = 0;
+  c.addFilter("seq", () => ++n);
+  c.addFilter("len", (x) => { last = x.length; return last; });
+}
+"#
+        .to_string(),
+    )];
+    for i in 100..160 {
+        files.push(if i < 102 || i % 2 == 0 {
+            let long = "x".repeat(60000);
+            (
+                format!("p{i}.njk"),
+                format!("{{{{ 'x' | seq }}}}{{{{ '{i}{long}' | len }}}}"),
+            )
+        } else {
+            (
+                format!("p{i}.11ty.js"),
+                r#"export default function () { return "<p>" + this.inputPathToUrl("/p100.njk") + "</p>"; }"#
+                    .to_string(),
+            )
+        });
+    }
+    let (t, ended) = build_within(&files, Duration::from_secs(90));
+    assert_eq!(ended, Some(true), "the build hangs (`None`) or fails");
+    let page = fs::read_to_string(t.path().join("_site/p103/index.html")).unwrap();
+    assert_eq!(page, "<p>/p100/</p>");
+}
+
+/// Once a replay has found a difference, its Node leaves out the calls it was sent and hasn't
+/// started, whether they wait for something or keep Node busy: the build is made again, and waits.
+#[test]
+fn a_replay_makes_no_more_calls_after_a_difference() {
+    if !has_node() {
+        return;
+    }
+    for wait in [
+        "await new Promise((r) => setTimeout(r, 30));",
+        "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);",
+    ] {
+        let config = format!(
+            r#"import fs from "node:fs";
+export default function (c) {{
+  let n = 0;
+  c.addAsyncFilter("seq", async () => {{
+    const k = ++n;
+    fs.appendFileSync(`calls-${{process.pid}}`, "x");
+    {wait}
+    return k;
+  }});
+}}
+"#
+        );
+        let mut files = vec![("eleventy.config.js".to_string(), config)];
+        for i in 100..160 {
+            files.push((format!("p{i}.njk"), "{{ 'x' | seq }}".to_string()));
+        }
+        let (t, ended) = build_within(&files, Duration::from_secs(90));
+        assert_eq!(ended, Some(true), "{wait}");
+        // By Node: the build's, the one that finds the difference, and those of the build made again.
+        let mut calls: Vec<u64> = fs::read_dir(t.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("calls-"))
+            .map(|e| e.metadata().unwrap().len())
+            .collect();
+        calls.sort_unstable();
+        assert!(calls.len() > 2, "{wait} {calls:?}");
+        assert!(calls[0] < 20, "{wait} {calls:?}");
+    }
 }
 
 /// A write that never ends is waited for once in the build's Node: it gives up on it, and the next
