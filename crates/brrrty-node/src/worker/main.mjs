@@ -30,7 +30,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Node keeps what it compiles in Brrrty's folder (see `start_checked` in client.rs), which it was
 // told by the environment: the site's code, and the processes it starts, are to see none of that.
+// `flush`: the order check's Nodes load the same files next. Node would write what it compiled only
+// when it exits, so it is written once the config has loaded, and they needn't compile it again.
+let keepCompiled = null;
 if (process.env.BRRRTY_COMPILE_CACHE) {
+  if (process.env.BRRRTY_COMPILE_CACHE === "flush") keepCompiled = nodeModule.flushCompileCache ?? null;
   delete process.env.NODE_COMPILE_CACHE;
   delete process.env.BRRRTY_COMPILE_CACHE;
 }
@@ -57,6 +61,8 @@ function freshState() {
     liveOwn: null,
     // What the running call sets on collection items (see `itemDrops`).
     drops: null,
+    // For a computed function that reads the collections, whether it waited.
+    computed: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -2397,9 +2403,10 @@ function textsOf(value) {
 
 // The replay check of the calls `pageAdds` follows: starts them all at once, in the order given, on
 // data none of them has changed, as 11ty's `resolveRemainingComputedData` does. So each finds what
-// the others have done by then, in the data, in a variable of its own or anywhere else. Gives each
-// call's reply, and what they left on the pages, for Brrrty to compare with what it put together
-// from calls made one after another.
+// the others have done by then, in the data, in a variable of its own or anywhere else. Each call's
+// reply goes out by itself, in the step its function ends in: they end together too, and all their
+// texts at once may be more than fits in memory. The reply to the request says only what they left
+// on the pages, for Brrrty to compare with what it put together from calls made one after another.
 async function together(req) {
   // Each page's data as its own function has it, by its item's: one object in 11ty.
   const ownOf = new Map();
@@ -2413,7 +2420,13 @@ async function together(req) {
     if (self !== undefined) ownOf.set(self, own);
     return { call, own, self, items };
   });
+  // A call that failed after it wrote made the worker forget the values it was sent.
+  let dropShared;
   const run = async ({ call, own, self, items }) => {
+    const send = (reply) => {
+      if (reply.dropShared) dropShared = true;
+      frame("r", call.id, reply, null, call.handle);
+    };
     const { followable } = writtenValues(items, call.set);
     const follower = {
       wrote: false,
@@ -2439,20 +2452,31 @@ async function together(req) {
       all: () => [],
     };
     try {
-      return await pageCall(call, follower);
+      // Where the build followed no writes this doesn't either, and so looks at no more of what
+      // the function returns than the build did.
+      await pageCall(call, call.writes === undefined ? null : follower, send);
     } catch (e) {
       if (e instanceof Stale) throw e;
-      return failedReply(e);
+      send(failedReply(e));
     }
   };
   const states = [];
   const before = activeKinds();
-  const replies = await Promise.all(
+  const start = (c) => {
+    const s = freshState();
+    s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
+    states.push(s);
+    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+  };
+  // The pages start at once, but each page's own keys run one after another, as a later one may
+  // read an earlier one.
+  const last = new Map();
+  await Promise.all(
     calls.map((c) => {
-      const s = freshState();
-      s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
-      states.push(s);
-      return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+      const earlier = last.get(c.call.page);
+      const ended = earlier === undefined ? start(c) : earlier.then(() => start(c));
+      last.set(c.call.page, ended);
+      return ended;
     }),
   );
   // What they left running writes to the base state from here on (see `handleRequest`).
@@ -2461,15 +2485,14 @@ async function together(req) {
     if (s.wrote) baseState.wrote = true;
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
   }
-  // One may still add to a list it made, which 11ty shows: the pages render later.
-  const running = !(await settledSince(before));
+  // One may still add to a list it made, which 11ty shows: the pages render later. Where none wrote,
+  // what they leave running (a socket kept open) is no matter.
+  const running = written.size > 0 && !(await settledSince(before));
   const left = [];
   for (const [data, { item, names }] of written) {
     for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
   }
-  // A call that failed after it wrote made the worker forget the values it was sent.
-  const dropShared = replies.some((r) => r.dropShared) || undefined;
-  return { dropShared, okText: `{"calls":[${replies.map((r) => (r.okText === undefined ? JSON.stringify(r) : `{${r.kept ? '"kept":true,' : ""}"ok":${r.okText}}`)).join(",")}],"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+  return { dropShared, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
 // How many of each kind of thing (a timer, a file, a socket) Node waits for.
@@ -7767,7 +7790,8 @@ function describeFn(fn) {
 // be used exactly. With `stays`, plain text comes back as `value` alone, not encoded.
 // A promise of that only where the call gives something to wait for: a site may make tens of
 // thousands of calls that don't, and each wait costs more than such a call.
-function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false, follows = false) {
+// `use`: what is made of the result, in the same step the call ends in.
+function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null, safeString, stays = false, follows = false, use = (r) => r) {
   if (safeString !== "keep" && safeString !== "text" && safeString !== "refuse") {
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
@@ -7824,6 +7848,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = fn.apply(self, handed);
       S().follower?.returns(value);
+      // Only ever set: a filter the function calls after a wait comes through here too.
+      if (S().computed && stillWaits(value)) S().computed.waits = true;
     } finally {
       S().drops = outer;
       drops?.end();
@@ -7854,9 +7880,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = await value;
     } catch (e) {
-      return threw(e);
+      return use(threw(e));
     }
-    return gave(value);
+    return use(gave(value));
   }
 
   function gave(value) {
@@ -8300,6 +8326,21 @@ const NJK_WITHOUT_CTX = {
   shortcode: { filter: false, lazy: true, withheld: [] },
 };
 
+// Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: the class of
+// the `nunjucks` the installed 11ty loads, or undefined. Looked up from 11ty's folder, since pnpm
+// puts it beside 11ty and not in the site's own `node_modules`.
+let safeStringClass;
+function siteSafeString() {
+  if (safeStringClass === undefined) {
+    try {
+      safeStringClass = createRequire(path.join(siteEleventy()?.dir ?? root, "brrrty-resolve.js"))("nunjucks").runtime.SafeString;
+    } catch {
+      // Not installed.
+    }
+  }
+  return safeStringClass;
+}
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -8324,14 +8365,7 @@ function callFunction(req) {
         : fromWire(req.this);
   const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
   if (Array.isArray(req.safe) && req.safe.length > 0) {
-    // Nunjucks hands a filter a `SafeString` for what `safe`, `escape` or a macro made: build
-    // it with the site's own `nunjucks`, which 11ty depends on.
-    let SafeString;
-    try {
-      SafeString = requireHere("nunjucks").runtime.SafeString;
-    } catch {
-      // Not installed.
-    }
+    const SafeString = siteSafeString();
     if (typeof SafeString !== "function") {
       return {
         refused:
@@ -8442,8 +8476,9 @@ function quickReply(req) {
 }
 
 // One call of a page's function. `follower`: what follows its writes, when that isn't for the request
-// to say (see `together`).
-function pageCall(req, follower = null) {
+// to say, and `send` what takes the reply in the step the function ends in, instead of the caller
+// (see `together`).
+function pageCall(req, follower = null, send = null) {
   const p = getPage(req.page);
   const handle = getHandle(req.handle);
   // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
@@ -8459,26 +8494,33 @@ function pageCall(req, follower = null) {
   };
   const state = S();
   state.follower = follower;
+  const computed = req.at === undefined ? null : { waits: false };
+  state.computed = computed;
   const done = () => {
     state.follower = null;
+    state.computed = null;
     if (adds) follower.close();
   };
   const threw = (e) => {
     done();
     if (e instanceof Stale) throw e;
-    return without(failedReply(e));
+    const reply = without(failedReply(e));
+    return send === null ? reply : send(reply);
   };
   const then = (r) => {
     done();
-    return pageCalled(req, p, fn, adds, follower, without, r);
+    const reply = pageCalled(req, p, fn, adds, follower, without, r);
+    if (computed?.waits) reply.waits = true;
+    return send === null ? reply : send(reply);
   };
   let r;
   try {
-    r = runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse");
+    r = runOnce(fn, filtersThis(typeof req.set === "string"), [p.data], "await", p, null, null, "refuse", false, false, send === null ? undefined : then);
   } catch (e) {
     return threw(e);
   }
-  return utilTypes.isPromise(r) ? r.then(then, threw) : then(r);
+  if (!utilTypes.isPromise(r)) return then(r);
+  return r.then(send === null ? then : undefined, threw);
 }
 
 // What `pageCall` replies, given what the function gave.
@@ -9359,6 +9401,12 @@ async function handleRequest(req, after) {
     }
     if (again === null && lookIsDue()) await findKept();
     endRequest(req, run, reply);
+    if (req.op === "configLoad" && keepCompiled !== null) {
+      const started = rawNow();
+      keepCompiled();
+      keepCompiled = null;
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: what Node compiled was kept in ${Math.round(rawNow() - started)} ms\n`);
+    }
   }
 }
 

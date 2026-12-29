@@ -36,7 +36,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 
 use indexmap::IndexMap;
@@ -87,21 +87,78 @@ pub const OPEN_PREFIX: &str = "collections.";
 /// Prefix of a trap recorded for a read of a withheld key (`withheld.site`).
 pub const WITHHELD_PREFIX: &str = "withheld.";
 
-static OPEN: RwLock<Vec<usize>> = RwLock::new(Vec::new());
+/// What is noted of some objects, by [`object_id`]. Every read of a property asks, on all threads at
+/// once, and nearly always of an object nothing is noted of. So that is told without the lock, and
+/// takes as long however many are noted: a site whose pages are tried in many orders has hundreds.
+struct Notes<T> {
+    of: LazyLock<RwLock<PtrMap<T>>>,
+    /// A bit for each object noted, which others may share.
+    may: [AtomicU64; 64],
+}
+
+impl<T> Notes<T> {
+    const fn new() -> Notes<T> {
+        Notes {
+            of: LazyLock::new(RwLock::default),
+            may: [const { AtomicU64::new(0) }; 64],
+        }
+    }
+
+    fn bit(id: usize) -> (usize, u64) {
+        let hash = (id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52;
+        ((hash >> 6) as usize, 1 << (hash & 63))
+    }
+
+    /// Change what is noted of the object `id`, or note `first` of it.
+    fn note(&self, id: usize, first: T, change: impl FnOnce(&mut T)) {
+        if let Ok(mut of) = self.of.write() {
+            let (word, bit) = Notes::<T>::bit(id);
+            self.may[word].fetch_or(bit, Ordering::SeqCst);
+            of.entry(id).and_modify(change).or_insert(first);
+        }
+    }
+
+    /// Drop what is noted of `id` unless `keep` says otherwise.
+    fn drop_unless(&self, id: usize, keep: impl FnOnce(&mut T) -> bool) {
+        if let Ok(mut of) = self.of.write() {
+            if of.get_mut(&id).is_some_and(|t| !keep(t)) {
+                of.remove(&id);
+            }
+            if of.is_empty() {
+                for word in &self.may {
+                    word.store(0, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    fn get<R>(&self, id: usize, read: impl FnOnce(&T) -> R) -> Option<R> {
+        let (word, bit) = Notes::<T>::bit(id);
+        if self.may[word].load(Ordering::Relaxed) & bit == 0 {
+            return None;
+        }
+        self.of.read().ok()?.get(&id).map(read)
+    }
+
+    fn ids(&self) -> Vec<usize> {
+        let of = self.of.read();
+        of.map_or(Vec::new(), |of| of.keys().copied().collect())
+    }
+}
+
+static OPEN: Notes<()> = Notes::new();
 
 /// Objects whose names' order isn't known (the `collections` of a site
 /// where 11ty orders templates by file-read timing), with why.
-static UNORDERED: RwLock<Vec<(usize, Arc<str>, bool)>> = RwLock::new(Vec::new());
+static UNORDERED: Notes<(Arc<str>, bool)> = Notes::new();
 
 /// Prefix of a trap recorded for a listing of an object whose order isn't
 /// known; the rest is why.
 pub const ORDER_PREFIX: &str = "order.";
 
 /// Watched objects, by [`object_id`]: any read of one, or a listing, is
-/// noted on the reading thread (see [`touched`]).
-static WATCHED: RwLock<Vec<usize>> = RwLock::new(Vec::new());
-/// How many objects are watched, so a read can skip the lock when none.
-static WATCHED_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// noted on the reading thread (see [`touched`]). With how many times each is.
+static WATCHED: Notes<usize> = Notes::new();
 
 /// Withholding objects, by [`object_id`], with the keys they lack.
 static WITHHELD: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock::default);
@@ -196,19 +253,14 @@ pub fn swap_reads(to: Reads) -> Reads {
 /// is noted on the thread that made it. `id` is [`object_id`] of the
 /// object; call [`unwatch`] when done.
 pub fn watch(id: usize) {
-    if let Ok(mut v) = WATCHED.write() {
-        v.push(id);
-        WATCHED_COUNT.fetch_add(1, Ordering::SeqCst);
-    }
+    WATCHED.note(id, 1, |times| *times += 1);
 }
 
 pub fn unwatch(id: usize) {
-    if let Ok(mut v) = WATCHED.write()
-        && let Some(i) = v.iter().position(|x| *x == id)
-    {
-        v.swap_remove(i);
-        WATCHED_COUNT.fetch_sub(1, Ordering::SeqCst);
-    }
+    WATCHED.drop_unless(id, |times| {
+        *times -= 1;
+        *times > 0
+    });
 }
 
 /// Whether this thread read a watched object since the flag was last set,
@@ -219,8 +271,7 @@ pub fn swap_touched(to: bool) -> bool {
 
 /// Whether `o` is a watched object (see [`watch`]).
 pub fn is_watched(o: &IndexMap<String, Value>) -> bool {
-    WATCHED_COUNT.load(Ordering::Relaxed) != 0
-        && WATCHED.read().is_ok_and(|w| w.contains(&object_id(o)))
+    WATCHED.get(object_id(o), |_| ()).is_some()
 }
 
 /// Note that a request to the site's code holds a watched object, wherever in it: what the code
@@ -574,9 +625,23 @@ pub enum FollowWrites {
     /// The same, for the last such call: it sends back what they all wrote.
     Send,
     /// Write onto it, where the order 11ty makes the calls in isn't known: each sends back what it
-    /// added itself, and the replay check makes them all at once. With the number of the page, for
-    /// [`crate::runtime::JsRuntime::starts`].
-    Add(usize),
+    /// added itself, and the replay check makes them all at once.
+    Add,
+}
+
+thread_local! {
+    static COMPUTED_PAGE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The number of the page whose computed functions that read the collections this thread runs from
+/// now on, for [`crate::runtime::JsRuntime::starts`]. Gives what it was.
+pub fn swap_computed_page(to: Option<usize>) -> Option<usize> {
+    COMPUTED_PAGE.with(|p| p.replace(to))
+}
+
+/// See [`swap_computed_page`].
+pub fn computed_page() -> Option<usize> {
+    COMPUTED_PAGE.with(Cell::get)
 }
 
 thread_local! {
@@ -687,24 +752,18 @@ pub fn collections_of(list: &Arc<Vec<Value>>) -> Vec<String> {
 /// Register an object: reading a property it doesn't have is a trap.
 /// `id` is [`object_id`] of the object. Call [`close`] when the build ends.
 pub fn open(id: usize) {
-    if let Ok(mut v) = OPEN.write() {
-        v.push(id);
-    }
+    OPEN.note(id, (), |_| ());
 }
 
 pub fn close(id: usize) {
-    if let Ok(mut v) = OPEN.write() {
-        v.retain(|x| *x != id);
-    }
+    OPEN.drop_unless(id, |_| false);
 }
 
 /// Register an object whose names' order isn't known: listing them is a
 /// trap, recorded with `why` ("whose order 11ty decides by ..."). `id` is
 /// [`object_id`] of the object; call [`ordered`] when the build ends.
 pub fn unordered(id: usize, why: impl Into<Arc<str>>) {
-    if let Ok(mut v) = UNORDERED.write() {
-        v.push((id, why.into(), false));
-    }
+    UNORDERED.note(id, (why.into(), false), |_| ());
 }
 
 /// Register an object holding only some of the names it stands for, which
@@ -712,15 +771,11 @@ pub fn unordered(id: usize, why: impl Into<Arc<str>>) {
 /// name it doesn't have, is a trap recorded with `why`. Call [`ordered`]
 /// when done.
 pub fn partial(id: usize, why: impl Into<Arc<str>>) {
-    if let Ok(mut v) = UNORDERED.write() {
-        v.push((id, why.into(), true));
-    }
+    UNORDERED.note(id, (why.into(), true), |_| ());
 }
 
 pub fn ordered(id: usize) {
-    if let Ok(mut v) = UNORDERED.write() {
-        v.retain(|(x, _, _)| *x != id);
-    }
+    UNORDERED.drop_unless(id, |_| false);
 }
 
 /// Why `o`'s names' order isn't known, when it was registered with
@@ -730,14 +785,7 @@ pub fn unordered_reason(o: &IndexMap<String, Value>) -> Option<Arc<str>> {
 }
 
 fn unordered_entry(o: &IndexMap<String, Value>) -> Option<(Arc<str>, bool)> {
-    let v = UNORDERED.read().ok()?;
-    if v.is_empty() {
-        return None;
-    }
-    let id = object_id(o);
-    v.iter()
-        .find(|(x, _, _)| *x == id)
-        .map(|(_, why, partial)| (why.clone(), *partial))
+    UNORDERED.get(object_id(o), Clone::clone)
 }
 
 /// Why neither a name `o` doesn't have nor a listing of its names can be
@@ -940,8 +988,7 @@ pub fn object_id(o: &IndexMap<String, Value>) -> usize {
 }
 
 fn is_open(o: &IndexMap<String, Value>) -> bool {
-    let id = object_id(o);
-    OPEN.read().map(|v| v.contains(&id)).unwrap_or(false)
+    OPEN.get(object_id(o), |_| ()).is_some()
 }
 
 /// What is noted of lists and objects by address, read once to ask about many of them.
@@ -949,22 +996,15 @@ pub struct ByObject {
     standing: Option<RwLockReadGuard<'static, PtrMap<Arc<[usize]>>>>,
     links: Option<RwLockReadGuard<'static, PtrMap<Links>>>,
     withheld: Option<RwLockReadGuard<'static, PtrMap<Arc<[String]>>>>,
-    /// The watched, the open and the unordered ones, of which there are few.
-    others: Vec<usize>,
+    /// The watched, the open and the unordered ones.
+    others: PtrMap<()>,
 }
 
 impl ByObject {
     /// What is noted now. Nothing can be noted while this is held.
     pub fn read() -> ByObject {
-        let mut others: Vec<usize> = Vec::new();
-        others.extend(WATCHED.read().iter().flat_map(|v| v.iter()));
-        others.extend(OPEN.read().iter().flat_map(|v| v.iter()));
-        others.extend(
-            UNORDERED
-                .read()
-                .iter()
-                .flat_map(|v| v.iter().map(|(id, ..)| id)),
-        );
+        let others = [WATCHED.ids(), OPEN.ids(), UNORDERED.ids()];
+        let others = others.into_iter().flatten().map(|id| (id, ())).collect();
         ByObject {
             standing: STANDING.read().ok().filter(|m| !m.is_empty()),
             links: LINKS.read().ok().filter(|m| !m.is_empty()),
@@ -980,7 +1020,7 @@ impl ByObject {
         self.standing.as_ref().is_some_and(|m| m.contains_key(&id))
             || self.links.as_ref().is_some_and(|m| m.contains_key(&id))
             || self.withheld.as_ref().is_some_and(|m| m.contains_key(&id))
-            || self.others.contains(&id)
+            || self.others.contains_key(&id)
     }
 }
 
@@ -1131,8 +1171,10 @@ struct Try {
     strayed: bool,
     /// How many calls of each function there were.
     calls: HashMap<(&'static str, u64), usize>,
-    /// How many calls it asked for that the page hadn't, or that have to be made each time.
+    /// How many calls it asked for that have to be made each time.
     new_calls: usize,
+    /// How many calls it asked of functions known to keep nothing that the page hadn't.
+    known_calls: usize,
 }
 
 impl Try {
@@ -1177,14 +1219,20 @@ impl TryGuard {
             strayed: false,
             calls: HashMap::new(),
             new_calls: 0,
+            known_calls: 0,
         };
         TryGuard(TRY.with(|t| t.borrow_mut().replace(new)))
     }
 
-    /// How many calls the render asked for that its page hadn't asked before, or that have to be
-    /// made each time. What other pages asked doesn't change it.
+    /// How many calls the render asked for that have to be made each time.
     pub fn new_calls(&self) -> usize {
         TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.new_calls))
+    }
+
+    /// How many calls to functions known to keep nothing the render asked for that its page hadn't
+    /// asked before. What other pages asked doesn't change it.
+    pub fn known_calls(&self) -> usize {
+        TRY.with(|t| t.borrow().as_ref().map_or(0, |t| t.known_calls))
     }
 
     /// How much the kept render asked of code that may keep something between calls.
@@ -1231,7 +1279,7 @@ pub fn count_known(key: u64) {
             let new = t.shared().seen.insert(key);
             if new {
                 t.shared().newly.push(key);
-                t.new_calls += 1;
+                t.known_calls += 1;
             }
         }
     });

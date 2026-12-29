@@ -276,6 +276,22 @@ impl Renderer<'_> {
 
     /// `_emitLoopBindings`.
     fn loop_bindings(&self, frame: &Rc<Frame>, i: usize, len: &Val) -> R<()> {
+        // (The length of a list is a number; that of data with a `length` of its own may be anything.)
+        if let Val::V(Value::Number(n)) = len {
+            let (n, i) = (*n, i as f64);
+            let set = frame.set_loop([
+                ("index", Val::num(i + 1.0)),
+                ("index0", Val::num(i)),
+                ("revindex", Val::num(n - i)),
+                ("revindex0", Val::num(n - i - 1.0)),
+                ("first", Val::bool(i == 0.0)),
+                ("last", Val::bool(i == n - 1.0)),
+                ("length", len.clone()),
+            ]);
+            if set {
+                return Ok(());
+            }
+        }
         let ops = self.ops();
         let i = Val::num(i as f64);
         let one = Val::num(1.0);

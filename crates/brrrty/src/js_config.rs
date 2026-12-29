@@ -1600,10 +1600,21 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 only_the_list(first, None)
             }
             Ok(tried) => match lists_in_orders(&tried.value) {
-                // Where the orders may miss one a page could show, no page is tried.
-                Some(lists) => {
+                // Where the orders may miss one a page could show, those are made up that miss none.
+                // That takes a list that has the same pages in every order; else no page is tried.
+                Some((lists, same_pages)) => {
                     let pages = lists.lists.iter().flatten().copied().collect();
-                    only_the_list(first, input.orders_cover(&pages).then_some(lists))
+                    let lists = if !lists.by_order.is_empty() && input.orders_cover(&pages) {
+                        Some(lists)
+                    } else if same_pages {
+                        lists
+                            .lists
+                            .first()
+                            .and_then(|l| brrrty_core::ListInOrders::any(l))
+                    } else {
+                        None
+                    };
+                    only_the_list(first, lists)
                 }
                 // The first call is 11ty's, and what it wrote is lost.
                 None if wrote_first => first,
@@ -1634,8 +1645,9 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     std::sync::Arc::new(run)
 }
 
-/// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config).
-fn lists_in_orders(v: &Value) -> Option<brrrty_core::ListInOrders> {
+/// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config), and
+/// whether they have the same pages whatever the order is.
+fn lists_in_orders(v: &Value) -> Option<(brrrty_core::ListInOrders, bool)> {
     let numbers = |v: &Value| -> Option<Vec<usize>> {
         let Value::Array(list) = v else { return None };
         list.iter()
@@ -1648,10 +1660,13 @@ fn lists_in_orders(v: &Value) -> Option<brrrty_core::ListInOrders> {
     let Value::Array(lists) = get(v, "brrrty:lists")? else {
         return None;
     };
-    Some(brrrty_core::ListInOrders {
+    let found = brrrty_core::ListInOrders {
         lists: lists.iter().map(numbers).collect::<Option<_>>()?,
         by_order: numbers(get(v, "brrrty:by-order")?)?,
-    })
+        made_up: false,
+    };
+    let same_pages = matches!(get(v, "brrrty:keeps"), Some(Value::String(s)) if &**s == "all");
+    Some((found, same_pages))
 }
 
 /// A collection callback's result, with the earlier collections it sorted and what it wrote onto

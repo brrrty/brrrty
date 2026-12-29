@@ -22,6 +22,7 @@ pub mod io_threads;
 mod item_links;
 pub mod js;
 mod layout;
+mod list_pairs;
 mod load_orders;
 mod loader;
 mod minimatch;

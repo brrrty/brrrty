@@ -736,9 +736,9 @@ fn pages_tried_in_every_order_make_few_calls() {
     let filters = "c.addFilter('same', function (list) { return list.filter((p) => p.fileSlug !== this.page.lang); });\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
     let t = menu(MENU, filters, &files);
     let (out, calls) = traced(&t);
-    // Two for each page, and two for each order: two threads may each make those. With no reuse it
-    // is two for each page in each order, 800.
-    assert!((80..=140).contains(&calls), "{calls} calls: {out}");
+    // Two for each page, and one for each order: threads that ask the same at once wait for the one
+    // that asked first. With no reuse it is two for each page in each order, 800.
+    assert!((80..=120).contains(&calls), "{calls} calls: {out}");
 }
 
 /// Build with the trace on: what it printed, and the most calls it counted for one function.
@@ -748,7 +748,7 @@ fn traced(t: &tempfile::TempDir) -> (String, usize) {
         .arg("build")
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
-        .env("RAYON_NUM_THREADS", "2")
+        .env("RAYON_NUM_THREADS", "8")
         .output()
         .expect("run brrrty");
     let out = text(&o);
@@ -995,7 +995,7 @@ fn a_collection_with_too_many_orders_stays_refused() {
     if !has_node() {
         return;
     }
-    let sets: Vec<(String, String)> = (0..200)
+    let sets: Vec<(String, String)> = (0..300)
         .flat_map(|n| {
             [
                 (
@@ -1009,7 +1009,7 @@ fn a_collection_with_too_many_orders_stays_refused() {
     let mut files: Vec<(&str, &str)> = sets.iter().map(|(a, b)| (&**a, &**b)).collect();
     files.push(("src/r.njk", "{{ collections.listed | length }}"));
     let t = site(LISTS, "", &files);
-    assert_error(&t, "200 sets");
+    assert_error(&t, "300 sets");
     assert_eq!(written(&t, "r/index.html"), None);
 }
 
@@ -1627,9 +1627,217 @@ fn a_list_of_pages_no_tag_moves_is_tried_beside_a_tag_on_many_sets() {
     };
     let (menu, out) = built("(api) => api.getAll().filter((p) => p.data.menu)");
     assert_eq!(menu.as_deref(), Some("6"), "{out}");
-    // The tag moves some of these past others.
+    // The tag moves some of these past others, which their number doesn't show.
     let (all, out) = built(LISTS);
-    assert_eq!(all, None, "{out}");
+    assert_eq!(all.as_deref(), Some("16"), "{out}");
+}
+
+/// A menu of a page in each of the folders `a` to `f`, some of which share a tag, sorted by `order`.
+/// `page` is the body of the page that reads it.
+fn sorted_menu(orders: [u32; 6], page: &str) -> (tempfile::TempDir, String) {
+    sorted_menu_of(
+        "(api) => api.getAll().filter((p) => p.data.menu && p.data.order)",
+        orders,
+        page,
+    )
+}
+
+/// The same with the menu made by `callback`.
+fn sorted_menu_of(callback: &str, orders: [u32; 6], page: &str) -> (tempfile::TempDir, String) {
+    let mut files = vec![(
+        "src/names.njk".to_string(),
+        format!("---\ndate: 2024-01-01\n---\n[{page}]"),
+    )];
+    for (dir, order) in ["a", "b", "c", "d", "e", "f"].iter().zip(orders) {
+        let tags = if ["a", "b", "d", "e"].contains(dir) {
+            "tags: t\n"
+        } else {
+            ""
+        };
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = { menu: true };\n".to_string(),
+        ));
+        files.push((
+            format!("src/{dir}/1.njk"),
+            format!("---\ndate: 2024-01-01\norder: {order}\n{tags}---\n{dir}"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let config = "c.addFilter('byOrder', (list) => [...list].sort((a, b) => a.data.order - b.data.order).map((p) => p.url).join(' '));";
+    let t = site(callback, config, &files);
+    let out = text(&brrrty(&t, &["build"]));
+    (t, out)
+}
+
+/// A tag joins pages of more sets than every order is tried of, but the menu is sorted and no two of
+/// its pages tie: 11ty 3.1.8 writes this line whatever loads first.
+#[test]
+fn a_menu_sorted_by_order_is_written_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let by_order = "{{ collections.listed | byOrder }}";
+    let (t, out) = sorted_menu([1, 2, 3, 4, 5, 6], by_order);
+    let want = "/a/1/ /b/1/ /c/1/ /d/1/ /e/1/ /f/1/";
+    assert_eq!(shown(&t, "names").as_deref(), Some(want), "{out}");
+    // A loop that looks for one page, as a layout does for the parent of its own.
+    let parent = "{% for p in collections.listed %}{% if p.data.order == 4 %}{{ p.url }}{% endif %}{% endfor %}";
+    let (t, out) = sorted_menu([1, 2, 3, 4, 5, 6], parent);
+    assert_eq!(shown(&t, "names").as_deref(), Some("/d/1/"), "{out}");
+}
+
+/// Two pages of different sets tie, so which comes first is up to 11ty.
+#[test]
+fn a_menu_with_a_tie_is_refused_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    for orders in [[1, 2, 3, 4, 5, 5], [1, 1, 3, 4, 5, 6], [1, 2, 3, 3, 5, 6]] {
+        let (t, out) = sorted_menu(orders, "{{ collections.listed | byOrder }}");
+        assert_eq!(shown(&t, "names"), None, "{orders:?}: {out}");
+        assert!(out.contains(REFUSED), "{orders:?}: {out}");
+    }
+}
+
+/// A `slice` keeps other pages in another order, which a sort in the page doesn't hide.
+#[test]
+fn a_menu_cut_short_stays_refused_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let by_order = "{{ collections.listed | byOrder }}";
+    let cut = "(api) => api.getAll().filter((p) => p.data.menu && p.data.order).slice(1, 4)";
+    let (t, out) = sorted_menu_of(cut, [1, 2, 3, 4, 5, 6], by_order);
+    assert_eq!(shown(&t, "names"), None, "{out}");
+    assert!(out.contains(REFUSED), "{out}");
+}
+
+/// Two menus of different lengths have different numbers of orders to try, and are read together.
+#[test]
+fn two_menus_are_tried_together_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let menus = |second: &str, page: &str| {
+        let two = format!(
+            "(api) => api.getAll().filter((p) => p.data.menu && p.data.order));\n  c.addCollection('second', (api) => api.getAll().filter((p) => {second})"
+        );
+        let (t, out) = sorted_menu_of(&two, [1, 2, 3, 4, 5, 6], page);
+        (shown(&t, "names"), out)
+    };
+    let both = "{{ collections.listed | byOrder }} {{ collections.second | byOrder }}";
+    let all = "/a/1/ /b/1/ /c/1/ /d/1/ /e/1/ /f/1/";
+    // Of the pages without a tag, which the graph moves too, and of three with one.
+    for (second, want) in [
+        ("p.data.order === 3 || p.data.order === 6", "/c/1/ /f/1/"),
+        (
+            "p.data.order === 1 || p.data.order === 3 || p.data.order === 4",
+            "/a/1/ /c/1/ /d/1/",
+        ),
+    ] {
+        let (sorted, out) = menus(second, both);
+        assert_eq!(sorted, Some(format!("{all} {want}")), "{out}");
+        // One of them shown as it is.
+        let shows = "{{ collections.listed | byOrder }}{% for p in collections.second %}{{ p.url }}{% endfor %}";
+        let (shows, out) = menus(second, shows);
+        assert_eq!(shows, None, "{out}");
+    }
+}
+
+/// A menu for each of two languages, and a link to the page in the same place in the other one. Which
+/// that is follows the order the data files load in: 11ty 3.1.8 wrote `/f/1/ -> /c/2/` and
+/// `/f/1/ -> /f/2/` (https://github.com/brrrty/corpus/actions/runs/52443561934).
+#[test]
+fn two_menus_paired_by_position_are_refused_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (n, dir) in ["a", "b", "c", "d", "e", "f"].iter().enumerate() {
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.js"),
+            "module.exports = { menu: true };\n".to_string(),
+        ));
+        let pages = [("1", "en", "t", "abde"), ("2", "fr", "u", "abcde")];
+        for (page, lang, tag, tagged) in pages {
+            let tags = match tagged.contains(dir) {
+                true => format!("tags: {tag}\n"),
+                false => String::new(),
+            };
+            files.push((
+                format!("src/{dir}/{page}.njk"),
+                format!(
+                    "---\ndate: 2024-01-01\norder: {}\nlang: {lang}\n{tags}---\nx",
+                    n + 1
+                ),
+            ));
+        }
+    }
+    let two = "(api) => api.getAll().filter((p) => p.data.lang === 'en'));\n  c.addCollection('fr', (api) => api.getAll().filter((p) => p.data.lang === 'fr')";
+    let beside = |order: usize, from_end: bool| {
+        let other = match from_end {
+            true => "(collections.fr | length) - loop.revindex",
+            false => "loop.index0",
+        };
+        format!(
+            "---\ndate: 2024-01-01\n---\n[{{% for p in collections.listed %}}{{% if p.data.order == {order} %}}{{{{ p.url }}}} -> {{{{ collections.fr[{other}].url }}}}{{% endif %}}{{% endfor %}}]"
+        )
+    };
+    for order in 1..=6 {
+        for from_end in [false, true] {
+            let page = beside(order, from_end);
+            let mut files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+            files.push(("src/names.njk", &page));
+            let t = site(two, "", &files);
+            let out = text(&brrrty(&t, &["build"]));
+            assert_eq!(shown(&t, "names"), None, "{order}, {from_end}: {out}");
+            assert!(out.contains(REFUSED), "{order}, {from_end}: {out}");
+        }
+    }
+}
+
+/// On a large site a page may make few calls in all of its tries. Those that all pages share are made
+/// once, so they count for less.
+#[test]
+fn a_long_menu_all_pages_share_is_tried_on_a_large_site() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for dir in 0..6 {
+        files.push((
+            format!("src/s{dir}/s{dir}.11tydata.js"),
+            "module.exports = { layout: 'l.njk' };\n".to_string(),
+        ));
+    }
+    for n in 0..500 {
+        let nav = match n % 10 {
+            0 => format!("order: {}\n", n + 1),
+            _ => String::new(),
+        };
+        let tag = if n % 3 == 0 { "tags: t\n" } else { "" };
+        files.push((
+            format!("src/s{}/{n}.njk", n / 10 % 6),
+            format!("---\ndate: 2024-01-01\n{nav}{tag}---\nx"),
+        ));
+    }
+    files.push((
+        "src/_includes/l.njk".to_string(),
+        "[{{ collections.listed | same | tree | urls | last }}]".to_string(),
+    ));
+    let config = "c.addFilter('same', (list) => list.filter((p) => p.data.order !== 0));\n  c.addFilter('tree', (list) => [...list].sort((a, b) => a.data.order - b.data.order).map((p) => ({ url: p.url })));\n  c.addFilter('urls', (tree) => tree.map((x) => x.url));\n  c.addFilter('last', (urls) => urls[urls.length - 1]);";
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let t = site(
+        "(api) => api.getAll().filter((p) => p.data.order)",
+        config,
+        &files,
+    );
+    let out = text(&brrrty(&t, &["build"]));
+    for page in ["s0/0", "s1/499", "s1/17"] {
+        let shown = shown(&t, page);
+        assert_eq!(shown.as_deref(), Some("/s1/490/"), "{page}: {out}");
+    }
 }
 
 /// Beside a `.11ty.js` template an unsorted `getAll()` list comes out differently from one 11ty

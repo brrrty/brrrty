@@ -643,7 +643,17 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     std::fs::write(&file, script).unwrap();
     let o = Command::new("node").arg(&file).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    let got: Vec<serde_json::Value> = serde_json::from_slice(&o.stdout).unwrap();
+    // A `slice` keeps other pages in another order; without one they are all there in any.
+    for ((src, want), got) in COLLECTION_CASES.iter().zip(&got) {
+        let kept = if src.contains(".slice(") {
+            "some"
+        } else {
+            "all"
+        };
+        assert_eq!(*got == kept, *want, "{src}: {got}");
+    }
+    let mut got: Vec<bool> = got.iter().map(|g| *g != false).collect();
     // A `filter` the site put in the built-in's place is its own code.
     assert_eq!(got.pop(), Some(false), "a patched `filter`");
     assert_eq!(got.pop(), Some(false), "a patched `includes`");

@@ -779,6 +779,45 @@ fn a_safestring_given_to_a_config_filter_is_a_safestring() {
     );
 }
 
+/// pnpm puts `nunjucks` beside `@11ty/eleventy`, not in the site's `node_modules`: it is still
+/// the copy 11ty loads, so the filter gets its `SafeString` (brrrty#1156).
+#[test]
+fn a_safestring_is_made_with_the_nunjucks_only_11ty_can_reach() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/index.js",
+                "module.exports = {};",
+            ),
+            (
+                "node_modules/@11ty/eleventy/node_modules/nunjucks/index.js",
+                NUNJUCKS_STANDIN,
+            ),
+            (
+                "eleventy.config.js",
+                r#"module.exports = function (c) {
+  c.addFilter("up", (s) => (s instanceof String) + ":" + String(s).toUpperCase());
+  return { dir: { input: "src" } };
+};"#,
+            ),
+            ("src/a.njk", r#"{{ "a&b" | escape | up }}"#),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "true:A&amp;AMP;B"
+    );
+}
+
 /// Without the site's `nunjucks` to build a `SafeString` with, the call is refused, naming it.
 #[test]
 fn a_safestring_given_to_a_config_filter_without_nunjucks_refuses_naming_it() {
@@ -9287,6 +9326,47 @@ fn add_markdown_highlighter_from_a_plugin_highlights_fences() {
     assert!(!s.contains("addMarkdownHighlighter"), "{s}");
     let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert!(html.contains("<pre class=\"hl js\">LET A = 1;"), "{html}");
+}
+
+/// A highlighter that wraps the one given before it reads that as `eleventyConfig.markdownHighlighter`,
+/// `null` before there is one. It may be one a plugin gave, or that of the syntaxhighlight plugin,
+/// which Brrrty otherwise runs itself.
+#[test]
+fn a_markdown_highlighter_can_wrap_the_one_before_it() {
+    if !has_node() {
+        return;
+    }
+    let library = r#"c.setLibrary("md", {
+    opts: {},
+    set(o) { Object.assign(this.opts, o); },
+    render(src) {
+      return src.replace(/```(\w+)\n([\s\S]*?)```/g, (_, lang, code) => this.opts.highlight(code.trim(), lang));
+    },
+  });"#;
+    let wraps = r#"c.addPlugin((c) => {
+    const before = c.markdownHighlighter;
+    c.addMarkdownHighlighter((str, lang) => (lang === "mermaid" ? `<pre class="mermaid">${str}</pre>` : before ? before(str, lang) : "none"));
+  });"#;
+    let page = [("src/index.md", "```js\na\n```\n\n```mermaid\ng\n```\n")];
+    let built = |first: &str| {
+        let config = format!(
+            "module.exports = function (c) {{\n  const start = c.markdownHighlighter;\n  c.addFilter('start', () => String(start));\n  {first}\n  {wraps}\n  {library}\n  return {{ dir: {{ input: 'src' }} }};\n}};"
+        );
+        let (t, o) = build_highlight("5.0.2", &config, &page);
+        assert!(o.status.success(), "{}", text(&o));
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+    };
+    let own = "c.addPlugin((c) => { c.addMarkdownHighlighter((str, lang) => `<pre class=\"${lang}\">${str}</pre>`); });";
+    let package = "c.addPlugin(require('@11ty/eleventy-plugin-syntaxhighlight'));";
+    for (first, js) in [
+        (own, "<pre class=\"js\">a</pre>"),
+        (package, "<pre>stub</pre>"),
+        ("", "none"),
+    ] {
+        let html = built(first);
+        assert!(html.contains(js), "{first}: {html}");
+        assert!(html.contains("<pre class=\"mermaid\">g</pre>"), "{html}");
+    }
 }
 
 /// A collection function that changes the items it was given and keeps them
