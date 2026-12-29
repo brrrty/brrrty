@@ -8245,17 +8245,146 @@ function callFunction(req) {
       : null;
   // A link keeps the result for a later call, which a replay must find too.
   S().stateFree = (link === null || (link.keep === null && link.owned === null)) && free;
+  // A function that touches nothing changes nothing a page was given, and keeps nothing to change.
+  // A replay runs what the build ran and didn't refuse.
+  const unit = REPLAY_ROLE || free || typeof req.unit !== "number" ? null : req.unit;
+  const given = unit === null ? undefined : givenTo(unit);
+  lastGiven = null;
   const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
-  return utilTypes.isPromise(r) ? callReplyLater(r) : callReply(r);
+  const reply = (r) => {
+    if (given !== undefined && r.refused === undefined && changesGiven(given)) {
+      return callReply({
+        ...r,
+        refused: `${describeFn(fn)} changes a list or object that this page was given before, which the config keeps: in 11ty what the page has of it changes too, which Brrrty can't follow, so return a new value instead (to add, sort or reorder, do it on a copy: \`[...arr]\`)`,
+        impure: false,
+        changedGiven: true,
+      });
+    }
+    // An intermediate of an expression (`keep`) never reaches the page.
+    if (unit !== null && r.refused === undefined) {
+      if (link === null || link.keep === null) noteGiven(unit, r.value);
+      // A call that waited may have had others run beside it.
+      if (!waited) lastGiven = unit;
+    }
+    return callReply(r);
+  };
+  const waited = utilTypes.isPromise(r);
+  return waited ? r.then(reply) : reply(r);
 }
 
-async function callReplyLater(r) {
-  return callReply(await r);
+// --- What each render was given, to see a function change it later. ---
+//
+// The page has Brrrty's copy of a list or object a function returned. Where the function keeps it
+// and changes it in a later call, 11ty's page, which holds the object itself, shows the change.
+// A call changes it where it then holds neither what it held before the call (other pages' calls
+// may have changed it) nor what the page was given (`lentCall` puts a list back in that order).
+
+// By render, each value it was given (`value`) with the lists and objects inside it, and what each
+// of those held: when given (`held`) and before the latest call (`before`). Bounded: the renders that run at once are few, and are the latest ones.
+const givenByRender = new Map();
+const GIVEN_RENDERS = 256;
+const GIVEN_VALUES = 256;
+const GIVEN_PARTS = 20000;
+
+// Whether `v` is a list or object of the site's own making. Data Brrrty gave the worker is
+// watched for writes as data.
+function mayBeKept(v) {
+  return v !== null && typeof v === "object" && !utilTypes.isProxy(v) && !idOf.has(v) && !frozenByUs.has(v) && !Object.isFrozen(v);
+}
+
+// What `o` holds now, as a flat list.
+function heldBy(o) {
+  if (utilTypes.isDate(o)) return [Date.prototype.getTime.call(o)];
+  const held = [];
+  if (utilTypes.isMap(o)) {
+    for (const [k, v] of Map.prototype.entries.call(o)) held.push(k, v);
+    return held;
+  }
+  if (Array.isArray(o)) {
+    for (let i = 0; i < o.length; i++) held.push(o[i]);
+    return held;
+  }
+  for (const key of Object.keys(o)) {
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    held.push(key, "value" in d ? d.value : d.get);
+  }
+  return held;
+}
+
+// Whether `o` still holds `held`. Lists and objects without a getter, nearly all there are, are
+// compared where they are: this runs after every call that may change one.
+function stillHolds({ o, plain }, held) {
+  if (Array.isArray(o)) {
+    if (o.length !== held.length) return false;
+    for (let i = 0; i < held.length; i++) if (!Object.is(o[i], held[i])) return false;
+    return true;
+  }
+  if (plain) {
+    const keys = Object.keys(o);
+    if (keys.length * 2 !== held.length) return false;
+    for (let i = 0; i < keys.length; i++) if (keys[i] !== held[2 * i] || !Object.is(o[keys[i]], held[2 * i + 1])) return false;
+    return true;
+  }
+  const now = heldBy(o);
+  return now.length === held.length && now.every((x, i) => Object.is(x, held[i]));
+}
+
+// Whether `o` is an object whose properties can be read without running code.
+function isPlainToRead(o) {
+  return !utilTypes.isDate(o) && !utilTypes.isMap(o) && !Array.isArray(o) && Object.values(Object.getOwnPropertyDescriptors(o)).every((d) => "value" in d);
+}
+
+function noteGiven(unit, value) {
+  if (!mayBeKept(value)) return;
+  let values = givenByRender.get(unit);
+  if (values === undefined) {
+    if (givenByRender.size >= GIVEN_RENDERS) givenByRender.delete(givenByRender.keys().next().value);
+    givenByRender.set(unit, (values = new Map()));
+  }
+  if (values.has(value)) return;
+  const parts = [];
+  const met = new Set([value]);
+  const todo = [value];
+  while (todo.length > 0 && parts.length < GIVEN_PARTS) {
+    const o = todo.pop();
+    const held = heldBy(o);
+    parts.push({ o, held, before: held, plain: isPlainToRead(o) });
+    for (const x of held) {
+      if (mayBeKept(x) && !met.has(x)) {
+        met.add(x);
+        todo.push(x);
+      }
+    }
+  }
+  if (values.size >= GIVEN_VALUES) values.delete(values.keys().next().value);
+  values.set(value, parts);
+}
+
+// The render whose call was the last to run, with no other request since: what it has is as noted.
+let lastGiven = null;
+
+// What the render `unit` has, as it is before one of its calls: other pages' calls, which 11ty
+// runs after this page is done, may have changed it since.
+function givenTo(unit) {
+  const values = givenByRender.get(unit);
+  if (values === undefined) return undefined;
+  // The latest renders are kept.
+  givenByRender.delete(unit);
+  givenByRender.set(unit, values);
+  if (lastGiven !== unit) {
+    for (const parts of values.values()) for (const p of parts) if (!stillHolds(p, p.before)) p.before = heldBy(p.o);
+  }
+  return values;
+}
+
+function changesGiven(values) {
+  for (const parts of values.values()) for (const p of parts) if (!stillHolds(p, p.before) && !stillHolds(p, p.held)) return true;
+  return false;
 }
 
 function callReply(r) {
-  const { lent, took, resorted, outdated, mixed } = r;
-  const lists = { took, resorted, outdated, mixed };
+  const { lent, took, resorted, outdated, mixed, changedGiven } = r;
+  const lists = { took, resorted, outdated, mixed, changedGiven };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
@@ -9277,6 +9406,8 @@ function threwReply(req, e) {
 
 // The state a request runs with, set up for it; `endRequest` ends it.
 function beginRequest(req, overlapped) {
+  // Computed data, transforms and the like run the site's code too.
+  if (req.op !== "call") lastGiven = null;
   // A call's clock and random reads, recorded, or handed back on a replay.
   const calling = clockPhase === "calls";
   const s = overlapped ? freshState() : baseState;
