@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use indexmap::IndexMap;
 
 use crate::compile::Program;
 use crate::error::ErrorKind;
@@ -213,7 +214,7 @@ pub(crate) struct CtxVars {
     base: Value,
     /// The keys `base` lacks.
     lacks: Rc<brrrty_js::Lacks>,
-    own: HashMap<String, Val>,
+    own: IndexMap<String, Val>,
     /// What [`CtxVars::handed`] made of them, until one is set.
     handed: RefCell<Option<Arc<brrrty_js::TemplateVars>>>,
 }
@@ -223,7 +224,7 @@ impl CtxVars {
         CtxVars {
             base,
             lacks,
-            own: HashMap::new(),
+            own: IndexMap::new(),
             handed: RefCell::new(None),
         }
     }
@@ -236,8 +237,8 @@ impl CtxVars {
         &self.lacks
     }
 
-    /// What the template set.
-    pub fn own(&self) -> &HashMap<String, Val> {
+    /// What the template set, in the order it first did.
+    pub fn own(&self) -> &IndexMap<String, Val> {
         &self.own
     }
 

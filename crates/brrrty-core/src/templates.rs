@@ -416,7 +416,8 @@ impl Langs<'_> {
 
     /// Renders `t`, which isn't a page's content or layout, with `data`. One that changes the top
     /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
-    /// collections see what a permalink or a computed value wrote).
+    /// collections see what a permalink or a computed value wrote). `lacks` are the keys `data`
+    /// lacks though 11ty has them.
     pub fn render(&self, t: &Compiled, data: &Value, lacks: &Lacks) -> Result<Rendered, TplError> {
         let r = self.render_chunked(t, data, lacks, ChunkMode::Free, &[])?;
         if let (Some(key), Compiled::JsLiquid(w)) = (r.writes.changed(), t) {

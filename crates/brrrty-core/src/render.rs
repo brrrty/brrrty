@@ -325,7 +325,7 @@ pub(crate) const GAP_TRAP: &str = "reads `collections`, but ";
 
 /// The keys JavaScript can't read on this page, in a template, layout or function: the
 /// withheld ones, and `collections` when it can't be built (a marker in the
-/// data, so it is still listed as 11ty lists it).
+/// data, so it is still listed as 11ty lists it). An engine takes them as what the data lacks.
 fn js_traps<'a>(job: &Job<'a>) -> Cow<'a, brrrty_js::Lacks> {
     let mut traps = Cow::Borrowed(job.traps);
     if let Some(why) = job.gap {

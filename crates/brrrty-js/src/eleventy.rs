@@ -44,28 +44,37 @@ pub type Lacks = [(String, String)];
 pub struct TemplateVars {
     values: indexmap::IndexMap<String, Value>,
     withheld: Vec<(String, String)>,
+    /// A variable that 11ty has in another place among them.
+    unplaced: Option<String>,
 }
 
 impl TemplateVars {
     /// The variables of a template that renders with `data`, which lacks `lacks`. One of those
-    /// that the data has after all (a computed value, a layout's `content`) was set since.
+    /// that the data has after all (a computed value, a layout's `content`) was set since. A list
+    /// or an object there may be only what a computed value set inside it.
     pub fn new(data: &Value, lacks: &Lacks) -> Self {
         let values = match data {
             Value::Object(o) => o.as_ref().clone(),
             // value-wildcard-ok: a template's data is an object
             _ => Default::default(),
         };
-        let lacks = lacks.iter();
-        let withheld = lacks
-            .filter(|(k, _)| matches!(values.get(k), None | Some(Value::Undefined)))
-            .cloned()
-            .collect();
-        Self { values, withheld }
+        let part = |v: &Value| matches!(v, Value::Undefined | Value::Array(_) | Value::Object(_));
+        let (withheld, whole): (Vec<_>, Vec<_>) =
+            (lacks.iter().cloned()).partition(|(k, _)| values.get(k).is_none_or(part));
+        let unplaced = whole.into_iter().next().map(|(k, _)| k);
+        Self {
+            values,
+            withheld,
+            unplaced,
+        }
     }
 
     /// The template set `name`, whatever the data had there.
     pub fn set(&mut self, name: &str, v: Value) {
-        self.withheld.retain(|(k, _)| k != name);
+        if let Some(i) = self.withheld.iter().position(|(k, _)| k == name) {
+            self.withheld.remove(i);
+            self.unplaced.get_or_insert_with(|| name.to_string());
+        }
         self.values.insert(name.to_string(), v);
     }
 
@@ -76,7 +85,7 @@ impl TemplateVars {
         self.withheld.push((name.to_string(), why));
     }
 
-    /// The variables Brrrty can hand over.
+    /// Those Brrrty can hand over.
     pub fn values(&self) -> &indexmap::IndexMap<String, Value> {
         &self.values
     }
@@ -85,6 +94,12 @@ impl TemplateVars {
     /// name and why. Reading one refuses the page.
     pub fn withheld(&self) -> &Lacks {
         &self.withheld
+    }
+
+    /// A variable that 11ty lists elsewhere: the data's was withheld, so its place isn't known,
+    /// and it was set since. Listing the variables refuses the page.
+    pub fn unplaced(&self) -> Option<&str> {
+        self.unplaced.as_deref()
     }
 }
 

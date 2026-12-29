@@ -8289,6 +8289,9 @@ function nunjucksThis(target, sent, set, njk) {
     has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
     ownKeys: (t) => {
       if (withheld.size) failKey([...withheld.keys()][0]);
+      if (njk.unplaced !== undefined) {
+        throw refuse(`lists \`${named}\`, where Brrrty doesn't know the place of \`${njk.unplaced}\`: it was set over data that can't cross from JavaScript`);
+      }
       noteKey("\0every");
       return Reflect.ownKeys(t);
     },

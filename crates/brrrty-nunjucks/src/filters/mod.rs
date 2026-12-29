@@ -294,9 +294,7 @@ fn page(scope: &Rc<Scope>) -> Option<Value> {
 /// [`CtxVars::handed`](crate::context::CtxVars::handed), which keeps them.
 fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::TemplateVars {
     let mut out = brrrty_js::TemplateVars::new(vars.base(), vars.lacks());
-    let mut own: Vec<_> = vars.own().iter().collect();
-    own.sort_by(|a, b| a.0.cmp(b.0));
-    for (k, v) in own {
+    for (k, v) in vars.own() {
         match crate::render::grow(|| to_value(v, filter, "`this.ctx`", 0, false)) {
             Ok(v) => out.set(k, v),
             Err(_) => out.withhold(

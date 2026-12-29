@@ -2329,6 +2329,10 @@ impl Worker {
                                     n.kind.name()
                                 );
                                 pairs(&mut text, vars.withheld());
+                                if let Some(name) = vars.unplaced() {
+                                    text.push_str(",\"unplaced\":");
+                                    crate::wire::string(&mut text, name);
+                                }
                                 text.push('}');
                             }
                         }
