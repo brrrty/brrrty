@@ -1371,3 +1371,199 @@ fn a_lost_write_that_javascript_reads() {
         assert_eq!(w[4].as_deref(), Some("o"), "{lost}: {err}");
     }
 }
+
+/// 11ty reads a page's `layout` when it renders, so one that a refused function wrote counts.
+#[test]
+fn a_layout_a_refused_function_wrote() {
+    if !has_node() {
+        return;
+    }
+    let [_, a2, b1, b2, b3, _] = DAYS;
+    let files = |own: &'static str| {
+        [
+            ("src/_includes/one.njk", "one {{ content | safe }}"),
+            ("src/_includes/two.njk", "two {{ content | safe }}"),
+            ("src/a/a1.md", own),
+            ("src/a/a2.md", a2),
+            ("src/b/b1.md", b1),
+            ("src/b/b2.md", b2),
+            ("src/b/b3.md", b3),
+            (
+                "src/c.njk",
+                "---\ndate: 2020-01-07\ntags: []\n---\n{{ collections.post[0].content | safe }}",
+            ),
+        ]
+    };
+    for known in [true, false] {
+        for own in [
+            "---\ndate: 2020-01-01\nlayout: one.njk\n---\nx",
+            "---\ndate: 2020-01-01\n---\nx",
+        ] {
+            let (w, err) = computed(
+                known,
+                "if (slug === 'b1') on('a1').layout = 'two.njk'; if (slug === 'b2') on('a2').s = new Set(['x']);",
+                &files(own),
+                &["a/a1", "b/b3", "c"],
+            );
+            let what = format!("{known} {own}: {err}");
+            refused_or(&w[..1], &["two x"], &what);
+            assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+            assert_eq!(w[2].as_deref(), Some("x"), "{what}");
+        }
+    }
+    // And one that a config collection's callback wrote before it failed.
+    let (w, err) = build_with(
+        r#"c.addCollection("mine", (api) => {
+    const all = api.getAll();
+    for (const p of all) if (p.fileSlug === "b") { p.data.layout = "two.njk"; p.data.s = new Set(["x"]); }
+    return all;
+  });"#,
+        &[
+            ("src/_includes/two.njk", "two {{ content | safe }}"),
+            ("src/b.njk", "x"),
+            ("src/d.njk", "x"),
+        ],
+        &["b", "d"],
+    );
+    refused_or(&w[..1], &["two x"], &err);
+    assert_eq!(w[1].as_deref(), Some("x"), "{err}");
+}
+
+/// A computed value that is a template's text calls filters, which may write onto pages too.
+#[test]
+fn what_a_filter_in_a_computed_text_wrote() {
+    if !has_node() {
+        return;
+    }
+    let list = "---\ndate: 2020-01-06\ntags: []\n---\n{{ collections.post | marks }}";
+    for known in [true, false] {
+        for (filter, text) in [
+            (
+                "(l) => { l[0].data.mark = 'new'; return 'k'; }",
+                "{{ collections.post | markAll }}",
+            ),
+            (
+                "(d) => { d.mark = 'new'; return 'k'; }",
+                "{{ collections.post[0].data | markAll }}",
+            ),
+        ] {
+            let more = format!(
+                r#"c.addFilter("markAll", {filter});
+  c.addFilter("marks", (l) => l.map((p) => p.data.mark || "").join());"#
+            );
+            let b1 = format!(
+                "---\ndate: 2020-01-03\neleventyComputed:\n  k: \"{text}\"\n---\n{{{{ k }}}}"
+            );
+            let tags = "module.exports = { tags: \"post\" };\n";
+            let mut files = vec![
+                ("src/a/a1.njk", "---\ndate: 2020-01-01\n---\n[{{ mark }}]"),
+                ("src/a/a2.njk", "---\ndate: 2020-01-02\n---\n[{{ mark }}]"),
+                ("src/b/b1.njk", b1.as_str()),
+                ("src/c.njk", list),
+            ];
+            if known {
+                files.push(("src/src.11tydata.js", tags));
+            } else {
+                files.extend([("src/a/a.11tydata.js", tags), ("src/b/b.11tydata.js", tags)]);
+            }
+            let (w, err) = build_with(&more, &files, &["a/a1", "c", "a/a2"]);
+            let what = format!("{known} {text}: {err}");
+            let c = if known { "new,,," } else { "new,," };
+            refused_or(&w[..2], &["[new]", c], &what);
+            assert_eq!(w[2].as_deref(), Some("[]"), "{what}");
+        }
+    }
+}
+
+/// A computed function that runs after a refused one finds what that wrote.
+#[test]
+fn a_computed_function_that_reads_what_a_refused_one_wrote() {
+    if !has_node() {
+        return;
+    }
+    let [_, a2, b1, _, _, _] = DAYS;
+    let shows = "---\ndate: 2020-01-04\n---\n[{{ a }}]";
+    let shows3 = "---\ndate: 2020-01-05\n---\n[{{ a }}]";
+    for known in [true, false] {
+        for old in ["", "mark: old\n"] {
+            let a1 = format!("---\ndate: 2020-01-01\n{old}---\nx");
+            let (w, err) = computed(
+                known,
+                "if (slug === 'b1') { on('a1').s = new Set(['x']); on('a1').mark = slug; }
+    if (slug === 'b2') return on('a1').mark;
+    if (slug === 'b3') return String(on('a2').mark);",
+                &[
+                    ("src/a/a1.md", &a1),
+                    ("src/a/a2.md", a2),
+                    ("src/b/b1.md", b1),
+                    ("src/b/b2.md", shows),
+                    ("src/b/b3.md", shows3),
+                ],
+                &["b/b2", "b/b3"],
+            );
+            let what = format!("{known} {old}: {err}");
+            refused_or(&w[..1], &["[b1]"], &what);
+            // It reads another page's.
+            assert_eq!(w[1].as_deref(), Some("[undefined]"), "{what}");
+        }
+    }
+}
+
+/// A write that Brrrty refuses doesn't end the function in 11ty, so what it writes next counts.
+#[test]
+fn what_a_function_wrote_after_the_write_it_is_refused_for() {
+    if !has_node() {
+        return;
+    }
+    let [a1, _, b1, _, b3, _] = DAYS;
+    for known in [true, false] {
+        let (w, err) = computed(
+            known,
+            "if (slug === 'b1') { on('a1').a = 'w'; on('a2').mark = 'm'; on('b2').mark = 'm'; }",
+            &[
+                ("src/a/a1.md", a1),
+                ("src/a/a2.md", "---\ndate: 2020-01-02\n---\n[{{ mark }}]"),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", "---\ndate: 2020-01-04\n---\n[{{ mark }}]"),
+                ("src/b/b3.md", b3),
+            ],
+            &["a/a2", "b/b2", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        refused_or(&w[..2], &["[m]", "[m]"], &what);
+        // Where the order is known, the last page has the problem.
+        if !known {
+            assert_eq!(w[2].as_deref(), Some("x"), "{what}");
+        }
+    }
+}
+
+/// The computed value of a refused page isn't known, also where its function wrote onto its data.
+#[test]
+fn the_computed_value_of_a_refused_page_on_its_item() {
+    if !has_node() {
+        return;
+    }
+    let [a1, a2, b1, b2, _, _] = DAYS;
+    for known in [true, false] {
+        let (w, err) = computed(
+            known,
+            "if (slug === 'b1') { data.mark = 'm'; data.s = new Set(['x']); return 5; }",
+            &[
+                ("src/a/a1.md", a1),
+                ("src/a/a2.md", a2),
+                ("src/b/b1.md", b1),
+                ("src/b/b2.md", b2),
+                (
+                    "src/c.njk",
+                    "---\ndate: 2020-01-07\ntags: []\n---\n{% for p in collections.post %}{{ p.data.a }},{% endfor %}",
+                ),
+            ],
+            &["c", "b/b2"],
+        );
+        let what = format!("{known}: {err}");
+        let c = if known { "1,1,5,1,1," } else { "1,1,5,1," };
+        refused_or(&w[..1], &[c], &what);
+        assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+    }
+}

@@ -2394,6 +2394,10 @@ impl Worker {
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
+                // A filter in a computed value's text: the worker says what it wrote onto pages.
+                if brrrty_js::traps::computed_page().is_some() {
+                    text.push_str(",\"computed\":true");
+                }
                 let safe = context.safe_args;
                 if !safe.is_empty() {
                     text.push_str(",\"safe\":[");
@@ -3634,20 +3638,18 @@ impl Worker {
     /// tells whether a page shows that, so a build that ran it leaves no later one without
     /// ([`brrrty_js::order_check::decided`]).
     fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
-        if self.lent.renders.is_empty() {
-            return Ok(false);
-        }
         if self.lent.follows_order() {
             return Ok(true);
         }
-        // A call that was given none may have changed one, and no reply told.
-        let text = op_text("unsteadyLists", |t| {
+        // A call that was given none may have changed one, and no reply told. A list that only
+        // loops show is followed by no render at all.
+        let text = op_text("keptListsChange", |t| {
             let renders: Vec<u64> = self.lent.renders.iter().copied().collect();
             let _ = write!(t, ",\"renders\":{}", json!(renders));
         });
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
-        Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+        Ok(matches!(frame.value(), Some(Value::Bool(true))))
     }
 
     /// The build left the order check out and needs it: it has to be made again.

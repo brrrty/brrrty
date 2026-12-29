@@ -74,8 +74,8 @@ function freshState() {
     refusedInCall: null,
     // The items the running collection callback was given, and what it wrote (see `noteLost`).
     lost: null,
-    // The data of the page whose computed function that reads the collections runs, and what that
-    // wrote (see `wroteOnto`).
+    // The data of the page whose computed function that reads the collections runs, or for a filter
+    // in a computed text the values Brrrty sent, and what that wrote (see `wroteOnto`).
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
@@ -1934,7 +1934,19 @@ function noteLost(target, key, followed = false) {
 // The keys of pages' data that a computed function wrote, or tried to, as `[inputPath, url,
 // outputPath, in data, key]`. 11ty keeps all of it. Where that call or a later one is refused,
 // Brrrty takes none, and refuses what reads one of these.
-function wroteOnto({ own, log }) {
+function wroteOnto({ own, sent, log }) {
+  if (own === null) {
+    const objects = sent.filter((o) => isObject(o) && !Array.isArray(o));
+    const items = objects.filter(isItem);
+    // The filter may be handed the data alone, which has the same `page` as its item.
+    const known = new Set(items.map((o) => unwrapProxy(ownDescriptor(o, "data")?.value)));
+    for (const data of objects) {
+      const page = unwrapProxy(ownDescriptor(data, "page")?.value);
+      if (known.has(data) || isItem(data) || !isObject(page) || !hasOwn.call(page, "inputPath")) continue;
+      items.push({ inputPath: page.inputPath, url: page.url, page, data });
+    }
+    return lostWrites({ items, log }, false).map(([i, inData, key]) => [...pageNames(items[i]), inData, key]);
+  }
   const { items, byPage, told } = collectionPages(own);
   const me = dataKeyOf(own);
   const self = me === null ? undefined : byPage.get(me);
@@ -2429,6 +2441,8 @@ function pageAdds(own, by) {
       }
       const data = target === own ? self : target;
       if (data === undefined || !items.has(data) || REREAD.has(key)) return false;
+      // A key that page's own function sets later: Brrrty can't read what it holds.
+      if (trapGetters.has(reflectOwnDescriptor(data, key)?.get)) return false;
       let slots = addedSlots.get(data);
       if (slots === undefined) addedSlots.set(data, (slots = new Map()));
       let slot = slots.get(key);
@@ -3815,6 +3829,28 @@ function withUnsteadyLists(renders) {
     return lent !== undefined && ((lent.kept && lent.version > 0) || !sameOrder(list, lent.now));
   };
   return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
+}
+
+// Every list a function gave, with the order it was in then, and those it gave again, which the
+// config keeps. A page may show one in a loop, with no link for `lentCall` to follow it by.
+const listsGivenOnce = new WeakMap();
+const listsGivenAgain = new Map();
+let listsGivenChanged = false;
+
+function noteListGiven(list) {
+  const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
+  if (order === undefined) {
+    listsGivenOnce.set(list, list.slice());
+    return;
+  }
+  listsGivenChanged ||= !sameOrder(list, order);
+  listsGivenAgain.set(list, order);
+}
+
+// Whether a list the config keeps has changed, as far as the orders it was given in and is in now
+// show.
+function keptListChanged() {
+  return listsGivenChanged || [...listsGivenAgain].some(([list, order]) => !sameOrder(list, order));
 }
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
@@ -8498,6 +8534,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
+    // One the call took from the call before it in the expression is only passed on.
+    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -9126,6 +9164,8 @@ function callFunction(req) {
   }
   // `this` isn't watched, so the function's text says whether it may read the date there.
   if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
+  // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
+  if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
@@ -9537,7 +9577,7 @@ function pageCall(req, follower = null, send = null) {
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false };
   state.computed = computed;
-  if (computed !== null && send === null) state.onto = { own: p.data, log: [] };
+  if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
@@ -10095,6 +10135,8 @@ async function handle(req) {
     }
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
+    case "keptListsChange":
+      return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
