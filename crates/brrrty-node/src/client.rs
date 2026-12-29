@@ -665,6 +665,8 @@ pub struct Worker {
     pid: u32,
     /// The replay check's answers, as the first run gave them, in order.
     pub(crate) answers_feed: Option<VecDeque<(Box<str>, Box<str>)>>,
+    /// The most bytes one reply no ticket waited for had, as text (`BRRRTY_JS_TRACE`).
+    pub(crate) largest_reply: usize,
     /// The questions the request in flight asked, with their answers.
     asked: Vec<(Box<str>, Box<str>)>,
     /// Brrrty's filters, for the questions a request asks.
@@ -1344,6 +1346,7 @@ impl Worker {
             mux,
             pid,
             answers_feed: None,
+            largest_reply: 0,
             asked: Vec::new(),
             filters: None,
             replies,
@@ -2737,8 +2740,11 @@ impl Worker {
             return Err(f.clone());
         }
         let mux = self.mux.clone();
-        mux.next(&self.replies, what, wait, self.deadline)
-            .map_err(|why| self.fail(&why))
+        let got = mux.next(&self.replies, what, wait, self.deadline);
+        if let Ok(f) = &got {
+            self.largest_reply = self.largest_reply.max(f.body.len());
+        }
+        got.map_err(|why| self.fail(&why))
     }
 
     /// The collection items whose content the call read (`itemReads`: the

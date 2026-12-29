@@ -450,6 +450,12 @@ fn work(
         // The build ended without the check.
         _ => Ok(Vec::new()),
     };
+    if crate::client::trace() {
+        eprintln!(
+            "note: the largest reply of a replay has {} bytes",
+            w.largest_reply
+        );
+    }
     // Its process id is no longer this worker's once it is dropped.
     *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // Nothing of it is needed any more: no waiting for Node to wind down.

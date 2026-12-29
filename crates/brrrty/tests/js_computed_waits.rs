@@ -180,6 +180,18 @@ type Folders = (Vec<(String, String)>, String, usize);
 /// folders with a data file and `pages` posts each, showing the `a` that `body` computes. Gives the
 /// posts written with what they show, what the build printed, and how often the data was loaded.
 fn build_folders(folders: usize, pages: usize, own_data: bool, body: &str) -> Option<Folders> {
+    build_folders_with(&[], folders, pages, own_data, body, "{{ a }}")
+}
+
+/// [`build_folders`] with `env` set, and `post` as what each post has in it.
+fn build_folders_with(
+    env: &[(&str, &str)],
+    folders: usize,
+    pages: usize,
+    own_data: bool,
+    body: &str,
+    post_body: &str,
+) -> Option<Folders> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -228,7 +240,11 @@ fn build_folders(folders: usize, pages: usize, own_data: bool, body: &str) -> Op
             let day = f * pages + p + 1;
             write(
                 &format!("src/{post}.md"),
-                &format!("---\ndate: 2020-01-{day:02}\n---\n{{{{ a }}}}\n"),
+                &format!(
+                    "---\ndate: 2020-{:02}-{:02}\n---\n{post_body}\n",
+                    day / 28 + 1,
+                    day % 28 + 1
+                ),
             );
             posts.push(post);
         }
@@ -237,6 +253,7 @@ fn build_folders(folders: usize, pages: usize, own_data: bool, body: &str) -> Op
         .current_dir(t.path())
         .arg("build")
         .env_remove("BRRRTY_NODE")
+        .envs(env.iter().copied())
         .output()
         .expect("run brrrty");
     let written = posts.into_iter().filter_map(|p| {
@@ -316,5 +333,34 @@ fn a_function_that_waits_and_leaves_a_socket_open_is_built() {
     return s;";
     if let Some((written, err, _)) = build_folders(2, 1, false, body) {
         assert_eq!(written.len(), 2, "{err}");
+    }
+}
+
+/// The calls start at once, but no message holds all their results, which for a site's list of its
+/// posts on every page may be more than fits in memory (jocile/digitalgarden). Each of the 20 pages
+/// here gives 20 kB of its own.
+#[test]
+fn results_of_calls_made_at_once_come_one_by_one() {
+    let body = "const s = data.page.fileSlug; await null;
+    return { s, text: s.padEnd(20000, s) };";
+    let env = [("BRRRTY_JS_TRACE", "1")];
+    for own_data in [true, false] {
+        let Some((written, err, _)) = build_folders_with(&env, 5, 4, own_data, body, "{{ a.s }}")
+        else {
+            return;
+        };
+        assert_eq!(written.len(), 20, "{err}");
+        for (post, shown) in written {
+            assert!(post.ends_with(&shown), "{post}: {shown}");
+        }
+        let largest: Vec<usize> = err
+            .split("the largest reply of a replay has ")
+            .skip(1)
+            .filter_map(|rest| rest.split(' ').next()?.parse().ok())
+            .collect();
+        assert_eq!(largest.len(), 2, "the check's two replays: {err}");
+        for bytes in largest {
+            assert!((20_000..40_000).contains(&bytes), "{bytes} bytes");
+        }
     }
 }
