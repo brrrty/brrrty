@@ -10,6 +10,7 @@
 - The order check no longer encodes images made with sharp or eleventy-img a second time. One test site went from 2.57 to 1.78 times 11ty's build time (#1142, #1400).
 - Menus from a list whose order 11ty doesn't fix are looped over and sorted less often, which makes such builds faster. One test site went from 3.88 to 3.18 times 11ty's build time (#1142, #1391).
 - The order check now tries fewer made-up page orders for computed functions that write onto other pages. One test site went from about 2.7 to 2 times 11ty's build time. A function whose value changes only at one exact count of earlier pages can now be missed (#1268, #1401).
+- A build no longer fails in the order check when a transform reads an image that eleventy-img made and a later one asks for it again (#1275, #1409).
 
 ## 0.2.205 - 2026-12-28
 
