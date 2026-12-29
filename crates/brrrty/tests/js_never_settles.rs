@@ -98,7 +98,27 @@ fn a_custom_extension_render_that_never_settles_is_refused() {
     assert!(said.contains(NEVER), "{said}");
 }
 
-/// A timer the site let go of still settles its promise: Brrrty's worker stays up for it.
+/// Finding out that a promise never settles takes seconds: once, not for every page, nor again in
+/// the order check.
+#[test]
+fn many_pages_whose_filter_never_settles_are_refused_as_fast_as_one() {
+    if !has_node() {
+        return;
+    }
+    let pages: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("p{i}.njk"), format!("{{{{ 'p{i}' | never }}}}\n")))
+        .collect();
+    let files: Vec<(&str, &str)> = pages.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let (_t, ok, said) = build(
+        "export default (c) => c.addAsyncFilter('never', () => new Promise(() => {}));\n",
+        &files,
+    );
+    assert!(!ok, "{said}");
+    assert!(said.contains(NEVER), "{said}");
+}
+
+/// A timer the site let go of still settles its promise: Brrrty's worker stays up for it. The order
+/// check, which runs the calls one after another, gives each of them as long.
 #[test]
 fn a_promise_an_unreferenced_timer_settles_is_waited_for() {
     if !has_node() {
@@ -107,8 +127,12 @@ fn a_promise_an_unreferenced_timer_settles_is_waited_for() {
     let (t, ok, said) = build(
         "export default (c) => c.addAsyncFilter('late', (v) =>\n\
          \x20 new Promise((done) => setTimeout(() => done(v), 12_000).unref()));\n",
-        &[("a.njk", "{{ 'late' | late }}\n")],
+        &[
+            ("a.njk", "{{ 'late' | late }}\n"),
+            ("b.njk", "{{ 'later' | late }}\n"),
+        ],
     );
     assert!(ok, "{said}");
     assert_eq!(read(&t.path().join("_site/a/index.html")), "late\n");
+    assert_eq!(read(&t.path().join("_site/b/index.html")), "later\n");
 }
