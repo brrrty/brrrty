@@ -1843,6 +1843,13 @@ impl Caller for JsCalls {
             rt.plan(together(fns, this, args));
         }
     }
+
+    fn render_over(&self, unit: u64) -> Result<(), String> {
+        let (results, _) = self.send_in_turn(Op::RenderOver { unit }, None);
+        results
+            .into_iter()
+            .try_for_each(|r| self.called(r).map(|_| ()))
+    }
 }
 
 impl JsCalls {

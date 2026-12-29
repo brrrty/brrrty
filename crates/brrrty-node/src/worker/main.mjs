@@ -679,6 +679,8 @@ let exportsMode = "walk";
 let againShared = false;
 // It is to refuse every property a call sets on a collection item (see `itemDrops`).
 let againNoDrops = false;
+// It is to look after each call for a change to what a page was given (see `changedGiven`).
+let againEach = false;
 
 function cantVouch(why) {
   if (unprovable === null) unprovable = why;
@@ -693,7 +695,7 @@ function redo(why) {
 
 function askAgain() {
   // What this build was already asked for holds for the next too.
-  return { again, ...(againShared || sharedLists ? { shared: true } : {}), ...(againNoDrops || !followsDrops ? { noDrops: true } : {}) };
+  return { again, ...(againShared || sharedLists ? { shared: true } : {}), ...(againNoDrops || !followsDrops ? { noDrops: true } : {}), ...(againEach || eachCall ? { eachCall: true } : {}) };
 }
 
 // Set once something may tell strict code from sloppy: no file is loaded
@@ -8880,17 +8882,298 @@ function callFunction(req) {
       : null;
   // A link keeps the result for a later call, which a replay must find too.
   S().stateFree = (link === null || (link.keep === null && link.owned === null)) && free;
+  // A function that touches nothing changes nothing a page was given, and keeps nothing to change.
+  // A replay runs what the build ran and didn't refuse.
+  const follows = !REPLAY_ROLE && !free;
+  const unit = follows && typeof req.unit === "number" ? req.unit : null;
+  if (follows) {
+    codeRan++;
+    waitersChanged();
+  }
+  const given = unit === null ? undefined : givenByRender.get(unit);
+  if (given !== undefined) beforeOwnCall(given);
   const r = runOnce(fn, thisArg, args, req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
-  return utilTypes.isPromise(r) ? callReplyLater(r) : callReply(r);
+  const waited = utilTypes.isPromise(r);
+  if (follows) othersChanged();
+  if (waited && given !== undefined) startsWait(given);
+  const reply = (r) => {
+    // Others may have run beside it.
+    if (waited && follows) codeRan++;
+    if (unit === null) return callReply(r);
+    if (given !== undefined) {
+      const who = afterOwnCall(given, fn, waited);
+      if (who !== null && r.refused === undefined) {
+        return callReply({ ...r, refused: changesGivenWhy(who), impure: false, changedGiven: true });
+      }
+    }
+    // An intermediate of an expression (`keep`) never reaches the page.
+    const reaches = r.refused === undefined && (link === null || link.keep === null);
+    return callReply(reaches && noteGiven(unit, r.value) ? { ...r, noted: true } : r);
+  };
+  return waited ? r.then(reply) : reply(r);
 }
 
-async function callReplyLater(r) {
-  return callReply(await r);
+// --- What each render was given, to see a function change it later. ---
+//
+// The page has Brrrty's copy of a list or object a function returned. Where the function keeps it
+// and changes it in a later call, 11ty's page, which holds the object itself, shows the change. So
+// the worker keeps what each list and object a render was given held, and compares.
+//
+// Comparing costs as much as the render was given, so not every call can pay for it: each call adds
+// to what the render may compare (`COMPARES_PER_CALL`), and it is compared once that covers it, and
+// when the render is over (`renderOver`). Until then `own` has the render's calls since.
+//
+// Other pages' calls may change the same objects, which 11ty makes when this page is done. With
+// nothing else run since the last comparison, a change is this render's; with none of its own calls
+// since, it is another's. With both, the build runs again and compares before and after every call
+// (`eachCall`). A call that waits is followed there while others run (`waiters`).
+//
+// A change that a later call takes back before the next comparison isn't seen. A render that was
+// given less than its calls cover is compared after each, so that takes a very large value.
+
+// What a render may compare to begin with, and how much more with each call, in values held.
+const COMPARES_FIRST = 20000;
+const COMPARES_PER_CALL = 400;
+// How many lists and objects a render's record holds on to. Past that it lets the site's code drop
+// them: what nothing else holds can't be changed.
+const HELD_PARTS = 100000;
+const eachCall = process.env.BRRRTY_JS_GIVEN === "each";
+delete process.env.BRRRTY_JS_GIVEN;
+
+const givenByRender = new Map();
+// How often the site's code was started, or went on after a wait, where it may change something.
+let codeRan = 0;
+// How many values were compared, and in how many goes (`BRRRTY_JS_TRACE`).
+let givenCompared = 0;
+let givenComparisons = 0;
+let givenWalks = 0;
+
+// Whether `v` is a list or object of the site's own making. Data Brrrty gave the worker is
+// watched for writes as data.
+function mayBeKept(v) {
+  return v !== null && typeof v === "object" && !utilTypes.isProxy(v) && !idOf.has(v) && !frozenByUs.has(v);
+}
+
+// What the getter `get` of `o` gives, as a template would read it.
+function gotten(o, get) {
+  if (get === undefined) return undefined;
+  try {
+    return get.call(o);
+  } catch {
+    return undefined;
+  }
+}
+
+// What `o` holds now, as a flat list, and how to compare it (see `stillHolds`).
+function look(o) {
+  if (Array.isArray(o)) {
+    const held = [];
+    for (let i = 0; i < o.length; i++) held.push(o[i]);
+    return { kind: "list", held };
+  }
+  if (utilTypes.isDate(o)) return { kind: "other", held: [Date.prototype.getTime.call(o)] };
+  const held = [];
+  if (utilTypes.isMap(o)) {
+    for (const [k, v] of Map.prototype.entries.call(o)) held.push(k, v);
+    return { kind: "other", held };
+  }
+  let kind = "plain";
+  for (const key of Object.keys(o)) {
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    if ("value" in d) held.push(key, d.value);
+    else {
+      kind = "other";
+      held.push(key, gotten(o, d.get));
+    }
+  }
+  return { kind, held };
+}
+
+// The worker's view of an item is the item: `lentCall` may put one where the other was.
+function isStill(a, b) {
+  return a === b || Object.is(a, b) || Object.is(unwrapProxy(a), unwrapProxy(b));
+}
+
+// The same for what a getter gave, which may be a new object each time.
+function isStillGotten(a, b) {
+  return isStill(a, b) || (isObject(a) && isObject(b) && util.isDeepStrictEqual(a, b));
+}
+
+// Whether `part.o` still holds `held`. Lists, and objects without a getter, nearly all there are,
+// are compared where they are.
+function stillHolds({ o, kind }, held) {
+  if (kind === "list") {
+    if (o.length !== held.length) return false;
+    for (let i = 0; i < held.length; i++) if (!isStill(o[i], held[i])) return false;
+    return true;
+  }
+  if (kind === "plain") {
+    const keys = Object.keys(o);
+    if (keys.length * 2 !== held.length) return false;
+    for (let i = 0; i < keys.length; i++) if (keys[i] !== held[2 * i] || !isStill(o[keys[i]], held[2 * i + 1])) return false;
+    return true;
+  }
+  const now = look(o).held;
+  return now.length === held.length && now.every((x, i) => isStillGotten(x, held[i]));
+}
+
+// Notes that the render `unit` was given `value`, with the lists and objects inside it. Whether that
+// is the first there is to note, so that Brrrty says when the render is over.
+function noteGiven(unit, value) {
+  if (!mayBeKept(value)) return false;
+  let given = givenByRender.get(unit);
+  const first = given === undefined;
+  if (first) {
+    given = {
+      // By list or object: what it held when the render was given it (`held`) and when it was last
+      // compared (`before`). `looseParts` has those the render's record no longer holds on to.
+      parts: new Map(),
+      looseParts: new WeakMap(),
+      loose: [],
+      // How many values they hold, and how many may be compared by now.
+      size: 0,
+      credit: COMPARES_FIRST,
+      // The render's calls since the last comparison, and `codeRan` then.
+      own: { calls: [], more: false },
+      made: 0,
+      ranAt: codeRan,
+      // Whether the call that waits is known to have changed something (`waiters`).
+      changed: false,
+    };
+    givenByRender.set(unit, given);
+  }
+  const walk = ++givenWalks;
+  const todo = [value];
+  while (todo.length > 0) {
+    const o = todo.pop();
+    let part = given.parts.get(o) ?? given.looseParts.get(o);
+    let held;
+    if (part === undefined) {
+      const { kind, held: now } = look(o);
+      held = now;
+      // What a frozen list or object holds stays; what is inside that may not.
+      const fixed = kind !== "other" && objectIsFrozen(o);
+      part = { o, kind, fixed, held, before: held, walk };
+      given.parts.set(o, part);
+      if (!fixed) given.size += held.length + 1;
+    } else {
+      if (part.walk === walk) continue;
+      part.walk = walk;
+      held = stillHolds(part, part.held) ? part.held : look(o).held;
+    }
+    for (const x of held) if (mayBeKept(x)) todo.push(x);
+  }
+  if (given.parts.size > HELD_PARTS) {
+    for (const [o, part] of given.parts) {
+      given.looseParts.set(o, part);
+      if (!part.fixed) given.loose.push(new WeakRef(o));
+    }
+    given.parts = new Map();
+  }
+  return first;
+}
+
+function beforeOwnCall(given) {
+  given.credit += COMPARES_PER_CALL;
+  // What others changed since is noted while it is plain that they did.
+  if (given.made === 0 && codeRan - 1 !== given.ranAt && comparesNow(given)) changedGiven(given, false);
+}
+
+// The function that changed what the render was given, by one of its calls, or null.
+function afterOwnCall(given, fn, waited) {
+  if (waited && waiters.delete(given) && given.changed) return describeFn(fn);
+  given.made += waited ? 2 : 1;
+  addUnchecked(given.own, () => describeFn(fn));
+  return comparesNow(given) ? changedGiven(given, activeIds.size > 1) : null;
+}
+
+function comparesNow(given) {
+  return eachCall || given.credit >= given.size;
+}
+
+// With `eachCall`, the renders whose call waits. What changes while another function runs is that
+// one's doing, up to its own first wait. What changes otherwise may be the waiting call's, and
+// is taken for that also where it is another waiting one's: the page is then refused.
+const waiters = new Set();
+
+function startsWait(given) {
+  if (!eachCall) return;
+  given.changed = compareGiven(given);
+  waiters.add(given);
+}
+
+// Another function is about to run.
+function waitersChanged() {
+  for (const given of waiters) if (compareGiven(given)) given.changed = true;
+}
+
+// It ran.
+function othersChanged() {
+  for (const given of waiters) compareGiven(given);
+}
+
+// The function that changed what a render was given since it was last compared, by a call of this
+// render, or null. `beside`: other requests are running.
+function changedGiven(given, beside) {
+  const { own, made } = given;
+  const others = beside || codeRan - given.ranAt !== made;
+  given.own = { calls: [], more: false };
+  given.made = 0;
+  given.ranAt = codeRan;
+  if (!compareGiven(given) || made === 0) return null;
+  if (others && !eachCall) {
+    againEach = true;
+    redo("a list or object that a page was given changes while other pages' calls run");
+    return null;
+  }
+  return whoChanged(own, "a function this page calls");
+}
+
+// Whether what a render was given is another than it was when last compared, and than when given.
+function compareGiven(given) {
+  givenCompared += given.size;
+  givenComparisons++;
+  const moved = [];
+  let changed = false;
+  let size = 0;
+  const compare = (part) => {
+    size += part.before.length + 1;
+    if (stillHolds(part, part.before)) return;
+    moved.push(part);
+    // `lentCall` puts a list back in the order the page was given it in.
+    if (!stillHolds(part, part.held)) changed = true;
+  };
+  for (const part of given.parts.values()) if (!part.fixed) compare(part);
+  given.loose = given.loose.filter((ref) => {
+    const o = ref.deref();
+    if (o !== undefined) compare(given.looseParts.get(o));
+    return o !== undefined;
+  });
+  given.credit = Math.max(0, given.credit - given.size);
+  given.size = size;
+  for (const part of moved) {
+    const { kind, held } = look(part.o);
+    part.kind = kind;
+    part.before = held;
+  }
+  return changed;
+}
+
+function changesGivenWhy(who) {
+  return `${who} changes a list or object that this page was given before, which the config keeps: in 11ty what the page has of it changes too, which Brrrty can't follow, so return a new value instead (to add, sort or reorder, do it on a copy: \`[...arr]\`)`;
+}
+
+// A render that was given something is over: what its last calls changed.
+function renderOver(req) {
+  const given = givenByRender.get(req.unit);
+  givenByRender.delete(req.unit);
+  const who = given === undefined || given.made === 0 ? null : changedGiven(given, activeIds.size > 1);
+  return who === null ? { okText: "null" } : { refused: changesGivenWhy(who), impure: false };
 }
 
 function callReply(r) {
-  const { lent, took, resorted, outdated, mixed } = r;
-  const lists = { took, resorted, outdated, mixed };
+  const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
+  const lists = { took, resorted, outdated, mixed, changedGiven, noted };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
@@ -8969,6 +9252,8 @@ function quickReply(req) {
   switch (req.op) {
     case "call":
       return callFunction(req);
+    case "renderOver":
+      return renderOver(req);
     case "pageOpen":
       return pageOpen(req);
     case "pageSet":
@@ -9276,6 +9561,8 @@ async function handle(req) {
     }
     case "call":
       return callFunction(req);
+    case "renderOver":
+      return renderOver(req);
     case "chain": {
       // A page's transforms one after another, as 11ty's `TransformsUtil.runAll` awaits them:
       // each is a call of its own (its `this`, its checks), and only the page's text between
@@ -9418,6 +9705,7 @@ async function handle(req) {
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
+        if (givenComparisons > 0) process.stderr.write(`note: what pages were given was compared: ${givenCompared} values in ${givenComparisons} goes\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
       checkWatcher();
@@ -9635,7 +9923,7 @@ let running = false;
 // A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
 // it is by its id, and a page waiting for a quick call must not wait for the images of another.
 // The requests of one ticket run one after another, so their replies are in order.
-const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure"]);
+const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "renderOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "held", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -9731,7 +10019,7 @@ async function runLine(req) {
 
 // A page's call of a filter or shortcode, or a step of a page with computed data, with nothing of
 // its ticket or its page before it to wait for.
-const QUICK = new Set(["call", "pageCall", "pageVars", "pageOpen", "pageSet"]);
+const QUICK = new Set(["call", "renderOver", "pageCall", "pageVars", "pageOpen", "pageSet"]);
 function isQuick(req) {
   return (
     !SERIAL && clockPhase === "calls" && again === null && ownTimers !== Infinity && defProblem === null &&
@@ -9925,6 +10213,8 @@ function threwReply(req, e) {
 
 // The state a request runs with, set up for it; `endRequest` ends it.
 function beginRequest(req, overlapped) {
+  // Computed data, transforms and the like run the site's code too (a call says so itself).
+  if (req.op !== "call" && req.op !== "renderOver") codeRan++;
   // A call's clock and random reads, recorded, or handed back on a replay.
   const calling = clockPhase === "calls";
   const s = overlapped ? freshState() : baseState;
@@ -9953,6 +10243,7 @@ function beginRequest(req, overlapped) {
 // Sends the reply of a request and looks at what it left.
 function endRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
+  if (req.op !== "call" && req.op !== "renderOver") codeRan++;
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
