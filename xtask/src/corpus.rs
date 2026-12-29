@@ -2454,6 +2454,11 @@ mod tests {
             format!(
                 r#"#!/bin/sh
 case "$1" in
+  init)
+    # As `brrrty init` does: a new package.json over the site's, and its config.
+    echo '{{"devDependencies":{{"brrrty":"0.0.0"}}}}' > "$4/package.json.new"
+    mv "$4/package.json.new" "$4/package.json"
+    : > "$4/brrrty.config.rhai" ;;
   doctor) echo '{{"verdict":"ok","builds":true,"pages_total":1,"pages_building":1,"groups":[]}}' ;;
   build)
     while [ "$1" != --output ]; do shift; done
@@ -2509,6 +2514,20 @@ esac
         );
         let wrote = |name: &str| fs::read_to_string(out.join(name).join("where.txt")).unwrap();
         assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
+    /// A site can print its `package.json`, which `brrrty init` adds Brrrty to.
+    #[test]
+    fn both_builds_read_the_sites_own_package_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = stand_in_run(
+            dir.path(),
+            "fs.copyFileSync('package.json', `${out}/register.js`);",
+            r#"test -f brrrty.config.rhai && cp package.json "$2/register.js""#,
+            &[],
+        );
+        let wrote = |name: &str| fs::read_to_string(out.join(name).join("register.js")).unwrap();
+        assert_eq!(wrote("_brrrty"), wrote("_ref"));
     }
 
     #[test]
