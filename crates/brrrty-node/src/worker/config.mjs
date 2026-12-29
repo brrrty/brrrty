@@ -2624,6 +2624,7 @@ function configRecorder() {
         values.globalData[name] = await writeWrapper.globalData(() => data());
         linkerGave(data, values.globalData[name]);
       }
+      await linkerReads(Object.values(values.globalData || {}));
       values.ignores = [...ignores];
       await findWrappedWrite(returned);
       // With nothing to run yet, a page's call may still add an `after` handler: its runner
