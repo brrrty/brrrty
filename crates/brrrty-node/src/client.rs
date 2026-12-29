@@ -3471,8 +3471,15 @@ impl Worker {
                 use crate::replay::Failure::{Differs, Unsure};
                 match turns.finish() {
                     // Its replies are of no account, but it didn't get to the end.
-                    Err(Differs(..) | Unsure(_)) if noted.found().is_none() => noted.differ(0),
-                    Ok(_) | Err(Differs(..) | Unsure(_)) => {}
+                    Err(Differs(why, _) | Unsure(why)) => {
+                        if trace() {
+                            eprintln!("note: the layouts' calls can't be taken in turn: {why}");
+                        }
+                        if noted.found().is_none() {
+                            noted.differ(0);
+                        }
+                    }
+                    Ok(_) => {}
                     Err(f) => a = a.and(Err(f)),
                 }
             }

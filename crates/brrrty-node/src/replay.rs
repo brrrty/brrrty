@@ -182,6 +182,9 @@ impl Noted {
             got["ok"].as_array().is_some_and(|l| l.iter().any(is))
         };
         if let Some(i) = self.names.iter().position(|n| !same(n)) {
+            if crate::client::trace() {
+                eprintln!("note: `{}` is not the same in a replay", self.names[i].1);
+            }
             self.differ(i);
         }
         Ok(())
@@ -1412,7 +1415,7 @@ fn replay(
         } else {
             steps.push(Step::End);
         }
-        return ahead(w, calls, &steps, early);
+        return ahead(w, calls, &steps, early, orders.reverse);
     }
     let mut st = State {
         calls,
@@ -1420,6 +1423,7 @@ fn replay(
         defined: HashSet::new(),
         changed: calls.lines_sent,
         handed: Handed::default(),
+        turns: calls.serial && orders.reverse,
         other: Vec::new(),
         moved: HashSet::new(),
     };
@@ -1434,7 +1438,7 @@ fn replay(
         if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
             break;
         }
-        if let Some(ask) = calls.unsteady(&phase.records) {
+        if let Some(ask) = calls.unsteady(&phase.records).filter(|_| !st.turns) {
             steady(&send(w, &ask, None)?)?;
         }
     }
@@ -1504,7 +1508,9 @@ fn ahead(
     calls: &Calls,
     steps: &[Step],
     early: &mut Early,
+    reverse: bool,
 ) -> Result<Vec<u64>, Failure> {
+    let turns = calls.serial && reverse;
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -1595,7 +1601,7 @@ fn ahead(
                         if ids.pop_front() != Some(got.id) {
                             break 'all Err(runtime("the replay check got a reply out of order"));
                         }
-                        match heard(got).and_then(|got| steady(&got)) {
+                        match heard(got).and_then(|got| if turns { Ok(()) } else { steady(&got) }) {
                             Ok(()) => continue,
                             Err(e) => break 'all Err(e),
                         }
@@ -1664,7 +1670,7 @@ fn ahead(
                 } else {
                     r.unchecked || same_body(&got.body, &r.body)
                 };
-                if let Err(f) = handed.judge(r, &got.body, same) {
+                if !turns && let Err(f) = handed.judge(r, &got.body, same) {
                     break 'all Err(f);
                 }
             }
@@ -1773,6 +1779,8 @@ struct State<'c> {
     /// The lines that change items were sent up to here, by index into [`Calls::lines`].
     changed: usize,
     handed: Handed,
+    /// What the calls give is of no account, only what they leave (see [`Orders::reverse`]).
+    turns: bool,
     /// See [`Handle::finish`].
     other: Vec<u64>,
     /// The lists that renders of this replay have reordered (see [`from_left`]).
@@ -1975,7 +1983,9 @@ impl State<'_> {
         } else {
             same_body(&got.body, &r.body)
         };
-        self.handed.judge(r, &got.body, same)?;
+        if !self.turns {
+            self.handed.judge(r, &got.body, same)?;
+        }
         self.forgotten(w, &got)
     }
 
