@@ -342,8 +342,8 @@ fn alike(a: &Json, b: &Json, rest: &[&Json]) -> bool {
             let Some(r) = r.as_str().map(words) else {
                 return false;
             };
-            // The first says what type it is.
-            a.first() == r.first()
+            // The first says what type it is, but for a name.
+            (a.first() == r.first() || a.first() != b.first())
                 && (a.len() != b.len()
                     || a.len() == r.len()
                         && (a.iter().zip(&b).zip(&r)).all(|((a, b), r)| a != b || a == r))
@@ -356,22 +356,40 @@ fn alike(a: &Json, b: &Json, rest: &[&Json]) -> bool {
     if rest.iter().any(|r| r["k"] != a["k"]) {
         return false;
     }
-    // An instance of a package's class is one thing.
+    // An instance of a package's class is one thing. But the same values in another order aren't the
+    // process's, unless the controls have them so too.
     if a["w"] == 1 || !field("n") || !field("at") {
-        return true;
+        return rest.iter().all(|r| !moved(a, r)) || moved(a, b);
     }
     if rest.iter().any(|r| r["n"] != a["n"] || r["at"] != a["at"]) {
         return false;
     }
-    // The parts both controls have, by name.
+    // The parts both controls have, by name. The others, which are named after something of the
+    // process's, by their place, where that says anything.
     let named = |held: &'_ Json, field: &str| -> HashMap<String, Json> {
         let all = parts(held, field).iter();
         all.map(|p| (p[0].to_string(), p[1].clone())).collect()
     };
     let by_name = |field: &str| {
+        let both: Vec<&Json> = [a, b].into_iter().chain(rest.iter().copied()).collect();
         let (a, b) = (named(a, field), named(b, field));
+        let own = |held: &&Json| -> Vec<Json> {
+            let known = |p: &&Json| {
+                let name = p[0].to_string();
+                !(a.contains_key(&name) && b.contains_key(&name))
+            };
+            parts(held, field).iter().filter(known).cloned().collect()
+        };
+        let own: Vec<Vec<Json>> = both.iter().map(own).collect();
+        let many = own[0].len();
+        let placed = own.iter().all(|o| o.len() == many) && (many == 1 || field == "p");
+        let places = if placed { many } else { 0 };
+        let same = (0..places).all(|n| {
+            let of = |part: usize| -> Vec<&Json> { own[2..].iter().map(|o| &o[n][part]).collect() };
+            (0..2).all(|part| alike(&own[0][n][part], &own[1][n][part], &of(part)))
+        });
         let rest: Vec<_> = rest.iter().map(|r| named(r, field)).collect();
-        a.iter().all(|(name, a)| {
+        same && a.iter().all(|(name, a)| {
             let Some(b) = b.get(name) else { return true };
             let rest: Option<Vec<&Json>> = rest.iter().map(|r| r.get(name)).collect();
             rest.is_some_and(|rest| alike(a, b, &rest))
@@ -2549,6 +2567,11 @@ mod noted_tests {
         let (a, b) = (set(&["x", "11"]), set(&["x", "12"]));
         assert!(same(&a, &b, &set(&["x", "13"])));
         assert!(!same(&a, &b, &set(&["y", "13"])));
+        // So is a name that is the process's, but not what it names.
+        let by = |pid: &str, l: Json| json!({"k": "object", "p": [[pid, l]]});
+        let (a, b) = (by("11", list(&["a", "b"])), by("12", list(&["a", "b"])));
+        assert!(same(&a, &b, &by("13", list(&["a", "b"]))));
+        assert!(!same(&a, &b, &by("13", list(&["b", "a"]))));
         // One a package made is one thing.
         let made =
             |v: &str| json!({"k": "object", "w": 1, "p": [["pid", v], ["urls", list(&[v])]]});
