@@ -30,6 +30,17 @@ impl Renderer<'_> {
         let tpl = scope.tpl.clone();
         tpl.set_frame(tpl.frame().push(false));
         let arr = self.eval(&f.iter, scope)?;
+        let over = arr.clone();
+        self.steady_loop(f, &over, scope, out, |r, out| {
+            r.loop_over(f, arr, scope, out)
+        })?;
+        tpl.set_frame(tpl.frame().pop());
+        Ok(())
+    }
+
+    /// The loop itself, in its frame.
+    fn loop_over(&mut self, f: &ForStmt, arr: Val, scope: &Rc<Scope>, out: &mut String) -> R<()> {
+        let tpl = scope.tpl.clone();
         if let Some(callbacks) = &f.callbacks {
             self.callback_loop(f, callbacks, arr, scope, out)?;
         } else if arr.truthy() {
@@ -37,6 +48,7 @@ impl Renderer<'_> {
             match &f.targets {
                 ForTargets::One { name, slot } => {
                     let len = self.prop(&arr, "length")?;
+                    self.note_put(0, f.len_slot);
                     scope.put(0, f.len_slot, len.clone());
                     let mut i = 0usize;
                     loop {
@@ -46,6 +58,7 @@ impl Renderer<'_> {
                             break;
                         }
                         let v = jsops::raw_index(&arr, &Val::num(i as f64), self.ops())?;
+                        self.note_put(0, *slot);
                         scope.put(0, *slot, v.clone());
                         let frame = tpl.frame();
                         frame.set(name, v, false)?;
@@ -58,6 +71,7 @@ impl Renderer<'_> {
                 }
                 ForTargets::Many { names, slots } if arr.is_array() => {
                     let len = self.prop(&arr, "length")?;
+                    self.note_put(0, f.len_slot);
                     scope.put(0, f.len_slot, len.clone());
                     let mut i = 0usize;
                     loop {
@@ -69,6 +83,7 @@ impl Renderer<'_> {
                         let item = jsops::raw_index(&arr, &Val::num(i as f64), self.ops())?;
                         for (u, slot) in slots.iter().enumerate() {
                             let v = jsops::raw_index(&item, &Val::num(u as f64), self.ops())?;
+                            self.note_put(0, *slot);
                             scope.put(0, *slot, v);
                         }
                         let frame = tpl.frame();
@@ -83,9 +98,12 @@ impl Renderer<'_> {
                 ForTargets::Many { names, slots } => {
                     let pairs = self.object_entries(&arr)?;
                     let len = Val::num(pairs.len() as f64);
+                    self.note_put(0, f.len_slot);
                     scope.put(0, f.len_slot, len.clone());
                     for (i, (k, v)) in pairs.into_iter().enumerate() {
                         let k = Val::str(k);
+                        self.note_put(0, slots[0]);
+                        self.note_put(0, slots[1]);
                         scope.put(0, slots[0], k.clone());
                         scope.put(0, slots[1], v.clone());
                         let frame = tpl.frame();
@@ -105,7 +123,6 @@ impl Renderer<'_> {
         {
             self.exec(else_, scope, out)?;
         }
-        tpl.set_frame(tpl.frame().pop());
         Ok(())
     }
 

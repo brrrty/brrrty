@@ -3,7 +3,7 @@
 //! data argument once, then asked for each file in build order.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -578,6 +578,29 @@ struct PureMemo {
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
     tried: HashMap<SameCall, (Vec<Value>, Decoded)>,
+    /// The last different lists and objects each function gave in those calls. A menu sorted from a
+    /// list in many orders is mostly the same: the renders then have the same one, and what they do
+    /// with it needn't be done again.
+    gave: HashMap<FnHandle, VecDeque<Value>>,
+}
+
+/// How many of them are kept of each function.
+const MOST_GAVE: usize = 8;
+
+/// `v`, which a function gave, or the same it `gave` before. Only a render that is compared is handed
+/// that one (`compared`): the kept one is to tell two lists apart where 11ty does.
+fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
+    if !matches!(v, Value::Array(_) | Value::Object(_)) {
+        return v;
+    }
+    if let Some(before) = gave.iter().find(|b| traps::identical(b, &v)) {
+        return if compared { before.clone() } else { v };
+    }
+    if gave.len() == MOST_GAVE {
+        gave.pop_front();
+    }
+    gave.push_back(v.clone());
+    v
 }
 
 /// A call of a pure function as a key: the function, whether its promise is awaited, and the
@@ -1754,7 +1777,11 @@ impl Caller for JsCalls {
             && exact
         {
             let mut pure = lock(&self.pure);
-            let (_, known) = pure.tried.entry(key).or_insert_with(|| (held, d.clone()));
+            let PureMemo { tried, gave, .. } = &mut *pure;
+            let (_, known) = tried.entry(key).or_insert_with(|| {
+                let value = given_before(gave.entry(f).or_default(), d.value.clone(), reuses);
+                (held, Decoded { value, ..d.clone() })
+            });
             if traps::identical(&known.value, &d.value) {
                 return Ok(known.value.clone());
             }

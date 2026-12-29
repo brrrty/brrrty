@@ -62,6 +62,26 @@ impl Frame {
         Val::undef()
     }
 
+    /// Whether [`Frame::lookup`] finds `name` here or on the way up to `outer`, that one included.
+    pub fn has_within(&self, name: &str, outer: &Rc<Frame>) -> bool {
+        let mut f = Some(self);
+        while let Some(frame) = f {
+            if frame
+                .vars
+                .borrow()
+                .get(name)
+                .is_some_and(|v| !v.is_undefined())
+            {
+                return true;
+            }
+            if std::ptr::eq(frame, Rc::as_ptr(outer)) {
+                return false;
+            }
+            f = frame.parent.as_deref();
+        }
+        false
+    }
+
     /// `frame.resolve(name, forWrite)`. Only this frame's `isolate_writes`
     /// counts, as in Nunjucks.
     fn resolve(self: &Rc<Frame>, name: &str, for_write: bool) -> Option<Rc<Frame>> {

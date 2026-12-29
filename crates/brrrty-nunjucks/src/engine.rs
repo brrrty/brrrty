@@ -61,6 +61,8 @@ pub struct Engine {
     pub(crate) filters: HashMap<String, FilterFn>,
     /// The filters that are JavaScript functions: they can be handed an object another one returned.
     pub(crate) js_filters: std::collections::HashSet<String>,
+    /// See [`Engine::mark_steady_filter`].
+    pub(crate) steady: std::collections::HashSet<String>,
     /// The filters and shortcodes marked as asynchronous.
     pub(crate) async_calls: std::collections::HashSet<String>,
     pub(crate) globals: HashMap<String, Value>,
@@ -94,6 +96,7 @@ impl Engine {
             options,
             filters: HashMap::new(),
             js_filters: Default::default(),
+            steady: Default::default(),
             async_calls: Default::default(),
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
@@ -113,8 +116,15 @@ impl Engine {
     /// Nunjucks filter of the same name, as `addFilter` does.
     pub fn register_filter(&mut self, name: &str, f: FilterFn) {
         self.js_filters.remove(name);
+        self.steady.remove(name);
         self.async_calls.remove(name);
         self.filters.insert(name.to_string(), f);
+    }
+
+    /// The registered filter `name` does nothing but give a result, which follows its arguments and
+    /// the page: a loop that calls it needn't run again to give the same.
+    pub fn mark_steady_filter(&mut self, name: &str) {
+        self.steady.insert(name.to_string());
     }
 
     /// [`Engine::register_filter`] for a filter that is a JavaScript function. Another JavaScript
@@ -231,6 +241,9 @@ impl Engine {
                 );
             } else {
                 self.register_filter(name, f);
+            }
+            if name != "log" {
+                self.mark_steady_filter(name);
             }
         }
     }
