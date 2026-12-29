@@ -1982,7 +1982,6 @@ fn a_page_that_reads_later_content_is_never_wrong_where_11tys_calls_are_not_brrr
         expect(read("o"), "b", &out);
         let (read, out) = built(config, &[("a.njk", paged), ("o.njk", other)]);
         expect(read("o"), "b", &out);
-        assert_ne!(read("o").as_deref(), Some("c"), "{out}");
     }
 }
 
