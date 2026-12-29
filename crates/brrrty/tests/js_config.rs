@@ -5285,6 +5285,7 @@ const SETUP_HELPERS_CONFIG: &str = r#"export default function (config) {
   config.addFilter("menu", (items) => items.map((i) => i.url).sort());
   config.addFilter("here", function () { return this.page.url; });
   config.addShortcode("badge", (s) => `[${s}]`);
+  config.addFilter("leak", () => { globalThis.page = { url: "/leaked/" }; });
   config.addNunjucksFilter("njkOnly", (s) => s);
   return { dir: { input: "src" }, htmlTemplateEngine: "webc", markdownTemplateEngine: "webc" };
 }
@@ -5414,6 +5415,8 @@ fn a_component_that_reads_page_without_being_given_it_is_refused() {
         "<i @text=\"typeof page === `undefined` ? `none` : page.url\"></i>",
         "<i><script webc:type=\"js\">this.page.url;</script></i>",
         "<i @text=\"eleventy.generator\"></i>",
+        // As plugin-webc's own code may, where Brrrty runs it.
+        "<i @text=\"leak() || page.url\"></i>",
     ] {
         let (_t, o) = build(component);
         let out = text(&o);
