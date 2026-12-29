@@ -76,6 +76,17 @@ pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
             .count()
 }
 
+/// Whether `o` has no keys. One that looks empty may lack a withheld key, so that is counted as
+/// [`visible_len`] does; one with a key isn't empty whatever else it lacks.
+pub fn is_empty(o: &IndexMap<String, Value>) -> bool {
+    o.is_empty() && visible_len(o) == 0
+}
+
+/// The property `key` of `o`, read as [`read`] does.
+pub fn get(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
+    read(o, key, o.get(key).cloned())
+}
+
 /// The properties that hold a collection item's rendered content.
 pub const CONTENT_KEYS: [&str; 2] = ["templateContent", "content"];
 
@@ -1928,11 +1939,19 @@ pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> 
     link.or(found)
 }
 
+/// The property `key` of `data`, read as [`read_top`] does.
+pub fn get_top(data: &Value, key: &str) -> Option<Value> {
+    let Value::Object(o) = data else {
+        return None;
+    };
+    read_top(data, key, o.get(key).cloned())
+}
+
 /// A top-level lookup of `key` in `item`, the data of a sub-evaluation,
 /// that gave `undefined`.
 pub fn read_item(item: &Value, key: &str) {
     if let Value::Object(o) = item {
-        read(o, key, o.get(key).cloned());
+        get(o, key);
     }
 }
 
