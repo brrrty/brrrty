@@ -1132,6 +1132,34 @@ const SORT_CASES: &[(&str, Option<i64>)] = &[
         "async (api) => api.getAll().sort((a, b) => b.date - a.date)",
         None,
     ),
+    (
+        "(api) => api.getAll().filter((p) => { const r = last === \"a\"; for (last of [p.data.kind]) {} return r; }).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { const r = last === \"a\"; for (last in p.data) {} return r; }).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { for (kept.last of [p.data.kind]) {} return true; }).sort((a, b) => b.date - a.date)",
+        None,
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { for (const k of p.data.tags) if (k === \"a\") return true; return false; }).sort((a, b) => b.date - a.date)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { for (let k in p.data) if (k === \"a\") return true; return false; }).sort((a, b) => b.date - a.date)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { let k; for (k of p.data.tags) if (k === \"a\") return true; return false; }).sort((a, b) => b.date - a.date)",
+        Some(0),
+    ),
+    (
+        "(api) => api.getAll().filter((p) => { for (let i = 0; i < p.data.n; i++) if (i > 2) return true; return false; }).sort((a, b) => b.date - a.date)",
+        Some(0),
+    ),
 ];
 
 #[test]
