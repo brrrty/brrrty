@@ -123,6 +123,7 @@ fn doctor_lists_unsupported_methods_with_file_and_line() {
     }
     let t = fixture("config.set_js_config(\"node\");\n");
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(s.contains("setQuietMode"), "{s}");
     assert!(s.contains("eleventy.config.js:4"), "{s}");
@@ -2779,6 +2780,7 @@ export default function (eleventyConfig) {
         ("index.md", "# hi\n"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(!s.contains("config-error"), "{s}");
     assert!(!s.contains("threw"), "{s}");
@@ -6534,6 +6536,7 @@ fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
     let mut before = Vec::new();
     files_outside_node_modules(t.path(), Path::new(""), &mut before);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     let mut after = Vec::new();
@@ -15164,6 +15167,7 @@ fn doctor_loads_webc_as_the_plugin_does() {
         ("b.njk", "{{ 1 | count }}"),
     ]);
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     let s = text(&o);
     assert!(o.status.success(), "{s}");
     assert!(!s.contains("not a constructor"), "{s}");
@@ -16476,5 +16480,6 @@ fn doctor_makes_no_folder_for_passthrough_targets() {
     }
     let t = makes_a_folder("c.addPassthroughCopy('public');", "_site/made");
     let o = run(t.path(), "doctor", &[]);
+    assert!(o.status.success(), "{}", text(&o));
     assert!(!t.path().join("_site").exists());
 }
