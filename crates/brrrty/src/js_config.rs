@@ -2158,7 +2158,7 @@ fn events_run(
                 let noted = field("noted");
                 if !noted.is_empty() {
                     return Err(format!(
-                        "{} handler{at} reads `{noted}`, which the pages' renders change: Brrrty can't tell that it is as 11ty's order leaves it, so the handler isn't run",
+                        "{} handler{at} reads `{noted}`, which the pages' renders change: another order of the pages leaves it otherwise, and Brrrty can't tell which 11ty's leaves, so the handler isn't run",
                         field("event")
                     ));
                 }
@@ -2168,7 +2168,13 @@ fn events_run(
                     field("error")
                 ));
             }
-            Ok(())
+            // One that ran, reading what may be another in 11ty.
+            Ok(match get(&reply, "unsure") {
+                Some(Value::String(what)) => Some(format!(
+                    "{what}, which the pages' renders change: Brrrty can't tell whether 11ty's order leaves it the same"
+                )),
+                _ => None,
+            })
         },
     )
 }

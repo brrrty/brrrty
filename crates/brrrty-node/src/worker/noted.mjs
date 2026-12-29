@@ -4,10 +4,10 @@
 // it out writes another file than in 11ty. The order check compares what calls give, not what they
 // leave. So what each handler reads from around it is noted before the pages render; where the
 // renders changed it, the replays, which make the same calls in other orders, are asked for theirs.
-// The same everywhere: no order shows. Otherwise two more replays make the calls in one order: what
-// differs between those (a pid, a temporary folder) is the process's, and says nothing of the order.
-// If more than that differs, the pages are rendered one at a time, in 11ty's
-// order, and where even that doesn't settle it the handler isn't run (see `Noted` in replay.rs).
+// The same everywhere: no order shows. The same values in another order: the pages are rendered one at
+// a time, in 11ty's order, and where even that doesn't settle it the handler isn't run. Anything else
+// (a pid, a temporary folder, a counter) may be the process's: the handler runs, with a warning (see
+// `Noted` in replay.rs).
 //
 // V8 knows what each name around a closure holds (`[[Scopes]]`); the function's text says which of
 // them it reads. What a handler only passes to `console` changes no file, so it isn't looked at.
@@ -23,6 +23,8 @@ const afterHandlers = [];
 let notedBefore = null;
 // The handler that must not run, and why: `{ event, fn, name }`.
 let afterRefused = null;
+// What may not be as 11ty's order leaves it, as `{ event, fn, name }` each.
+let afterUnsure = [];
 
 // The parsed text of a function, or null.
 function functionTree(src) {
@@ -569,14 +571,20 @@ function notedText(value, insides, seen, to, depth, at, ordered = true) {
   const owner = typeof value === "function" ? null : makerOf(value, proto, insides);
   if (owner === "held") return out('"held"');
   seen.set(value, at);
+  if (to.whole) to.met.push([seen, value]);
   // What is first met inside an instance that may be the process's is looked at again outside it.
   const outermost = owner === "package" && to.inside === null;
   if (outermost) to.inside = [];
   else to.inside?.push([seen, value]);
   let parts = 0;
+  // Written whole, each value of a list or an object is by itself: where two hold the same, which was
+  // first would follow the order.
+  const alone = to.whole && typeof value !== "function";
   const part = (key, v, freely = true) => {
     out(`${parts++ > 0 ? "," : ""}[${JSON.stringify(key)},`);
-    notedText(v, insides, seen, to, depth + 1, `${at}/${key}`, freely);
+    const before = to.met.length;
+    notedText(v, insides, seen, to, depth + 1, `${at}/${alone && Array.isArray(value) ? "*" : key}`, freely);
+    if (alone) for (const [where, met] of to.met.splice(before)) where.delete(met);
     out("]");
   };
   const begin = (kind, n) => out(`{"k":${JSON.stringify(kind)}${n === undefined ? "" : `,"n":${n}`}${owner === "package" ? ',"w":1' : ""}`);
@@ -674,7 +682,7 @@ function noteHandlers(of = null, whole = false) {
         if (of !== null && !of.some(([at, n]) => at === i && n === name)) continue;
         const hash = requireHere("node:crypto").createHash("sha256");
         const texts = [];
-        const to = { budget, whole, inside: null, cut: false, out: whole ? (text) => void texts.push(text) : (text) => void hash.update(text) };
+        const to = { budget, whole, inside: null, met: [], cut: false, out: whole ? (text) => void texts.push(text) : (text) => void hash.update(text) };
         const keyed = !utilTypes.isProxy(value) && (utilTypes.isMap(value) || utilTypes.isSet(value));
         notedText(value, insides, new Map(), to, 0, "", !keyed || !orderFree(fn, name, insides));
         hashes.set(name, !whole ? hash.digest("hex") : to.cut ? null : texts.join(""));
@@ -713,9 +721,15 @@ async function notedWhole(of) {
   return `[${texts.join()}]`;
 }
 
-// The handler must not run: what it reads isn't known to be as in 11ty.
-function refuseAfter(i, name) {
-  afterRefused = { ...afterHandlers[i], name };
+// `of`: `[handler, name]` each.
+const handlersOf = (of) => of.map(([i, name]) => ({ ...afterHandlers[i], name }));
+// The handler must not run: the order of the calls changed what it reads.
+function refuseAfter(of) {
+  [afterRefused] = handlersOf(of);
+}
+// They run, with a warning.
+function unsureAfter(of) {
+  afterUnsure = handlersOf(of);
 }
 
 const GLOBALS_AT_START = new Set(Object.getOwnPropertyNames(globalThis));

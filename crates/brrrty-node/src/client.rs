@@ -140,6 +140,7 @@ fn logged(op: &str) -> bool {
             | "isPure"
             | "noted"
             | "refuseAfter"
+            | "unsureAfter"
             | "renderOver"
     )
 }
@@ -321,6 +322,36 @@ struct Ahead {
     made: std::collections::BTreeMap<usize, u64>,
     /// Why what the replays make of them says nothing.
     unsure: Option<String>,
+}
+
+/// What becomes of the `eleventy.after` handlers. Numbers are places in
+/// [`crate::replay::Noted::names`].
+enum After {
+    /// They read the same in every order.
+    Same,
+    /// The build is made again in 11ty's order.
+    Again,
+    /// The order of the calls changed this one: its handler isn't run.
+    Refused(usize),
+    /// These differ, and nothing tells why: the handlers run, with a warning.
+    Unsure(Vec<usize>),
+}
+
+impl After {
+    /// The request that tells the worker, if it has to know.
+    fn told(self) -> Option<impl FnOnce(&crate::replay::Noted) -> String> {
+        let (op, of) = match self {
+            After::Same | After::Again => return None,
+            After::Refused(i) => ("refuseAfter", vec![i]),
+            After::Unsure(all) => ("unsureAfter", all),
+        };
+        Some(move |noted: &crate::replay::Noted| {
+            let of = of.iter().map(|&i| (noted.names[i].0, &noted.names[i].1));
+            op_text(op, |t| {
+                let _ = write!(t, ",\"of\":{}", json!(of.collect::<Vec<_>>()));
+            })
+        })
+    }
 }
 
 /// Whether a request that read `clock` drew from `Math.random` or `crypto` (see `ambient` in the
@@ -3554,9 +3585,7 @@ impl Worker {
                         if trace() {
                             eprintln!("note: the layouts' calls can't be taken in turn: {why}");
                         }
-                        if noted.found().is_none() {
-                            noted.differ(0);
-                        }
+                        noted.untold();
                     }
                     Ok(_) => {}
                     Err(f) => a = a.and(Err(f)),
@@ -3608,30 +3637,25 @@ impl Worker {
             a.extend(b?);
             Ok(a)
         });
-        let found = match (&noted, found) {
-            (Some(noted), Ok(found)) => self
-                .settle_noted(noted, |w| calls_left(w, true, every.clone()).0)
-                .map(|()| found),
-            (_, found) => found,
-        };
-        let differs = noted.as_ref().and_then(|n| n.found());
-        match found {
-            // Where 11ty's order isn't known, one page at a time isn't in it, and what counts on several
-            // orders would be refused: the handler isn't run, and the pages stay as they are.
-            Ok(_) if differs.is_some() && !self.serial && !self.order_unknown => {
-                JsResult::Failed(self.again_serially(
-                    "what an `eleventy.after` handler reads depends on the order of the pages' calls",
-                    brrrty_js::serial::Why::State,
-                ))
+        let (after, found) = match (&noted, found) {
+            (Some(noted), Ok(found)) => {
+                match self.settle_noted(noted, |w| calls_left(w, true, every.clone()).0) {
+                    Ok(after) => (after, Ok(found)),
+                    Err(f) => (After::Same, Err(f)),
+                }
             }
+            (_, found) => (After::Same, found),
+        };
+        match found {
+            Ok(_) if matches!(after, After::Again) => JsResult::Failed(self.again_serially(
+                "what an `eleventy.after` handler reads depends on the order of the pages' calls",
+                brrrty_js::serial::Why::State,
+            )),
             Ok(found) => {
-                if let Some((handler, name, _)) = differs {
-                    let text = op_text("refuseAfter", |t| {
-                        let _ = write!(t, ",\"handler\":{handler},\"name\":{}", json!(name));
-                    });
-                    if let Err(f) = self.exchange(&text, None, "an `eleventy.after` handler") {
-                        return JsResult::Failed(f);
-                    }
+                if let (Some(noted), Some(text)) = (&noted, after.told())
+                    && let Err(f) = self.exchange(&text(noted), None, "an `eleventy.after` handler")
+                {
+                    return JsResult::Failed(f);
                 }
                 other.extend(found);
                 JsResult::Ok(other)
@@ -3727,43 +3751,40 @@ impl Worker {
         Ok((!names.is_empty()).then(|| {
             Arc::new(crate::replay::Noted {
                 names,
-                differs: Mutex::new(None),
                 others: Mutex::new(Vec::new()),
             })
         }))
     }
 
-    /// Whether what the replays have otherwise than the build follows the order of the calls, or
-    /// belongs to the process ([`crate::replay::Noted::settle`]). `calls` gives them all, for
-    /// replays that begin now.
+    /// What to do with the handlers, now that the replays have told what they hold. `calls` gives all
+    /// the calls, for replays that begin now.
     fn settle_noted(
         &mut self,
         noted: &crate::replay::Noted,
         calls: impl FnOnce(&Worker) -> Arc<crate::replay::Calls>,
-    ) -> Result<(), crate::replay::Failure> {
-        use crate::replay::Failure;
+    ) -> Result<After, crate::replay::Failure> {
+        use crate::replay::{Failure, Moved};
         let unlike = noted.unlike();
-        // Already known to follow it, or not to differ at all.
-        if unlike.is_empty() || noted.found().is_some() {
-            return Ok(());
+        if unlike.is_empty() {
+            return Ok(After::Same);
         }
         let what = "what the `eleventy.after` handlers read";
         let reply = self
             .exchange(&noted.whole(&unlike), None, what)
             .map_err(Failure::Runtime)?;
         let build = noted.held(&unlike, &reply.body);
-        // What moved in one value isn't the process's: no need to ask more replays. One page at a
-        // time, all of them are asked, as there is nothing left to try after that.
-        if !self.serial && noted.moved(&build) {
-            noted.differ(unlike[0]);
-            return Ok(());
+        let moved = noted.moved(&build);
+        // Where 11ty's order isn't known, one page at a time isn't in it, and what counts on several
+        // orders would be refused.
+        if moved.is_some() && !self.serial && !self.order_unknown {
+            return Ok(After::Again);
         }
-        let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) else {
-            noted.differ(unlike[0]);
-            return Ok(());
+        let (Some((_, Moved::Values)), Some(boot), Some(loads)) = (moved, &self.boot, &self.loaded)
+        else {
+            return Ok(After::Unsure(unlike));
         };
         if trace() {
-            eprintln!("note: two more replays, in one order, tell what is the process's");
+            eprintln!("note: two more replays, in one order, tell whether that is the calls'");
         }
         let calls = calls(self);
         for control in crate::replay::Handle::controls(boot, loads, &calls) {
@@ -3778,8 +3799,10 @@ impl Worker {
                 Ok(_) => {}
             }
         }
-        noted.settle(&build);
-        Ok(())
+        Ok(match noted.proven(&build) {
+            Some(i) => After::Refused(i),
+            None => After::Unsure(unlike),
+        })
     }
 
     /// The build left the order check out and needs it: it has to be made again.

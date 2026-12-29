@@ -2481,6 +2481,12 @@ function configRecorder() {
         return { failed: { event: name === "beforeSurvey" ? "eleventy.before" : name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
       }
     }
+    if (names.includes("eleventy.after") && afterUnsure.length > 0) {
+      // One text for all of them, however many there are.
+      const all = (list) => [...new Set(list)].join(", ");
+      const at = all(afterUnsure.map(({ fn }) => fnPlace(fn)).filter(Boolean));
+      return { unsure: `${afterUnsure[0].event} handler${at === "" ? "" : ` (${at})`} reads ${all(afterUnsure.map(({ name }) => `\`${name}\``))}` };
+    }
     return {};
   };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {

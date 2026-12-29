@@ -10113,7 +10113,10 @@ async function handle(req) {
     case "noted":
       return req.whole ? { okText: await notedWhole(req.of) } : { ok: await notedNow(req.of) };
     case "refuseAfter":
-      refuseAfter(req.handler, req.name);
+      refuseAfter(req.of);
+      return { ok: null };
+    case "unsureAfter":
+      unsureAfter(req.of);
       return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };

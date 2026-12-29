@@ -55,7 +55,7 @@
 //! are replayed before it, in the replay's order, then those made after it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -91,7 +91,7 @@ pub(crate) struct Orders {
     pub start: usize,
     /// It is done once it has started those calls, with all that comes before them.
     pub only_start: bool,
-    /// One of two in the same order, whose differences are the process's (see [`Noted`]).
+    /// One of two in the same order: what they have otherwise doesn't follow it (see [`Noted::proven`]).
     pub control: bool,
 }
 
@@ -166,12 +166,11 @@ pub(crate) struct Calls {
 /// What the config's `eleventy.after` handlers read that the renders changed, as the build's worker
 /// has it (see the worker's `noted.mjs`). A replay of all the calls has the same, unless it follows
 /// their order, or that the build made some twice, or it belongs to the process: a pid, a temporary
-/// folder's name. Two replays in one order ([`Orders::control`]) tell which parts are the process's.
+/// folder's name. Only the same values in another order prove that it follows the calls' ([`moved`]);
+/// of anything else nothing is known, and the handler runs with a warning.
 pub(crate) struct Noted {
     /// The handler's number, the name it reads and a hash of what that holds.
     pub names: Vec<(u64, String, String)>,
-    /// One that another order leaves otherwise, by its place in `names`.
-    pub differs: Mutex<Option<usize>>,
     /// What the replays hold whose hashes aren't the build's: by its place in `names`, whether a
     /// control has it, and what it is ([`Json::Null`] where that isn't known).
     pub others: Mutex<Vec<(usize, bool, Json)>>,
@@ -238,49 +237,47 @@ impl Noted {
         all.into_iter().collect()
     }
 
-    /// Whether nothing but the order can have made one of the differences from `build`, which has
-    /// what [`Noted::held`] gives for the build's worker: a list has the same values, moved.
-    pub fn moved(&self, build: &[(usize, Json)]) -> bool {
-        let others = self.others.lock().unwrap_or_else(|e| e.into_inner());
-        let mut pairs = build.iter().flat_map(|(i, held)| {
-            let same = others.iter().filter(move |(j, ..)| i == j);
-            same.map(move |(.., other)| (held, other))
-        });
-        pairs.any(|(held, other)| moved(held, other))
+    /// A replay didn't get to its end: nothing is known of any.
+    pub fn untold(&self) {
+        let mut others = self.others.lock().unwrap_or_else(|e| e.into_inner());
+        others.extend((0..self.names.len()).map(|i| (i, false, Json::Null)));
     }
 
-    /// Once the controls are done: notes the first that differs by more than what is the process's.
-    pub fn settle(&self, build: &[(usize, Json)]) {
+    /// The first in which another order has moved something, as the replays show it, and what. `build`
+    /// is what [`Noted::held`] gives for the build's worker.
+    pub fn moved(&self, build: &[(usize, Json)]) -> Option<(usize, Moved)> {
         let others = self.others.lock().unwrap_or_else(|e| e.into_inner());
-        let differs = build.iter().find(|(i, held)| {
-            let of = |control: bool| {
-                let its = others
-                    .iter()
-                    .filter(move |(j, c, _)| i == j && *c == control);
-                its.map(|(.., held)| held).collect::<Vec<_>>()
-            };
-            let mut rest = of(false);
-            rest.push(held);
-            match of(true)[..] {
-                [a, b] => rest.iter().any(|held| held.is_null()) || !alike(a, b, &rest),
-                _ => true,
+        let of = |(i, held): &(usize, Json)| {
+            let its = others.iter().filter(|(j, control, _)| i == j && !control);
+            let most = its.filter_map(|(.., other)| moved(held, other, None)).max();
+            most.map(|m| (*i, m))
+        };
+        let all: Vec<_> = build.iter().filter_map(of).collect();
+        let values = all.iter().find(|(_, m)| *m == Moved::Values);
+        values.or(all.first()).copied()
+    }
+
+    /// The first whose values the controls have in one order, and `build` in another.
+    pub fn proven(&self, build: &[(usize, Json)]) -> Option<usize> {
+        let others = self.others.lock().unwrap_or_else(|e| e.into_inner());
+        let is = |(i, held): &&(usize, Json)| {
+            let its = others.iter().filter(|(j, control, _)| i == j && *control);
+            match its.map(|(.., held)| held).collect::<Vec<_>>()[..] {
+                [a, b] => moved(held, a, Some(b)) == Some(Moved::Values),
+                _ => false,
             }
-        });
-        if let Some((i, _)) = differs {
-            self.differ(*i);
-        } else if crate::client::trace() {
-            eprintln!("note: what differs belongs to the process, not to the order");
-        }
+        };
+        build.iter().find(is).map(|(i, _)| *i)
     }
+}
 
-    pub fn differ(&self, i: usize) {
-        *self.differs.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
-    }
-
-    pub fn found(&self) -> Option<&(u64, String, String)> {
-        let i = *self.differs.lock().unwrap_or_else(|e| e.into_inner());
-        self.names.get(i?)
-    }
+/// What another order moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Moved {
+    /// The keys of an object, with the same values. Whether what reads it shows their order isn't known.
+    Keys,
+    /// The values of a list, or the entries of a `Map` or a `Set`.
+    Values,
 }
 
 /// Sorts the entries whose order doesn't count, from the inside out.
@@ -304,132 +301,71 @@ fn parts<'a>(held: &'a Json, field: &str) -> &'a [Json] {
     held[field].as_array().map_or(&[], Vec::as_slice)
 }
 
-/// Whether a list, a `Map` or a `Set` somewhere in `a` has the values it has in `b` in another order.
-fn moved(a: &Json, b: &Json) -> bool {
-    if a == b || a["k"] != b["k"] || a["n"] != b["n"] {
-        return false;
+/// What somewhere in `a` has the values it has in `b` in another order, or some of them more often, as
+/// a page that is rendered again notes itself twice. A random name or a pid is never among them: those
+/// are others in each process. `again` was left by the same calls as `b`, in the same order: where it
+/// isn't as `b`, the order isn't that of the calls.
+fn moved(a: &Json, b: &Json, again: Option<&Json>) -> Option<Moved> {
+    if a == b || a["k"] != b["k"] || again.is_some_and(|c| c["k"] != a["k"]) {
+        return None;
     }
+    // Keys come with their values, a list's values without their places.
     let texts = |held: &Json| -> Vec<String> {
         let entries = parts(held, "e").iter().map(Json::to_string);
-        let list = (held["k"] == "array").then(|| parts(held, "p"));
-        let values = list.into_iter().flatten().map(|p| p[1].to_string());
-        entries.chain(values).collect()
+        let own = parts(held, "p").iter().map(|p| match held["k"] == "array" {
+            true => p[1].to_string(),
+            false => p.to_string(),
+        });
+        entries.chain(own).collect()
     };
-    let (mut x, mut y) = (texts(a), texts(b));
-    if x != y {
-        x.sort();
-        y.sort();
-        if x == y {
-            return true;
-        }
+    let (x, y) = (texts(a), texts(b));
+    if x != y
+        && x.iter().collect::<BTreeSet<_>>() == y.iter().collect::<BTreeSet<_>>()
+        && again.is_none_or(|c| texts(c) == y)
+    {
+        return Some(match a["k"] == "object" {
+            true => Moved::Keys,
+            false => Moved::Values,
+        });
     }
     let within = |field: &str| {
-        let (a, b) = (parts(a, field), parts(b, field));
-        a.len() == b.len() && (a.iter().zip(b)).any(|(a, b)| a[0] == b[0] && moved(&a[1], &b[1]))
-    };
-    within("p") || within("e")
-}
-
-/// Whether each of `rest` is as the controls `a` and `b` are, but for what differs between those two,
-/// which made the same calls in the same order.
-fn alike(a: &Json, b: &Json, rest: &[&Json]) -> bool {
-    if a == b {
-        return rest.iter().all(|r| *r == a);
-    }
-    if let (Json::String(a), Json::String(b)) = (a, b) {
-        let (a, b) = (words(a), words(b));
-        return rest.iter().all(|r| {
-            let Some(r) = r.as_str().map(words) else {
-                return false;
-            };
-            // The first says what type it is, but for a name.
-            (a.first() == r.first() || a.first() != b.first())
-                && (a.len() != b.len()
-                    || a.len() == r.len()
-                        && (a.iter().zip(&b).zip(&r)).all(|((a, b), r)| a != b || a == r))
-        });
-    }
-    let field = |f: &str| a[f] == b[f];
-    if !field("k") {
-        return true;
-    }
-    if rest.iter().any(|r| r["k"] != a["k"]) {
-        return false;
-    }
-    // An instance of a package's class is one thing. But the same values in another order aren't the
-    // process's, unless the controls have them so too.
-    if a["w"] == 1 || !field("n") || !field("at") {
-        return rest.iter().all(|r| !moved(a, r)) || moved(a, b);
-    }
-    if rest.iter().any(|r| r["n"] != a["n"] || r["at"] != a["at"]) {
-        return false;
-    }
-    // The parts both controls have, by name. The others, which are named after something of the
-    // process's, by their place, where that says anything.
-    let named = |held: &'_ Json, field: &str| -> HashMap<String, Json> {
-        let all = parts(held, field).iter();
-        all.map(|p| (p[0].to_string(), p[1].clone())).collect()
-    };
-    let by_name = |field: &str| {
-        let both: Vec<&Json> = [a, b].into_iter().chain(rest.iter().copied()).collect();
-        let (a, b) = (named(a, field), named(b, field));
-        let own = |held: &&Json| -> Vec<Json> {
-            let known = |p: &&Json| {
-                let name = p[0].to_string();
-                !(a.contains_key(&name) && b.contains_key(&name))
-            };
-            parts(held, field).iter().filter(known).cloned().collect()
+        let of = |held| by_name(held, field);
+        let (a, b, again) = (of(a), of(b), again.map(of));
+        // The only one that the others don't have is named after what is the process's.
+        let own = |of: &BTreeMap<String, &Json>, other: &BTreeMap<String, &Json>| {
+            let mut own = of.keys().filter(|k| !other.contains_key(*k)).cloned();
+            own.next().filter(|_| own.next().is_none())
         };
-        let own: Vec<Vec<Json>> = both.iter().map(own).collect();
-        let many = own[0].len();
-        let placed = own.iter().all(|o| o.len() == many) && (many == 1 || field == "p");
-        let places = if placed { many } else { 0 };
-        let same = (0..places).all(|n| {
-            let of = |part: usize| -> Vec<&Json> { own[2..].iter().map(|o| &o[n][part]).collect() };
-            (0..2).all(|part| alike(&own[0][n][part], &own[1][n][part], &of(part)))
+        let mut pairs: Vec<_> = (a.keys().filter(|k| b.contains_key(*k)))
+            .map(|k| (k.clone(), k.clone(), Some(k.clone())))
+            .collect();
+        if let (Some(x), Some(y)) = (own(&a, &b), own(&b, &a)) {
+            pairs.push((x, y, again.as_ref().and_then(|c| own(c, &a))));
+        }
+        let each = pairs.into_iter().filter_map(|(x, y, z)| {
+            let c = match &again {
+                Some(again) => Some(*again.get(&z?)?),
+                None => None,
+            };
+            moved(a[&x], b[&y], c)
         });
-        let rest: Vec<_> = rest.iter().map(|r| named(r, field)).collect();
-        same && a.iter().all(|(name, a)| {
-            let Some(b) = b.get(name) else { return true };
-            let rest: Option<Vec<&Json>> = rest.iter().map(|r| r.get(name)).collect();
-            rest.is_some_and(|rest| alike(a, b, &rest))
-        })
+        each.max()
     };
-    if !by_name("p") {
-        return false;
-    }
-    if a["u"] == 1 {
-        return by_name("e");
-    }
-    let entries: Vec<_> = rest.iter().map(|r| parts(r, "e")).collect();
-    let (a, b) = (parts(a, "e"), parts(b, "e"));
-    entries.iter().all(|r| r.len() == a.len())
-        && a.iter().zip(b).enumerate().all(|(n, (a, b))| {
-            let of = |part: usize| -> Vec<&Json> { entries.iter().map(|r| &r[n][part]).collect() };
-            alike(&a[0], &b[0], &of(0)) && alike(&a[1], &b[1], &of(1))
-        })
+    within("p").max(within("e"))
 }
 
-/// `text` in its words and numbers and what is between them, so that a pid in an url leaves the rest
-/// to compare. `a12` is `a` and `12`; a word more mixed than that is likely random, and one.
-fn words(text: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let run = rest.find(|c: char| !c.is_alphanumeric());
-        let run = run.unwrap_or(rest.len()).max(first.len_utf8());
-        let (word, after) = rest.split_at(run);
-        rest = after;
-        let digit = |c: char| c.is_ascii_digit();
-        let turn = word.find(|c| digit(c) != digit(first));
-        match turn {
-            Some(at) if !word[at..].contains(|c| digit(c) == digit(first)) => {
-                out.extend([&word[..at], &word[at..]]);
-            }
-            _ => out.push(word),
+/// The parts of an object under `field` by the text of their key, but for keys that two have.
+fn by_name<'a>(held: &'a Json, field: &str) -> BTreeMap<String, &'a Json> {
+    let mut all = BTreeMap::new();
+    let mut twice = BTreeSet::new();
+    for part in parts(held, field) {
+        let name = part[0].to_string();
+        if all.insert(name.clone(), &part[1]).is_some() {
+            twice.insert(name);
         }
     }
-    out
+    all.retain(|name, _| !twice.contains(name));
+    all
 }
 
 /// Calls that are replayed while the build makes them.
@@ -2550,49 +2486,63 @@ mod noted_tests {
         set
     }
 
-    #[test]
-    fn what_two_replays_in_one_order_have_otherwise_is_the_processs() {
-        let same = |a: &Json, b: &Json, build: &Json| alike(a, b, &[build]);
-        let n = |n: u32| json!(format!("number:{n}"));
-        assert!(same(&n(11), &n(12), &n(13)));
-        assert!(!same(&n(11), &n(12), &json!("null:null")));
-        assert!(!same(&n(11), &n(11), &n(13)));
-        let (a, b) = (list(&["/a/ 11", "/b/ 11"]), list(&["/a/ 12", "/b/ 12"]));
-        assert!(same(&a, &b, &list(&["/a/ 13", "/b/ 13"])));
-        assert!(!same(&a, &b, &list(&["/b/ 13", "/a/ 13"])));
-        assert!(!same(&a, &b, &list(&["/a/ 13", "/b/ 13", "/a/ 13"])));
-        let (a, b) = (list(&["a11", "t/x-A9b"]), list(&["a12", "t/x-cc1"]));
-        assert!(same(&a, &b, &list(&["a13", "t/x-0Zq"])));
-        assert!(!same(&a, &b, &list(&["b13", "t/x-0Zq"])));
-        let (a, b) = (set(&["x", "11"]), set(&["x", "12"]));
-        assert!(same(&a, &b, &set(&["x", "13"])));
-        assert!(!same(&a, &b, &set(&["y", "13"])));
-        // So is a name that is the process's, but not what it names.
-        let by = |pid: &str, l: Json| json!({"k": "object", "p": [[pid, l]]});
-        let (a, b) = (by("11", list(&["a", "b"])), by("12", list(&["a", "b"])));
-        assert!(same(&a, &b, &by("13", list(&["a", "b"]))));
-        assert!(!same(&a, &b, &by("13", list(&["b", "a"]))));
-        // One a package made is one thing.
-        let made =
-            |v: &str| json!({"k": "object", "w": 1, "p": [["pid", v], ["urls", list(&[v])]]});
-        assert!(same(&made("1"), &made("2"), &made("3")));
-        assert!(!same(&made("1"), &made("1"), &made("3")));
-        // Of an object, what only one of them has is left out, and what both have is compared.
-        let held = |own: &str, u: &str| json!({"k": "object", "p": [["u", u], [own, 1]]});
-        assert!(same(&held("a", "x"), &held("b", "x"), &held("c", "x")));
-        assert!(!same(&held("a", "x"), &held("b", "x"), &held("c", "y")));
+    fn object(parts: &[(&str, Json)]) -> Json {
+        let parts: Vec<_> = parts.iter().map(|(k, v)| json!([k, v])).collect();
+        json!({"k": "object", "p": parts})
     }
 
     #[test]
-    fn a_list_with_its_values_moved_follows_the_order() {
-        assert!(moved(&list(&["a", "b"]), &list(&["b", "a"])));
-        assert!(!moved(&list(&["a", "b"]), &list(&["a", "c"])));
-        assert!(!moved(&set(&["a", "b"]), &set(&["b", "a"])));
-        let within = |l: Json| json!({"k": "object", "p": [["log", l], ["pid", "number:1"]]});
-        assert!(moved(
-            &within(list(&["a", "b"])),
-            &within(list(&["b", "a"]))
-        ));
+    fn the_same_values_in_another_order_are_proof() {
+        let (ab, ba) = (list(&["a", "b"]), list(&["b", "a"]));
+        assert_eq!(moved(&ab, &ba, None), Some(Moved::Values));
+        assert_eq!(moved(&ab, &ab, None), None);
+        // Rendered again, a page notes itself twice.
+        let twice = list(&["b", "a", "b"]);
+        assert_eq!(moved(&twice, &ab, None), Some(Moved::Values));
+        assert_eq!(moved(&set(&["a", "b"]), &set(&["b", "a"]), None), None);
+        // Beside what is the process's, and under a key that is.
+        let beside = |l: &Json, pid: &str| object(&[("log", l.clone()), ("pid", json!(pid))]);
+        let under = |l: &Json, pid: &str| object(&[(pid, l.clone())]);
+        for (a, b) in [
+            (beside(&ab, "1"), beside(&ba, "2")),
+            (under(&ab, "1"), under(&ba, "2")),
+        ] {
+            assert_eq!(moved(&a, &b, None), Some(Moved::Values));
+        }
+        // Keys alone are less: whether their order shows isn't known.
+        let (x, y) = (("x", json!(1)), ("y", json!(1)));
+        let (xy, yx) = (object(&[x.clone(), y.clone()]), object(&[y, x]));
+        assert_eq!(moved(&xy, &yx, None), Some(Moved::Keys));
+    }
+
+    #[test]
+    fn what_another_process_has_otherwise_is_no_proof_whatever_its_shape() {
+        let names = ["nt-xQzKpa", "nt-abcd12", "nt-123456", "nt-a1b2c3"];
+        for a in names {
+            for b in names.iter().filter(|b| **b != a) {
+                let text = |v: &str| json!(format!("string:/tmp/{v}"));
+                assert_eq!(moved(&text(a), &text(b), None), None);
+                assert_eq!(moved(&list(&[a, "u"]), &list(&["u", b]), None), None);
+                let (one, two) = (("/a/", text(a)), ("/b/", text(b)));
+                let (three, four) = (("/b/", text(a)), ("/a/", text(b)));
+                assert_eq!(
+                    moved(&object(&[one, two]), &object(&[three, four]), None),
+                    None
+                );
+                // Which key goes with which isn't known.
+                let (l, m) = (list(&["x", "y"]), list(&["y", "x"]));
+                let two = |k: &str, j: &str| object(&[(k, l.clone()), (j, m.clone())]);
+                assert_eq!(moved(&two(a, "p"), &two("q", b), None), None);
+            }
+        }
+    }
+
+    /// What the same calls in the same order leave in yet another order doesn't follow the calls'.
+    #[test]
+    fn an_order_that_changes_by_itself_is_no_proof() {
+        let [a, b, c] = [["a", "b", "c"], ["b", "a", "c"], ["c", "b", "a"]].map(|l| list(&l));
+        assert_eq!(moved(&a, &b, Some(&b)), Some(Moved::Values));
+        assert_eq!(moved(&a, &b, Some(&c)), None);
     }
 }
 
