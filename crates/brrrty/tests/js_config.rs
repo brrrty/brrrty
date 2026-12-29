@@ -10330,7 +10330,42 @@ fn a_collection_that_could_hold_an_undated_page_is_still_refused() {
     );
     let said = text(&o);
     assert!(!t.path().join("_site/list.txt").exists(), "{said}");
-    assert!(said.contains("whose date Brrrty can't read"), "{said}");
+    assert!(said.contains("a page Brrrty couldn't build"), "{said}");
+}
+
+/// A paginator of a collection that failed is left out, and so is every list it would be in. Its
+/// date is fine, so the refusal must not blame one (brrrty#1128).
+#[test]
+fn a_list_holding_a_refused_paginator_does_not_blame_its_date() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("broken", (col) => { throw new Error("nope"); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "src/pages.njk",
+                "---\npagination: {data: collections.broken, size: 1, alias: one}\npermalink: \"pages/{{ one.slug }}/\"\n---\n{{ one.title }}\n",
+            ),
+            (
+                "src/list.njk",
+                "---\npermalink: list.txt\n---\n{% for p in collections.all %}{{ p.url }}{% endfor %}\n",
+            ),
+        ],
+        &["--js-data=node"],
+    );
+    let said = text(&o);
+    assert!(!t.path().join("_site/list.txt").exists(), "{said}");
+    assert!(
+        said.contains("holds src/pages.njk, a page Brrrty couldn't build"),
+        "{said}"
+    );
+    assert!(!said.contains("date"), "{said}");
 }
 
 /// `getFilter("slugify")` while the config loads is 11ty's own filter, callable later in a
@@ -13591,7 +13626,7 @@ module.exports = function (c) {
 }
 
 /// A callback that asks for the unknown add order and writes onto its items is refused, whatever
-/// it does with the error, and nothing it wrote reaches a later collection.
+/// it does with the error, and so is a later collection that reads what it wrote, and no other.
 #[test]
 fn js_collection_writes_in_an_unknown_add_order_are_refused() {
     if !has_node() {
@@ -13612,6 +13647,7 @@ fn js_collection_writes_in_an_unknown_add_order_are_refused() {
     return all.sort((a, b) => a.date - b.date);
   }});
   c.addCollection("later", (col) => col.getFilteredByGlob("src/p/*.md").map((p) => p.data.first ?? "-").join("/"));
+  c.addCollection("titles", (col) => col.getFilteredByGlob("src/p/*.md").map((p) => p.data.title).join("/"));
   return {{ dir: {{ input: "src" }} }};
 }};
 "#
@@ -13627,6 +13663,7 @@ fn js_collection_writes_in_an_unknown_add_order_are_refused() {
                     "{% for s in collections.first %}{{ s.data.title }}{% endfor %}",
                 ),
                 ("src/later.njk", "{{ collections.later }}"),
+                ("src/titles.njk", "{{ collections.titles }}"),
             ],
             &[],
         );
@@ -13637,10 +13674,14 @@ fn js_collection_writes_in_an_unknown_add_order_are_refused() {
             "{write}: {out}"
         );
         assert!(!t.path().join("_site/index.html").exists(), "{out}");
+        let read = |page: &str| fs::read_to_string(t.path().join("_site").join(page)).ok();
+        // 11ty's items hold what was written there, which `later` would show.
+        let later = (!write.contains("data.first")).then_some("-/-");
+        assert_eq!(read("later/index.html").as_deref(), later, "{write}: {out}");
         assert_eq!(
-            fs::read_to_string(t.path().join("_site/later/index.html")).unwrap(),
-            "-/-",
-            "{write}"
+            read("titles/index.html").as_deref(),
+            Some("A/B"),
+            "{write}: {out}"
         );
     }
 }

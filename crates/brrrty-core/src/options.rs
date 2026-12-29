@@ -1302,7 +1302,8 @@ pub struct CollectionPage {
     pub tags: Vec<String>,
 }
 
-/// A page in a [`CollectionInput`] that Brrrty can't date.
+/// A page Brrrty left out of a [`CollectionInput`], so it has no place in it: it can't date it, or
+/// it paginates a collection that failed.
 #[derive(Debug, Clone)]
 pub struct UndatedPage {
     pub input_path: String,
@@ -1320,7 +1321,15 @@ pub struct ListInOrders {
 
 /// Why a config collection has no value.
 #[derive(Debug, Clone)]
-pub enum CollectionError {
+pub struct CollectionError {
+    pub why: CollectionFailure,
+    /// What its function wrote onto its items, however it failed: Brrrty takes none of it, and
+    /// refuses what reads it.
+    pub lost: Vec<brrrty_js::functions::LostWrite>,
+}
+
+#[derive(Debug, Clone)]
+pub enum CollectionFailure {
     /// It failed: the problem says where in the config.
     Failed(Problem),
     /// Brrrty can't give its list, and that is all: its function did nothing else, so a site where

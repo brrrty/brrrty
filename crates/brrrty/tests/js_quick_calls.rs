@@ -308,6 +308,100 @@ fn a_date_among_the_variables_that_a_later_call_changes_is_refused() {
     assert!(all.contains("changes the data it is given"), "{all}");
 }
 
+/// 11ty gives every call the same `Date`, so a change to one a filter kept from an earlier call
+/// shows in later reads (`2024 1990 1990`). Brrrty can't follow that.
+#[test]
+fn a_date_kept_from_an_earlier_call_that_a_later_one_changes_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (read, arg) in [
+        ("this.ctx[name]", "'date'"),
+        ("this.page[name]", "'date'"),
+        ("name", "date"),
+    ] {
+        let more = format!(
+            r#"
+  let kept;
+  c.addFilter("year", function (name) {{ if (kept) kept.setUTCFullYear(1990); kept = {read}; return kept.getUTCFullYear(); }});
+"#
+        );
+        let body = format!(
+            "{}{}",
+            DATED.replace("{n}", "1"),
+            format!("{{{{ {arg} | year }}}} ").repeat(3)
+        );
+        let t = site(&config(&more), &[("a.njk", &body)]);
+        let (o, all) = run(t.path(), &["build"]);
+        assert!(!o.status.success(), "{read}: {all}");
+        assert!(
+            all.contains("changes the data it is given"),
+            "{read}: {all}"
+        );
+    }
+}
+
+/// `this.page.date` is the page's own `Date` in 11ty too: a change to it shows in every later read
+/// (`2023 2022 2022`), so a call that makes one is refused.
+#[test]
+fn a_change_to_this_page_date_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let change = "const d = this.page.date; d.setUTCFullYear(d.getUTCFullYear() - 1); return d.getUTCFullYear();";
+    let more = format!(
+        r#"
+  c.addFilter("back", function () {{ {change} }});
+  c.addShortcode("back", function () {{ {change} }});
+  c.addTransform("t", function (content) {{ if (this.page.url === "/t/") {{ {change} }} return content; }});
+"#
+    );
+    for (name, text) in [
+        ("a.njk", "{{ '' | back }}"),
+        ("a.njk", "{% back %}"),
+        ("a.liquid", "{{ '' | back }}"),
+        ("a.liquid", "{% back %}"),
+        ("t.njk", "t"),
+    ] {
+        let body = format!("{}{text}", DATED.replace("{n}", "1"));
+        let t = site(&config(&more), &[(name, &body)]);
+        let (o, all) = run(t.path(), &["build"]);
+        assert!(!o.status.success(), "{name} {text}: {all}");
+        assert!(
+            all.contains("changes the data it is given"),
+            "{name} {text}: {all}"
+        );
+    }
+}
+
+/// Keeping a date and reading it later changes nothing, and neither does setting a copy or a
+/// date of the function's own, or a change undone before the call returns.
+#[test]
+fn a_kept_date_that_is_only_read_builds() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  let kept;
+  const own = new Date(0);
+  c.addFilter("year", function (name) {
+    if (kept) { const copy = new Date(kept); copy.setUTCFullYear(1990); const t = kept.getTime(); kept.setUTCFullYear(1990); kept.setTime(t); }
+    own.setUTCFullYear(2000);
+    kept = this.ctx[name];
+    return kept.getUTCFullYear();
+  });
+"#;
+    let body = format!(
+        "{}{}",
+        DATED.replace("{n}", "1"),
+        "{{ 'date' | year }};".repeat(3)
+    );
+    let t = site(&config(more), &[("a.njk", &body)]);
+    let (o, all) = run(t.path(), &["build"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(page(t.path(), "a"), "2024;".repeat(3));
+}
+
 /// How many calls reached Node, and the page, for a page that makes `calls`.
 fn calls_of(config: &str, page_text: &str) -> (u64, String) {
     let t = site(config, &[("a.njk", page_text)]);
