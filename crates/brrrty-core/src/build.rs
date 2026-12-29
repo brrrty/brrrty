@@ -333,6 +333,63 @@ struct Templ {
     date_problem: Option<Problem>,
 }
 
+impl Templ {
+    /// Why Brrrty can't say where 11ty adds it, if that can move a name in `collections`.
+    ///
+    /// A config extension's page that stays out of `collections.all`, with no tags, pagination,
+    /// imports or layout, moves none wherever it is added: it names no collection, and loads
+    /// nothing another template waits for. eleventy-sass's `getData` pages are like that
+    /// (`probes/1210-*` in brrrty/corpus: the same names with and without them). Its own place is
+    /// as unknown as any other's: see [`OrderUnknown`].
+    fn moves_names(&self) -> Option<&str> {
+        let inert = matches!(self.order.engine, OrderEngine::Unmeasured(_))
+            && self.order.layout.is_none()
+            && self.all_excluded
+            && !self.computed_tags
+            && self.membership.tags.is_empty()
+            && self.membership.pagination.is_none()
+            && self.membership.imports.is_empty()
+            && !self.membership.unknown_import;
+        self.order.unplaced.as_deref().filter(|_| !inert)
+    }
+}
+
+/// Why the order 11ty adds the templates in isn't known, as the refusals word it. `None`: it is.
+/// These are two facts, and there is no third to ask for: a page whose place isn't known may still
+/// leave every name in its place.
+struct OrderUnknown {
+    /// The order of the pages. Whatever follows it goes by this: the computed functions' calls,
+    /// what they write onto other pages, the order a config collection is given its pages in.
+    pages: Option<String>,
+    /// The order of the names in `collections`, for what lists or paginates them. Known whenever
+    /// that of the pages is.
+    names: Option<String>,
+}
+
+impl OrderUnknown {
+    fn of(templates: &[Templ]) -> OrderUnknown {
+        let clash = js_data_clash(templates);
+        let why = |unplaced: Vec<&str>| {
+            // Name what the site has: a `.11ty.js` template, or else the extension whose pages
+            // Brrrty can't place.
+            let js = unplaced.iter().find(|what| **what == JS_TEMPLATE);
+            if let Some(what) = js.or(unplaced.first()) {
+                return Some(format!(
+                    "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
+                ));
+            }
+            clash.as_ref().map(|(a, b)| format!(
+                "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"
+            ))
+        };
+        let pages = templates.iter().filter_map(|t| t.order.unplaced.as_deref());
+        OrderUnknown {
+            pages: why(pages.collect()),
+            names: why(templates.iter().filter_map(Templ::moves_names).collect()),
+        }
+    }
+}
+
 /// Two JavaScript data files that cover different templates, neither
 /// covering all the other's: 11ty adds each one's templates when its file
 /// has loaded, so the order of their templates changes from build to build.
@@ -5189,34 +5246,13 @@ fn build_once(
         }
     }
     let order_inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
-    let js_data_clash = js_data_clash(&templates);
     let js_data_unrun = templates.iter().filter(|t| t.js_data_unrun).count();
     // 11ty adds a template whose data waits on `import()` (a JavaScript
     // template, or local JavaScript data) when the file has loaded: its
     // place in the template map, and so whatever follows that order, is
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
-    // Name what the site has: a `.11ty.js` template, or else the extension
-    // whose pages Brrrty can't place.
-    let unplaced: Vec<&str> = templates
-        .iter()
-        .filter_map(|t| t.order.unplaced.as_deref())
-        .collect();
-    let unplaced = unplaced
-        .iter()
-        .find(|what| **what == JS_TEMPLATE)
-        .or(unplaced.first());
-    let order_unknown: Option<String> = if let Some(what) = unplaced {
-        Some(format!(
-            "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
-        ))
-    } else if let Some((a, b)) = &js_data_clash {
-        Some(format!(
-            "whose order 11ty decides by file-read timing on this site: it adds the templates of two JavaScript data files that cover different templates ({a} and {b}) when each file has loaded, and which loads first changes from build to build. Put the data in one file that covers both (or nest one inside the other), or sort the names in the filter"
-        ))
-    } else {
-        None
-    };
+    let order_unknown = OrderUnknown::of(&templates);
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
     let placed = crate::order::entry_order_on_node(
@@ -5233,7 +5269,7 @@ fn build_once(
         .into_iter()
         .filter_map(|i| by_index[i].take())
         .collect();
-    let load_site = order_unknown.is_some().then(|| {
+    let load_site = order_unknown.pages.is_some().then(|| {
         load_site(
             &templates,
             &dir_data,
@@ -5349,7 +5385,15 @@ fn build_once(
         let built = collections::build(
             entries,
             &opts.config.collections,
-            order_unknown.as_deref().zip(add_orders.as_ref()),
+            order_unknown
+                .pages
+                .as_deref()
+                .zip(add_orders.as_ref())
+                .map(|(why, orders)| collections::Unordered {
+                    why,
+                    orders,
+                    names: order_unknown.names.is_some(),
+                }),
             graphs,
             // Why each key a failed callback wrote is left out of the items.
             |key, why| {
@@ -5364,7 +5408,7 @@ fn build_once(
                 };
                 if let Some(t) = targets[i].as_deref()
                     && held.contains(t)
-                    && let Some(why) = &order_unknown
+                    && let Some(why) = &order_unknown.names
                 {
                     return Err(pagination_problem(
                         Problem::error(
@@ -5394,7 +5438,7 @@ fn build_once(
                             "Brrrty doesn't read your 11ty config; port it to brrrty.config.rhai, where `config.add_collection` adds a collection.",
                         ));
                     }
-                    if let Some(why) = &order_unknown {
+                    if let Some(why) = &order_unknown.names {
                         let refused = |help| {
                             refused(
                                 format!("this page paginates the names in `collections`, {why}"),
@@ -5432,7 +5476,7 @@ fn build_once(
                 // template that adds to it comes first in 11ty's graph); any
                 // other is a snapshot that depends on the order, and reading it
                 // traps.
-                let partial = order_unknown.as_ref().map(|why| {
+                let partial = order_unknown.names.as_ref().map(|why| {
                 let mut only = IndexMap::new();
                 if let Some(t) = targets[i].as_deref()
                     && let Some(v) = so_far.get(t)
@@ -5718,6 +5762,7 @@ fn build_once(
     // With the order unknown, listing the names traps.
     let unordered_for = |c: &Arc<IndexMap<String, Value>>| {
         order_unknown
+            .names
             .as_ref()
             .map(|why| UnorderedGuard::new(brrrty_js::traps::object_id(c), why.clone()))
     };
@@ -5771,14 +5816,14 @@ fn build_once(
         // Where the order isn't known, that needs the replay check, which makes the calls all at
         // once as 11ty does: a build it found a difference in is made again without following.
         let mut follow = writes_followable(&prepared)
-            && (order_unknown.is_none()
+            && (order_unknown.pages.is_none()
                 || add_orders.is_some() && tries_orders && opts.js.order_check);
-        let checked = follow && order_unknown.is_some();
+        let checked = follow && order_unknown.pages.is_some();
         // What each page's function added to other pages' data, in that case.
         let mut added: Vec<AddedBy> = Vec::new();
         // Where the order is known, these calls are in 11ty's order, so what one leaves for the
         // next is what it is there: they stay in that order in the replay check.
-        let calls = (follow && order_unknown.is_none())
+        let calls = (follow && order_unknown.pages.is_none())
             .then(|| brrrty_js::functions::Unit::new("4 computed"));
         // What they all wrote comes back with the last call, for Brrrty needs it only then.
         let last = prepared.iter().rposition(|p| !p.deferred.is_empty());
@@ -5812,7 +5857,7 @@ fn build_once(
                     &p.source.shown,
                     match follow {
                         false => FollowWrites::No,
-                        true if order_unknown.is_some() => FollowWrites::Add,
+                        true if order_unknown.pages.is_some() => FollowWrites::Add,
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
@@ -5822,6 +5867,7 @@ fn build_once(
                 brrrty_js::traps::swap_computed_page(None);
                 let mut reads = brrrty_js::traps::swap_reads(before);
                 let shows = order_unknown
+                    .names
                     .as_ref()
                     .filter(|_| held.iter().any(|n| unseen || reads.reads(n)));
                 brrrty_js::traps::swap_reads({
@@ -5871,7 +5917,7 @@ fn build_once(
             wrote |= writes.is_some();
             let result = result.and_then(|()| {
                 let mut writes = writes.unwrap_or_default();
-                if order_unknown.is_some() {
+                if order_unknown.pages.is_some() {
                     added.extend(writes.drain(..).filter_map(|w| Some((i, w.added?, w))).map(|(i, how, w)| (i, w, how)));
                 }
                 // Empty but for the last call's.
@@ -5920,7 +5966,7 @@ fn build_once(
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();
-            match (&add_orders, &order_unknown) {
+            match (&add_orders, &order_unknown.pages) {
                 (Some(orders), Some(_)) if added.is_empty() => {
                     c.starts(orders.two_page_orders(pages, &page_entry));
                 }
@@ -5931,7 +5977,7 @@ fn build_once(
         }
         // The keys of pages whose value changes from build to build.
         let mut in_any_order: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-        if let (Some(orders), Some(why)) = (&add_orders, &order_unknown)
+        if let (Some(orders), Some(why)) = (&add_orders, &order_unknown.pages)
             && !lost
         {
             let (known, unknown) =
@@ -6263,12 +6309,17 @@ fn build_once(
     };
     let guard_reordered = |c: &Arc<IndexMap<String, Value>>| guard_tried(c, true);
     let names = order_unknown
+        .names
         .as_ref()
+        .or(order_unknown.pages.as_ref())
         .filter(|_| tries_orders)
         .map(|why| Names {
             why: why.clone(),
             collections: {
-                let mut variants = page_collections.as_ref().map(|c| any_order::reordered(c));
+                let mut variants = page_collections
+                    .as_ref()
+                    .filter(|_| order_unknown.names.is_some())
+                    .map(|c| any_order::reordered(c));
                 if let Some(variants) = variants.as_mut().filter(|_| !held.is_empty()) {
                     let mut templates: BTreeMap<usize, Vec<any_order::Kept<'_>>> = BTreeMap::new();
                     for ((p, item), &t) in prepared.iter().zip(&page_items).zip(&page_template) {
@@ -6414,7 +6465,7 @@ fn build_once(
     // Where 11ty's order of the pages is known, a filter may reorder a list they share.
     let mut turns = page_collections
         .as_ref()
-        .filter(|_| order_unknown.is_none() && names.is_none() && js_calls.is_some())
+        .filter(|_| order_unknown.pages.is_none() && names.is_none() && js_calls.is_some())
         .map(|c| {
             let followed = reorders::Followed {
                 collections: c.clone(),

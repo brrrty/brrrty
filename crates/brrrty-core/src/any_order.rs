@@ -2,7 +2,7 @@
 //! `collections`.
 //!
 //! On some sites 11ty's order of those names changes from build to build
-//! (see `build.rs`, `order_unknown`). A page that lists them may still be
+//! (see `build.rs`, `OrderUnknown`). A page that lists them may still be
 //! the same every time: it sorts them, counts them, or is one of the pages
 //! a template makes per name and doesn't show its neighbours. So a page
 //! that asks for the order is rendered once in each of several orders, and
@@ -386,7 +386,7 @@ impl Unsettled<'_> {
 pub(crate) struct Names<'a> {
     /// Why the order isn't known, as the refusals word it.
     pub why: String,
-    /// `collections` in each order, when the build has them.
+    /// `collections` in each order, when the build has them and the names' isn't known.
     pub collections: Option<Vec<Collections>>,
     /// The collections that hold pages made from the names, so their order
     /// follows the names'.
