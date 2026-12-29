@@ -1435,13 +1435,13 @@ fn bundle_transform(
 /// A collection a JS config added: the function runs in Node over the items
 /// of the pages added so far (see `addCollection` in the worker's config).
 fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_core::CollectionFn {
-    use brrrty_core::{CollectionError, codes};
-    use brrrty_js::functions::{Settle, This};
+    use brrrty_core::{CollectionError, CollectionFailure, codes};
+    use brrrty_js::functions::{Settle, This, note_lost_writes, take_lost_writes};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
     let call = move |input: &brrrty_core::CollectionInput, orders: Option<Vec<Vec<usize>>>| {
         let failed = |why: String| {
-            CollectionError::Failed(
+            CollectionFailure::Failed(
                 Problem::error(
                     codes::CONFIG_ERROR,
                     format!("collection `{name}` failed: {why}"),
@@ -1544,7 +1544,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     && let Some(at) = digits.and_then(|d| d.parse::<usize>().ok())
                     && let Some(page) = input.undated.get(at)
                 {
-                    return CollectionError::Undated(page.input_path.clone());
+                    return CollectionFailure::Undated(page.input_path.clone());
                 }
                 let why = why
                     .trim_start_matches(brrrty_js::REFUSAL_PREFIX)
@@ -1564,20 +1564,22 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // sort). The trial is a render of its own in the replay check: what it finds the first call
     // left isn't 11ty's.
     #[allow(clippy::result_large_err)]
-    let run = move |input: &brrrty_core::CollectionInput| {
-        let only_the_list = |refused: Result<_, CollectionError>, lists| match refused {
-            Err(CollectionError::Failed(p)) => Err(CollectionError::OnlyTheList(p, lists)),
+    let attempt = move |input: &brrrty_core::CollectionInput| {
+        let only_the_list = |refused: Result<_, CollectionFailure>, lists| match refused {
+            Err(CollectionFailure::Failed(p)) => Err(CollectionFailure::OnlyTheList(p, lists)),
             other => other,
         };
-        let _collection = brrrty_js::functions::CollectionGuard::enter();
         let first = call(input, None);
         let asked_order = match (&first, &input.unordered) {
-            (Err(CollectionError::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
+            (Err(CollectionFailure::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
             _ => false,
         };
         if !asked_order {
             return first;
         }
+        let first_wrote = take_lost_writes();
+        let wrote_first = !first_wrote.is_empty();
+        note_lost_writes(first_wrote);
         // A trial lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied dates
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
@@ -1587,12 +1589,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         match call(input, Some(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
-            Err(CollectionError::Failed(p)) if p.message.contains("onto the pages it is given") => {
-                Err(CollectionError::Failed(p))
+            Err(CollectionFailure::Failed(p))
+                if p.message.contains("onto the pages it is given") =>
+            {
+                Err(CollectionFailure::Failed(p))
             }
             // The callback works in every order and does nothing but return a list that follows
             // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
-            Err(CollectionError::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
+            Err(CollectionFailure::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
                 only_the_list(first, None)
             }
             Ok(tried) => match lists_in_orders(&tried.value) {
@@ -1601,10 +1605,31 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     let pages = lists.lists.iter().flatten().copied().collect();
                     only_the_list(first, input.orders_cover(&pages).then_some(lists))
                 }
+                // The first call is 11ty's, and what it wrote is lost.
+                None if wrote_first => first,
                 None => Ok(tried),
             },
             Err(_) => first,
         }
+    };
+    #[allow(clippy::result_large_err)]
+    let run = move |input: &brrrty_core::CollectionInput| {
+        let _collection = brrrty_js::functions::CollectionGuard::enter();
+        // What an earlier collection wrote is in its own result.
+        take_lost_writes();
+        let result = attempt(input);
+        // The one place a failure gets what the calls behind it wrote, the trial's too.
+        let lost = take_lost_writes();
+        result.map_err(|why| CollectionError {
+            why: match why {
+                // A call that lost writes did more than list pages.
+                CollectionFailure::OnlyTheList(p, _) if !lost.is_empty() => {
+                    CollectionFailure::Failed(p)
+                }
+                why => why,
+            },
+            lost,
+        })
     };
     std::sync::Arc::new(run)
 }
