@@ -3173,7 +3173,7 @@ impl Worker {
     }
 
     /// Why what the replays made of the planned calls says nothing, if so. `missed` is
-    /// [`Worker::missed_files`] now.
+    /// and `passed` are [`Worker::missed_files`] now.
     fn unsure(&self, missed: &Json, passed: bool, left: &[u64]) -> Option<String> {
         let a = self.ahead.as_ref()?;
         let sent = || a.made.values();
