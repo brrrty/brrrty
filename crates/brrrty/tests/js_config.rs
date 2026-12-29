@@ -11497,11 +11497,8 @@ fn a_layouts_locale_url_is_written_when_no_page_changes_it() {
     }
     let (_t, o) = build("/c/");
     assert!(!o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("reads `this.page` in a JavaScript layout"),
-        "{}",
-        text(&o)
-    );
+    // The message wraps.
+    assert!(text(&o).contains("calls `this.locale_url`"), "{}", text(&o));
 }
 
 #[test]
@@ -15035,6 +15032,7 @@ exports.render = function (d) {
         &[
             ("src/_includes/l.11ty.js", &refused),
             ("src/en/a.njk", page),
+            ("src/es/a.njk", page),
         ],
     );
     let o = run(t.path(), "build", &[]);

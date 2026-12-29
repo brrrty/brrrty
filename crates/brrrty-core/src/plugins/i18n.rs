@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use brrrty_js::Value;
-use brrrty_js::functions::this_page;
+use brrrty_js::functions::{CallerPage, js_caller, this_page};
 
 use super::i18n_languages::LANGUAGES;
 
@@ -322,6 +322,20 @@ impl LocaleMap {
         Ok(url.to_string())
     }
 
+    /// `locale_url` for a caller whose page Brrrty can't tell: the answer when every language a
+    /// page can be in gives the same one, else `None`.
+    fn locale_url_of_any_page(&self, url: &str) -> Option<String> {
+        let default = self.options.default_language.as_str();
+        let of = |lang: &str| self.locale_url(url, Some(lang), "");
+        let first = of(default).ok()?;
+        self.urls
+            .iter()
+            .map(|u| lang_from_url(u))
+            .filter(|l| !l.is_empty())
+            .all(|l| of(l).as_ref() == Ok(&first))
+            .then_some(first)
+    }
+
     /// `locale_url` given `false`, the `url` of a `permalink: false` page. 11ty's maps have a
     /// "false" key then, so it finds that before it would call `endsWith` on the value, and
     /// gives `false` back, or the URL of that page's translation. `None`: there is no such key,
@@ -448,7 +462,24 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
         let over = truthy_text(args.first());
         let here = match over {
             Some(_) => String::new(),
-            None => page_url()?,
+            // In a JavaScript layout 11ty's `this.page` is whichever page renders it first: a
+            // URL that is the same from every page doesn't need it.
+            None => match page_url() {
+                Ok(here) => here,
+                Err(why) => {
+                    return match input {
+                        // A detached call throws in 11ty: only an unknown page is answered.
+                        Value::String(url)
+                            if matches!(js_caller(), Some(CallerPage::Unknown(_))) =>
+                        {
+                            map.locale_url_of_any_page(url)
+                        }
+                        _ => None,
+                    }
+                    .map(|u| Value::String(u.into()))
+                    .ok_or(why);
+                }
+            },
         };
         if let Value::Bool(false) = input
             && let Some(found) = map.locale_url_of_false(over.as_deref(), &here)
