@@ -16399,3 +16399,97 @@ module.exports = (c) => {
         );
     }
 }
+
+/// 11ty's `renderTransforms` without a base URL, or with one that isn't a full URL, runs the
+/// site's transforms, and the HTML `<base>` step as on a written page: with the plugin's own base,
+/// if there is one (#1353). Every line is real 11ty 3.1.8's.
+#[test]
+fn render_transforms_without_a_base_url_uses_the_html_base_plugins_own() {
+    if !has_node() {
+        return;
+    }
+    let plugin = |options: &str| {
+        format!("  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"){options});\n")
+    };
+    // The plugin, what the config returns, and the first link with: no base, `""`, `/`, `/x/`.
+    let cases = [
+        (String::new(), "", ["/a//b/", "/a//b/", "/a//b/", "/a//b/"]),
+        (plugin(""), "", ["/a//b/", "/a//b/", "/a/b/", "/x/a/b/"]),
+        (
+            plugin(""),
+            "pathPrefix: \"/blog/\", ",
+            ["/blog/a/b/", "/blog/a/b/", "/a/b/", "/x/a/b/"],
+        ),
+        (
+            plugin(", { baseHref: \"\" }"),
+            "",
+            ["/a/b/", "/a/b/", "/a/b/", "/x/a/b/"],
+        ),
+    ];
+    for (plugin, returned, links) in cases {
+        let config = format!(
+            "module.exports = (c) => {{\n{plugin}  c.addTransform(\"where\", function (content) {{\n    return `${{content}}|${{this.page.url}}|${{typeof this.baseHref}} ${{this.baseHref}}`;\n  }});\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                (
+                    "src/post.html",
+                    "---\ntags: post\n---\n<a href=\"/a//b/\">a</a>",
+                ),
+                (
+                    "src/feed.njk",
+                    "---\npermalink: /feed.xml\neleventyExcludeFromCollections: true\n---\n{% for post in collections.post %}{% set page2 = post.data.page %}{{ post.content | renderTransforms(page2) | safe }}\n{{ post.content | renderTransforms(page2, \"\") | safe }}\n{{ post.content | renderTransforms(page2, \"/\") | safe }}\n{{ post.content | renderTransforms(page2, \"/x/\") | safe }}\n{% endfor %}",
+                ),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(o.status.success(), "{plugin}{returned}: {s}");
+        let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+        let bases = ["undefined undefined", "string ", "string /", "string /x/"];
+        let mut want: Vec<String> = links
+            .iter()
+            .zip(bases)
+            .map(|(link, base)| format!("<a href=\"{link}\">a</a>|/post/|{base}"))
+            .collect();
+        // The feed's own page goes through the transform too.
+        want.push("|/feed.xml|undefined undefined".to_string());
+        assert_eq!(feed, want.join("\n"), "{plugin}{returned}");
+    }
+}
+
+/// 11ty hands the transforms what the filter was given as it is, `undefined` too. Brrrty's take
+/// text, so anything else is refused, not turned into the word "undefined".
+#[test]
+fn render_transforms_on_what_is_not_text_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (given, named) in [
+        ("undefined", "undefined"),
+        ("null", "null"),
+        ("5", "a number"),
+    ] {
+        let page = format!(
+            "module.exports = class {{\n  data() {{ return {{ permalink: \"/x.html\" }}; }}\n  async render() {{ return \"r:\" + (await this.renderTransforms({given})); }}\n}};\n"
+        );
+        let (t, o) = build_with(
+            &[
+                (
+                    "eleventy.config.js",
+                    "module.exports = (c) => {\n  c.addTransform(\"t\", (content) => `[${typeof content}]`);\n};\n",
+                ),
+                ("x.11ty.js", &page),
+            ],
+            &[],
+        );
+        let s = text(&o);
+        assert!(!o.status.success(), "{given}: {s}");
+        assert!(
+            s.contains("renderTransforms") && s.contains(&format!("given {named}")),
+            "{given}: {s}"
+        );
+        assert!(!t.path().join("_site/x.html").exists(), "{given}");
+    }
+}

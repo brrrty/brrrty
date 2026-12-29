@@ -1,0 +1,14 @@
+
+page: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html undefined undefined-->
+none: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
+<!--/liquid.xml ./src/feed2.liquid--><!--/liquid.xml ./src/feed2.liquid ./_site/liquid.xml ./_site/liquid.xml undefined undefined-->
+empty: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string -->
+undefined: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html undefined undefined-->
+slash: <p class="t"><a href="/a/b/">a</a> <a href="r/">r</a></p>
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string /-->
+dir: <p class="t"><a href="/x/a/b/">a</a> <a href="r/">r</a></p>
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string /x/-->
+<!--/liquid.xml ./src/feed2.liquid--><!--/liquid.xml ./src/feed2.liquid ./_site/liquid.xml ./_site/liquid.xml undefined undefined-->
