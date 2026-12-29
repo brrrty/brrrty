@@ -192,10 +192,22 @@ mod tests {
         out
     }
 
+    /// Every page with each that comes somewhere before it.
+    fn pairs(orders: &[Vec<usize>]) -> HashSet<(usize, usize)> {
+        let of = |o: &Vec<usize>| -> Vec<(usize, usize)> {
+            let each = o.iter().enumerate();
+            each.flat_map(|(at, &b)| o[..at].iter().map(move |&a| (a, b)))
+                .collect()
+        };
+        orders.iter().flat_map(of).collect()
+    }
+
     #[track_caller]
     fn show_the_same(some: &[Vec<usize>], all: &[Vec<usize>]) {
         assert!(some[0] == all[0] && some.iter().all(|o| all.contains(o)));
         assert!(all_shown(some) == all_shown(all));
+        let lost: Vec<_> = pairs(all).difference(&pairs(some)).copied().collect();
+        assert_eq!(lost, [], "no order kept has the first before the second");
         for (some, all) in before(some).iter().zip(before(all)) {
             assert_eq!((some.first(), some.last()), (all.first(), all.last()));
             let few = |of: &BTreeSet<usize>| of.range(..=FEW_PAGES).copied().collect::<Vec<_>>();
@@ -214,6 +226,25 @@ mod tests {
             assert!(some.len() <= most, "{} of {}", some.len(), all.len());
             show_the_same(&some, &all);
         }
+    }
+
+    /// Only the third from the end has page 0 before page 2: a function that asks whether the other's
+    /// call has written yet finds it there only.
+    #[test]
+    fn the_only_order_with_a_page_before_another_is_kept() {
+        let all = vec![
+            vec![5, 4, 3, 2, 1, 0],
+            vec![4, 2, 3, 0, 1, 5],
+            vec![4, 2, 5, 1, 0, 3],
+            vec![3, 2, 1, 5, 4, 0],
+            vec![2, 4, 3, 0, 5, 1],
+            vec![3, 2, 0, 5, 4, 1],
+            vec![2, 0, 4, 5, 1, 3],
+            vec![4, 2, 3, 5, 0, 1],
+            vec![4, 0, 3, 2, 5, 1],
+            vec![4, 1, 5, 2, 3, 0],
+        ];
+        show_the_same(&telling(all.clone()), &all);
     }
 
     /// Two folders with JavaScript data files of their own beside pages of several kinds, which wait
