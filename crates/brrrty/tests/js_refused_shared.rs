@@ -75,6 +75,11 @@ const UP: &str = r#"module.exports = function (c) {
   c.addShortcode("ctxTitle", function () { return this.ctx.title; });
   c.addShortcode("ctxKeys", function () { return Object.keys(this.ctx).length > 0; });
   c.addShortcode("ctxMine", function () { return this.ctx.mine.join(); });
+  c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
+  c.addFilter("inSetYear", (o) => { o.when.setUTCFullYear(1999); return ""; });
+  c.addFilter("year", (d) => d.getUTCFullYear());
+  c.addFilter("years", (l) => l.map((p) => p.date.getUTCFullYear()).join());
+  c.addFilter("whenYear", (l) => l[0].data.site.when.getUTCFullYear());
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -753,4 +758,96 @@ fn the_content_of_a_page_that_shows_the_change() {
         ],
         &[("c", None), ("A", None), ("e", None), ("f", Some("falsef"))],
     );
+}
+
+/// 11ty copies the object a date is in for each page, but not the date.
+#[test]
+fn a_date_the_pages_share() {
+    if !has_node() {
+        return;
+    }
+    let site = "module.exports = { when: new Date(\"2020-06-01T00:00:00Z\"), x: \"old\", list: [1, 2] };\n";
+    for a in ["{{ site.when | setYear }}", "{{ site | inSetYear }}"] {
+        let (w, err) = posts(
+            &[
+                ("src/_data/site.js", site),
+                (
+                    "src/_data/day.js",
+                    "module.exports = new Date(\"2020-06-02T00:00:00Z\");\n",
+                ),
+                ("src/a.njk", a),
+                ("src/b.njk", "{{ site.when | year }}"),
+                ("src/c.njk", "{{ collections.post | whenYear }}"),
+                ("src/d.njk", "{{ site.x }} {{ site.list }}"),
+                ("src/e.njk", "{{ day | year }}"),
+            ],
+            &["b", "c", "d", "e"],
+        );
+        refused_or(&w[..2], &["1999", "1999"], &err);
+        let written = [Some("old 1,2".to_string()), Some("2020".to_string())];
+        assert_eq!(w[2..], written, "{a}: {err}");
+    }
+    let (w, err) = posts(
+        &[
+            (
+                "src/_data/day.js",
+                "module.exports = new Date(\"2020-06-02T00:00:00Z\");\n",
+            ),
+            ("src/a.njk", "{{ day | setYear }}"),
+            ("src/b.njk", "{{ day | year }}"),
+        ],
+        &["b"],
+    );
+    refused_or(&w, &["1999"], &err);
+}
+
+/// A date on its own doesn't say which page it is of.
+#[test]
+fn the_date_of_a_collection_item() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            ("src/a.njk", "{{ collections.post[0].date | setYear }}"),
+            ("src/b.njk", "{{ collections.post | years }}"),
+            ("src/c.njk", "{{ nums.list }}"),
+            // Its own date, at the same time as the one that changed.
+            (
+                "src/d.njk",
+                "---\ndate: 2020-01-01\n---\n{{ page.date | year }}",
+            ),
+        ],
+        &["b", "c", "d"],
+    );
+    refused_or(&w[..1], &["1999,2020,2020"], &err);
+    let written = [Some("3,1,2".to_string()), Some("2020".to_string())];
+    assert_eq!(w[1..], written, "{err}");
+}
+
+/// Nunjucks looks a name up in the page's data when the argument is `undefined`; a positional one
+/// it doesn't.
+#[test]
+fn a_macros_keyword_argument_that_is_undefined() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            NUMS_UP,
+            (
+                "src/b.njk",
+                "{% macro m(nums=zz) %}{{ nums.list }}{% endmacro %}[{{ m() }}]",
+            ),
+            (
+                "src/c.njk",
+                "{% macro m(nums) %}{{ nums.list }}{% endmacro %}[{{ m() }}]",
+            ),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w[..1], &["[1,2,3]"], &err);
+    assert_eq!(w[1].as_deref(), Some("[]"), "{err}");
 }

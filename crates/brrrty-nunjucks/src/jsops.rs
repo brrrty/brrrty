@@ -1657,6 +1657,7 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
                         function: Some(format!("`{name}()`")),
                         handed: Vec::new(),
                         values: vec![list.clone()],
+                        dates: Vec::new(),
                         other: false,
                     });
                 }
