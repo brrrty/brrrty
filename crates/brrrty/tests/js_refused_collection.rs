@@ -1713,6 +1713,81 @@ fn a_menu_cut_short_stays_refused_where_a_tag_joins_many_sets() {
     assert!(out.contains(REFUSED), "{out}");
 }
 
+/// Two menus of different lengths have different numbers of orders to try, and are read together.
+#[test]
+fn two_menus_are_tried_together_where_a_tag_joins_many_sets() {
+    if !has_node() {
+        return;
+    }
+    let menus = |second: &str, page: &str| {
+        let two = format!(
+            "(api) => api.getAll().filter((p) => p.data.menu && p.data.order));\n  c.addCollection('second', (api) => api.getAll().filter((p) => {second})"
+        );
+        let (t, out) = sorted_menu_of(&two, [1, 2, 3, 4, 5, 6], page);
+        (shown(&t, "names"), out)
+    };
+    let both = "{{ collections.listed | byOrder }} {{ collections.second | byOrder }}";
+    let all = "/a/1/ /b/1/ /c/1/ /d/1/ /e/1/ /f/1/";
+    // Of the pages without a tag, which the graph moves too, and of three with one.
+    for (second, want) in [
+        ("p.data.order === 3 || p.data.order === 6", "/c/1/ /f/1/"),
+        (
+            "p.data.order === 1 || p.data.order === 3 || p.data.order === 4",
+            "/a/1/ /c/1/ /d/1/",
+        ),
+    ] {
+        let (sorted, out) = menus(second, both);
+        assert_eq!(sorted, Some(format!("{all} {want}")), "{out}");
+        // One of them shown as it is.
+        let shows = "{{ collections.listed | byOrder }}{% for p in collections.second %}{{ p.url }}{% endfor %}";
+        let (shows, out) = menus(second, shows);
+        assert_eq!(shows, None, "{out}");
+    }
+}
+
+/// On a large site a page may make few calls in all of its tries. Those that all pages share are made
+/// once, so they count for less.
+#[test]
+fn a_long_menu_all_pages_share_is_tried_on_a_large_site() {
+    if !has_node() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = Vec::new();
+    for dir in 0..6 {
+        files.push((
+            format!("src/s{dir}/s{dir}.11tydata.js"),
+            "module.exports = { layout: 'l.njk' };\n".to_string(),
+        ));
+    }
+    for n in 0..500 {
+        let nav = match n % 10 {
+            0 => format!("order: {}\n", n + 1),
+            _ => String::new(),
+        };
+        let tag = if n % 3 == 0 { "tags: t\n" } else { "" };
+        files.push((
+            format!("src/s{}/{n}.njk", n / 10 % 6),
+            format!("---\ndate: 2024-01-01\n{nav}{tag}---\nx"),
+        ));
+    }
+    files.push((
+        "src/_includes/l.njk".to_string(),
+        "[{{ collections.listed | same | tree | urls | last }}]".to_string(),
+    ));
+    let config = "c.addFilter('same', (list) => list.filter((p) => p.data.order !== 0));\n  c.addFilter('tree', (list) => [...list].sort((a, b) => a.data.order - b.data.order).map((p) => ({ url: p.url })));\n  c.addFilter('urls', (tree) => tree.map((x) => x.url));\n  c.addFilter('last', (urls) => urls[urls.length - 1]);";
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let t = site(
+        "(api) => api.getAll().filter((p) => p.data.order)",
+        config,
+        &files,
+    );
+    let out = text(&brrrty(&t, &["build"]));
+    for page in ["s0/0", "s1/499", "s1/17"] {
+        let shown = shown(&t, page);
+        assert_eq!(shown.as_deref(), Some("/s1/490/"), "{page}: {out}");
+    }
+}
+
 /// Beside a `.11ty.js` template an unsorted `getAll()` list comes out differently from one 11ty
 /// build to the next, so there is no order to copy. Brrrty says so and why, and writes the other
 /// pages.
