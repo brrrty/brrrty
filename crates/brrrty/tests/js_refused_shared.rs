@@ -67,6 +67,7 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("objSort", (o) => o.list.sort().join());
   c.addFilter("showMine", (l) => l[0].data.mine.join());
   c.addFilter("sortMine", (l) => l[0].data.mine.sort().join());
+  c.addFilter("sortThenRefuse", (l, posts) => { l.sort(); return posts[0].template.inputContent; });
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -196,6 +197,12 @@ fn a_change_to_something_else_than_the_call_was_handed() {
             "{{ collections.all | titles }}",
             "x,one,three,,",
         ),
+        // Refused for what it reads, after it sorted a list.
+        (
+            "{{ nums.list | sortThenRefuse(collections.post) }}",
+            "{{ nums.list }}",
+            "1,2,3",
+        ),
         // The page's own list, which its collection item has too.
         (
             "---\nmine: [3, 1, 2]\ntags: own\n---\n{{ mine | up }}",
@@ -303,4 +310,22 @@ fn pages_that_do_not_show_the_change_are_written() {
         );
         assert_eq!(w, [Some(eleventy.to_string())], "{a}: {err}");
     }
+}
+
+/// The second change is to the list as the first left it, which isn't the one the data file made.
+#[test]
+fn a_change_to_a_list_that_an_earlier_page_reordered() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            NUMS,
+            ("src/a.njk", "{{ nums.list | up }}"),
+            ("src/b.njk", "{{ nums.list | pushWith(collections.post) }}"),
+            ("src/c.njk", "{{ nums.list }}"),
+        ],
+        &["a", "c"],
+    );
+    refused_or(&w, &["1,2,3", "1,2,3,9"], &err);
 }
