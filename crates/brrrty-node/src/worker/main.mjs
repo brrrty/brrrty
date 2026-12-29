@@ -74,6 +74,9 @@ function freshState() {
     refusedInCall: null,
     // The items the running collection callback was given, and what it wrote (see `noteLost`).
     lost: null,
+    // The data of the page whose computed function that reads the collections runs, and what that
+    // wrote (see `wroteOnto`).
+    onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -1921,8 +1924,44 @@ unwrapHook = unwrapProxy;
 // The writes of the collection callback that is running, or just ran. `endRequest` sends them with
 // its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
 // refuses what reads a key they changed.
-function noteLost(target, key) {
+//
+// `followed`: a computed function's write that Brrrty follows (see `pageWrites`).
+function noteLost(target, key, followed = false) {
   S().lost?.log.push([target, key]);
+  S().onto?.log.push([target, key, followed]);
+}
+
+// The keys of pages' data that a computed function wrote, or tried to, as `[inputPath, url,
+// outputPath, in data, key]`. 11ty keeps all of it. Where that call or a later one is refused,
+// Brrrty takes none, and refuses what reads one of these.
+function wroteOnto({ own, log }) {
+  const { items, byPage, told } = collectionPages(own);
+  const me = dataKeyOf(own);
+  const self = me === null ? undefined : byPage.get(me);
+  const out = new Map();
+  const add = (item, inData, key) => {
+    const names = pageNames(item);
+    out.set(JSON.stringify([names, inData, key]), [...names, inData, toWellFormed(key)]);
+  };
+  const inside = [];
+  for (const [target, key, followed] of log) {
+    const data = target === own ? self : target;
+    if (data !== undefined && items.has(data) && typeof key === "string") {
+      // Once is enough: Brrrty keeps them all, and every page may write onto every page.
+      let keys = told.get(data);
+      if (keys === undefined) told.set(data, (keys = new Set()));
+      if (keys.has(key)) continue;
+      keys.add(key);
+      add(items.get(data), true, key);
+    }
+    // One that is followed is in a value written onto a page before, which was told then.
+    else if (!followed && data !== undefined) inside.push([data, key]);
+  }
+  if (inside.length !== 0) {
+    const all = [...items.values()];
+    for (const [i, inData, key] of lostWrites({ items: all, log: inside }, false)) add(all[i], inData, key);
+  }
+  return [...out.values()];
 }
 
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
@@ -2159,7 +2198,8 @@ function stillWaits(value) {
 }
 
 // The pages in a `collections` object, worked out once for all the calls that are given it: each
-// item's data to the item, the same by page (see `dataKeyOf`), the data written onto, and whether a
+// item's data to the item, the same by page (see `dataKeyOf`), the data written onto, the keys
+// there that Brrrty was told a call wrote (see `wroteOnto`), and whether a
 // function given it has waited (see `stillWaits`). It is looked at under any guard, so nothing
 // counts as a read of the site's.
 const pagesIn = new WeakMap();
@@ -2167,11 +2207,11 @@ const pagesIn = new WeakMap();
 function collectionPages(data) {
   const unguarded = (v) => guardTarget.get(v) ?? unwrapProxy(v);
   const given = ownDescriptor(data, "collections")?.value;
-  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set(), waited: false };
+  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set(), told: new Map(), waited: false };
   const collections = unguarded(given);
   let pages = pagesIn.get(collections);
   if (pages !== undefined) return pages;
-  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set(), waited: false }));
+  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set(), told: new Map(), waited: false }));
   for (const k of Reflect.ownKeys(collections)) {
     const value = reflectOwnDescriptor(collections, k)?.value;
     const list = isObject(value) ? unguarded(value) : null;
@@ -2738,8 +2778,9 @@ const membrane = {
   },
   set(t, k, v, r) {
     const follower = itemWrites ?? S().follower ?? S().drops;
-    noteLost(t, k);
-    if (follower === null || !follower.follows(t, k, unwrapProxy(v), r)) markWrote(t);
+    const followed = follower !== null && follower.follows(t, k, unwrapProxy(v), r);
+    noteLost(t, k, followed);
+    if (!followed) markWrote(t);
     else pageKeys.delete(t);
     return Reflect.set(t, k, unwrapProxy(v));
   },
@@ -8898,6 +8939,8 @@ function callFunction(req) {
     const key = pageKeyOf(fromWire(req.own));
     if (key !== null) own = { key: `${key}\0${typeof req.ownAt === "number" ? req.ownAt : ""}`, args: null };
   }
+  // `this` isn't watched, so the function's text says whether it may read the date there.
+  if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
   const free = touchesNoState(fn, args);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
@@ -9309,6 +9352,7 @@ function pageCall(req, follower = null, send = null) {
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false };
   state.computed = computed;
+  if (computed !== null && send === null) state.onto = { own: p.data, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
@@ -10283,8 +10327,10 @@ function endRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
-  const { lost } = s;
+  const { lost, onto } = s;
   s.lost = null;
+  s.onto = null;
+  if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
   if (lost !== null && lost.log.length) {
     const succeeded = reply.okText !== undefined;
     reply.lost = lostWrites(lost, succeeded);
