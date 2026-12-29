@@ -402,6 +402,33 @@ export function create({ host }) {
     assert_eq!(card, "out9example.comz");
 }
 
+/// What a call gives follows how the layouts take turns, but no page shows it, and the handler reads
+/// something else: that is still compared.
+#[test]
+fn another_functions_state_does_not_refuse_the_handler() {
+    if !has_node() {
+        return;
+    }
+    let setup = format!(
+        "const log = []; let n = 0; c.addFilter(\"nth\", () => n++); c.addFilter(\"note\", (u) => {{ log.push(u); return u; }});\n  {WRITES_LOG}"
+    );
+    let page = "---\nlayout: in.njk\n---\n{{ page.url | note }}";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{% set a = '' | nth %}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{% set b = '' | nth %}{{ content | safe }}",
+        ),
+    ];
+    let (t, o) = build(&setup, "", &files);
+    wrote(&t, &o, "/y/|/z/");
+}
+
 /// 11ty renders every page's content before the first layout.
 #[test]
 fn a_log_of_contents_and_layouts_is_in_11tys_order() {
