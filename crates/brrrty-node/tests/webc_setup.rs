@@ -108,7 +108,9 @@ fn setup_fixtures_match_webc() {
         count += 1;
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let mut components = Components::new();
-        components.add_dir(&dir.join("components")).unwrap();
+        if dir.join("components").exists() {
+            components.add_dir(&dir.join("components")).unwrap();
+        }
         let input = dir.join("input.webc");
         let source = fs::read_to_string(&input).unwrap();
         let data = fs::read_to_string(dir.join("data.json")).unwrap();
