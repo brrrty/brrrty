@@ -43,6 +43,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 use indexmap::IndexMap;
 
 use crate::by_address::{ByAddress, PtrMap, address};
+use crate::functions::Reader;
 use crate::{FnHandle, Value};
 
 /// Properties that are traps when they hold `undefined`.
@@ -1742,6 +1743,13 @@ pub fn ready_since(from: usize) -> Vec<usize> {
     })
 }
 
+fn note_item_read(id: usize, outcome: Outcome, by: Reader) {
+    if matches!(outcome, Outcome::Pending) {
+        crate::functions::note_missed(by);
+    }
+    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+}
+
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
 /// the worker lacks reads as not rendered yet: the page renders again, now
@@ -1756,7 +1764,7 @@ pub fn note_function_read(id: usize, filled: bool) {
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };
-    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+    note_item_read(id, outcome, Reader::Function);
 }
 
 /// The content of `o`, an item, under `key`, when the installed source
@@ -1769,7 +1777,7 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };
-    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+    note_item_read(id, outcome, Reader::Template);
     Some(content)
 }
 
