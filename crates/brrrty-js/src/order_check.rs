@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Build {
     /// It leaves the check out.
     skips: bool,
@@ -21,6 +21,8 @@ struct Build {
     decided: bool,
     /// It failed without the check, and is made again with it.
     failed: bool,
+    /// See [`unsure_after`].
+    unsure_after: Vec<(u64, String)>,
 }
 
 fn builds() -> MutexGuard<'static, HashMap<PathBuf, Build>> {
@@ -39,8 +41,9 @@ pub fn begin(root: &Path) {
 }
 
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
-/// time, so this build renders them so from the start.
-pub fn skip(root: &Path, serial: bool) {
+/// time, so this build renders them so from the start. `unsure_after`: what it found of the
+/// `eleventy.after` handlers ([`unsure_after`]).
+pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>) {
     let key = key(root);
     if serial {
         crate::serial::request(root, crate::serial::Why::State);
@@ -49,6 +52,7 @@ pub fn skip(root: &Path, serial: bool) {
     let build = Build {
         skips: true,
         serial,
+        unsure_after,
         ..Build::default()
     };
     builds().insert(key, build);
@@ -102,6 +106,19 @@ pub fn was_decided(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.decided)
 }
 
+/// What `eleventy.after` handlers read that the check, in this build or the last that ran it, found
+/// may follow the order of the pages: the handler's number and the name it reads, each.
+pub fn unsure_after(root: &Path) -> Vec<(u64, String)> {
+    let builds = builds();
+    let build = builds.get(&key(root));
+    build.map(|b| b.unsure_after.clone()).unwrap_or_default()
+}
+
+/// The check found this ([`unsure_after`]).
+pub fn set_unsure_after(root: &Path, of: Vec<(u64, String)>) {
+    builds().entry(key(root)).or_default().unsure_after = of;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +127,9 @@ mod tests {
     fn a_build_that_needs_the_check_starts_over() {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
-        skip(root, true);
+        let log = vec![(0, "log".to_string())];
+        skip(root, true, log.clone());
+        assert_eq!(unsure_after(root), log);
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
@@ -120,7 +139,8 @@ mod tests {
         assert!(was_decided(root));
         begin(root);
         assert!(!was_decided(root) && !failed(root) && !failed_without(root));
-        skip(root, false);
+        assert!(unsure_after(root).is_empty());
+        skip(root, false, Vec::new());
         assert!(failed(root) && !skipped(root) && failed_without(root));
         begin(root);
         assert!(!failed_without(root));

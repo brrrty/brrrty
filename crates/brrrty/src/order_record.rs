@@ -102,7 +102,7 @@ impl Watch {
     /// Leave the check out of this build if nothing but content changed.
     pub fn skip_check(&self) {
         if let Some(r) = self.kept.as_ref().filter(|_| self.holds) {
-            order_check::skip(&self.root, r.serial);
+            order_check::skip(&self.root, r.serial, r.unsure_after.clone());
         }
     }
 
@@ -218,6 +218,7 @@ impl Watch {
             serial: brrrty_js::serial::requested(&self.root),
             unsettled,
             needs_check: self.needs_check || order_check::failed_without(&self.root),
+            unsure_after: order_check::unsure_after(&self.root),
             rules,
             files,
             elsewhere,
@@ -651,6 +652,8 @@ struct Record {
     unsettled: Option<String>,
     /// A build that skipped the check failed, and passed when it was made again with it.
     needs_check: bool,
+    /// See [`order_check::unsure_after`].
+    unsure_after: Vec<(u64, String)>,
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
@@ -715,6 +718,9 @@ impl Record {
                 u => Some(u.as_str()?.to_string()),
             },
             needs_check: v.get("needs_check")?.as_bool()?,
+            unsure_after: (v.get("unsure_after")?.as_array()?.iter())
+                .map(|n| Some((n.get(0)?.as_u64()?, n.get(1)?.as_str()?.to_string())))
+                .collect::<Option<_>>()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
             elsewhere: hashes("elsewhere")?,
@@ -744,6 +750,7 @@ impl Record {
             "serial": self.serial,
             "unsettled": self.unsettled,
             "needs_check": self.needs_check,
+            "unsure_after": self.unsure_after,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
             "elsewhere": hashes(&self.elsewhere)?,
