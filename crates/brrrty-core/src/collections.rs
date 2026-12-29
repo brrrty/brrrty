@@ -811,6 +811,16 @@ struct Found {
     every: bool,
 }
 
+/// What isn't known of the order 11ty adds the templates in, for [`build`].
+#[derive(Clone, Copy)]
+pub(crate) struct Unordered<'a> {
+    /// Why, as the refusals word it.
+    pub why: &'a str,
+    pub orders: &'a Arc<AddOrders>,
+    /// The order of the names in `collections` isn't known either.
+    pub names: bool,
+}
+
 /// One order.
 struct Visits {
     /// Each template's place before 11ty's graph.
@@ -1515,13 +1525,13 @@ fn names_in_any_order(
 /// makes the pages of an entry that paginates a collection, given the
 /// collections so far (as an object); it runs in 11ty's order, so a
 /// template sees what 11ty shows it. For one that paginates `collections`
-/// itself with the order `unordered`, it also gets what
+/// itself with the names `unordered` too, it also gets what
 /// [`names_in_any_order`] says of it. `note_lost` is told each key a failed callback wrote onto an
 /// item, and why it failed, as soon as it has.
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
-    unordered: Option<(&str, &Arc<AddOrders>)>,
+    unordered: Option<Unordered<'_>>,
     graphs: Graphs,
     mut note_lost: impl FnMut(&str, &str),
     mut generate: impl FnMut(
@@ -1533,7 +1543,8 @@ pub(crate) fn build(
     let config_names: Vec<String> = config.iter().map(|c| c.name.clone()).collect();
     let config_set: HashSet<String> = config_names.iter().cloned().collect();
     let lists_names = |e: &Entry| e.membership.pagination.as_deref() == Some("[keys]");
-    let names = if unordered.is_some() && entries.iter().any(lists_names) {
+    let names_unknown = unordered.is_some_and(|u| u.names);
+    let names = if names_unknown && entries.iter().any(lists_names) {
         names_in_any_order(&entries, &config_names, graphs)
     } else {
         HashMap::new()
@@ -1593,10 +1604,10 @@ pub(crate) fn build(
             // whatever it does or keeps.
             let unplaced = [undated.as_slice(), by_name.as_slice()].concat();
             let mut input = collection_input(&added, &mut sorted, &mut dirty, unplaced);
-            input.unordered = unordered.map(|(why, _)| why.to_string());
+            input.unordered = unordered.map(|u| u.why.to_string());
             let times = runs.entry($node.clone()).or_default();
-            input.orders = unordered.map(|(_, orders)| OtherOrders {
-                orders: orders.clone(),
+            input.orders = unordered.map(|u| OtherOrders {
+                orders: u.orders.clone(),
                 node: ($node.clone(), *times),
                 of: added.iter().filter_map(|p| by_path.get(&p.input_path).copied()).collect(),
             });
@@ -1649,7 +1660,7 @@ pub(crate) fn build(
                         CollectionFailure::Undated(by)
                             if by_name.iter().any(|p| p.input_path == by) =>
                         {
-                            let why = unordered.map_or("", |(why, _)| why);
+                            let why = unordered.map_or("", |u| u.why);
                             let problem = given_name_pages(&key, &by, why);
                             let reason = problem.message.clone();
                             broken.insert(key, problem);
@@ -1758,7 +1769,7 @@ pub(crate) fn build(
             };
             let add_all = entries[i].membership.add_all;
             let excluded = entries[i].all_excluded;
-            let from_names = unordered.is_some() && pages.len() > 1 && lists_names(&entries[i]);
+            let from_names = names_unknown && pages.len() > 1 && lists_names(&entries[i]);
             for (counter, page) in pages.iter().enumerate() {
                 if (counter == 0 || add_all) && !excluded {
                     // The template's pages all have its tags.
