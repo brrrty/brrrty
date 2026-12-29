@@ -1,0 +1,97 @@
+---
+title: Stability
+order: 5.8
+summary: What won't break from 1.0, and the test or CI job that holds each promise.
+description: Brrrty's promises about output, refusals, interfaces and supported versions.
+lead: What you can rely on from Brrrty 1.0, and what holds each promise. Before 1.0, any of it may change.
+---
+
+A promise is on this page only if a test or a CI job checks what it says. Test names are paths in [the repository](https://github.com/brrrty/brrrty).
+
+## Output
+
+For a site that builds, the files Brrrty writes are byte for byte the ones 11ty writes. A difference is a bug, and fixing one can change your output, in a patch release too.
+
+A promise isn't a proof: [open issues](https://github.com/brrrty/brrrty/issues) include differences we know of and haven't fixed, some of them with no error.
+
+What 11ty itself writes differently from build to build, such as a [random filter's](/docs/configuration/#random-filters) result or the current time, is outside the promise. So are the [documented differences](/docs/differences/).
+
+Held by:
+
+- `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push: each fixture's expected files were written by real 11ty.
+- The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It reports differences; it doesn't block a release.
+
+## Refusals
+
+Brrrty [refuses](/docs/refusals/) what it can't match. A release may build what an earlier one refused.
+
+For what the test fixtures cover, a release keeps building what the one before it built: a fixture that stops building fails `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`. Your site may use something no fixture does, so run your build before you take a new version.
+
+## Interfaces
+
+From 1.0, removing or renaming anything in this section, or changing what an exit code means, needs a new major version. A release can add to it. `crates/brrrty/tests/stability.rs::every_test_and_job_the_page_names_exists` and the tests below hold these lists to the code.
+
+### Commands and flags
+
+Held by `crates/brrrty/tests/stability.rs::commands_and_flags_are_the_ones_listed`. `brrrty` with no command is `brrrty build`.
+
+| Command | Flags |
+|---|---|
+| `build` | `--input` `--output` `--js-data` `--js-config` `--no-order-check` `--order-check` `--passthrough` `--strict` `--quiet` |
+| `serve` | `--port` `--host` `--input` `--output` `--js-data` `--js-config` `--no-order-check` `--order-check` `--passthrough` `--strict` `--quiet` |
+| `init` | `--dir` `--yes` `--dry-run` |
+| `doctor` | `--json` `--verify` `--yes` `--input` `--output` `--js-data` `--js-config` `--passthrough` |
+
+### Exit codes
+
+| Code | Meaning | Held by |
+|---|---|---|
+| 0 | It worked. | `crates/brrrty/tests/cli.rs::builds_and_prints_summary` |
+| 1 | Something is refused or failed. | `crates/brrrty/tests/cli.rs::errors_exit_1_and_show_location_and_issue_link` |
+| 2 | The command was used wrongly. | `crates/brrrty/tests/doctor.rs::usage_errors_exit_2` |
+| 101 | Brrrty crashed, which is a bug. | `crates/brrrty/tests/cli.rs::an_uncontained_panic_is_a_bug_report_and_101` |
+| 130, 143 | `doctor --verify` was stopped by Ctrl-C or SIGTERM. | `crates/brrrty/tests/doctor.rs::ctrl_c_during_verify_stops_cleanly_at_any_moment`, `crates/brrrty/tests/doctor.rs::sigterm_during_verify_stops_cleanly_at_any_moment` |
+
+### Config functions
+
+The functions of the `config` object in `brrrty.config.rhai`, held by `crates/brrrty/tests/stability.rs::every_listed_config_function_runs`:
+
+`config.add_passthrough_copy`, `config.add_filter`, `config.add_random_filter`, `config.add_nondeterministic_filter`, `config.add_collection`, `config.add_global_data`, `config.add_layout_alias`, `config.add_plugin`, `config.add_template_formats`, `config.set_template_formats`, `config.set_front_matter_excerpt`, `config.set_use_gitignore`, `config.set_js_data`, `config.set_js_config`, `config.set_order_check`, `config.amend_library`, `config.ignores.add`, `config.ignores.delete`.
+
+### JSON output
+
+The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs::doctor_json_has_the_listed_fields`. `schema` is 1, and is raised when a field changes meaning.
+
+- `report`: `schema`, `brrrty`, `verdict`, `builds`, `blockers`, `pages`, `groups`, `notes`, `jsData`, `jsConfig`, `verify`
+- `pages`: `total`, `building`, `exact`
+- `group`: `cause`, `blocker`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks`, `locations`
+- `location`: `path`, `line`, `column`, `message`
+
+### Not covered
+
+The wording of messages, `BRRRTY_JS_TRACE` output, what is in the cache folder, and the Rust APIs of the crates can change in any release.
+
+## Supported versions
+
+Changing the platforms or the Node floor below fails `crates/brrrty/tests/stability.rs::the_platforms_and_node_floor_are_the_codes` until this page changes with it.
+
+- **11ty:** 3.1.8. The fixtures' expected files come from it. A few fixtures, for the places where 2.x differs, come from 2.0.1; for 2.x the output promise reaches only what they cover. The corpus builds other versions too, without a promise.
+- **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
+- **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`).
+
+## Not promised yet
+
+Nothing checks these, so they aren't promises until something does:
+
+- that [a public site](https://github.com/brrrty/brrrty/issues/1373) which built keeps building;
+- that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
+- matching output [on macOS](https://github.com/brrrty/brrrty/issues/1375);
+- [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
+- [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
+
+## Speed
+
+Speed is measured, not promised. Some sites build more slowly than with 11ty, above all on a first build that runs a lot of JavaScript.
+
+- The daily corpus run times both tools on every byte-identical site; the latest figures are on [the corpus page](/docs/corpus/#speed).
+- `bench.yml` builds a generated blog with both tools for every release ([benchmark](https://github.com/brrrty/brrrty/tree/main/bench)).
