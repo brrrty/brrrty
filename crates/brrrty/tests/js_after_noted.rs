@@ -325,23 +325,23 @@ exports.create = () => {
             assert_eq!(card, "in9y", "{does}");
         }
     }
-    for does in [
-        "values",
-        "joined",
-        "appended",
-        "last",
-        "named",
-        "pushed",
-        "counted",
-        "given",
-        "placed",
-        "shortened",
-        "helped",
-        "valued",
-    ] {
-        let (_t, o) = run(does);
-        refused(&o, does);
-    }
+    // Each of these builds three times over: a few side by side.
+    let refuse = &|some: &[&str]| {
+        for does in some {
+            let (_t, o) = run(does);
+            refused(&o, does);
+        }
+    };
+    std::thread::scope(|s| {
+        for some in [
+            ["values", "joined", "appended"],
+            ["last", "named", "pushed"],
+            ["counted", "given", "placed"],
+            ["shortened", "helped", "valued"],
+        ] {
+            s.spawn(move || refuse(&some));
+        }
+    });
 }
 
 /// Brrrty stands in for a method of eleventy-img's class, in the build's worker only. A handler that
