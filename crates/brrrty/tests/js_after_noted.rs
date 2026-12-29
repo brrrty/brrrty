@@ -287,6 +287,10 @@ exports.create = () => {
     pushed: () => { const out = []; const add = (x) => out.push(x); for (const [name] of jobs) add(name); fs.writeFileSync("n", out.join()); },
     counted: () => { let i = 0; for (const [name] of jobs) fs.writeFileSync(name + ".card", String(i++)); },
     given: () => all(([name]) => fs.appendFileSync("n", name)),
+    placed: () => { for (const [i, [name]] of [...jobs].entries()) fs.writeFileSync(`${name}.card`, String(i)); },
+    shortened: () => { for (const [name] of jobs) fs.writeFileSync("n" + name.length, name); },
+    helped: () => { const fsn = (k, j) => fs.writeFileSync("n" + j.at.length, k); for (const [name, job] of jobs) fsn(name, job); },
+    valued: () => { for (const job of jobs.values()) fs.writeFileSync(`${job.u.length}.card`, job.at); },
   };
 };
 "#,
@@ -311,7 +315,18 @@ exports.create = () => {
         }
     }
     for does in [
-        "values", "joined", "appended", "last", "named", "pushed", "counted", "given",
+        "values",
+        "joined",
+        "appended",
+        "last",
+        "named",
+        "pushed",
+        "counted",
+        "given",
+        "placed",
+        "shortened",
+        "helped",
+        "valued",
     ] {
         let (_t, o) = run(does);
         refused(&o, does);
@@ -610,4 +625,145 @@ module.exports = (c, options) => {
         );
         assert_eq!(o.status.success(), !compared, "{options}: {out}");
     }
+}
+
+/// Two entries can give one file, and then the last one wins, which is the order.
+#[test]
+fn a_file_name_that_only_mentions_the_entry_follows_the_order() {
+    if !has_node() {
+        return;
+    }
+    for (kind, add, body) in [
+        (
+            "Set",
+            "s.add(d.page.url);",
+            r#"for (const u of s) fs.writeFileSync("n" + u.length, u);"#,
+        ),
+        (
+            "Map",
+            "s.set(d.page.url, 1);",
+            r#"for (const [u] of s) fs.writeFileSync("n" + u.length, u);"#,
+        ),
+        (
+            "Set",
+            "s.add(d.page.url);",
+            r#"for (const u of s) write(u, "n" + u.length);"#,
+        ),
+        (
+            "Set",
+            "s.add(d.page.url);",
+            r#"s.forEach((u) => { const to = `n${u.length}`; fs.writeFileSync(to, u); });"#,
+        ),
+    ] {
+        let setup = format!(
+            "const s = new {kind}(); const write = (u, to) => fs.writeFileSync(to, u);\n  c.on(\"eleventy.after\", () => {{ {body} }});"
+        );
+        let (t, o) = build(&setup, add, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        let got = fs::read_to_string(t.path().join("n3")).unwrap();
+        assert_eq!(got, "/h/", "{body}: {}", text(&o));
+    }
+}
+
+/// What belongs to the process (a child, a folder's random name, a timer, a pid) is another in
+/// every replay, whatever the order, so it says nothing of the order.
+#[test]
+fn what_belongs_to_the_process_does_not_refuse_the_handler() {
+    if !has_node() {
+        return;
+    }
+    let browser = r#"const { spawn } = require("child_process");
+class Browser { constructor() { this.child = spawn("sleep", ["20"]); this.pages = []; } open(u) { this.pages.push(u + this.child.pid); } close() { this.child.kill(); } }
+exports.launch = () => new Browser();
+"#;
+    for (render, after) in [
+        (
+            r#"p ??= require("child_process").spawn("sleep", ["20"]);"#,
+            "p.kill();",
+        ),
+        (
+            r#"class Shared { constructor() { this.child = require("child_process").spawn("sleep", ["20"]); } close() { this.child.kill(); } } p ??= new Shared();"#,
+            "p.close();",
+        ),
+        (
+            r#"p ??= require("browser").launch(); p.open(d.page.url);"#,
+            "p.close();",
+        ),
+        (
+            r#"p ??= fs.mkdtempSync(require("path").join(require("os").tmpdir(), "noted-"));"#,
+            "fs.rmSync(p, { recursive: true });",
+        ),
+        ("p ??= setTimeout(() => {}, 100000);", "clearTimeout(p);"),
+        ("p ??= process.pid;", "if (!p) throw 1;"),
+        (
+            "p = Math.max(p ?? 0, process.memoryUsage().rss);",
+            "if (!p) throw 1;",
+        ),
+    ] {
+        let setup = format!(
+            "let p;\n  c.on(\"eleventy.after\", () => {{ {after} fs.writeFileSync(\"n\", \"closed\"); }});"
+        );
+        let files = [
+            (
+                "node_modules/browser/package.json",
+                r#"{"name":"browser","version":"1.0.0","main":"index.js"}"#,
+            ),
+            ("node_modules/browser/index.js", browser),
+        ];
+        let (t, o) = build(&setup, render, &files);
+        wrote(&t, &o, "closed");
+        assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
+    }
+}
+
+/// The parts of a value that aren't the process's still count, in one text with it too.
+#[test]
+fn a_log_with_the_process_in_it_is_in_11tys_order_or_refused() {
+    if !has_node() {
+        return;
+    }
+    for push in [
+        "log.push(d.page.url + process.pid);",
+        "log.push({ u: d.page.url, pid: process.pid, toString() { return this.u + this.pid; } });",
+    ] {
+        let setup = r#"const log = [];
+  c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|").replaceAll(String(process.pid), "")));"#;
+        let (t, o) = build(setup, push, &[]);
+        wrote(&t, &o, URLS);
+    }
+    let setup = format!(
+        "const log = []; c.addFilter(\"note\", (u, at) => {{ log.push(at + u + process.pid); return u; }});\n  {WRITES_LOG}"
+    );
+    let page = "---\nlayout: in.njk\n---\nx";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{{ page.url | note('in') }}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{{ page.url | note('out') }}{{ content | safe }}",
+        ),
+    ];
+    let (t, o) = build(&setup, "", &files);
+    refused(&o, "log");
+    assert!(!t.path().join("n").exists());
+}
+
+/// The handler loads the state itself.
+#[test]
+fn a_log_the_handler_requires_is_in_11tys_order() {
+    if !has_node() {
+        return;
+    }
+    let setup =
+        r#"c.on("eleventy.after", () => fs.writeFileSync("n", require("./log.js").join("|")));"#;
+    let (t, o) = build(
+        setup,
+        r#"require("./log.js").push(d.page.url);"#,
+        &[("log.js", "module.exports = [];\n")],
+    );
+    wrote(&t, &o, URLS);
 }
