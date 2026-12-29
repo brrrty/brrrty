@@ -337,13 +337,15 @@ fn a_long_menu_reads_each_page_once() {
         return;
     }
     let t = site(CONFIG, NAVIGATION, 0);
+    // Dated: without a date the menu follows the times the files were made.
     for i in 0..400 {
         let parent = match i {
             0 => String::new(),
             _ => format!("  parent: k{}\n", (i - 1) / 20),
         };
-        let front =
-            format!("---\npermalink: false\neleventyNavigation:\n  key: k{i}\n{parent}---\n");
+        let front = format!(
+            "---\ndate: 2024-01-01\npermalink: false\neleventyNavigation:\n  key: k{i}\n{parent}---\n"
+        );
         fs::write(t.path().join(format!("src/n{i}.md")), front).unwrap();
     }
     let o = build(t.path(), false);
