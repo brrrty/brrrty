@@ -2421,7 +2421,9 @@ async function together(req) {
   // A call that failed after it wrote made the worker forget the values it was sent.
   let dropShared;
   const run = async ({ call, own, self, items }) => {
+    let gaveUp = false;
     const send = (reply) => {
+      if (gaveUp) return;
       if (reply.dropShared) dropShared = true;
       frame("r", call.id, reply, null, call.handle);
     };
@@ -2449,14 +2451,21 @@ async function together(req) {
       settle: () => true,
       all: () => [],
     };
-    try {
-      // Where the build followed no writes this doesn't either, and so looks at no more of what
-      // the function returns than the build did.
-      await pageCall(call, call.writes === undefined ? null : follower, send);
-    } catch (e) {
-      if (e instanceof Stale) throw e;
-      send(failedReply(e));
-    }
+    const made = async () => {
+      try {
+        // Where the build followed no writes this doesn't either, and so looks at no more of what
+        // the function returns than the build did.
+        await pageCall(call, call.writes === undefined ? null : follower, send);
+      } catch (e) {
+        if (e instanceof Stale) throw e;
+        send(failedReply(e));
+      }
+    };
+    if (call.never !== true) return made();
+    // The first run gave up on it: it runs, and nothing waits for it.
+    made().catch(() => {});
+    send({ ...NEVER_SETTLES });
+    gaveUp = true;
   };
   const states = [];
   const before = activeKinds();
@@ -5632,7 +5641,7 @@ if (!walkOnly) {
       if (name === "uncaughtException" || name === "unhandledRejection") {
         checkWatcher();
         if (again !== null) {
-          for (const stop of waiting) stop(askAgain());
+          for (const w of waiting) w.stop(askAgain());
           return true;
         }
       }
@@ -5642,11 +5651,91 @@ if (!walkOnly) {
   setFn(process, "emit", disguise(standIn, original));
 }
 
-// What `run` replies, or that the build is sent back, whichever is first.
-function untilSentBack(run) {
+// A promise nothing can settle any more (`new Promise(() => {})`, a callback never called)
+// would leave its request unanswered for ever: 11ty's Node exits there, but stdin keeps this
+// one up. So once requests wait and Brrrty has sent nothing for a while, stdin stops holding
+// Node up, and `beforeExit` says whether anything else does. It must say so twice, a while
+// apart: the first time, a timer the site let go of (`unref`) may still be due.
+//
+// That takes seconds, and a filter may do it on every page. So where all that waits is of a kind
+// that never settled before, the looks are close together, and a request the replay check knows
+// the first run gave up on is given up on as soon as Node has nothing else to do.
+const NEVER_SETTLES = { refused: "a function returned a promise that never settles: nothing is left running that could settle it", never: true };
+const IDLE_CHECK_MS = 5000;
+const KNOWN_CHECK_MS = 25;
+let heard = 0; // Pieces of stdin read.
+let heardAtCheck = -1;
+let letGo = false;
+let idleTimer;
+// The kinds of request (`waitKind`) that never settled.
+const neverSettled = new Set();
+
+function allWaiting(is) {
+  for (const w of waiting) if (!is(w)) return false;
+  return waiting.size > 0;
+}
+const isKnown = (w) => neverSettled.has(w.kind);
+const isGivenUp = (w) => w.never;
+
+function checkIdleIn(ms) {
+  realClearTimeout(idleTimer);
+  idleTimer = realSetTimeout(checkIdle, ms).unref();
+}
+
+function checkIdle() {
+  // A question's answer comes on stdin: Brrrty is working on it.
+  if (waiting.size > 0 && laterAnswers.size === 0 && heard === heardAtCheck) letStdinGo();
+  heardAtCheck = heard;
+  checkIdleIn(allWaiting(isKnown) ? KNOWN_CHECK_MS : IDLE_CHECK_MS);
+}
+checkIdleIn(IDLE_CHECK_MS);
+
+function letStdinGo() {
+  letGo = true;
+  process.stdin.unref?.();
+}
+
+function holdOn() {
+  if (!letGo) return;
+  letGo = false;
+  process.stdin.ref?.();
+}
+
+process.on("beforeExit", () => {
+  if (!letGo) return;
+  holdOn();
+  if (!allWaiting((w) => w.never || w.idleAt === heard)) {
+    for (const w of waiting) w.idleAt = heard;
+    return;
+  }
+  for (const w of waiting) {
+    neverSettled.add(w.kind);
+    w.stop({ ...NEVER_SETTLES });
+  }
+});
+
+// What a request that never settles says about others: a filter or shortcode, about its other
+// calls; a page's own step or render, about those of other pages.
+function waitKind(req) {
+  return req.op === "call" || req.op === "chain" ? `${req.op} ${req.handle ?? req.handles}` : req.op;
+}
+
+// What `run` replies to `req`, or that the build is sent back or that nothing can settle it,
+// whichever is first. It is in `waiting` until then, and no longer.
+function untilSentBack(req, run) {
   return new Promise((resolve, reject) => {
-    waiting.add(resolve);
-    run().then(resolve, reject).finally(() => waiting.delete(resolve));
+    const over = (settle) => (value) => {
+      waiting.delete(w);
+      settle(value);
+    };
+    // `idleAt`: `heard` when Node was last found with nothing to do while this waited.
+    const w = { kind: waitKind(req), never: req.never === true, idleAt: -1, stop: over(resolve) };
+    waiting.add(w);
+    run().then(w.stop, over(reject));
+    if (allWaiting(isGivenUp)) letStdinGo();
+    // The looks start over, so that each request is given the same time.
+    heardAtCheck = -1;
+    checkIdleIn(allWaiting(isKnown) ? KNOWN_CHECK_MS : IDLE_CHECK_MS);
   });
 }
 
@@ -9062,7 +9151,7 @@ function startQuick(req) {
 
 async function endLater(req, run, reply) {
   try {
-    reply = await untilSentBack(() => reply);
+    reply = await untilSentBack(req, () => reply);
   } catch (e) {
     reply = threwReply(req, e);
   }
@@ -9162,7 +9251,7 @@ async function handleRequest(req, after) {
       if (defProblem !== null) {
         reply = { protocol: defProblem };
       } else {
-        reply = await untilSentBack(() => requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => handle(req)));
+        reply = await untilSentBack(req, () => requestContext.run({ id: req.id, op: req.op, template: req.template, s: run.s }, () => handle(req)));
       }
     } catch (e) {
       reply = threwReply(req, e);
@@ -9299,6 +9388,8 @@ recordImageBuiltIns();
 {
   let pieces = [];
   process.stdin.on("data", (chunk) => {
+    heard++;
+    if (!allWaiting(isGivenUp)) holdOn();
     let from = 0;
     for (;;) {
       const nl = chunk.indexOf(10, from);
