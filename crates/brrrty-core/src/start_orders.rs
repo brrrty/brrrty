@@ -7,7 +7,8 @@
 //! that show, between them, all that any of them does of it:
 //! - which page comes right before each page (a variable that holds the last one), which is first and
 //!   which is last;
-//! - how many groups of pages come before each (a count);
+//! - how many pages come before each, where that is few (what is done for the first pages only), and
+//!   otherwise the fewest and the most (a count that is compared with a number);
 //! - which pages are between which others.
 
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,7 @@ const MOST_GROUPS: usize = 64;
 /// Something an order shows, of the groups by their number.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Shown {
-    /// How many come before this one.
+    /// How many pages come before the second.
     Place(usize, usize),
     /// One right after the other. `None`: the start, or the end.
     Next(Option<usize>, Option<usize>),
@@ -26,20 +27,38 @@ enum Shown {
     Between(usize, usize, usize),
 }
 
+/// Up to this many pages before a group, each number of them is something to try.
+const FEW_PAGES: usize = 3;
+
 /// How many steps [`fewest`] may take.
 const MOST_STEPS: usize = 50_000;
 
 /// Those of `orders`, each of the same pages, that show all that any of them does: as few as can be
 /// found. The first is one.
 pub(crate) fn telling(orders: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
-    let Some(groups) = groups(&orders).filter(|_| (3..=32).contains(&orders.len())) else {
+    let Some((groups, sizes)) = groups(&orders).filter(|_| (3..=32).contains(&orders.len())) else {
         return orders;
+    };
+    let all: Vec<HashSet<Shown>> = groups.iter().map(|o| shown(o, &sizes)).collect();
+    let mut ends: HashMap<usize, (usize, usize)> = HashMap::new();
+    for shown in all.iter().flatten() {
+        if let Shown::Place(pages, group) = *shown {
+            let (least, most) = ends.entry(group).or_insert((pages, pages));
+            (*least, *most) = (pages.min(*least), pages.max(*most));
+        }
+    }
+    let counts = |shown: &Shown| match shown {
+        Shown::Place(pages, group) => {
+            let (least, most) = ends[group];
+            *pages <= FEW_PAGES || *pages == least || *pages == most
+        }
+        _ => true,
     };
     // By what is shown, the orders that do, a bit each.
     let mut by: HashMap<Shown, u32> = HashMap::new();
-    for (n, order) in groups.iter().enumerate() {
-        for shown in shown(order) {
-            *by.entry(shown).or_default() |= 1 << n;
+    for (n, shown) in all.iter().enumerate() {
+        for shown in shown.iter().filter(|s| counts(s)) {
+            *by.entry(*shown).or_default() |= 1 << n;
         }
     }
     let mut each: Vec<u32> = by.into_values().filter(|of| of & 1 == 0).collect();
@@ -91,8 +110,8 @@ fn fewer(needs: &[u32], kept: u32, best: &mut u32, steps: &mut usize) {
 }
 
 /// The orders by groups: pages that come one right after the other in all of them are one group.
-/// `None` when there are too many.
-fn groups(orders: &[Vec<usize>]) -> Option<Vec<Vec<usize>>> {
+/// With how many pages each has. `None` when there are too many.
+fn groups(orders: &[Vec<usize>]) -> Option<(Vec<Vec<usize>>, Vec<usize>)> {
     let first = orders.first()?;
     let mut after: HashMap<usize, usize> = first.windows(2).map(|w| (w[0], w[1])).collect();
     for order in &orders[1..] {
@@ -101,28 +120,35 @@ fn groups(orders: &[Vec<usize>]) -> Option<Vec<Vec<usize>>> {
     }
     // By the first page of each group, its number.
     let mut group: HashMap<usize, usize> = HashMap::new();
+    let mut sizes: Vec<usize> = Vec::new();
     let mut before = None;
     for &page in first {
         if before.is_none_or(|b| !after.contains_key(&b)) {
-            group.insert(page, group.len());
+            group.insert(page, sizes.len());
+            sizes.push(0);
+        }
+        if let Some(size) = sizes.last_mut() {
+            *size += 1;
         }
         before = Some(page);
     }
     let of = |order: &Vec<usize>| order.iter().filter_map(|p| group.get(p).copied()).collect();
-    (group.len() <= MOST_GROUPS).then(|| orders.iter().map(of).collect())
+    (sizes.len() <= MOST_GROUPS).then(|| (orders.iter().map(of).collect(), sizes))
 }
 
-fn shown(order: &[usize]) -> HashSet<Shown> {
+fn shown(order: &[usize], sizes: &[usize]) -> HashSet<Shown> {
     let mut out = HashSet::new();
     let mut last = None;
+    let mut pages = 0;
     for (at, &group) in order.iter().enumerate() {
-        out.insert(Shown::Place(at, group));
+        out.insert(Shown::Place(pages, group));
         out.insert(Shown::Next(last, Some(group)));
         for &a in &order[..at] {
             let sides = order[at + 1..].iter();
             out.extend(sides.map(|&c| Shown::Between(a.min(c), group, a.max(c))));
         }
         last = Some(group);
+        pages += sizes[group];
     }
     out.insert(Shown::Next(last, None));
     out
@@ -130,6 +156,8 @@ fn shown(order: &[usize]) -> HashSet<Shown> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn permutations(n: usize) -> Vec<Vec<usize>> {
@@ -146,8 +174,33 @@ mod tests {
         permutations(last).into_iter().flat_map(with).collect()
     }
 
+    /// What the orders show of the pages themselves, but for how many come before each.
     fn all_shown(orders: &[Vec<usize>]) -> HashSet<Shown> {
-        orders.iter().flat_map(|o| shown(o)).collect()
+        let one = vec![1; orders[0].len()];
+        let shown = orders.iter().flat_map(|o| shown(o, &one));
+        shown.filter(|s| !matches!(s, Shown::Place(..))).collect()
+    }
+
+    /// How many pages come before each page, by the page.
+    fn before(orders: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
+        let mut out = vec![BTreeSet::new(); orders[0].len()];
+        for order in orders {
+            for (at, &page) in order.iter().enumerate() {
+                out[page].insert(at);
+            }
+        }
+        out
+    }
+
+    #[track_caller]
+    fn show_the_same(some: &[Vec<usize>], all: &[Vec<usize>]) {
+        assert!(some[0] == all[0] && some.iter().all(|o| all.contains(o)));
+        assert!(all_shown(some) == all_shown(all));
+        for (some, all) in before(some).iter().zip(before(all)) {
+            assert_eq!((some.first(), some.last()), (all.first(), all.last()));
+            let few = |of: &BTreeSet<usize>| of.range(..=FEW_PAGES).copied().collect::<Vec<_>>();
+            assert_eq!(few(some), few(&all));
+        }
     }
 
     /// Folders in some orders, each with pages that stay together.
@@ -159,10 +212,7 @@ mod tests {
             let all: Vec<Vec<usize>> = some.map(|o| whole(&o)).collect();
             let some = telling(all.clone());
             assert!(some.len() <= most, "{} of {}", some.len(), all.len());
-            assert_eq!(some[0], all[0]);
-            assert!(some.iter().all(|o| all.contains(o)));
-            // Of the pages themselves, too.
-            assert!(all_shown(&some) == all_shown(&all));
+            show_the_same(&some, &all);
         }
     }
 
@@ -201,11 +251,7 @@ mod tests {
         assert!(!all.every);
         let some = telling(all.orders.clone());
         assert_eq!((all.orders.len(), some.len()), (16, 8));
-        let next = |orders: &[Vec<usize>]| -> HashSet<Shown> {
-            let shown = all_shown(orders).into_iter();
-            shown.filter(|s| !matches!(s, Shown::Place(..))).collect()
-        };
-        assert!(next(&some) == next(&all.orders));
+        show_the_same(&some, &all.orders);
     }
 
     #[test]
@@ -223,7 +269,8 @@ mod tests {
     #[test]
     fn a_page_among_another_folders_is_a_group_of_its_own() {
         let orders = vec![vec![0, 1, 2, 3], vec![0, 3, 1, 2], vec![3, 0, 1, 2]];
-        let of = groups(&orders).expect("few");
+        let (of, sizes) = groups(&orders).expect("few");
+        assert_eq!(sizes, [1, 2, 1]);
         assert_eq!(of, [vec![0, 1, 2], vec![0, 2, 1], vec![2, 0, 1]]);
     }
 }
