@@ -224,6 +224,26 @@ impl Prepared {
         all.map(|(k, _)| k)
     }
 
+    /// The keys JavaScript can't read of this page's data, with why.
+    fn traps(&self) -> Cow<'_, [(String, String)]> {
+        if self.lost.is_empty() {
+            return Cow::Borrowed(&self.source.traps);
+        }
+        let lost = self.lost.iter().map(|(k, w)| (k.clone(), w.trap_reason(k)));
+        Cow::Owned(self.source.traps.iter().cloned().chain(lost).collect())
+    }
+
+    /// One of its lost keys that a function its content (or `layouts`) called read, or may have:
+    /// `this.ctx` doesn't say that it lacks one.
+    fn lost_key_read(&self, i: usize, layouts: bool) -> Option<&String> {
+        if self.lost.is_empty() {
+            return None;
+        }
+        let read = traps::vars_read(i, layouts);
+        let mut keys = self.lost.iter().map(|(k, _)| k);
+        keys.find(|k| read.all || read.reads(k))
+    }
+
     /// The path transforms get, as 11ty spells it. Its extension is [`Prepared::page_extension`].
     fn transform_path(&self, page: &Value) -> Value {
         match &self.moved {
@@ -5863,6 +5883,7 @@ fn build_once(
                 continue;
             }
             let mut writes = None;
+            let page_traps = prepared[i].traps().into_owned();
             let p = &mut prepared[i];
             let result = if lost {
                 Err(Problem::error(
@@ -5883,7 +5904,7 @@ fn build_once(
                 let ran = run_deferred(
                     &mut p.data,
                     &p.deferred,
-                    &p.source.traps,
+                    &page_traps,
                     shared.langs,
                     &p.source.shown,
                     match follow {
@@ -6190,7 +6211,7 @@ fn build_once(
                 // a schema that reads it is refused instead.
                 let mut data = p.data.clone();
                 data.shift_remove("collections");
-                let mut traps = p.source.traps.clone();
+                let mut traps = p.traps().into_owned();
                 traps.push((
                     "collections".to_string(),
                     "reads `collections`, which Brrrty doesn't pass to a data schema yet"
@@ -6427,6 +6448,8 @@ fn build_once(
         .flat_map(|n| n.collections.iter().flatten())
         .map(|c| (open_for(c), watched_for(c)))
         .collect();
+    let page_traps: Vec<Cow<'_, [(String, String)]>> =
+        prepared.iter().map(Prepared::traps).collect();
     let jobs: Vec<ContentPage<'_>> = prepared
         .iter()
         .enumerate()
@@ -6442,7 +6465,7 @@ fn build_once(
                 layouts: p.layouts(),
                 feed: p.source.feed.as_deref(),
                 first: first_pages.get(&Arc::as_ptr(&p.source)).copied(),
-                traps: &p.source.traps,
+                traps: &page_traps[i],
                 gap: gap.as_ref().map(|g| g.why.as_str()),
                 in_collections: page_in_collections[i],
                 own_keys: &p.source.own_keys,
@@ -7320,6 +7343,53 @@ fn build_once(
             None => {}
         }
     }
+    // Marks the pages that show the content of a marked one too.
+    let mark_readers = |shown_in: &mut Vec<bool>| {
+        loop {
+            let more: Vec<usize> = (0..prepared.len())
+                .filter(|&i| !shown_in[i])
+                .filter(|&i| {
+                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
+                    read.iter().any(|&j| shown_in[j])
+                })
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            for i in more {
+                shown_in[i] = true;
+            }
+        }
+    };
+    // What a refused call wrote onto a page isn't there, and a function that read it wasn't told.
+    if prepared.iter().any(|p| !p.lost.is_empty()) {
+        let key_of = |i: usize| prepared[i].lost_key_read(i, false);
+        let mut lacking: Vec<bool> = (0..prepared.len()).map(|i| key_of(i).is_some()).collect();
+        mark_readers(&mut lacking);
+        for r in ready.iter_mut() {
+            let Ok((i, _, _, shown, _)) = r else { continue };
+            let (i, shown) = (*i, *shown);
+            let of_layouts = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
+            let of_layouts = of_layouts.iter().find(|&&j| lacking[j]);
+            let problem = match key_of(i).or_else(|| prepared[i].lost_key_read(i, true)) {
+                Some(key) => check(i, &BTreeSet::from([key.clone()])),
+                None if lacking[i] || of_layouts.is_some() => Some(
+                    Problem::error(
+                        codes::DATA_UNSUPPORTED,
+                        "this page shows the content of one that reads what a refused function wrote",
+                    )
+                    .with_path(shown)
+                    .following("Fix the problem reported above."),
+                ),
+                None => None,
+            };
+            let Some(problem) = problem else { continue };
+            if let Some(log) = log {
+                log.problem(shown, &problem);
+            }
+            *r = Err(Refused::Page(problem, None));
+        }
+    }
     // A page that rendered in the end wasn't refused: the call was made again, with the content of
     // other pages it had read too early.
     let mut shared_writes = traps::shared_writes();
@@ -7490,22 +7560,7 @@ fn build_once(
         let mut shown_in: Vec<bool> = (0..prepared.len())
             .map(|i| may_follow(i, call.page) && shows(i, false))
             .collect();
-        // And those that show the content of one of them.
-        loop {
-            let more: Vec<usize> = (0..prepared.len())
-                .filter(|&i| !shown_in[i])
-                .filter(|&i| {
-                    let read = contents.random(i).map_or(&[][..], |(_, read)| read);
-                    read.iter().any(|&j| shown_in[j])
-                })
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            for i in more {
-                shown_in[i] = true;
-            }
-        }
+        mark_readers(&mut shown_in);
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
