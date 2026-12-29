@@ -95,13 +95,18 @@ impl<'a> Renderer<'a> {
         engine: &'a Engine,
         template: &'a str,
         data: &'a Value,
+        lacks: &brrrty_js::Lacks,
         loader: &'a dyn Loader,
     ) -> Renderer<'a> {
         Renderer {
             engine,
             template: Rc::from(template),
             loader,
-            ctx: Context::new(data),
+            ctx: {
+                let mut ctx = Context::new(data);
+                ctx.environments_lack = Some(lacks.into());
+                ctx
+            },
             partials: HashMap::new(),
             stack: Vec::new(),
         }
@@ -298,7 +303,8 @@ impl<'a> Renderer<'a> {
                                 _ => None,
                             })),
                     );
-                    let ctx = self.filter_ctx();
+                    let mut ctx = self.filter_ctx();
+                    ctx.vars = self.environments();
                     let out = run(&input, &argv, &ctx)
                         .map_err(|message| RenderErr::new(ErrorKind::Render, message))?;
                     self.check_size(&out)?;
@@ -322,6 +328,25 @@ impl<'a> Renderer<'a> {
         ctx.page = self.ctx.data_get("page");
         ctx.eleventy = self.ctx.data_get("eleventy");
         ctx
+    }
+
+    /// The data a JavaScript filter reads as `this.context.environments`, where Brrrty has
+    /// it exactly.
+    fn environments(&self) -> Option<brrrty_js::VarsSource> {
+        let lacks = self.ctx.environments_lack.clone()?;
+        let (data, env) = (self.ctx.data.clone(), self.ctx.env.clone());
+        let kept = self.ctx.environments.clone();
+        Some(brrrty_js::VarsSource::new(move || {
+            kept.borrow_mut()
+                .get_or_insert_with(|| {
+                    let mut vars = brrrty_js::TemplateVars::new(&data, &lacks);
+                    for (k, v) in &env {
+                        vars.set(k, v.clone());
+                    }
+                    std::sync::Arc::new(vars)
+                })
+                .clone()
+        }))
     }
 
     /// Keeps a filter's result under the output limit, so a loop that

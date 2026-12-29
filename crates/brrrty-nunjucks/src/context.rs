@@ -8,6 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use brrrty_js::Value;
+use indexmap::IndexMap;
 
 use crate::compile::Program;
 use crate::error::ErrorKind;
@@ -211,16 +212,19 @@ fn cannot_set(on: &Val, prop: &str) -> RenderErr {
 #[derive(Clone)]
 pub(crate) struct CtxVars {
     base: Value,
-    own: HashMap<String, Val>,
+    /// The keys `base` lacks.
+    lacks: Rc<brrrty_js::Lacks>,
+    own: IndexMap<String, Val>,
     /// What [`CtxVars::handed`] made of them, until one is set.
     handed: RefCell<Option<Arc<brrrty_js::TemplateVars>>>,
 }
 
 impl CtxVars {
-    pub fn new(base: Value) -> CtxVars {
+    pub fn new(base: Value, lacks: Rc<brrrty_js::Lacks>) -> CtxVars {
         CtxVars {
             base,
-            own: HashMap::new(),
+            lacks,
+            own: IndexMap::new(),
             handed: RefCell::new(None),
         }
     }
@@ -229,8 +233,12 @@ impl CtxVars {
         &self.base
     }
 
-    /// What the template set.
-    pub fn own(&self) -> &HashMap<String, Val> {
+    pub fn lacks(&self) -> &brrrty_js::Lacks {
+        &self.lacks
+    }
+
+    /// What the template set, in the order it first did.
+    pub fn own(&self) -> &IndexMap<String, Val> {
         &self.own
     }
 
@@ -264,7 +272,7 @@ impl CtxVars {
     }
 
     pub fn empty() -> CtxVars {
-        CtxVars::new(Value::Object(Default::default()))
+        CtxVars::new(Value::Object(Default::default()), Rc::new([]))
     }
 
     /// An own property: set by the template, or in the data.

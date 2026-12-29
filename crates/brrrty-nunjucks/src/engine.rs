@@ -356,20 +356,22 @@ impl Engine {
         data: &Value,
         loader: &dyn Loader,
     ) -> Result<Rendered, NunjucksError> {
-        Renderer::new(self, loader).render(&t.program, data)
+        Renderer::new(self, loader).render(&t.program, data, &[])
     }
 
     /// Renders `t` like [`Engine::render_tracked`], treating the page's
-    /// pagination chunk as `mode` says.
+    /// pagination chunk as `mode` says. A function that reads one of the keys `data` lacks
+    /// refuses the page.
     pub fn render_chunked(
         &self,
         t: &Compiled,
         data: &Value,
+        lacks: &brrrty_js::Lacks,
         loader: &dyn Loader,
         mode: ChunkMode,
     ) -> Result<Rendered, NunjucksError> {
         Renderer::new(self, loader)
             .chunked(mode)
-            .render(&t.program, data)
+            .render(&t.program, data, lacks)
     }
 }

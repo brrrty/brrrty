@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
-use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, in_turn};
+use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, VarsThis, in_turn};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
     PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
@@ -822,7 +822,10 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
     let This::Nunjucks(n) = this else {
         return None;
     };
-    let vars = n.vars.filter(|_| n.filter)?;
+    let vars = n
+        .vars
+        .sent()
+        .filter(|_| n.kind == VarsThis::NunjucksFilter)?;
     let Some(Value::String(name)) = args.first() else {
         return None;
     };
@@ -834,11 +837,11 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
         &**name,
         "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable"
     ) || name.starts_with("__");
-    if other || vars.withheld.iter().any(|(n, _)| **n == **name) {
+    if other || vars.withheld().iter().any(|(n, _)| **n == **name) {
         return None;
     }
     Some(
-        vars.values
+        vars.values()
             .get(&**name)
             .cloned()
             .unwrap_or(Value::Undefined),
@@ -1881,7 +1884,7 @@ impl JsCalls {
         safe_args: &[usize],
     ) -> Option<(SameCall, Vec<Value>)> {
         let base = match this {
-            This::Nunjucks(n) if n.vars.is_none() => n.base,
+            This::Nunjucks(n) if n.vars.sent().is_none() => n.base,
             This::Guarded(v, _) => v,
             This::Nunjucks(_) | This::Value(_) | This::JavascriptFunctions | This::Opaque(_) => {
                 return None;
@@ -1932,18 +1935,19 @@ impl JsCalls {
                 let read = |vars: &brrrty_js::TemplateVars| -> Option<Vec<(String, Value)>> {
                     let names = self.reads_of_ctx(f)?.into_iter();
                     let value = |name: String| {
-                        let known = vars.withheld.iter().all(|(n, _)| *n != name);
-                        let value = vars.values.get(&name).cloned();
+                        let known = vars.withheld().iter().all(|(n, _)| *n != name);
+                        let value = vars.values().get(&name).cloned();
                         known.then(|| (name, value.unwrap_or(Value::Undefined)))
                     };
                     names.map(value).collect()
                 };
-                let vars = match n.vars {
+                let vars = match n.vars.sent() {
+                    // The names a function reads are only known for `this.ctx.name`.
+                    Some(_) if n.kind == VarsThis::LiquidFilter => return None,
                     Some(vars) => Some(read(vars)?),
                     None => None,
                 };
-                let kind = if n.filter { "filter" } else { "shortcode" };
-                ((kind, n.base.clone()), vars)
+                ((n.kind.name(), n.base.clone()), vars)
             }
             This::Guarded(v, _) => (("guarded", v.clone()), None),
             This::Value(v) => (("value", v.clone()), None),

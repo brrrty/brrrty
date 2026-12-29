@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use brrrty_js::{Loader, Value};
+use brrrty_js::{Lacks, Loader, Value};
 use brrrty_liquid::LiquidError;
 use brrrty_nunjucks::{ChunkMode, NunjucksError};
 use indexmap::IndexMap;
@@ -416,9 +416,10 @@ impl Langs<'_> {
 
     /// Renders `t`, which isn't a page's content or layout, with `data`. One that changes the top
     /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
-    /// collections see what a permalink or a computed value wrote).
-    pub fn render(&self, t: &Compiled, data: &Value) -> Result<Rendered, TplError> {
-        let r = self.render_chunked(t, data, ChunkMode::Free, &[])?;
+    /// collections see what a permalink or a computed value wrote). `lacks` are the keys `data`
+    /// lacks though 11ty has them.
+    pub fn render(&self, t: &Compiled, data: &Value, lacks: &Lacks) -> Result<Rendered, TplError> {
+        let r = self.render_chunked(t, data, lacks, ChunkMode::Free, &[])?;
         if let (Some(key), Compiled::JsLiquid(w)) = (r.writes.changed(), t) {
             return Err(TplError::Liquid(LiquidError {
                 kind: brrrty_liquid::ErrorKind::Render,
@@ -437,18 +438,19 @@ impl Langs<'_> {
 
     /// Renders `t` with `data`, treating the page's pagination chunk as
     /// `mode` says (Nunjucks only; Liquid has no such rule). `own_keys` are the keys of `data` that
-    /// only the page's own front matter gives.
+    /// only the page's own front matter gives, and `lacks` those it lacks though 11ty has them.
     pub fn render_chunked(
         &self,
         t: &Compiled,
         data: &Value,
+        lacks: &Lacks,
         mode: ChunkMode,
         own_keys: &[String],
     ) -> Result<Rendered, TplError> {
         match t {
             Compiled::Liquid(t) => self
                 .liquid
-                .render_tracked(t, data, self.liquid_loader)
+                .render_tracked(t, data, lacks, self.liquid_loader)
                 .map(|r| Rendered {
                     output: r.output,
                     undefined: r.undefined,
@@ -459,7 +461,7 @@ impl Langs<'_> {
             Compiled::Nunjucks(c) => {
                 let r = crate::contain::catch(|| {
                     self.nunjucks
-                        .render_chunked(c, data, self.nunjucks_loader, mode)
+                        .render_chunked(c, data, lacks, self.nunjucks_loader, mode)
                 });
                 match r {
                     Ok(Ok(r)) => Ok(Rendered {
@@ -781,10 +783,11 @@ impl Langs<'_> {
         name: &str,
         source: &str,
         data: &Value,
+        lacks: &Lacks,
         undefined: &mut BTreeSet<String>,
     ) -> Result<String, TplError> {
         let t = self.compile(lang, name, None, source)?;
-        let r = self.render(&t, data)?;
+        let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
         Ok(r.output)
     }
