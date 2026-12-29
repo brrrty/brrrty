@@ -1648,13 +1648,17 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
             _ => {
                 let why = format!("`{name}()` would change an array from the data");
                 // 11ty keeps the change: the build refuses the pages that could show it too.
-                let changed = match this {
-                    Val::V(Value::Array(a)) => brrrty_js::traps::collections_of(a),
-                    _ => Vec::new(),
+                let list = if let Val::V(Value::Array(a)) = this {
+                    Some(a)
+                } else {
+                    None
                 };
+                let changed = list
+                    .map(brrrty_js::traps::collections_of)
+                    .unwrap_or_default();
                 // A list the site's code made is left out: nothing says which pages share it.
                 let shared = !changed.is_empty()
-                    || matches!(this, Val::V(Value::Array(a)) if brrrty_js::traps::plain_data_key(a).is_some());
+                    || list.and_then(brrrty_js::traps::plain_data_key).is_some();
                 if let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
                     && shared
                 {
