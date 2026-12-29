@@ -647,15 +647,24 @@ fn a_picture_that_may_differ_is_encoded_again() {
         return;
     }
     let once = (PAGES + 1) * 2;
-    let touch = "c.addTransform(\"t\", function (html) { if (this.page.url === \"/p0/\") FILES.forEach((f) => fs.appendFileSync(f, \" \")); return html; });";
-    let made = "fs.readdirSync(\"_site/img\").map((f) => \"_site/img/\" + f)";
+    let after_p0 = |code: &str| {
+        format!(
+            "c.addTransform(\"t\", function (html) {{ if (this.page.url === \"/p0/\") {{ {code} }} return html; }});"
+        )
+    };
     for (what, options, inside) in [
         (
-            "a source that changed",
+            "a source that changed, to one as long",
             "",
-            touch.replace("FILES", "[\"src/logo.jpeg\"]"),
+            after_p0("fs.writeFileSync(\"src/logo.jpeg\", \"80x98 jpeg\");"),
         ),
-        ("a made file that changed", "", touch.replace("FILES", made)),
+        (
+            "a made file that changed",
+            "",
+            after_p0(
+                "for (const f of fs.readdirSync(\"_site/img\")) fs.appendFileSync(`_site/img/${f}`, \" \");",
+            ),
+        ),
         (
             "an option that is a function",
             "filenameFormat: (id, src, width, format) => `${id}-${width}.${format}`",
