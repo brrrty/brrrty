@@ -76,7 +76,6 @@ fn warned(o: &Output, name: &str) {
         .collect();
     assert_eq!(warnings.len(), 1, "{out}");
     assert!(warnings[0].contains(&format!("reads `{name}`")), "{out}");
-    assert!(!out.contains("one page at a time"), "{out}");
 }
 
 const WRITES_LOG: &str = r#"c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|")));"#;
@@ -766,6 +765,7 @@ fn what_may_be_the_processs_is_run_with_a_warning() {
         let (t, o) = build(&setup, render, &[]);
         wrote(&t, &o, "ran");
         warned(&o, "v");
+        assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
     }
 }
 
@@ -846,6 +846,52 @@ exports.open = () => new Store();
             "{{ page.url | note('out') }}{{ content | safe }}",
         ),
     ];
+    // The store starts a child, which ends in its own time: what follows that is no proof.
     let (_t, o) = build(setup, "", &files);
-    refused(&o, "store");
+    warned(&o, "store");
+}
+
+/// Two layouts of a page write a log, which is refused where they write it at once. What a call only
+/// writes when a child process, a timer or a file is done comes in an order of its own in each build:
+/// the handler runs in all of them.
+#[test]
+fn a_log_that_waits_is_no_proof() {
+    if !has_node() {
+        return;
+    }
+    let page = "---\nlayout: in.njk\n---\nx";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{{ page.url | note('in') }}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{{ page.url | note('out') }}{{ content | safe }}",
+        ),
+    ];
+    for (starts, waits) in [
+        ("add();", false),
+        (
+            r#"jobs.push(new Promise((r) => require("child_process").execFile("true", () => { add(); r(); })));"#,
+            true,
+        ),
+        (
+            "add(); jobs.push(new Promise((r) => setTimeout(r, 1)));",
+            true,
+        ),
+        ("add(); jobs.push(fs.promises.stat(\".\"));", true),
+    ] {
+        let setup = format!(
+            "const log = [], jobs = []; c.addFilter(\"note\", (u, at) => {{ const add = () => log.push(at + u); {starts} return u; }});\n  c.on(\"eleventy.after\", async () => {{ await Promise.all(jobs); fs.writeFileSync(\"n\", String(log.length)); }});"
+        );
+        let (t, o) = build(&setup, "", &files);
+        if waits {
+            wrote(&t, &o, "4");
+        } else {
+            refused(&o, "log");
+        }
+    }
 }
