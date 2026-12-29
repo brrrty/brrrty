@@ -373,3 +373,75 @@ fn a_function_that_gives_back_the_list_its_key_holds_is_followed() {
         assert_eq!(list.as_deref(), Ok(";b2 x;;;"));
     }
 }
+
+/// Each order the check starts the functions in costs a Node of its own that loads the site's data and
+/// makes every call again. With pages that wait for different things the orders are made up, and most
+/// show only what others do (brrrty#1268: 17 of them made a build take 2.5 times as long as 11ty's).
+#[test]
+fn made_up_orders_that_show_nothing_new_are_not_tried() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let write = |rel: &str, body: &str| {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    };
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("package.json", "{\"type\":\"commonjs\"}");
+    write(
+        "eleventy.config.js",
+        "module.exports = (c) => {
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {
+    const all = data.collections.all;
+    if (!all.length || !data.page.fileSlug.startsWith(\"b\")) return 0;
+    await null;
+    (all.find((p) => p.fileSlug === \"a0\").data.seen ??= []).push(data.page.fileSlug);
+    return 1;
+  });
+  return { dir: { input: \"src\" } };
+};
+",
+    );
+    for layout in ["home", "page", "post"] {
+        let body = "---\nlayout: base.njk\n---\n{{ content | safe }}{{ seen | join(' ') if seen }}";
+        write(&format!("src/_includes/{layout}.njk"), body);
+    }
+    write("src/_includes/base.njk", "{{ content | safe }}");
+    write(
+        "src/src.11tydata.js",
+        "module.exports = { layout: \"home.njk\" };",
+    );
+    for folder in ["archive", "blog"] {
+        let data = "module.exports = { layout: \"post.njk\" };";
+        write(&format!("src/{folder}/{folder}.11tydata.js"), data);
+    }
+    let dated = "---\ndate: 2020-01-01\n---\nx\n";
+    for i in 0..3 {
+        write(&format!("src/archive/a{i}.md"), dated);
+        write(&format!("src/blog/b{i}.md"), dated);
+        write(&format!("src/k{i}.md"), dated);
+        write(&format!("src/m{i}.md"), "x\n");
+        write(&format!("src/n{i}.njk"), "x\n");
+    }
+    let page = "---\ndate: 2020-01-01\nlayout: page.njk\n---\nx\n";
+    write("src/p.md", page);
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let orders = "note: the order check starts the computed functions in ";
+    let orders = err
+        .lines()
+        .filter_map(|l| l.strip_prefix(orders))
+        .next_back();
+    assert_eq!(orders, Some("9 orders"), "{err}");
+    let a0 = fs::read_to_string(t.path().join("_site/archive/a0/index.html")).unwrap();
+    assert_eq!(a0, "<p>x</p>\nb0 b1 b2");
+}
