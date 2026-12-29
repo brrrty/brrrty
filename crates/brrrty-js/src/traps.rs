@@ -510,8 +510,8 @@ pub fn swap_item_data(noted: bool) -> Reads {
         .unwrap_or_default()
 }
 
-/// What the site's code is said to have read of a collection item's `data` where that may be
-/// anything (see [`note_item_key`]).
+/// In place of a key, that all of them may have been read (see [`note_item_key`] and
+/// [`note_vars_read`]).
 pub const EVERY_KEY: &str = "\0every";
 
 /// Which build [`item_key_read`] is about, 0 for none.
