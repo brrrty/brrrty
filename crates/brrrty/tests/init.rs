@@ -7,8 +7,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use brrrty_compat::{AllowList, Outcome, compare_dirs};
-
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -21,6 +19,8 @@ fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
+#[path = "support/reference.rs"]
+mod reference;
 #[path = "support/watch.rs"]
 mod watch;
 
@@ -466,22 +466,7 @@ fn ported_fixtures_match_eleventy() {
         if refused.is_empty() {
             assert!(result.status.success(), "{name}: {}", stderr(&result));
         }
-        let report = compare_dirs(&fixture.join("expected"), &dest, &AllowList::empty())
-            .unwrap_or_else(|e| panic!("{name}: {e:?}\n{}", stderr(&result)));
-        let failing: Vec<_> = report
-            .results
-            .iter()
-            .filter(|r| match r.outcome {
-                Outcome::Identical | Outcome::Equivalent => false,
-                Outcome::Missing => !refused.contains(&r.path),
-                _ => true,
-            })
-            .collect();
-        assert!(
-            failing.is_empty(),
-            "{name} differs:\n{}",
-            report.to_markdown(80)
-        );
+        reference::assert_identical(&name, &fixture.join("expected"), &dest, &refused);
         compared.push(name);
     }
     for must in [

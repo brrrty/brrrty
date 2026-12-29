@@ -104,6 +104,7 @@ Every day, Brrrty's `main` builds a set of public 11ty sites with no hand edits 
 - [Templates](https://brrrty.com/docs/templates/): what each language supports
 - [`brrrty doctor`](https://brrrty.com/docs/doctor/) and [`brrrty serve`](https://brrrty.com/docs/serve/)
 - [Differences from 11ty](https://brrrty.com/docs/differences/), [refusals](https://brrrty.com/docs/refusals/) and [the corpus](https://brrrty.com/docs/corpus/)
+- [Stability](https://brrrty.com/docs/stability/): what won't break from 1.0
 - [Changelog](CHANGELOG.md)
 - [Benchmark](bench/README.md): a generated 1,000-post blog you can run yourself
 

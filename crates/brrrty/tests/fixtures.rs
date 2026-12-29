@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use brrrty_compat::{AllowList, Outcome, compare_dirs};
-
+#[path = "support/reference.rs"]
+mod reference;
 #[path = "support/watch.rs"]
 mod watch;
 
@@ -148,22 +148,12 @@ fn every_fixture_matches_reference_output() {
             }
         }
 
-        let report = compare_dirs(&fixture.join("expected"), out.path(), &AllowList::empty())
-            .expect("compare");
-        let failing: Vec<_> = report
-            .results
-            .iter()
-            .filter(|r| match r.outcome {
-                Outcome::Identical | Outcome::Equivalent => false,
-                Outcome::Missing => !refused.iter().any(|(_, o)| *o == r.path),
-                _ => true,
-            })
-            .collect();
-        assert!(
-            failing.is_empty(),
-            "fixture {} differs:\n{}",
-            fixture.display(),
-            report.to_markdown(80)
+        let outputs: Vec<PathBuf> = refused.iter().map(|(_, o)| o.clone()).collect();
+        reference::assert_identical(
+            &fixture.display().to_string(),
+            &fixture.join("expected"),
+            out.path(),
+            &outputs,
         );
         for (page, output) in &refused {
             assert!(
@@ -174,6 +164,16 @@ fn every_fixture_matches_reference_output() {
             );
         }
     }
+}
+
+/// Whitespace is output too: a page that only differs there isn't 11ty's.
+#[test]
+#[should_panic(expected = "a.html: only whitespace differs, first on line 2")]
+fn a_whitespace_difference_fails_the_comparison() {
+    let (expected, actual) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::write(expected.path().join("a.html"), "<p>\na b</p>\n").unwrap();
+    fs::write(actual.path().join("a.html"), "<p>\n a b</p>\n").unwrap();
+    reference::assert_identical("site", expected.path(), actual.path(), &[]);
 }
 
 /// Without the pages that load `regex` and `css-extras`, Brrrty writes
