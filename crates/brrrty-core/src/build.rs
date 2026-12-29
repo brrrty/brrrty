@@ -151,6 +151,9 @@ struct Source {
     unpreprocessed: Option<String>,
     /// The page's own front matter, as `template.frontMatter.data` gives it.
     raw_front: Arc<IndexMap<String, Value>>,
+    /// The keys of the data that come from the page's own front matter and from nowhere else, so
+    /// that nothing in them is another page's too, lists included.
+    own_keys: Vec<String>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -1914,7 +1917,24 @@ fn load_page_inner(
     }
     layout_data.shift_remove("layout");
 
+    // What the site's code gave it may keep and give again.
+    let own_front = virt.is_none() && js.is_none() && !shared.front_js.gave(&full);
+    let elsewhere = |k: &str| {
+        let sources = [&shared.global, &layout_data, &local.data];
+        sources.iter().any(|d| {
+            d.contains_key(k)
+                || (d.keys()).any(|o| o.strip_prefix(crate::data::OVERRIDE_PREFIX) == Some(k))
+        }) || shared.withheld.iter().any(|(w, _)| w == k)
+            || local.js.iter().any(|(w, _)| w == k)
+            || local.js_values.iter().any(|j| j.key == k)
+    };
+    let own_keys: Vec<String> = front
+        .keys()
+        .filter(|k| own_front && shared.langs.js_liquid.is_some() && !elsewhere(k))
+        .cloned()
+        .collect();
     let mut data = page_data(&shared.global, &layout_data, &local.data, &front);
+    traps::note_own(&data);
     if let Some(log) = shared.survey
         && data.contains_key("pagination")
     {
@@ -2375,6 +2395,7 @@ fn load_page_inner(
         body: js_text.unwrap_or(body).to_string(),
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
+        own_keys,
         body_line: source_body_line,
         engines,
         layouts,
@@ -4116,6 +4137,7 @@ fn build_once(
     (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
+    brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
     let mut report = BuildReport {
         written: 0,
         copied: 0,
@@ -6355,6 +6377,7 @@ fn build_once(
                 traps: &p.source.traps,
                 gap: gap.as_ref().map(|g| g.why.as_str()),
                 in_collections: page_in_collections[i],
+                own_keys: &p.source.own_keys,
             },
             template: page_template[i],
             page_number: p.page_number,
@@ -6737,6 +6760,10 @@ fn build_once(
                     .iter()
                     .filter_map(|(id, _)| contents.page_of(*id))
                     .collect(),
+                inside: match &rendered {
+                    Ok(r) => r.writes.inside().map(str::to_string).collect(),
+                    Err(_) => Vec::new(),
+                },
             };
             if let Some(j) = reads
                 .iter()
@@ -7145,6 +7172,63 @@ fn build_once(
             *r = Err(Refused::Page(problem, None));
         }
     }
+    // What a tag wrote inside an object of its page's data is there for whatever reads that object
+    // later: through the collections, or where the site's code kept it. Which page wrote it is known
+    // here, and not who read it when: so the page is refused if anything did, as for a write to the
+    // key itself. Looked at again once the `eleventy.after` handlers have run.
+    let inside_writes: Vec<(usize, Vec<String>)> = (0..prepared.len())
+        .filter_map(|i| {
+            let in_layouts = layout_drawn[i].iter().flat_map(|l| &l.inside).cloned();
+            let keys: Vec<String> = contents
+                .writes(i)
+                .into_iter()
+                .flat_map(|w| w.inside().map(str::to_string).collect::<Vec<_>>())
+                .chain(in_layouts)
+                .collect();
+            (!keys.is_empty()).then_some((i, keys))
+        })
+        .collect();
+    let read_elsewhere = |i: usize, keys: &[String]| -> Option<Problem> {
+        let kept = || match prepared[i].data.get("page").map(|p| p.get("inputPath")) {
+            Some(Value::String(path)) => traps::kept_write_read(&path),
+            // value-wildcard-ok: every page has one, and one that hasn't can't be asked about
+            _ => true,
+        };
+        let through = keys
+            .iter()
+            .find(|k| page_in_collections[i] && traps::item_key_read(k));
+        let why = match through {
+            Some(key) => format!(
+                "a tag here writes inside `{key}` in the page's data, which is read through `collections` in this site"
+            ),
+            None if kept() => format!(
+                "a tag here writes inside `{}` in the page's data, and the site's code keeps an object from there that it reads later, where 11ty shows the change",
+                keys.join("`, `")
+            ),
+            None => return None,
+        };
+        Some(
+            Problem::error(codes::DATA_UNSUPPORTED, why)
+                .with_path(&prepared[i].source.shown)
+                .with_help(crate::render::WRITES_INSIDE_HELP),
+        )
+    };
+    let mut unwritten_refusals: Vec<Problem> = Vec::new();
+    for (i, keys) in &inside_writes {
+        let Some(problem) = read_elsewhere(*i, keys) else {
+            continue;
+        };
+        if let Some(log) = log {
+            log.problem(&prepared[*i].source.shown, &problem);
+        }
+        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if j == i);
+        match ready.iter_mut().find(of) {
+            Some(r) => *r = Err(Refused::Page(problem, None)),
+            // 11ty renders a page without output too.
+            None if !writes(&prepared[*i]) => unwritten_refusals.push(problem),
+            None => {}
+        }
+    }
     let shared_calls = brrrty_js::traps::shared_writes();
     if !shared_calls.is_empty() {
         for r in ready.iter_mut() {
@@ -7314,6 +7398,9 @@ fn build_once(
             pointed.extend(other);
         }
     }
+    for p in unwritten_refusals {
+        report_problem(&mut report, p);
+    }
     if strict && has_error(&report) {
         return finish(report, strict, start);
     }
@@ -7420,6 +7507,12 @@ fn build_once(
                         .with_help("The pages were written before the handler failed."),
                 );
             }
+            // The handlers may read what the pages' tags wrote, and got it as it was before.
+            for (i, keys) in &inside_writes {
+                if let Some(problem) = read_elsewhere(*i, keys) {
+                    report.problems.push(problem);
+                }
+            }
         }
         _closing = js_calls.as_ref().map(|c| c.close());
     }
@@ -7520,6 +7613,8 @@ struct LayoutDrawn {
     /// The lists and objects they read from collection items' data.
     through: traps::Reads,
     reads: Vec<usize>,
+    /// The keys of the page's data whose object their tags wrote inside.
+    inside: Vec<String>,
 }
 
 impl LayoutDrawn {

@@ -1,0 +1,1 @@
+{% for block in blocks %}[{{ block.seen }}{% with block %}{% local seen in %}{{ name }}{{ seen }}{% for part in parts %}{% with part %}{{ n }}{% local n 9 %}{{ n }}{% endwith %}{% endfor %}{% endwith %}{{ block.seen }}]{% endfor %}{% for block in blocks %}{{ block.seen }}{{ block.parts[1].n }}{% endfor %}{{ content }}

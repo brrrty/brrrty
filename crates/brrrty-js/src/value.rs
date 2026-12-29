@@ -343,6 +343,11 @@ impl Value {
         Some(Self::js_order(o))
     }
 
+    /// [`Value::js_entries`] for Brrrty's own work on a page's data: nothing of the site's reads it.
+    pub fn js_entries_unseen(o: &IndexMap<String, Value>) -> Vec<(&String, &Value)> {
+        Self::js_order(o)
+    }
+
     fn js_order(o: &IndexMap<String, Value>) -> Vec<(&String, &Value)> {
         let mut index: Vec<(u32, (&String, &Value))> = Vec::new();
         let mut rest = Vec::new();
