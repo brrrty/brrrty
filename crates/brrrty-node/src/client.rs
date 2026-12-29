@@ -286,6 +286,20 @@ pub(crate) struct Record {
     pub stood: usize,
 }
 
+/// How far the build is, as the worker sees it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// The config and the data files load.
+    Loading,
+    /// The pages call the functions: see [`JsRuntime::begin_calls`]. Only here, and in the check
+    /// that ends it, can the worker have the build made again.
+    Calls,
+    /// [`JsRuntime::verify_with`] accepted or refused the pages' calls. What still runs are the
+    /// `eleventy.after` handlers, once the pages are written: making the build again would run
+    /// them twice.
+    Over,
+}
+
 /// The transforms' calls that are checked while the build makes them (see [`JsRuntime::plan`]).
 struct Ahead {
     planned: Arc<crate::replay::Planned>,
@@ -723,8 +737,7 @@ pub struct Worker {
     calls_missed: Vec<Json>,
     /// A call changed a value the worker kept.
     dropped: bool,
-    /// Set once the data files loaded: see [`JsRuntime::begin_calls`].
-    calls_begun: bool,
+    phase: Phase,
     /// How many function handles the data files' values made.
     load_handles: u64,
     /// [`Worker::missed_files`] of the loads, for the replay check's workers.
@@ -1378,7 +1391,7 @@ impl Worker {
             ends_free: HashSet::new(),
             calls_missed: Vec::new(),
             dropped: false,
-            calls_begun: false,
+            phase: Phase::Loading,
             load_handles: 0,
             load_missed: Json::Null,
             cli_dirs: (None, None),
@@ -1648,7 +1661,8 @@ impl Worker {
         // Starting the replays hands them every definition so far, these
         // requests' own among them: they get each one once.
         let mut handed = false;
-        if self.calls_begun && !self.replays_started && reqs.iter().any(|r| logged(r.op)) {
+        if self.phase == Phase::Calls && !self.replays_started && reqs.iter().any(|r| logged(r.op))
+        {
             self.start_replays();
             handed = true;
         }
@@ -1873,7 +1887,7 @@ impl Worker {
             // The replays have the text of a planned call: one copy is enough.
             let mut same_text = None;
             if let Some(u) = brrrty_js::functions::unit()
-                && self.calls_begun
+                && self.phase == Phase::Calls
                 && self.order_check
                 && logged(req.op)
             {
@@ -1911,7 +1925,7 @@ impl Worker {
                     }
                 }
             }
-            if self.seeded && self.calls_begun && !left_out && logged(req.op) {
+            if self.seeded && self.phase == Phase::Calls && !left_out && logged(req.op) {
                 self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
                 // The corpus harness's seeded draws (see `seededStreams` in the worker) give
                 // each call the next number, so which page gets which follows the order of the
@@ -1928,7 +1942,7 @@ impl Worker {
                     };
                 }
             }
-            if logged(req.op) && !self.calls_begun {
+            if logged(req.op) && self.phase == Phase::Loading {
                 self.load_log.push(LoadRecord {
                     text: req.text.into_boxed_str(),
                     kind: match req.op {
@@ -1940,7 +1954,8 @@ impl Worker {
                     body,
                     clock,
                 });
-            } else if logged(req.op) && (!self.order_check || left_out) {
+            } else if logged(req.op) && (!self.order_check || left_out || self.phase == Phase::Over)
+            {
                 // Nothing runs the calls again: nothing is kept of them.
                 let dropped = frame
                     .as_ref()
@@ -3185,10 +3200,266 @@ impl Worker {
             .unwrap_or_else(|| "a function from JavaScript data".to_string())
     }
 
+    /// [`JsRuntime::verify_with`], which ends [`Phase::Calls`].
+    fn check_calls(
+        &mut self,
+        left: &[u64],
+        names: &brrrty_js::runtime::WhoNames<'_>,
+    ) -> JsResult<Vec<u64>> {
+        // What the calls changed of the data files' values comes first: it
+        // explains whatever the replay would find.
+        let (images_held, added) = match self.request(
+            Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
+            "the data files' values",
+        ) {
+            JsResult::Ok(d) => exports_final(&d.value),
+            other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
+                return match other {
+                    JsResult::Refused(r) => JsResult::Refused(r),
+                    JsResult::Failed(f) => JsResult::Failed(f),
+                    _ => JsResult::Ok(left.to_vec()),
+                };
+            }
+            JsResult::Thrown(e) => return JsResult::Thrown(e),
+        };
+        if !added.is_empty() {
+            let reads = match self.reads() {
+                JsResult::Ok(r) => r,
+                JsResult::Thrown(e) => return JsResult::Thrown(e),
+                JsResult::Refused(r) => return JsResult::Refused(r),
+                JsResult::Failed(f) => return JsResult::Failed(f),
+            };
+            if let Some(why) = names(&added, &reads) {
+                return JsResult::Refused(Refusal { why, impure: true });
+            }
+        }
+        // With the order check, what its replays did is said beside it below.
+        if trace() && !self.order_check {
+            self.trace("the pages' calls ended");
+        }
+        if trace() && self.stats.vars.1 > 0 {
+            let (written, calls) = self.stats.vars;
+            eprintln!(
+                "note: the templates' variables were written {written} times for {calls} calls that read them"
+            );
+        }
+        // Nothing to check: no page called a function, and no template or
+        // template or directory data file loaded.
+        self.note_walk();
+        let missed = match self.missed_files() {
+            Ok(m) => m,
+            Err(f) => return JsResult::Failed(f),
+        };
+        match self.kept_lists_change() {
+            Ok(false) => {}
+            Ok(true) => {
+                let lacking = brrrty_js::order_check::needed(&self.root);
+                brrrty_js::order_check::decided(&self.root);
+                if lacking {
+                    let why = "a list that a filter of the config keeps between pages changes";
+                    return JsResult::Failed(self.again_with_check(why));
+                }
+            }
+            Err(f) => return JsResult::Failed(f),
+        }
+        let Some(replays) = self.replays.take() else {
+            return JsResult::Ok(left.to_vec());
+        };
+        if images_held {
+            let all = self.call_log.len();
+            self.call_log.retain(|r| !r.images);
+            if trace() {
+                eprintln!(
+                    "note: the order check leaves out {} passes of eleventy-img's own transform",
+                    all - self.call_log.len()
+                );
+            }
+        }
+        // Those checked while they were made aren't checked again, unless that says nothing.
+        let unsure = self.unsure(&missed, left);
+        let ahead = self.ahead.take();
+        let done: HashSet<u64> = ahead
+            .into_iter()
+            .flat_map(|a| a.made.into_values())
+            .collect();
+        // The order Node started them in, not the order the render threads
+        // took their replies: the replay check's orders are made from this
+        // one, and must differ from it.
+        let all = std::mem::take(&mut self.call_log);
+        let dynamic = std::mem::take(&mut self.table.dynamic);
+        // The calls the replays haven't run: all of them for replays that begin now (`fresh`).
+        let calls_left = |w: &Worker, fresh: bool, missed: Json| {
+            let replayed = if fresh { 0 } else { w.replayed };
+            let mut records = all.clone();
+            // Those the replays have come first already.
+            let mut rest = records.split_off(replayed);
+            rest.retain(|r| fresh || !done.contains(&r.at));
+            rest.sort_by_key(|r| r.at);
+            drop_superseded(&mut rest);
+            let other = left_lists(&mut rest, left);
+            records.append(&mut rest);
+            let calls = Arc::new(crate::replay::Calls {
+                missed,
+                replayed,
+                lines_sent: if fresh { 0 } else { w.lines_sent },
+                more: false,
+                contents_end: w.contents_end,
+                feeds: crate::replay::feeds(&records),
+                records,
+                load_handles: w.load_handles,
+                slowest: w.slowest,
+                dynamic: dynamic.clone(),
+                lines: w.table.lines.clone(),
+                dropped: w.dropped,
+                serial: w.serial,
+                starts: w.starts.clone(),
+                planned: None,
+            });
+            (calls, other)
+        };
+        // Every file missed since the calls began, for replays that begin now.
+        let mut every = self.calls_missed.clone();
+        every.push(missed.clone());
+        let every = all_missed(&every);
+        let mut replays = replays;
+        let (calls, mut other) = match &unsure {
+            None => calls_left(self, false, missed),
+            Some(why) => {
+                replays = match self.afresh(why) {
+                    Some(r) => r,
+                    None => {
+                        return JsResult::Failed(self.fail("the order check can't start again"));
+                    }
+                };
+                calls_left(self, true, every.clone())
+            }
+        };
+        if trace() {
+            self.trace("the pages' calls ended");
+            eprintln!(
+                "note: {} requests named a value the worker had lost, and went again",
+                self.stats.lost
+            );
+            if self.stats.state_free > 0 {
+                eprintln!(
+                    "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",
+                    self.stats.state_free,
+                    self.stats.state_free + calls.records.len() as u64
+                );
+            }
+        }
+        let checking = Instant::now();
+        let [a, b] = replays;
+        // A serial build made the calls in 11ty's order: the replay in the
+        // reverse of it would only find what 11ty's own order hides.
+        let (a, b) = if self.serial {
+            drop(a);
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
+            self.list_loaded();
+            let mut a = Ok(Vec::new());
+            for r in self.starters.drain(..) {
+                a = a.and_then(|a| r.finish().map(|_| a));
+            }
+            (a, b.finish())
+        } else {
+            a.run(calls.clone());
+            b.run(calls.clone());
+            if self.replayed == 0 {
+                self.start_others(&calls);
+            }
+            self.list_loaded();
+            let mut a = a.finish();
+            for r in self.starters.drain(..) {
+                // They make none of the renders `left` is about.
+                a = a.and_then(|a| r.finish().map(|_| a));
+            }
+            let doubt = |r: &Result<_, crate::replay::Failure>| match r {
+                Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
+                _ => None,
+            };
+            let mut why = doubt(&a);
+            let mut last = Ok(Vec::new());
+            if why.is_some() {
+                drop(b);
+            } else {
+                last = b.finish();
+                why = doubt(&last);
+            }
+            if let Some(why) = why
+                && let Some([again, too]) = self.afresh(&why)
+            {
+                let (calls, others) = calls_left(self, true, every);
+                other = others;
+                again.run(calls.clone());
+                too.run(calls);
+                (a, last) = (again.finish(), too.finish());
+            }
+            (a, last)
+        };
+        if trace() {
+            eprintln!(
+                "note: the replay check took {:.3} s after the build's own calls",
+                checking.elapsed().as_secs_f64()
+            );
+        }
+        let found = a.and_then(|mut a| {
+            a.extend(b?);
+            Ok(a)
+        });
+        match found {
+            Ok(found) => {
+                other.extend(found);
+                JsResult::Ok(other)
+            }
+            Err(crate::replay::Failure::Differs(why, handle)) if !self.serial => {
+                if trace() {
+                    let why = why.replace("{fn}", &self.function_name(handle));
+                    eprintln!("note: the replay check found {why}");
+                }
+                JsResult::Failed(self.again_serially(
+                    "a function's result depends on the order of the pages' calls",
+                    brrrty_js::serial::Why::State,
+                ))
+            }
+            Err(crate::replay::Failure::Differs(why, handle)) => {
+                // A refusal ends the serial rendering: the next build tries
+                // the parallel one again.
+                brrrty_js::serial::clear(&self.root);
+                let named = self.function_name(handle);
+                JsResult::Refused(Refusal {
+                    why: why.replace("{fn}", &named),
+                    impure: true,
+                })
+            }
+            Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
+            Err(crate::replay::Failure::Unsure(why)) => JsResult::Failed(self.fail(&why)),
+            Err(crate::replay::Failure::Again(walk)) => {
+                self.sent_back(walk.clone());
+                // Without the check nothing would have said so.
+                brrrty_js::order_check::decided(&self.root);
+                let again = format!(
+                    "the JavaScript worker has to check the data files' values after every call ({})",
+                    walk.why
+                );
+                if trace() {
+                    eprintln!("note: the build is made again: {again}");
+                }
+                let mut f = self.fail(&again);
+                f.again = true;
+                self.failed = Some(f.clone());
+                JsResult::Failed(f)
+            }
+        }
+    }
+
     /// End this run and have the build made again one page at a time, in 11ty's order:
     /// 11ty renders in one order and Brrrty in whichever its threads reach, and `why` says
     /// what follows that order, `kind` whether a function keeps something between calls.
     fn again_serially(&mut self, why: &str, kind: brrrty_js::serial::Why) -> RuntimeFailure {
+        debug_assert_eq!(self.phase, Phase::Calls, "{why}");
         if trace() {
             eprintln!("note: the build is made again, one page at a time: {why}");
         }
@@ -3223,6 +3494,7 @@ impl Worker {
 
     /// The build left the order check out and needs it: it has to be made again.
     fn again_with_check(&mut self, why: &str) -> RuntimeFailure {
+        debug_assert_eq!(self.phase, Phase::Calls, "{why}");
         if trace() {
             eprintln!("note: the build is made again with the order check: {why}");
         }
@@ -3963,7 +4235,7 @@ impl JsRuntime for Worker {
         self.frozen = head.get("exports").and_then(Json::as_str) == Some("frozen");
         self.walks = head.get("walks").and_then(Json::as_str).map(str::to_string);
         self.table.load_handles = Some(u32::try_from(self.load_handles).unwrap_or(u32::MAX));
-        self.calls_begun = true;
+        self.phase = Phase::Calls;
         if trace() {
             self.trace("the data files loaded");
             match self.exports_frozen() {
@@ -4270,253 +4542,9 @@ impl JsRuntime for Worker {
         left: &[u64],
         names: &brrrty_js::runtime::WhoNames<'_>,
     ) -> JsResult<Vec<u64>> {
-        // What the calls changed of the data files' values comes first: it
-        // explains whatever the replay would find.
-        let (images_held, added) = match self.request(
-            Request::new("exportsFinal", op_text("exportsFinal", |_| {})),
-            "the data files' values",
-        ) {
-            JsResult::Ok(d) => exports_final(&d.value),
-            other @ (JsResult::Refused(_) | JsResult::Failed(_)) => {
-                return match other {
-                    JsResult::Refused(r) => JsResult::Refused(r),
-                    JsResult::Failed(f) => JsResult::Failed(f),
-                    _ => JsResult::Ok(left.to_vec()),
-                };
-            }
-            JsResult::Thrown(e) => return JsResult::Thrown(e),
-        };
-        if !added.is_empty() {
-            let reads = match self.reads() {
-                JsResult::Ok(r) => r,
-                JsResult::Thrown(e) => return JsResult::Thrown(e),
-                JsResult::Refused(r) => return JsResult::Refused(r),
-                JsResult::Failed(f) => return JsResult::Failed(f),
-            };
-            if let Some(why) = names(&added, &reads) {
-                return JsResult::Refused(Refusal { why, impure: true });
-            }
-        }
-        // With the order check, what its replays did is said beside it below.
-        if trace() && !self.order_check {
-            self.trace("the pages' calls ended");
-        }
-        if trace() && self.stats.vars.1 > 0 {
-            let (written, calls) = self.stats.vars;
-            eprintln!(
-                "note: the templates' variables were written {written} times for {calls} calls that read them"
-            );
-        }
-        // Nothing to check: no page called a function, and no template or
-        // template or directory data file loaded.
-        self.note_walk();
-        let missed = match self.missed_files() {
-            Ok(m) => m,
-            Err(f) => return JsResult::Failed(f),
-        };
-        match self.kept_lists_change() {
-            Ok(false) => {}
-            Ok(true) => {
-                let lacking = brrrty_js::order_check::needed(&self.root);
-                brrrty_js::order_check::decided(&self.root);
-                if lacking {
-                    let why = "a list that a filter of the config keeps between pages changes";
-                    return JsResult::Failed(self.again_with_check(why));
-                }
-            }
-            Err(f) => return JsResult::Failed(f),
-        }
-        let Some(replays) = self.replays.take() else {
-            return JsResult::Ok(left.to_vec());
-        };
-        if images_held {
-            let all = self.call_log.len();
-            self.call_log.retain(|r| !r.images);
-            if trace() {
-                eprintln!(
-                    "note: the order check leaves out {} passes of eleventy-img's own transform",
-                    all - self.call_log.len()
-                );
-            }
-        }
-        // Those checked while they were made aren't checked again, unless that says nothing.
-        let unsure = self.unsure(&missed, left);
-        let ahead = self.ahead.take();
-        let done: HashSet<u64> = ahead
-            .into_iter()
-            .flat_map(|a| a.made.into_values())
-            .collect();
-        // The order Node started them in, not the order the render threads
-        // took their replies: the replay check's orders are made from this
-        // one, and must differ from it.
-        let all = std::mem::take(&mut self.call_log);
-        let dynamic = std::mem::take(&mut self.table.dynamic);
-        // The calls the replays haven't run: all of them for replays that begin now (`fresh`).
-        let calls_left = |w: &Worker, fresh: bool, missed: Json| {
-            let replayed = if fresh { 0 } else { w.replayed };
-            let mut records = all.clone();
-            // Those the replays have come first already.
-            let mut rest = records.split_off(replayed);
-            rest.retain(|r| fresh || !done.contains(&r.at));
-            rest.sort_by_key(|r| r.at);
-            drop_superseded(&mut rest);
-            let other = left_lists(&mut rest, left);
-            records.append(&mut rest);
-            let calls = Arc::new(crate::replay::Calls {
-                missed,
-                replayed,
-                lines_sent: if fresh { 0 } else { w.lines_sent },
-                more: false,
-                contents_end: w.contents_end,
-                feeds: crate::replay::feeds(&records),
-                records,
-                load_handles: w.load_handles,
-                slowest: w.slowest,
-                dynamic: dynamic.clone(),
-                lines: w.table.lines.clone(),
-                dropped: w.dropped,
-                serial: w.serial,
-                starts: w.starts.clone(),
-                planned: None,
-            });
-            (calls, other)
-        };
-        // Every file missed since the calls began, for replays that begin now.
-        let mut every = self.calls_missed.clone();
-        every.push(missed.clone());
-        let every = all_missed(&every);
-        let mut replays = replays;
-        let (calls, mut other) = match &unsure {
-            None => calls_left(self, false, missed),
-            Some(why) => {
-                replays = match self.afresh(why) {
-                    Some(r) => r,
-                    None => {
-                        return JsResult::Failed(self.fail("the order check can't start again"));
-                    }
-                };
-                calls_left(self, true, every.clone())
-            }
-        };
-        if trace() {
-            self.trace("the pages' calls ended");
-            eprintln!(
-                "note: {} requests named a value the worker had lost, and went again",
-                self.stats.lost
-            );
-            if self.stats.state_free > 0 {
-                eprintln!(
-                    "note: {} of {} calls neither read nor changed shared state, so the replay check leaves them out",
-                    self.stats.state_free,
-                    self.stats.state_free + calls.records.len() as u64
-                );
-            }
-        }
-        let checking = Instant::now();
-        let [a, b] = replays;
-        // A serial build made the calls in 11ty's order: the replay in the
-        // reverse of it would only find what 11ty's own order hides.
-        let (a, b) = if self.serial {
-            drop(a);
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
-            }
-            self.list_loaded();
-            let mut a = Ok(Vec::new());
-            for r in self.starters.drain(..) {
-                a = a.and_then(|a| r.finish().map(|_| a));
-            }
-            (a, b.finish())
-        } else {
-            a.run(calls.clone());
-            b.run(calls.clone());
-            if self.replayed == 0 {
-                self.start_others(&calls);
-            }
-            self.list_loaded();
-            let mut a = a.finish();
-            for r in self.starters.drain(..) {
-                // They make none of the renders `left` is about.
-                a = a.and_then(|a| r.finish().map(|_| a));
-            }
-            let doubt = |r: &Result<_, crate::replay::Failure>| match r {
-                Err(crate::replay::Failure::Unsure(why)) => Some(why.clone()),
-                _ => None,
-            };
-            let mut why = doubt(&a);
-            let mut last = Ok(Vec::new());
-            if why.is_some() {
-                drop(b);
-            } else {
-                last = b.finish();
-                why = doubt(&last);
-            }
-            if let Some(why) = why
-                && let Some([again, too]) = self.afresh(&why)
-            {
-                let (calls, others) = calls_left(self, true, every);
-                other = others;
-                again.run(calls.clone());
-                too.run(calls);
-                (a, last) = (again.finish(), too.finish());
-            }
-            (a, last)
-        };
-        if trace() {
-            eprintln!(
-                "note: the replay check took {:.3} s after the build's own calls",
-                checking.elapsed().as_secs_f64()
-            );
-        }
-        let found = a.and_then(|mut a| {
-            a.extend(b?);
-            Ok(a)
-        });
-        match found {
-            Ok(found) => {
-                other.extend(found);
-                JsResult::Ok(other)
-            }
-            Err(crate::replay::Failure::Differs(why, handle)) if !self.serial => {
-                if trace() {
-                    let why = why.replace("{fn}", &self.function_name(handle));
-                    eprintln!("note: the replay check found {why}");
-                }
-                JsResult::Failed(self.again_serially(
-                    "a function's result depends on the order of the pages' calls",
-                    brrrty_js::serial::Why::State,
-                ))
-            }
-            Err(crate::replay::Failure::Differs(why, handle)) => {
-                // A refusal ends the serial rendering: the next build tries
-                // the parallel one again.
-                brrrty_js::serial::clear(&self.root);
-                let named = self.function_name(handle);
-                JsResult::Refused(Refusal {
-                    why: why.replace("{fn}", &named),
-                    impure: true,
-                })
-            }
-            Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
-            Err(crate::replay::Failure::Unsure(why)) => JsResult::Failed(self.fail(&why)),
-            Err(crate::replay::Failure::Again(walk)) => {
-                self.sent_back(walk.clone());
-                // Without the check nothing would have said so.
-                brrrty_js::order_check::decided(&self.root);
-                let again = format!(
-                    "the JavaScript worker has to check the data files' values after every call ({})",
-                    walk.why
-                );
-                if trace() {
-                    eprintln!("note: the build is made again: {again}");
-                }
-                let mut f = self.fail(&again);
-                f.again = true;
-                self.failed = Some(f.clone());
-                JsResult::Failed(f)
-            }
-        }
+        let checked = self.check_calls(left, names);
+        self.phase = Phase::Over;
+        checked
     }
 
     fn reads(&mut self) -> JsResult<Vec<PathBuf>> {
