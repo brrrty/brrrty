@@ -172,3 +172,151 @@ fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {
         }
     }
 }
+
+/// Builds a site with one global data file, which notes each time it is loaded, and `folders`
+/// folders with a data file and `pages` posts each, showing the `a` that `body` computes. Gives the
+/// posts written with what they show, what the build printed, and how often the data was loaded.
+fn build_folders(
+    folders: usize,
+    pages: usize,
+    own_data: bool,
+    body: &str,
+) -> Option<(Vec<(String, String)>, String, usize)> {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+        return None;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("loads");
+    let write = |rel: &str, text: &str| {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("package.json", "{\"type\":\"commonjs\"}");
+    write(
+        "eleventy.config.js",
+        &format!(
+            "module.exports = (c) => {{
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};
+"
+        ),
+    );
+    write(
+        "src/_data/site.js",
+        &format!(
+            "require(\"fs\").appendFileSync({:?}, \"x\"); module.exports = {{}};",
+            log.to_str().unwrap()
+        ),
+    );
+    if !own_data {
+        write("src/src.11tydata.js", DATA);
+    }
+    let mut posts = Vec::new();
+    for f in 0..folders {
+        if own_data {
+            write(&format!("src/f{f:02}/f{f:02}.11tydata.js"), DATA);
+        }
+        for p in 0..pages {
+            let post = format!("f{f:02}/p{f:02}-{p}");
+            let day = f * pages + p + 1;
+            write(
+                &format!("src/{post}.md"),
+                &format!("---\ndate: 2020-01-{day:02}\n---\n{{{{ a }}}}\n"),
+            );
+            posts.push(post);
+        }
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let written = posts.into_iter().filter_map(|p| {
+        let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).ok()?;
+        let shown = html.trim().trim_start_matches("<p>");
+        Some((p, shown.trim_end_matches("</p>").to_string()))
+    });
+    let err = String::from_utf8_lossy(&out.stderr)
+        .split_whitespace()
+        .filter(|w| *w != "│")
+        .collect::<Vec<_>>()
+        .join(" ");
+    let loads = fs::read_to_string(&log).map_or(0, |l| l.len());
+    Some((written.collect(), err, loads))
+}
+
+/// A page that writes onto another after its wait is refused by itself: the check has nothing to
+/// say about a call the build refused, and the other pages are written.
+#[test]
+fn one_page_that_writes_after_a_wait_is_refused_alone() {
+    let body = "const s = data.page.fileSlug; await null;
+    if (s === \"p01-0\") {
+      const o = data.collections.post.find((p) => p.fileSlug === \"p00-0\");
+      o.data.mark = s;
+    }
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 2, false, body) {
+        let names: Vec<&str> = written.iter().map(|(_, shown)| &**shown).collect();
+        assert_eq!(names, ["p00-0", "p00-1", "p01-1"], "{err}");
+        assert!(err.contains("can't be followed: a computed"), "{err}");
+        assert!(!err.contains("js-data-impure"), "{err}");
+    }
+}
+
+/// Every page writes after its wait: each is refused for that, with no other error.
+#[test]
+fn pages_that_all_write_after_a_wait_get_no_other_error() {
+    let body = "const s = data.page.fileSlug; await null;
+    data.collections.post[0].data.mark = s;
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 2, false, body) {
+        assert_eq!(written, [], "{err}");
+        assert!(err.contains("can't be followed: a computed"), "{err}");
+        assert!(!err.contains("a different result"), "{err}");
+    }
+}
+
+/// With more folders than there are orders to try, what only waits is still built (11ty 3.1.8 gives
+/// the same: https://github.com/brrrty/corpus/actions/runs/52417318813, `1350-dirs18`).
+#[test]
+fn a_function_that_waits_is_built_with_many_data_files() {
+    let body = "const s = data.page.fileSlug; await null;
+    return s + \" \" + data.collections.post.length;";
+    if let Some((written, err, _)) = build_folders(18, 1, true, body) {
+        assert_eq!(written.len(), 18, "{err}");
+        for (i, (_, shown)) in written.iter().enumerate() {
+            assert_eq!(*shown, format!("p{i:02}-0 18"));
+        }
+    }
+}
+
+/// The site's data is loaded by the build and its two replays, however many orders 11ty has.
+#[test]
+fn a_function_that_waits_costs_no_more_loads_of_the_data() {
+    let body = "const s = data.page.fileSlug; await null; return s;";
+    if let Some((written, err, loads)) = build_folders(4, 1, true, body) {
+        assert_eq!(written.len(), 4, "{err}");
+        assert!((1..=3).contains(&loads), "loaded {loads} times");
+    }
+}
+
+/// What a function leaves running can't matter where none writes onto other pages.
+#[test]
+fn a_function_that_waits_and_leaves_a_socket_open_is_built() {
+    let body = "const s = data.page.fileSlug; await null;
+    require(\"net\").createServer().listen(0, \"127.0.0.1\");
+    return s;";
+    if let Some((written, err, _)) = build_folders(2, 1, false, body) {
+        assert_eq!(written.len(), 2, "{err}");
+    }
+}
