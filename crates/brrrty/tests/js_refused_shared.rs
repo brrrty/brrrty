@@ -1305,7 +1305,7 @@ fn what_a_refused_computed_function_wrote_itself() {
             "await null; if (slug === 'b1') { on('a1').mark = slug; on('a1').list.push(slug); }",
             &[
                 (
-                    "src/a/a1.md",
+                    "src/a/a1.njk",
                     "---\ndate: 2020-01-01\nlist: [x]\n---\n{% ctxMark %}",
                 ),
                 (
@@ -1318,5 +1318,56 @@ fn what_a_refused_computed_function_wrote_itself() {
             &["a/a1", "a/a2"],
         );
         refused_or(&w, &["b1", "x,b1"], &format!("{known}: {err}"));
+    }
+}
+
+/// The same where a function or a JavaScript template reads the key, and for what a config
+/// collection's callback wrote before it failed.
+#[test]
+fn a_lost_write_that_javascript_reads() {
+    if !has_node() {
+        return;
+    }
+    let computed = r#"c.addGlobalData("eleventyComputed.a", () => async function (data) {
+    const all = data.collections.all;
+    if (!all.length) return 0;
+    const on = (s) => all.find((p) => p.fileSlug === s).data;
+    if (data.page.fileSlug === "z") for (const s of "bcdef") { on(s).s = new Set(["x"]); on(s).mark = "new"; }
+    return 1;
+  });"#;
+    let callback = r#"c.addCollection("mine", (api) => {
+    const all = api.getAll();
+    for (const p of all) if (p.fileSlug !== "z") { p.data.mark = "new"; p.data.s = new Set(["x"]); }
+    return all;
+  });"#;
+    for lost in [computed, callback] {
+        let more = format!(
+            r#"{lost}
+  c.addShortcode("ctxMark", function () {{ return this.ctx.mark; }});
+  c.addShortcode("ctxAll", function () {{ return {{ ...this.ctx }}.mark; }});
+  c.addShortcode("ctxOther", function () {{ return this.ctx.other; }});"#
+        );
+        let (w, err) = build_with(
+            &more,
+            &[
+                ("src/b.njk", "---\nother: o\n---\n{% ctxMark %}"),
+                ("src/c.njk", "---\nother: o\n---\n{% ctxAll %}"),
+                (
+                    "src/d.11ty.js",
+                    "module.exports = (data) => String(data.mark);\n",
+                ),
+                ("src/_includes/l.njk", "{% ctxMark %}"),
+                ("src/e.njk", "---\nlayout: l.njk\n---\n"),
+                ("src/f.njk", "---\nother: o\n---\n{% ctxOther %}"),
+                ("src/z.njk", "z"),
+            ],
+            &["b", "c", "d", "e", "f"],
+        );
+        refused_or(
+            &w[..4],
+            &["new", "new", "new", "new"],
+            &format!("{lost}: {err}"),
+        );
+        assert_eq!(w[4].as_deref(), Some("o"), "{lost}: {err}");
     }
 }
