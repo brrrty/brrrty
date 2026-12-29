@@ -292,8 +292,11 @@ pub(crate) fn max_tries(pages: usize) -> usize {
 /// The calls one page may take in all of its tries, on a site of `pages` pages; with more, it is
 /// refused too. A layout with a hundred small filters would make millions on a large site. Calls that
 /// are answered with what the same one gave before don't count.
+///
+/// A page that sorts two menus takes two in each try, so this is to leave room for that in as many as
+/// [`max_tries`] gives a site of a few hundred pages.
 pub(crate) fn max_calls(pages: usize) -> usize {
-    (100_000 / pages.max(1)).clamp(200, 20_000)
+    (250_000 / pages.max(1)).clamp(200, 20_000)
 }
 
 /// How many times as many calls a page may take to functions known to keep nothing. One such call is
