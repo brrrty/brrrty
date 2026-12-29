@@ -134,6 +134,8 @@ fn logged(op: &str) -> bool {
             | "exportsFinal"
             | "describe"
             | "isPure"
+            | "noted"
+            | "refuseAfter"
     )
 }
 
@@ -3079,6 +3081,7 @@ impl Worker {
             serial: self.serial,
             starts: self.starts.clone(),
             planned: None,
+            noted: None,
         };
         let leaves = !planned.is_empty();
         let made = calls.records.clone();
@@ -3302,6 +3305,18 @@ impl Worker {
             }
             Err(f) => return JsResult::Failed(f),
         }
+        let noted = match self.noted_by_renders() {
+            Ok(n) => n,
+            Err(f) => return JsResult::Failed(f),
+        };
+        if noted.is_some() {
+            let lacking = brrrty_js::order_check::needed(&self.root);
+            brrrty_js::order_check::decided(&self.root);
+            if lacking {
+                let why = "an `eleventy.after` handler reads what the pages' renders change";
+                return JsResult::Failed(self.again_with_check(why));
+            }
+        }
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(left.to_vec());
         };
@@ -3355,6 +3370,7 @@ impl Worker {
                 serial: w.serial,
                 starts: w.starts.clone(),
                 planned: None,
+                noted: noted.clone(),
             });
             (calls, other)
         };
@@ -3391,10 +3407,14 @@ impl Worker {
         }
         let checking = Instant::now();
         let [a, b] = replays;
-        // A serial build made the calls in 11ty's order: the replay in the
-        // reverse of it would only find what 11ty's own order hides.
+        // A serial build made the calls in 11ty's order: a replay in another
+        // would only find what 11ty's own order hides. But what an `eleventy.after` handler reads
+        // must not follow how 11ty's layouts take turns (see [`crate::replay::Orders::reverse`]).
         let (a, b) = if self.serial {
-            drop(a);
+            let turns = noted.as_ref().map(|noted| (a, noted));
+            if let Some((a, _)) = &turns {
+                a.run(calls.clone());
+            }
             b.run(calls.clone());
             if self.replayed == 0 {
                 self.start_others(&calls);
@@ -3404,7 +3424,17 @@ impl Worker {
             for r in self.starters.drain(..) {
                 a = a.and_then(|a| r.finish().map(|_| a));
             }
-            (a, b.finish())
+            let b = b.finish();
+            if let (Some((turns, noted)), Ok(_)) = (turns, &b) {
+                use crate::replay::Failure::{Differs, Unsure};
+                match turns.finish() {
+                    // Its replies are of no account, but it didn't get to the end.
+                    Err(Differs(..) | Unsure(_)) if noted.found().is_none() => noted.differ(0),
+                    Ok(_) | Err(Differs(..) | Unsure(_)) => {}
+                    Err(f) => a = a.and(Err(f)),
+                }
+            }
+            (a, b)
         } else {
             a.run(calls.clone());
             b.run(calls.clone());
@@ -3450,8 +3480,21 @@ impl Worker {
             a.extend(b?);
             Ok(a)
         });
+        let differs = noted.as_ref().and_then(|n| n.found());
         match found {
+            Ok(_) if differs.is_some() && !self.serial => JsResult::Failed(self.again_serially(
+                "what an `eleventy.after` handler reads depends on the order of the pages' calls",
+                brrrty_js::serial::Why::State,
+            )),
             Ok(found) => {
+                if let Some((handler, name, _)) = differs {
+                    let text = op_text("refuseAfter", |t| {
+                        let _ = write!(t, ",\"handler\":{handler},\"name\":{}", json!(name));
+                    });
+                    if let Err(f) = self.exchange(&text, None, "an `eleventy.after` handler") {
+                        return JsResult::Failed(f);
+                    }
+                }
                 other.extend(found);
                 JsResult::Ok(other)
             }
@@ -3531,6 +3574,24 @@ impl Worker {
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
         Ok(!matches!(frame.value(), Some(Value::Array(l)) if l.is_empty()))
+    }
+
+    /// What the config's `eleventy.after` handlers read that the renders changed, if anything.
+    fn noted_by_renders(&mut self) -> Result<Option<Arc<crate::replay::Noted>>, RuntimeFailure> {
+        // Not `request`, which has the replays make it too.
+        let what = "what the `eleventy.after` handlers read";
+        let frame = self.exchange(&op_text("noted", |_| {}), None, what)?;
+        let reply = parse_reply(frame.body.as_bytes()).unwrap_or(Json::Null);
+        let text = |j: &Json| j.as_str().map(str::to_string);
+        let names: Vec<_> = (reply["ok"].as_array().into_iter().flatten())
+            .filter_map(|n| Some((n[0].as_u64()?, text(&n[1])?, text(&n[2])?)))
+            .collect();
+        Ok((!names.is_empty()).then(|| {
+            Arc::new(crate::replay::Noted {
+                names,
+                differs: Mutex::new(None),
+            })
+        }))
     }
 
     /// The build left the order check out and needs it: it has to be made again.

@@ -9508,6 +9508,11 @@ async function handle(req) {
       dropSeen(req.why);
       return { okText: "null" };
     }
+    case "noted":
+      return { ok: await notedNow(req.of) };
+    case "refuseAfter":
+      refuseAfter(req.handler, req.name);
+      return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "pageSet":

@@ -82,6 +82,10 @@ const STARTERS: usize = 3;
 pub(crate) struct Orders {
     /// The data files and the calls in the reverse of the build's order; otherwise the files rotated
     /// by one, and the calls by name.
+    ///
+    /// Where the build rendered one page at a time ([`Calls::serial`]), the reverse is of no use, as
+    /// 11ty has one order. This replay then has the contents in that order and the layouts' calls in
+    /// turn, one of each page: 11ty renders the layouts of all pages side by side.
     pub reverse: bool,
     /// Which of [`Calls::starts`], or the first when there is no such.
     pub start: usize,
@@ -153,6 +157,44 @@ pub(crate) struct Calls {
     pub starts: Option<Arc<Vec<Vec<usize>>>>,
     /// The last of `records` aren't made yet.
     pub planned: Option<Arc<Planned>>,
+    /// What to compare once every call is made.
+    pub noted: Option<Arc<Noted>>,
+}
+
+/// What the config's `eleventy.after` handlers read that the renders changed, as the build's worker
+/// has it (see the worker's `noted.mjs`). A replay of all the calls has the same, unless it follows
+/// their order, or that the build made some twice.
+pub(crate) struct Noted {
+    /// The handler's number, the name it reads and a hash of what that holds.
+    pub names: Vec<(u64, String, String)>,
+    /// One that another order leaves otherwise, by its place in `names`.
+    pub differs: Mutex<Option<usize>>,
+}
+
+impl Noted {
+    /// Ask a replay that has made every call for its own.
+    fn compare(&self, w: &mut Worker) -> Result<(), Failure> {
+        let of: Vec<_> = self.names.iter().map(|(i, name, _)| (i, name)).collect();
+        let got = send(w, &json!({"op": "noted", "of": of}).to_string(), None)?;
+        let got = parse(&got.body);
+        let same = |n: &(u64, String, String)| {
+            let is = |g: &Json| g[0] == n.0 && g[1] == *n.1 && g[2] == *n.2 && n.2 != "unknown";
+            got["ok"].as_array().is_some_and(|l| l.iter().any(is))
+        };
+        if let Some(i) = self.names.iter().position(|n| !same(n)) {
+            self.differ(i);
+        }
+        Ok(())
+    }
+
+    pub fn differ(&self, i: usize) {
+        *self.differs.lock().unwrap_or_else(|e| e.into_inner()) = Some(i);
+    }
+
+    pub fn found(&self) -> Option<&(u64, String, String)> {
+        let i = *self.differs.lock().unwrap_or_else(|e| e.into_inner());
+        self.names.get(i?)
+    }
 }
 
 /// Calls that are replayed while the build makes them.
@@ -534,6 +576,12 @@ fn work_with(
                 let done = hide(w, &calls.missed, &calls.encoded)
                     .and_then(|()| replay(w, &calls, orders, &mut Vec::new()));
                 if !calls.more || orders.only_start {
+                    // Of a serial build's two, only the reverse has the contents of all pages before
+                    // the first layout, as 11ty and the build do.
+                    let counts = !orders.only_start && (orders.reverse || !calls.serial);
+                    if let (Some(noted), Ok(_), true) = (&calls.noted, &done, counts) {
+                        noted.compare(w)?;
+                    }
                     return done;
                 }
                 // The renders to compare from the order they left are the layouts': none so far.
@@ -1019,6 +1067,13 @@ struct Unit {
     whole: bool,
 }
 
+impl Unit {
+    /// Its calls are those of a page's layouts.
+    fn layouts(&self) -> bool {
+        self.label.starts_with("6 ")
+    }
+}
+
 /// Every function handle in `j`: `{"$f": n}` forms, and with `fields`, a
 /// request's `handle`.
 fn handles_in(j: &Json, out: &mut Vec<u64>, fields: bool) {
@@ -1201,6 +1256,17 @@ impl Calls {
             .then(|| json!({"op": "unsteadyLists", "renders": renders}).to_string())
     }
 
+    fn units_for(&self, records: &[usize], with_needs: bool, orders: Orders) -> Vec<Unit> {
+        let mut units = self.units(records, with_needs);
+        if self.serial && orders.reverse {
+            // 11ty ends one page's content before it begins the next.
+            for unit in &mut units {
+                unit.whole |= !unit.layouts();
+            }
+        }
+        units
+    }
+
     fn units(&self, records: &[usize], with_needs: bool) -> Vec<Unit> {
         let mut index: HashMap<u64, usize> = HashMap::new();
         let mut units: Vec<Unit> = Vec::new();
@@ -1291,6 +1357,13 @@ fn replay(
     early: &mut Early,
 ) -> Result<Vec<u64>, Failure> {
     let interleave = orders.reverse;
+    let start = if calls.serial && !orders.only_start {
+        // The first is 11ty's order.
+        0
+    } else {
+        orders.start
+    };
+    let orders = Orders { start, ..orders };
     if let Some(starts) = &calls.starts
         && (starts.is_empty() || starts.len() > MOST_STARTS)
     {
@@ -1327,7 +1400,7 @@ fn replay(
         let mut steps = Vec::with_capacity(calls.records.len());
         for phase in &phases {
             steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
-            let units = calls.units(&phase.records, false);
+            let units = calls.units_for(&phase.records, false, orders);
             let order = order_of(calls, &units, interleave);
             let together = Together::of(calls, &units, &order, orders.start);
             steps.extend(together.steps(sequence(&units, &order, interleave)));
@@ -1356,7 +1429,7 @@ fn replay(
                 .map_err(Failure::Runtime)?;
             st.changed = i + 1;
         }
-        let units = calls.units(&phase.records, true);
+        let units = calls.units_for(&phase.records, true, orders);
         let order = order_of(calls, &units, interleave);
         if stepped(w, &mut st, &units, &order, orders)? && orders.only_start {
             break;
@@ -1374,7 +1447,11 @@ fn replay(
 
 /// The order a replay runs `units` in, by index.
 fn order_of(calls: &Calls, units: &[Unit], interleave: bool) -> Vec<usize> {
-    if interleave {
+    if interleave && calls.serial {
+        let mut order: Vec<usize> = (0..units.len()).collect();
+        order.sort_by_cached_key(|&i| (units[i].layouts(), page_major(&units[i]), i));
+        order
+    } else if interleave {
         (0..units.len()).rev().collect()
     } else {
         let mut named: Vec<usize> = (0..units.len()).collect();

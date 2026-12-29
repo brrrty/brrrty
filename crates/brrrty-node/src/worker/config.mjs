@@ -1862,6 +1862,22 @@ function configRecorder() {
       // see that it does: not one of `orders`, whose first may be the usual one again.
       let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
+      // 11ty calls it once. What several calls leave for an after handler that one wouldn't (a log,
+      // a counter) shows as a difference where a replay calls it once more.
+      if (REPLAY_ROLE && afterHandlers.length > 0 && !isPureFunction(fn)) {
+        // The times it reads are those the first of the others is given.
+        const { clockFeed } = S();
+        const all = globalFeed;
+        S().clockFeed = clockFeed && { ...clockFeed };
+        globalFeed = all && new Map([...all].map(([kind, feed]) => [kind, { ...feed }]));
+        try {
+          await inOrder(usual);
+        } catch {
+          // The first of the others says so.
+        }
+        S().clockFeed = clockFeed;
+        globalFeed = all;
+      }
       const firstResult = await inOrder(usual);
       const first = copyOf(firstResult);
       // The usual order again at the end: its result is the one that is kept.
@@ -1918,8 +1934,7 @@ function configRecorder() {
     };
     const run = (orders, ...input) => {
       S().lost = { items: input[0], log: [] };
-      // Tried in several orders, it is called more than once, unlike in 11ty.
-      return orders ? inEveryOrder(orders, ...input) : asCollection(() => once(...input));
+      return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
@@ -2438,7 +2453,7 @@ function configRecorder() {
     // The build's own work ends sooner than 11ty's, and what a handler or a page's call started to
     // write goes on only between calls: the last handlers must not read a file half written.
     if (names.includes("eleventy.after")) await filesWritten();
-    const noted = names.includes("eleventy.after") ? changedByRenders() : null;
+    const noted = names.includes("eleventy.after") ? afterRefused : null;
     if (noted) return { failed: { event: noted.event, noted: noted.name, at: fnPlace(noted.fn) ?? "" } };
     const steps = !wrapped ? names : names.includes("beforeBuild") ? ["Eleventy.write", ...names] : [...names, "Eleventy.write"];
     for (const name of steps) {
