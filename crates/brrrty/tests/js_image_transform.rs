@@ -582,3 +582,56 @@ export default (c) => {
         );
     }
 }
+
+/// [`site`] with enough pages for their last transforms to run apart, `inside` as there.
+fn large_site(inside: &str) -> tempfile::TempDir {
+    let t = site("", "", inside);
+    for i in PAGES..LARGE {
+        write(t.path(), &format!("src/i{i}.jpeg"), format!("80x{i} jpeg"));
+        write(
+            t.path(),
+            &format!("src/p{i}.njk"),
+            format!("---\nlayout: l.njk\n---\n<img src=\"/i{i}.jpeg\" alt=\"{i}\">"),
+        );
+    }
+    t
+}
+const LARGE: usize = 80;
+
+/// The passes keep only themselves from being checked while the build goes on (#1268).
+#[test]
+fn the_other_calls_are_checked_while_the_build_goes_on() {
+    if !has_node() {
+        return;
+    }
+    let t = large_site("c.addTransform('z', (s) => s + options.formats.length);");
+    let (o, all) = build(t.path(), false);
+    assert!(o.status.success(), "{all}");
+    assert!(
+        all.contains("transforms while the build's own run"),
+        "{all}"
+    );
+    assert!(!all.contains("starts afresh"), "{all}");
+    assert_eq!(left_out(&all), LARGE, "{all}");
+    assert_eq!(encoded(t.path()), LARGE * 2, "{all}");
+}
+
+/// Where the last transforms show that the passes must be checked too, all of it is made again.
+#[test]
+fn passes_that_must_be_checked_after_all_are_run_again() {
+    if !has_node() {
+        return;
+    }
+    let t = large_site(
+        "c.addTransform('z', function (s) { return this.page.url === '/p79/' ? s + attrs.loading : s; });",
+    );
+    let (o, all) = build(t.path(), false);
+    assert!(o.status.success(), "{all}");
+    assert!(
+        all.contains("transforms while the build's own run"),
+        "{all}"
+    );
+    assert!(all.contains("starts afresh"), "{all}");
+    assert_eq!(left_out(&all), 0, "{all}");
+    assert!(encoded(t.path()) > LARGE * 2, "{all}");
+}
