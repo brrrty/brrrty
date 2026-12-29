@@ -43,7 +43,7 @@ const ADDON: &str = r#"module.exports = {
 const SHARP: &str = r#"const addon = require("@img/sharp-test/sharp.node");
 module.exports = (input, more) => ({
   toFile: (fileOut) => new Promise((yes, no) => addon.pipeline({
-    input: Buffer.isBuffer(input) ? { buffer: input } : { file: input },
+    input: ArrayBuffer.isView(input) ? { buffer: input } : { file: input },
     fileOut, width: 40, composite: [], withIccProfile: "", tileId: "https://example.com/iiif",
     debuglog: () => {}, queueListener: () => {}, ...more,
   }, (e, info) => (e ? no(e) : yes(info)))),
@@ -127,7 +127,12 @@ fn the_order_check_encodes_no_image_again() {
     if !has_node() {
         return;
     }
-    for src in ["src", "fs.readFileSync(src)"] {
+    // The last is what `clone()` makes of the bytes.
+    for src in [
+        "src",
+        "fs.readFileSync(src)",
+        "structuredClone(fs.readFileSync(src))",
+    ] {
         let t = site(&format!(
             "const info = await sharp({src}).toFile(out); return `${{info.width}} ${{info.size}}`;"
         ));
