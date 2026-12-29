@@ -7646,8 +7646,8 @@ function onInstance(inst) {
 // eleventy-plugin-webc's helpers (`addContextToJavaScriptFunction`): `page` and `eleventy` are the
 // open page's whatever the helper is called on, a detached call too. `data()` is that page's data.
 // A call by name in an expression comes with the scope as `this` (`isScope`), which `with` adds and
-// 11ty doesn't have.
-function onOpenPage(data, isScope) {
+// 11ty doesn't have. `read`, if given, hears the key when a helper looks at one of the two.
+function onOpenPage(data, isScope, read) {
   return {
     open(self) {
       const bare = self === null || (typeof self !== "object" && typeof self !== "function") || isScope(self);
@@ -7655,7 +7655,10 @@ function onOpenPage(data, isScope) {
       const from = data();
       for (const key of ["eleventy", "page"]) {
         const value = from?.[key];
-        if (value) Object.defineProperty(ctx, key, { value, writable: true, enumerable: true, configurable: true });
+        if (!value) continue;
+        const own = (value) => Object.defineProperty(ctx, key, { value, writable: true, enumerable: true, configurable: true });
+        if (read === undefined) own(value);
+        else Object.defineProperty(ctx, key, { get: () => (read(key), value), set: own, enumerable: true, configurable: true });
       }
       return ctx;
     },
@@ -8646,8 +8649,42 @@ function setupOwn(tree) {
   return own;
 }
 
-function setupSharedWhy(file, run) {
-  return `the \`webc:setup\` script of ${file} reads the page's data (${[...run.reads].map((k) => `\`${k}\``).join(", ")}), and 11ty runs it once per build with the first page's data, so every later page would get that page's values; Brrrty won't guess which page 11ty renders first`;
+// How many values `sameValue` looks at before it gives up and calls two of them different.
+const SAME_VALUE_LIMIT = 10_000;
+
+// Whether what two pages hold is the same, without running a getter or a trap: the same object (as
+// what every page shares is), or lists, dates and plain objects with the same in them.
+function sameValue(a, b, left = { n: SAME_VALUE_LIMIT }) {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || --left.n < 0) return false;
+  a = guardTarget.get(a) ?? unwrapProxy(a);
+  b = guardTarget.get(b) ?? unwrapProxy(b);
+  if (a === b) return true;
+  if (utilTypes.isProxy(a) || utilTypes.isProxy(b)) return false;
+  if (utilTypes.isDate(a) && utilTypes.isDate(b)) return Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b));
+  const proto = Object.getPrototypeOf(a);
+  if (proto !== Object.getPrototypeOf(b) || (proto !== Object.prototype && proto !== Array.prototype && proto !== null)) return false;
+  const keys = Reflect.ownKeys(a);
+  if (keys.length !== Reflect.ownKeys(b).length) return false;
+  return keys.every((k) => {
+    const x = ownDescriptor(a, k);
+    const y = ownDescriptor(b, k);
+    return y !== undefined && "value" in x && "value" in y && sameValue(x.value, y.value, left);
+  });
+}
+
+// The keys a `webc:setup` run read that `page` has another value for than the page it ran for.
+function setupDiffers(run, page) {
+  const at = (data, k) => (data !== null && typeof data === "object" && Object.hasOwn(data, k) ? ownDescriptor(data, k) : { value: undefined });
+  return [...run.reads].filter((k) => {
+    if (k === "$data") return !sameValue(run.page, page);
+    const [x, y] = [at(run.page, k), at(page, k)];
+    return !("value" in x && "value" in y && sameValue(x.value, y.value));
+  });
+}
+
+function setupSharedWhy(file, differs) {
+  return `the \`webc:setup\` script of ${file} reads the page's data (${differs.map((k) => `\`${k}\``).join(", ")}), and 11ty runs it once per build with the first page's data, so every later page would get that page's values; Brrrty won't guess which page 11ty renders first`;
 }
 
 function declaredNames(node, out) {
@@ -9437,7 +9474,9 @@ async function handle(req) {
       const earlier = setupRuns.get(key);
       if (earlier !== undefined && earlier.code === code) {
         // A later page: 11ty gives it the first page's setup, whatever its own data says.
-        if (earlier.sid !== req.sid && earlier.reads.size > 0) return { refused: setupSharedWhy(req.file, earlier) };
+        // That is this page's own too when all it read is the same here (`collections`, `_data`).
+        const differs = earlier.sid === req.sid ? [] : setupDiffers(earlier, scopeData.get(req.sid));
+        if (differs.length > 0) return { refused: setupSharedWhy(req.file, differs) };
         scopeSetup.set(req.sid, (scopeSetup.get(req.sid) ?? new Map()).set(key, earlier));
         return { okText: "null" };
       }
@@ -9453,16 +9492,25 @@ async function handle(req) {
       } catch (e) {
         return { refused: `the \`webc:setup\` script of ${req.file} failed: ${e && e.message ? e.message : e}` };
       }
-      const run = { code, file: String(req.file), sid: req.sid, page, reads: new Set(), declared: {} };
+      const run = { code, file: String(req.file), sid: req.sid, page, reads: new Set(), readCount: 0, declared: {} };
+      const read = (k) => {
+        run.reads.add(k);
+        run.readCount++;
+      };
       const has = (k) => page !== null && typeof page === "object" && Object.hasOwn(page, k);
+      // The plugin's helpers, as an expression gets them, for the page the script runs for: what one
+      // reads of `this.page` counts as read by the script.
+      const helpers = withBundleShortcodes(filterFunctions(onOpenPage(() => page, (self) => self === scope, read)));
       const scope = new Proxy({}, {
         // A `var` the script declares hoists out of this `with`: leave those names to it.
-        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || has(k) || !(k in globalThis)),
+        has: (t, k) => typeof k === "string" && !own.has(k) && (k === "$data" || k === "webc" || Object.hasOwn(helpers, k) || has(k) || !(k in globalThis)),
         get: (t, k) => {
           if (k === Symbol.unscopables) return undefined;
-          if (k === "webc") return { helpers: {}, attributes: undefined };
+          if (k === "webc") return { helpers, attributes: undefined };
+          // Over the page's data, as in @11ty/webc's `getData`.
+          if (k !== "$data" && Object.hasOwn(helpers, k)) return helpers[k];
           // Whatever the script reads that isn't its own, even if this page has no such key.
-          run.reads.add(String(k));
+          read(String(k));
           if (k === "$data") return page;
           return has(k) ? page[k] : undefined;
         },
@@ -9499,7 +9547,7 @@ async function handle(req) {
       // injected (the `webc:for` item, in `under`).
       const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
       const setup = setupRun === undefined ? {} : setupRun.declared;
-      const readsBefore = setupRun === undefined ? 0 : setupRun.reads.size;
+      const readsBefore = setupRun === undefined ? 0 : setupRun.readCount;
       const under = req.under === undefined || req.under === null ? {} : fromWire(req.under);
       const fromPage = (k) => req.pageData && page !== null && typeof page === "object" && Object.hasOwn(page, k);
       // @11ty/webc reads a variable the scope doesn't have as `undefined` (its ProxyData),
@@ -9512,6 +9560,8 @@ async function handle(req) {
           if (k in setup) return setup[k];
           if (k in under) return under[k];
           if (k === "$data") return page;
+          // A helper wins over the page's data of its name, as in @11ty/webc's `getData`.
+          if (Object.hasOwn(helpers, k)) return helpers[k];
           if (fromPage(k)) return page[k];
           return k in helpers ? helpers[k] : undefined;
         },
@@ -9524,8 +9574,9 @@ async function handle(req) {
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
         return { refused: `the expression \`${code}\` failed: ${msg}` };
       }
-      if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.reads.size > readsBefore) {
-        return { refused: setupSharedWhy(setupRun.file, setupRun) };
+      if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.readCount > readsBefore) {
+        const differs = setupDiffers(setupRun, page);
+        if (differs.length > 0) return { refused: setupSharedWhy(setupRun.file, differs) };
       }
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
