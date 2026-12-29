@@ -264,11 +264,18 @@ fn same(a: &Value, b: &Value) -> bool {
 pub(crate) struct Lists {
     /// The different ones.
     pub lists: Vec<Value>,
-    /// Which of them each order gives.
-    pub by_order: Vec<usize>,
-    /// The orders were made up for this list alone (`ListInOrders::any`), so which of them goes with
-    /// which order of another list says nothing.
-    pub made_up: bool,
+    /// The same as the numbers of their pages, and which of them each order gives.
+    pub found: crate::ListInOrders,
+}
+
+impl Lists {
+    fn orders(&self) -> crate::list_pairs::Orders<'_> {
+        crate::list_pairs::Orders {
+            lists: &self.found.lists,
+            by_order: &self.found.by_order,
+            made_up: self.found.made_up,
+        }
+    }
 }
 
 type Collections = Arc<IndexMap<String, Value>>;
@@ -343,26 +350,9 @@ impl Unsettled<'_> {
             .iter()
             .filter(|(name, _)| asked.names || asked.lists.contains(*name))
             .collect();
-        // Made when 11ty had added other pages: which order of the one goes
-        // with which of the other isn't known.
-        let mut real = read.iter().filter(|(_, l)| !l.made_up);
-        let together = real.next().map_or(1, |(_, l)| l.by_order.len());
-        if real.any(|(_, l)| l.by_order.len() != together) {
-            return None;
-        }
-        // The orders of a list that has its own go with any of the others'.
-        let orders = read.iter().map(|(_, l)| l.by_order.len()).max();
-        let orders = orders.unwrap_or(1);
-        let mut seen = HashSet::new();
+        let orders: Vec<_> = read.iter().map(|(_, l)| l.orders()).collect();
         let mut tries: Vec<IndexMap<String, Value>> = Vec::new();
-        for n in 0..orders {
-            let which: Vec<usize> = read
-                .iter()
-                .map(|(_, l)| l.by_order[n % l.by_order.len()])
-                .collect();
-            if !seen.insert(which.clone()) {
-                continue;
-            }
+        for which in crate::list_pairs::together(&orders, self.max_tries)? {
             let mut c = self.base.as_ref().clone();
             for ((name, l), at) in read.iter().zip(which) {
                 c.insert((*name).clone(), l.lists[at].clone());
