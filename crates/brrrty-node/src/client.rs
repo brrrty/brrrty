@@ -1362,6 +1362,11 @@ impl Worker {
         } else {
             cmd.env("BRRRTY_MARKDOWN_INDENTED_CODE", "1");
         }
+        if brrrty_js::eleventy_version(root).liquid_uses_js_truthiness() {
+            cmd.env("BRRRTY_LIQUID_JS_TRUTHY", "1");
+        } else {
+            cmd.env_remove("BRRRTY_LIQUID_JS_TRUTHY");
+        }
         if let Some(walk) = &walk {
             cmd.env("BRRRTY_JS_EXPORTS", "walk");
             cmd.env("BRRRTY_JS_WALK_WHY", &walk.why);

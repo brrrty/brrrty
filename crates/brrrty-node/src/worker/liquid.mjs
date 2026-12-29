@@ -281,6 +281,8 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       root: [directories.includes, directories.input],
       extname: ".liquid",
       strictFilters: true,
+      // 11ty's default from 4.0.0-alpha.5; Rust decides, as for its own Liquid.
+      ...(process.env.BRRRTY_LIQUID_JS_TRUTHY ? { jsTruthy: true } : {}),
       ...(timezoneOffset === undefined ? {} : { timezoneOffset }),
     });
     // Also when a tag gets to them through the engine.

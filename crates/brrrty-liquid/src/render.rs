@@ -141,6 +141,17 @@ impl<'a> Renderer<'a> {
         self.engine.options.timezone
     }
 
+    /// LiquidJS's `isTruthy`: `false`, `null` and `undefined` are false, and with the
+    /// `jsTruthy` option so is whatever else JavaScript takes as false.
+    pub fn truthy(&self, v: &Val) -> bool {
+        let value = v.to_value();
+        if self.engine.js_truthy {
+            value.js_truthy()
+        } else {
+            value.liquid_truthy()
+        }
+    }
+
     /// LiquidJS's `renderTemplates`: stops after any node that calls
     /// `break` or `continue`, leaving the flag for the enclosing loop.
     pub fn render_nodes(&mut self, nodes: &[Node], out: &mut String) -> R<()> {
@@ -460,11 +471,14 @@ impl<'a> Renderer<'a> {
                     BinaryOp::Ge => ops::compare(Cmp::Ge, &l, &r, tz),
                     BinaryOp::Le => ops::compare(Cmp::Le, &l, &r, tz),
                     BinaryOp::Contains => ops::contains(&l, &r, tz),
-                    BinaryOp::And => l.truthy() && r.truthy(),
-                    BinaryOp::Or => l.truthy() || r.truthy(),
+                    BinaryOp::And => self.truthy(&l) && self.truthy(&r),
+                    BinaryOp::Or => self.truthy(&l) || self.truthy(&r),
                 })
             }
-            Expr::Not { operand, .. } => Val::bool(!self.eval(operand)?.truthy()),
+            Expr::Not { operand, .. } => {
+                let v = self.eval(operand)?;
+                Val::bool(!self.truthy(&v))
+            }
             Expr::Missing { .. } => Val::undefined(),
         })
     }
