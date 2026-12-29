@@ -2057,3 +2057,89 @@ module.exports = { eleventyComputed: { stamp: (d) => new Stamp(d.page.date.getTi
     let feed = fs::read_to_string(t.path().join("_site/feed/index.html")).unwrap();
     assert_eq!(feed, "<p>a</p>,<p>b</p>");
 }
+
+/// A site whose `.foo` pages have a `getData` function, so Brrrty can't tell when 11ty adds them,
+/// and whose `index.njk` lists the names in `collections`. `get` is what `getData` returns.
+fn names_site(version: Option<&str>, get: &str, front: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  c.addFilter("names", (collections) => Object.keys(collections).join(","));
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{
+    outputFileExtension: "css",
+    getData: async () => ({get}),
+    compileOptions: {{ permalink: () => (data) => `${{data.page.filePathStem}}.css` }},
+    compile: (text) => () => text,
+  }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let package = version.map(|v| format!(r#"{{"name":"@11ty/eleventy","version":"{v}"}}"#));
+    let source = format!("{front}a{{}}");
+    let mut files = vec![
+        ("eleventy.config.js", config.as_str()),
+        ("src/_includes/l.njk", "{{ content | safe }}"),
+        ("src/a.foo", source.as_str()),
+        ("src/p.md", "---\ntags: [one]\n---\np\n"),
+        ("src/q.md", "---\ntags: [two]\n---\nq\n"),
+        ("src/index.njk", "{{ collections | names }}"),
+    ];
+    if let Some(package) = &package {
+        files.push(("node_modules/@11ty/eleventy/package.json", package));
+    }
+    site(&files)
+}
+
+/// Such a page, out of every collection, with no tags and no layout, moves no name wherever 11ty
+/// adds it (eleventy-sass). The names are what real 11ty 2.0.1 and 3.1.8 write.
+#[test]
+fn a_getdata_page_left_out_of_collections_does_not_hide_the_order_of_their_names() {
+    if !has_node() {
+        return;
+    }
+    for get in [
+        "{ eleventyComputed: { eleventyExcludeFromCollections: true } }",
+        "{ eleventyComputed: { layout: false, eleventyExcludeFromCollections: true } }",
+        "{ eleventyExcludeFromCollections: true }",
+    ] {
+        for (version, names) in [(None, "one,two,all"), (Some("2.0.1"), "all,one,two")] {
+            let t = names_site(version, get, "");
+            let o = build(t.path());
+            assert!(o.status.success(), "{get} {version:?}: {}", text(&o));
+            let index = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
+            assert_eq!(index, names, "{get} {version:?}");
+            let css = fs::read_to_string(t.path().join("_site/a.css")).unwrap();
+            assert_eq!(css, "a{}");
+        }
+    }
+}
+
+/// One that is in `collections.all`, has a tag, imports a collection or has a layout can move the
+/// names, or other pages: the list is still refused.
+#[test]
+fn a_getdata_page_that_can_move_the_names_still_refuses_their_list() {
+    if !has_node() {
+        return;
+    }
+    let out = "eleventyComputed: { eleventyExcludeFromCollections: true }";
+    for (get, front) in [
+        ("{}".to_string(), ""),
+        (format!("{{ {out} }}"), "---\ntags: [zed]\n---\n"),
+        (format!("{{ {out}, tags: ['zed'] }}"), ""),
+        (
+            format!("{{ {out}, eleventyImport: {{ collections: ['two'] }} }}"),
+            "",
+        ),
+        (format!("{{ {out} }}"), "---\nlayout: l.njk\n---\n"),
+    ] {
+        let t = names_site(None, &get, front);
+        let o = build(t.path());
+        let said = text(&o);
+        assert!(!o.status.success(), "{get} {front:?}: {said}");
+        assert!(
+            said.contains("lists the names in `collections`"),
+            "{get} {front:?}: {said}"
+        );
+    }
+}
