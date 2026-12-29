@@ -55,6 +55,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/images.mjs"),
     "\n",
+    include_str!("worker/encoded.mjs"),
+    "\n",
     include_str!("worker/with_locals.mjs"),
     "\n",
     include_str!("worker/main.mjs"),
@@ -742,6 +744,8 @@ pub struct Worker {
     load_handles: u64,
     /// [`Worker::missed_files`] of the loads, for the replay check's workers.
     load_missed: Json,
+    /// The images sharp wrote, as of the last [`Worker::missed_files`].
+    encoded: Json,
     /// `--input` and `--output`: the directories a plugin reads from the config's `directories`.
     cli_dirs: (Option<String>, Option<String>),
     /// The replay check's two workers: their Node starts with this
@@ -1394,6 +1398,7 @@ impl Worker {
             phase: Phase::Loading,
             load_handles: 0,
             load_missed: Json::Null,
+            encoded: json!([]),
             cli_dirs: (None, None),
             replays,
             starters: Vec::new(),
@@ -2999,6 +3004,7 @@ impl Worker {
             return Ok(Json::Array(Vec::new()));
         }
         let mut frame = self.exchange(&op_text("missedFiles", |_| {}), None, "the files")?;
+        self.encoded = frame.head["encoded"].take();
         Ok(frame.head["missed"].take())
     }
 
@@ -3028,6 +3034,7 @@ impl Worker {
         records.append(&mut rest);
         let mut calls = crate::replay::Calls {
             missed: Json::Null,
+            encoded: Json::Null,
             feeds: Vec::new(),
             replayed: self.replayed,
             lines_sent: self.lines_sent,
@@ -3070,6 +3077,8 @@ impl Worker {
             return Err("one wrote a file or ran a program");
         }
         calls.missed = frame.head["missed"].take();
+        self.encoded = frame.head["encoded"].take();
+        calls.encoded = self.encoded.clone();
         self.calls_missed.push(calls.missed.clone());
         calls.feeds = crate::replay::feeds(&calls.records);
         let before = std::mem::replace(&mut self.replayed, made.len());
@@ -3166,6 +3175,7 @@ impl Worker {
             global_end: self.global_end,
             load_handles: self.load_handles,
             missed: std::mem::take(&mut self.load_missed),
+            encoded: self.encoded.clone(),
             plain: self.frozen,
             // The replays load every file again, several in one request:
             // none of it should take longer than all of it did here.
@@ -3300,6 +3310,7 @@ impl Worker {
             records.append(&mut rest);
             let calls = Arc::new(crate::replay::Calls {
                 missed,
+                encoded: w.encoded.clone(),
                 replayed,
                 lines_sent: if fresh { 0 } else { w.lines_sent },
                 more: false,

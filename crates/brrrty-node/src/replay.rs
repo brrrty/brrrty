@@ -113,6 +113,8 @@ pub(crate) struct Loads {
     pub load_handles: u64,
     /// The files the loads looked for and didn't find, and how often (see [`hide`]).
     pub missed: Json,
+    /// The images sharp wrote by then (see the worker's `encoded.mjs`).
+    pub encoded: Json,
     /// The first run gave lists and items as frozen stand-ins: the replay does as it did.
     pub plain: bool,
     /// How long the first run's loads took, all of them.
@@ -135,6 +137,8 @@ pub(crate) struct Calls {
     pub load_handles: u64,
     /// The files the calls looked for and didn't find, and how often (see [`hide`]).
     pub missed: Json,
+    /// The images sharp wrote so far, the loads' among them.
+    pub encoded: Json,
     /// The longest any request took the first time.
     pub slowest: Duration,
     /// Definitions holding functions calls made, by root.
@@ -188,9 +192,9 @@ pub(crate) enum Failure {
 }
 
 /// The worker answers "not there" for these files as often as the first run was told so: the
-/// first run wrote them after it had looked.
-fn hide(w: &mut Worker, missed: &Json) -> Result<(), Failure> {
-    let text = json!({"op": "hideFiles", "missed": missed}).to_string();
+/// first run wrote them after it had looked. `encoded` are the images it needn't make again.
+fn hide(w: &mut Worker, missed: &Json, encoded: &Json) -> Result<(), Failure> {
+    let text = json!({"op": "hideFiles", "missed": missed, "encoded": encoded}).to_string();
     send(w, &text, None).map(|_| ())
 }
 
@@ -487,7 +491,7 @@ fn work_with(
     // reverse of the build's order in one worker, and rotated by one
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
-    hide(w, &loads.missed)?;
+    hide(w, &loads.missed, &loads.encoded)?;
     let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
         let begun = send(
             w,
@@ -530,7 +534,7 @@ fn work_with(
                     // The build has made them all.
                     compare_early(&calls, got)?;
                 }
-                let done = hide(w, &calls.missed)
+                let done = hide(w, &calls.missed, &calls.encoded)
                     .and_then(|()| replay(w, &calls, orders, &mut Vec::new()));
                 if !calls.more || orders.only_start {
                     return done;
@@ -566,7 +570,7 @@ fn planned(w: &mut Worker, calls: &Calls, orders: Orders) -> Result<Early, Failu
     };
     let mut got = Vec::new();
     leave(w, true)?;
-    hide(w, &calls.missed)?;
+    hide(w, &calls.missed, &calls.encoded)?;
     replay(w, calls, orders, &mut got)?;
     leave(w, false)?;
     Ok(got)
