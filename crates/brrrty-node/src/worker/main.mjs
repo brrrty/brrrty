@@ -9576,6 +9576,11 @@ async function handle(req) {
           // A helper wins over the page's data of its name, as in @11ty/webc's `getData`.
           if (Object.hasOwn(helpers, k)) return helpers[k];
           if (fromPage(k)) return page[k];
+          // plugin-webc's helpers write these two on the global object when they are called by name,
+          // and 11ty's page renders take turns, so here it is the page that called one last.
+          if (!req.pageData && (k === "page" || k === "eleventy")) {
+            throw refuse(`is \`${k}\` in a component that isn't given it, which in 11ty is that of whichever page called a filter last, often another page; \`$data.${k}\` is this page's`);
+          }
           // Only `this.<name>` gets here for one of JavaScript's own.
           return k in helpers ? helpers[k] : globalThis[k];
         },
