@@ -63,9 +63,11 @@ pub const UNPREPROCESSED: &str = "$unpreprocessed";
 pub const FRONT_MATTER: &str = "$frontMatter";
 
 /// How many keys `o` shows: its length, without the hidden keys a collection item carries for
-/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]). A withholding object may show more than it
+/// has, so counting it is a trap, whoever counts.
 pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
     note_item_listed(o);
+    list_withheld(o);
     o.len()
         - [UNPREPROCESSED, FRONT_MATTER]
             .iter()
