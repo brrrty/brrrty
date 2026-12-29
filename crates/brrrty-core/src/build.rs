@@ -3375,7 +3375,36 @@ fn collections_problem(
 }
 
 /// The problem for a page that read data Brrrty doesn't supply yet.
+///
+/// A function from JavaScript data that failed is only the answer when nothing else is: whatever
+/// else the page couldn't read gave it `undefined`, and the function may have thrown on that,
+/// where 11ty hands it the real value. So a new reason belongs in [`unread_data_problem`].
 fn missing_data_problem(
+    undefined: &BTreeSet<String>,
+    withheld: &[(String, Withheld)],
+    data_dir: &Path,
+    state: CollectionsState<'_>,
+) -> Option<Problem> {
+    unread_data_problem(undefined, withheld, data_dir, state)
+        .or_else(|| failed_function_problem(undefined))
+}
+
+/// The problem for a page that used a function from JavaScript data Brrrty couldn't call, or
+/// that threw.
+fn failed_function_problem(undefined: &BTreeSet<String>) -> Option<Problem> {
+    let why = undefined
+        .iter()
+        .find_map(|n| n.strip_prefix(brrrty_js::functions::FUNCTION_PREFIX))?;
+    Some(
+        Problem::error(codes::JS_DATA_FUNCTION, why.to_string()).with_help(
+            "11ty runs this in its own JavaScript, where Brrrty can't follow it. Call the function with plain values, or move the call into the data file.",
+        ),
+    )
+}
+
+/// The problem for a page that read a value Brrrty couldn't give it: everything
+/// [`missing_data_problem`] reports but a failed function.
+fn unread_data_problem(
     undefined: &BTreeSet<String>,
     withheld: &[(String, Withheld)],
     data_dir: &Path,
@@ -3429,18 +3458,6 @@ fn missing_data_problem(
         return Some(Problem::error(codes::JS_DATA_VALUE, why.to_string()).with_help(
             "Give the data file plain values there: objects, arrays, strings, numbers, booleans, null or Dates. Or read only the plain parts of the data in the page. For a luxon DateTime, use .toJSDate() or a formatted string.",
         ));
-    }
-    // A function from JavaScript data the page couldn't use. After the values above: reading one
-    // of them gives `undefined`, and a function may then throw on what 11ty would never hand it.
-    if let Some(why) = undefined
-        .iter()
-        .find_map(|n| n.strip_prefix(brrrty_js::functions::FUNCTION_PREFIX))
-    {
-        return Some(
-            Problem::error(codes::JS_DATA_FUNCTION, why.to_string()).with_help(
-                "11ty runs this in its own JavaScript, where Brrrty can't follow it. Call the function with plain values, or move the call into the data file.",
-            ),
-        );
     }
     if let Some(p) = collections_problem(undefined, state) {
         return Some(p);
