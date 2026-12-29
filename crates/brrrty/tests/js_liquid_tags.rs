@@ -329,13 +329,8 @@ fn a_write_that_an_after_handler_reads_is_an_error() {
         );
         let (ok, text) = s.build(Some(&m));
         assert!(!ok, "{kept}: {text}");
-        // `k` is first given in a render, so that handler is refused before it can read.
-        if kept == object {
-            assert!(text.contains("reads `read`, which changed"), "{text}");
-        } else {
-            assert!(text.contains("src/m.liquid"), "{kept}: {text}");
-            assert!(text.contains("a tag here writes"), "{kept}: {text}");
-        }
+        assert!(text.contains("src/m.liquid"), "{kept}: {text}");
+        assert!(text.contains("a tag here writes"), "{kept}: {text}");
     }
 }
 

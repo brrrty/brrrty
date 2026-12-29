@@ -1,5 +1,5 @@
-//! An `eleventy.after` handler that reads what the pages' renders noted would see it in Brrrty's
-//! order, not 11ty's, so the build is refused (brrrty#1269).
+//! An `eleventy.after` handler that reads what the pages' renders noted sees it as 11ty's order
+//! leaves it, or isn't run (brrrty#1269).
 
 use std::fs;
 use std::process::{Command, Output};
@@ -35,6 +35,7 @@ fn build(setup: &str, render: &str, extra: &[(&str, &str)]) -> (tempfile::TempDi
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
         .arg("build")
+        .env("BRRRTY_JS_TRACE", "1")
         .env_remove("BRRRTY_NODE")
         .output()
         .expect("run brrrty");
@@ -54,29 +55,33 @@ fn refused(o: &Output, name: &str) {
     assert!(!o.status.success(), "{out}");
     assert!(
         out.contains("eleventy.after handler (eleventy.config.js:")
-            && out.contains(&format!(
-                "reads `{name}`, which changed while the pages rendered"
-            )),
+            && out.contains(&format!("reads `{name}`, which the pages' renders change")),
         "{out}"
     );
 }
 
-const WRITES_LOG: &str =
-    r#"c.on("eleventy.after", () => fs.writeFileSync("_site/log.txt", log.join("|")));"#;
+/// The build passes and the handler wrote `want` to `n`.
+fn wrote(t: &tempfile::TempDir, o: &Output, want: &str) {
+    assert!(o.status.success(), "{}", text(o));
+    let got = fs::read_to_string(t.path().join("n")).unwrap();
+    assert_eq!(got, want, "{}", text(o));
+}
+
+const WRITES_LOG: &str = r#"c.on("eleventy.after", () => fs.writeFileSync("n", log.join("|")));"#;
+const URLS: &str = "/a/|/b/|/c/|/d/|/e/|/f/|/g/|/h/";
 
 #[test]
-fn a_log_of_the_pages_urls_is_refused() {
+fn a_log_of_the_pages_urls_is_in_11tys_order() {
     if !has_node() {
         return;
     }
     let setup = format!("const log = [];\n  {WRITES_LOG}");
     let (t, o) = build(&setup, "log.push(d.page.url);", &[]);
-    refused(&o, "log");
-    assert!(!t.path().join("_site/log.txt").exists());
+    wrote(&t, &o, URLS);
 }
 
 #[test]
-fn a_log_of_pages_that_read_content_is_refused() {
+fn a_log_of_pages_that_read_content_is_in_11tys_order_or_refused() {
     if !has_node() {
         return;
     }
@@ -84,59 +89,137 @@ fn a_log_of_pages_that_read_content_is_refused() {
     let render =
         "log.push(d.page.url); for (const p of d.collections.posts || []) p.templateContent;";
     let post = "---\ntags: posts\n---\nhi\n";
-    let (_t, o) = build(&setup, render, &[("src/p.md", post), ("src/q.md", post)]);
-    refused(&o, "log");
+    let (t, o) = build(&setup, render, &[("src/p.md", post), ("src/q.md", post)]);
+    if o.status.success() {
+        wrote(&t, &o, URLS);
+    } else {
+        refused(&o, "log");
+        assert!(!t.path().join("n").exists());
+    }
 }
 
 #[test]
-fn state_reached_by_another_way_is_refused() {
+fn state_reached_by_another_way_is_in_11tys_order() {
     if !has_node() {
         return;
     }
-    // A counter, a list behind a helper, one on the global object and one in a module.
-    for (setup, render, name) in [
+    // Behind a helper, on the global object, in a module, bound, behind a getter, on a prototype,
+    // and in what `console` is given.
+    let push = "log.push(d.page.url);";
+    for (setup, render) in [
         (
-            r#"c.on("eleventy.after", () => fs.writeFileSync("n", String(count)));"#,
-            "count++;",
-            "count",
+            r#"const dump = () => log.join("|"); c.on("eleventy.after", () => fs.writeFileSync("n", dump()));"#,
+            push,
         ),
         (
-            r#"const log = []; const dump = () => log.join(); c.on("eleventy.after", () => fs.writeFileSync("n", dump()));"#,
-            "log.push(d.page.url);",
-            "dump",
-        ),
-        (
-            r#"global.log = []; c.on("eleventy.after", () => fs.writeFileSync("n", global.log.join()));"#,
+            r#"global.log = []; c.on("eleventy.after", () => fs.writeFileSync("n", global.log.join("|")));"#,
             "global.log.push(d.page.url);",
-            "log",
+        ),
+        (
+            r#"global.log = []; c.on("eleventy.after", () => fs.writeFileSync("n", global["log"].join("|")));"#,
+            "global.log.push(d.page.url);",
         ),
         (
             r#"const store = require("./store.js"); c.on("eleventy.after", () => fs.writeFileSync("n", store.all()));"#,
             "require(\"./store.js\").add(d.page.url);",
-            "store",
+        ),
+        (
+            r#"c.on("eleventy.after", function () { fs.writeFileSync("n", this.log.join("|")); }.bind({ log }));"#,
+            push,
+        ),
+        (
+            r#"const o = { get all() { return log.join("|"); } }; c.on("eleventy.after", () => fs.writeFileSync("n", o.all));"#,
+            push,
+        ),
+        (
+            r#"class Dump { all() { return log.join("|"); } } const o = new Dump(); c.on("eleventy.after", () => fs.writeFileSync("n", o.all()));"#,
+            push,
+        ),
+        (
+            r#"c.on("eleventy.after", () => console.log((fs.writeFileSync("n", log.join("|")), 1)));"#,
+            push,
         ),
     ] {
-        let setup = format!("let count = 0;\n  {setup}");
-        let store = "const seen = new Set();\nexports.add = (u) => seen.add(u);\nexports.all = () => [...seen].join();\n";
-        let (_t, o) = build(&setup, render, &[("store.js", store)]);
-        refused(&o, name);
+        let setup = format!("const log = [];\n  {setup}");
+        let store = "const seen = new Set();\nexports.add = (u) => seen.add(u);\nexports.all = () => [...seen].join(\"|\");\n";
+        let (t, o) = build(&setup, render, &[("store.js", store)]);
+        wrote(&t, &o, URLS);
     }
 }
 
 #[test]
-fn a_handler_that_reads_no_state_of_the_renders_runs() {
+fn state_that_no_order_changes_is_built_side_by_side() {
     if !has_node() {
         return;
     }
-    // `log` changes, but only `console` is given it.
-    let setup = r#"const log = []; const name = "done"; const kept = [name];
-  c.on("eleventy.after", ({ results }) => {
-    console.log(log.length);
-    fs.writeFileSync("n", kept.join() + results.length);
-  });"#;
-    let (t, o) = build(setup, "log.push(d.page.url);", &[]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(t.path().join("n")).unwrap(), "done8");
+    for (setup, render, want) in [
+        (
+            r#"c.on("eleventy.after", () => fs.writeFileSync("n", String(count)));"#,
+            "count++;",
+            "8",
+        ),
+        // It never reads what the renders left.
+        (
+            r#"c.on("eleventy.after", () => { log.clear(); count = 0; fs.writeFileSync("n", "done"); });"#,
+            "log.add(d.page.url); count = d.page.url;",
+            "done",
+        ),
+        // Only `console` is given it.
+        (
+            r#"c.on("eleventy.after", ({ results }) => { console.log(log.size, [...log].join()); fs.writeFileSync("n", String(results.length)); });"#,
+            "log.add(d.page.url);",
+            "8",
+        ),
+    ] {
+        let setup = format!("let count = 0; const log = new Set();\n  {setup}");
+        let (t, o) = build(&setup, render, &[]);
+        wrote(&t, &o, want);
+        assert!(!text(&o).contains("one page at a time"), "{}", text(&o));
+    }
+}
+
+#[test]
+fn a_registry_a_filter_fills_is_built() {
+    if !has_node() {
+        return;
+    }
+    let setup = r#"const cards = new Map();
+  c.addFilter("card", (u) => { cards.set(u, u.length); return u; });
+  c.on("eleventy.after", () => fs.writeFileSync("n", [...cards.keys()].sort().join("|")));"#;
+    let page = "{{ page.url | card }}";
+    let (t, o) = build(setup, "", &[("src/y.njk", page), ("src/z.njk", page)]);
+    wrote(&t, &o, "/y/|/z/");
+}
+
+/// 11ty renders the layouts of all pages side by side, so one page's outer layout may come after
+/// another's inner one.
+#[test]
+fn a_log_that_two_layouts_of_a_page_write_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let setup = format!(
+        "const log = []; c.addFilter(\"note\", (u, at) => {{ log.push(at + u); return u; }});\n  {WRITES_LOG}"
+    );
+    let page = "---\nlayout: in.njk\n---\nx";
+    let (t, o) = build(
+        &setup,
+        "",
+        &[
+            ("src/y.njk", page),
+            ("src/z.njk", page),
+            (
+                "src/_includes/in.njk",
+                "---\nlayout: out.njk\n---\n{{ page.url | note('in') }}{{ content | safe }}",
+            ),
+            (
+                "src/_includes/out.njk",
+                "{{ page.url | note('out') }}{{ content | safe }}",
+            ),
+        ],
+    );
+    refused(&o, "log");
+    assert!(!t.path().join("n").exists());
 }
 
 #[test]
@@ -148,6 +231,55 @@ fn what_a_collection_notes_is_as_11ty_would() {
   c.addCollection("every", (api) => { tags.push("made"); return api.getAll(); });
   c.on("eleventy.after", () => fs.writeFileSync("n", tags.join()));"#;
     let (t, o) = build(setup, "", &[]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fs::read_to_string(t.path().join("n")).unwrap(), "made");
+    wrote(&t, &o, "made");
+}
+
+/// 11ty renders every page's content before the first layout.
+#[test]
+fn a_log_of_contents_and_layouts_is_in_11tys_order() {
+    if !has_node() {
+        return;
+    }
+    let setup = format!(
+        "const log = []; c.addFilter(\"note\", (u, at) => {{ log.push(at + u); return u; }});\n  {WRITES_LOG}"
+    );
+    let page = "---\nlayout: in.njk\n---\n{{ page.url | note('c') }}";
+    let layout = "{{ page.url | note('in') }}{{ content | safe }}";
+    let files = [
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        ("src/_includes/in.njk", layout),
+    ];
+    let (t, o) = build(&setup, "", &files);
+    wrote(&t, &o, "c/y/|c/z/|in/y/|in/z/");
+}
+
+/// Looking at the state costs the same however many collections there are, and Node's own modules
+/// aren't looked into.
+#[test]
+fn the_state_is_looked_at_a_fixed_number_of_times() {
+    if !has_node() {
+        return;
+    }
+    let looks = |collections: usize| {
+        let setup = format!(
+            "for (let i = 0; i < {collections}; i++) c.addCollection(\"c\" + i, (api) => api.getAll());\n  c.on(\"eleventy.after\", () => fs.writeFileSync(\"n\", \"done\"));"
+        );
+        let (t, o) = build(&setup, "", &[]);
+        wrote(&t, &o, "done");
+        let out = text(&o);
+        let notes: Vec<String> = (out.lines())
+            .filter(|l| l.contains("what the after handlers read"))
+            .map(str::to_string)
+            .collect();
+        assert!(!notes.is_empty(), "{out}");
+        for n in &notes {
+            let functions = n.split(", ").last().unwrap().split(' ').next().unwrap();
+            assert!(functions.parse::<usize>().unwrap() <= 5, "{n}");
+        }
+        notes.len()
+    };
+    let few = looks(1);
+    assert!(few <= 2, "{few}");
+    assert_eq!(few, looks(10));
 }

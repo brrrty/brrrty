@@ -816,6 +816,32 @@ fn a_name_page_has_what_a_later_collection_writes_onto_the_items_it_paginates() 
     }
 }
 
+/// Brrrty calls a collection once for each order 11ty may add its pages in. 11ty calls it once, so an
+/// `eleventy.after` handler doesn't write what several calls noted (brrrty#1269).
+#[test]
+fn an_after_handler_does_not_see_the_collections_other_calls() {
+    if !has_node() {
+        return;
+    }
+    let config = config_with(
+        "const log = []; config.addCollection('mine', (api) => { log.push('k'); return api.getAll().map((p) => p.url).sort(); });\n  config.on('eleventy.after', () => process.getBuiltinModule('fs').writeFileSync('n', log.join()));",
+    );
+    let t = site(&[
+        ("eleventy.config.js", &config),
+        (
+            "src/tag-pages.njk",
+            &kept(KEPT[1], "", "{{ tag }} {{ collections.mine | join }}"),
+        ),
+    ]);
+    let (o, out) = build_with(&t, "build", &[("BRRRTY_JS_TRACE", "1")]);
+    assert!(out.contains("collection mine tried in"), "{out}");
+    let n = fs::read_to_string(t.path().join("n")).ok();
+    assert!(
+        !o.status.success() && n.is_none() || n.as_deref() == Some("k"),
+        "{n:?} {out}"
+    );
+}
+
 /// The corpus harness seeds `Math.random`, and then pages are rendered one at a time so that each
 /// draws the number it does in 11ty. No function keeps anything between calls there, so pages are
 /// tried in several orders as in any other build.
