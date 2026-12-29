@@ -530,10 +530,12 @@ mod tests {
             ("\n  e: \"one\n\"", "one ", "one "),
             ("\n  - \"one\n\"\n  - two", "one ", "one "),
         ] {
-            let scalar = |v: Value| match v {
-                Value::Object(o) => o["e"].clone(),
-                Value::Array(a) => a[0].clone(),
-                v => v,
+            // The string itself, or the one in the object or list that holds it.
+            let scalar = |v: Value| {
+                [v.get("e"), v.index(&Value::Number(0.0)), v]
+                    .into_iter()
+                    .find(|v| matches!(v, Value::String(s) if s.len() > 1))
+                    .unwrap()
             };
             assert_eq!(scalar(vk(text)), Value::String(old.into()), "2.x: {text:?}");
             assert_eq!(scalar(v(text)), Value::String(new.into()), "3.x: {text:?}");
