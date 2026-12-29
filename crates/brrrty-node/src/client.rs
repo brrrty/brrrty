@@ -337,10 +337,7 @@ type Planned = (Vec<Request<'static>>, Shape, Option<PageId>, &'static str);
 /// What a worker's threads share: Node itself, and where its frames go.
 pub(crate) struct Mux {
     child: Mutex<Child>,
-    stdin: Mutex<Option<ChildStdin>>,
-    /// Where lines for stdin go while another thread holds it (the replay check, which writes
-    /// its requests ahead).
-    stdin_lines: Mutex<Option<mpsc::Sender<String>>>,
+    stdin: Mutex<Option<Requests>>,
     /// Where Brrrty answers the worker's questions (a filter a JavaScript
     /// template calls on `this`).
     answers: Mutex<Option<Box<dyn Write + Send>>>,
@@ -353,6 +350,93 @@ pub(crate) struct Mux {
     notes: Mutex<Notes>,
     /// When the first note comes, and then how often.
     note_times: Mutex<(Duration, Duration)>,
+}
+
+/// Node's stdin.
+enum Requests {
+    /// The build's own Node: a line is written when the call returns.
+    Now(ChildStdin),
+    /// A replay's: a thread that lives as long as its Node writes the lines. Node may stop reading
+    /// requests while it waits for an answer to a question of its own, so who reads its frames
+    /// must never wait for a request to be written.
+    Queued {
+        lines: mpsc::Sender<QueuedLine>,
+        /// Nothing more is wanted of Node but what is [`Requests::keep`]t.
+        over: Arc<AtomicBool>,
+    },
+}
+
+struct QueuedLine {
+    text: Arc<str>,
+    /// Written even when the replay is over.
+    keep: bool,
+}
+
+impl Requests {
+    fn queued(mut stdin: ChildStdin) -> std::io::Result<Requests> {
+        let (lines, rx) = mpsc::channel::<QueuedLine>();
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = over.clone();
+        std::thread::Builder::new()
+            .name("brrrty-node-requests".into())
+            .spawn(move || {
+                for line in rx {
+                    if !line.keep && is_over.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let sent = stdin
+                        .write_all(line.text.as_bytes())
+                        .and_then(|()| stdin.write_all(b"\n"));
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Requests::Queued { lines, over })
+    }
+
+    /// Send a line. `Err`: Node reads no more.
+    fn send(&mut self, text: Arc<str>) -> std::io::Result<()> {
+        self.put(text, false)
+    }
+
+    /// Send a line that Node needs even when the replay is over.
+    fn keep(&mut self, text: Arc<str>) -> std::io::Result<()> {
+        self.put(text, true)
+    }
+
+    fn put(&mut self, text: Arc<str>, keep: bool) -> std::io::Result<()> {
+        match self {
+            Requests::Now(stdin) => {
+                let mut bytes = Vec::with_capacity(text.len() + 1);
+                bytes.extend_from_slice(text.as_bytes());
+                bytes.push(b'\n');
+                stdin.write_all(&bytes).and_then(|()| stdin.flush())
+            }
+            Requests::Queued { lines, .. } => lines
+                .send(QueuedLine { text, keep })
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    /// Send several lines, each with its line end.
+    fn send_all(&mut self, text: &str) -> std::io::Result<()> {
+        match self {
+            Requests::Now(stdin) => stdin
+                .write_all(text.as_bytes())
+                .and_then(|()| stdin.flush()),
+            Requests::Queued { .. } => self.send(text.trim_end_matches('\n').into()),
+        }
+    }
+}
+
+impl Drop for Requests {
+    /// Node's stdin closes, once what is being written is.
+    fn drop(&mut self) {
+        if let Requests::Queued { over, .. } = self {
+            over.store(true, Ordering::SeqCst);
+        }
+    }
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -496,16 +580,9 @@ impl Mux {
             frame.id,
             reply.strip_prefix('{').unwrap_or(reply)
         );
-        if let Some(lines) = locked(&self.stdin_lines).as_ref() {
-            return lines
-                .send(line)
-                .map_err(|_| "Node stopped reading requests".to_string());
-        }
         match locked(&self.stdin).as_mut() {
             Some(s) => s
-                .write_all(line.as_bytes())
-                .and_then(|_| s.write_all(b"\n"))
-                .and_then(|_| s.flush())
+                .keep(line.into())
                 .map_err(|e| format!("cannot answer Node: {e}")),
             None => Err("Node stopped reading requests".to_string()),
         }
@@ -1334,11 +1411,13 @@ impl Worker {
         let decoding = decode.clone();
         let refs = Refs::default();
         let reader_refs = refs.clone();
-        let stdin = child.stdin.take();
+        let stdin = match child.stdin.take() {
+            Some(stdin) if replay.is_some() => Some(Requests::queued(stdin).map_err(cannot)?),
+            stdin => stdin.map(Requests::Now),
+        };
         let mux = Arc::new(Mux {
             child: Mutex::new(child),
             stdin: Mutex::new(stdin),
-            stdin_lines: Mutex::new(None),
             answers: Mutex::new(answers),
             writes: Mutex::new(None),
             routes: Mutex::new(HashMap::new()),
@@ -1691,7 +1770,7 @@ impl Worker {
         for line in lines.chain(&changed.lines) {
             self.stats.definitions += 1;
             self.stats.defined += line.text.len() as u64;
-            self.write_line(&line.text)?;
+            self.write_line(line.text.clone())?;
             if line.goes_ahead()
                 && !handed
                 && let Some(replays) = &self.replays
@@ -1773,9 +1852,7 @@ impl Worker {
             }
         }
         self.stats.sent += lines.len() as u64;
-        let written = locked(&self.mux.stdin)
-            .as_mut()
-            .map(|s| s.write_all(lines.as_bytes()).and_then(|_| s.flush()));
+        let written = locked(&self.mux.stdin).as_mut().map(|s| s.send_all(&lines));
         if !matches!(written, Some(Ok(()))) {
             return Err(self.fail("Node stopped reading requests"));
         }
@@ -2711,38 +2788,38 @@ impl Worker {
         ))]
     }
 
-    /// Write one line to Node's stdin.
-    pub(crate) fn write_line(&mut self, line: &str) -> Result<(), RuntimeFailure> {
+    /// Write one line to Node's stdin, or have it written ([`Requests`]).
+    pub(crate) fn write_line(&mut self, line: impl Into<Arc<str>>) -> Result<(), RuntimeFailure> {
+        self.put_line(|s| s.send(line.into()))
+    }
+
+    /// [`Worker::write_line`], for a line that Node gets even after [`Worker::over`].
+    pub(crate) fn keep_line(&mut self, line: impl Into<Arc<str>>) -> Result<(), RuntimeFailure> {
+        self.put_line(|s| s.keep(line.into()))
+    }
+
+    fn put_line(
+        &mut self,
+        put: impl FnOnce(&mut Requests) -> std::io::Result<()>,
+    ) -> Result<(), RuntimeFailure> {
         if let Some(f) = &self.failed {
             return Err(f.clone());
         }
-        let mut bytes = Vec::with_capacity(line.len() + 1);
-        bytes.extend_from_slice(line.as_bytes());
-        bytes.push(b'\n');
-        let sent = locked(&self.mux.stdin)
-            .as_mut()
-            .map(|s| s.write_all(&bytes).and_then(|_| s.flush()));
+        let sent = locked(&self.mux.stdin).as_mut().map(put);
         if !matches!(sent, Some(Ok(()))) {
             return Err(self.fail("Node stopped reading requests"));
         }
         Ok(())
     }
 
-    /// Node's stdin, for a thread that writes requests ahead of their
-    /// replies.
-    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
-        locked(&self.mux.stdin).take()
-    }
-
-    /// Give back what [`Worker::take_stdin`] took.
-    pub(crate) fn put_stdin(&mut self, stdin: ChildStdin) {
-        *locked(&self.mux.stdin) = Some(stdin);
-    }
-
-    /// Where an answer that goes on stdin is sent while the caller holds it
-    /// ([`Worker::take_stdin`]); `None` when it no longer does.
-    pub(crate) fn answer_on(&mut self, lines: Option<mpsc::Sender<String>>) {
-        *locked(&self.mux.stdin_lines) = lines;
+    /// The replay needs none of the requests it has sent ahead any more: those Node hasn't
+    /// started are left out, and get no reply.
+    pub(crate) fn over(&mut self) {
+        if let Some(Requests::Queued { over, .. }) = locked(&self.mux.stdin).as_ref() {
+            over.store(true, Ordering::SeqCst);
+        }
+        // One that is gone runs none of them either.
+        let _ = self.keep_line(r#"{"op":"over"}"#);
     }
 
     /// The next request id, and the line that sends `text` under it, with
@@ -2815,7 +2892,7 @@ impl Worker {
         filters: &mut FilterCall<'_>,
     ) -> Result<Frame, RuntimeFailure> {
         let (id, line) = self.line_for(text, feed);
-        self.write_line(&line)?;
+        self.write_line(&*line)?;
         let mut wait = self.wait();
         let frame = loop {
             match self.next_frame(what, &mut wait) {
@@ -4752,7 +4829,7 @@ impl Drop for Worker {
             .iter_mut()
             .for_each(crate::replay::Handle::stop);
         if let Some(mut stdin) = locked(&self.mux.stdin).take() {
-            let _ = stdin.write_all(b"{\"op\":\"bye\"}\n");
+            let _ = stdin.keep(r#"{"op":"bye"}"#.into());
         }
         // Node finishes what a plugin left running (see the worker's `settled`) before it exits.
         let deadline = Instant::now() + Duration::from_secs(20);

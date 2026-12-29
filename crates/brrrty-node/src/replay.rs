@@ -56,7 +56,6 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -502,11 +501,14 @@ fn work(
     out
 }
 
-/// Have the Node wait until what the site's code started writing is written. The replies to the
-/// requests a check that ended early had sent ahead come first, and are left unread.
+/// Have the Node wait until what the site's code started writing is written. After a check that
+/// ended early, the reply to the request Node was running comes first, and is left unread; that
+/// request may ask for a filter before it ends.
 fn finish_writes(w: &mut Worker) {
+    // For all of it: a request that doesn't end is not waited for either.
+    w.deadline = Some(STOP_WITHIN);
     let (id, line) = w.line_for(r#"{"op":"filesWritten"}"#, None);
-    if w.write_line(&line).is_err() {
+    if w.keep_line(line).is_err() {
         return;
     }
     let mut wait = w.wait();
@@ -571,7 +573,7 @@ fn work_with(
         match rx.recv() {
             Ok(Msg::Line(line)) => {
                 if early.is_ok()
-                    && let Err(f) = w.write_line(&line)
+                    && let Err(f) = w.write_line(line)
                 {
                     early = Err(Failure::Runtime(f));
                 }
@@ -1427,7 +1429,7 @@ fn replay(
             return Err(stopped());
         }
         for &i in &phase.lines {
-            w.write_line(&calls.lines[i].text)
+            w.write_line(calls.lines[i].text.clone())
                 .map_err(Failure::Runtime)?;
             st.changed = i + 1;
         }
@@ -1504,197 +1506,164 @@ fn ahead(
     early: &mut Early,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u64>, Failure> {
-    let Some(mut stdin) = w.take_stdin() else {
-        return Err(runtime("the replay check's Node stopped reading requests"));
-    };
-    let (tx, rx) = mpsc::channel::<String>();
-    let (out, stdin) = std::thread::scope(|s| {
-        // The requests go from a thread of their own: Node may stop
-        // reading them while it waits for an answer to a question of its
-        // own, and this thread must be free to answer.
-        let writer = s.spawn(move || {
-            for line in rx {
-                if stdin
-                    .write_all(line.as_bytes())
-                    .and_then(|()| stdin.write_all(b"\n"))
-                    .is_err()
-                {
-                    break;
-                }
+    let mut ids: VecDeque<u64> = VecDeque::new();
+    let mut at_once: VecDeque<AtOnce> = VecDeque::new();
+    let mut sent = 0;
+    let mut handed = Handed::default();
+    // What each kind of call cost this Node, which runs them one after another: the time
+    // since the reply before (`BRRRTY_JS_TRACE`).
+    let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
+    let mut last = Instant::now();
+    let mut other = Vec::new();
+    let mut moved = HashSet::new();
+    // What the renders sent with a [`Record::left`] should give, in the order they were sent.
+    let mut wants: VecDeque<Json> = VecDeque::new();
+    let out = 'all: {
+        for (done, step) in steps.iter().enumerate() {
+            if cancelled.load(Ordering::SeqCst) {
+                break 'all Err(stopped());
             }
-            stdin
-        });
-        w.answer_on(Some(tx.clone()));
-        let mut ids: VecDeque<u64> = VecDeque::new();
-        let mut at_once: VecDeque<AtOnce> = VecDeque::new();
-        let mut sent = 0;
-        let mut handed = Handed::default();
-        // What each kind of call cost this Node, which runs them one after another: the time
-        // since the reply before (`BRRRTY_JS_TRACE`).
-        let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
-        let mut last = Instant::now();
-        let mut other = Vec::new();
-        let mut moved = HashSet::new();
-        // What the renders sent with a [`Record::left`] should give, in the order they were sent.
-        let mut wants: VecDeque<Json> = VecDeque::new();
-        let out = 'all: {
-            for (done, step) in steps.iter().enumerate() {
-                if cancelled.load(Ordering::SeqCst) {
-                    break 'all Err(stopped());
-                }
-                while sent < steps.len() && sent - done < AHEAD {
-                    let line = match &steps[sent] {
-                        &Step::Line(i) => calls.lines[i].text.to_string(),
-                        Step::End => break,
-                        Step::Together(order) => {
-                            let texts = order.iter().map(|&i| calls.records[i].text.to_string());
-                            let (group, line) = AtOnce::new(w, calls, order, texts);
-                            at_once.push_back(group);
-                            line
-                        }
-                        Step::Unsteady(ask) => {
-                            let (id, line) = w.line_for(ask, None);
+            while sent < steps.len() && sent - done < AHEAD {
+                let line = match &steps[sent] {
+                    &Step::Line(i) => calls.lines[i].text.to_string(),
+                    Step::End => break,
+                    Step::Together(order) => {
+                        let texts = order.iter().map(|&i| calls.records[i].text.to_string());
+                        let (group, line) = AtOnce::new(w, calls, order, texts);
+                        at_once.push_back(group);
+                        line
+                    }
+                    Step::Unsteady(ask) => {
+                        let (id, line) = w.line_for(ask, None);
+                        ids.push_back(id);
+                        line
+                    }
+                    &Step::Call(i) => {
+                        let r = &calls.records[i];
+                        let own;
+                        let text: &str = if !r.left.is_empty() {
+                            let (t, want) = from_left(r, &mut moved);
+                            wants.push_back(want);
+                            own = t;
+                            &own
+                        } else {
+                            &r.text
+                        };
+                        let (id, line) = w.line_for(text, calls.feed(i));
+                        if !r.one_way {
                             ids.push_back(id);
-                            line
                         }
-                        &Step::Call(i) => {
-                            let r = &calls.records[i];
-                            let own;
-                            let text: &str = if !r.left.is_empty() {
-                                let (t, want) = from_left(r, &mut moved);
-                                wants.push_back(want);
-                                own = t;
-                                &own
-                            } else {
-                                &r.text
-                            };
-                            let (id, line) = w.line_for(text, calls.feed(i));
-                            if !r.one_way {
-                                ids.push_back(id);
-                            }
-                            line
-                        }
-                    };
-                    if tx.send(line).is_err() {
-                        break 'all Err(runtime(
-                            "the replay check's Node stopped reading requests",
-                        ));
+                        line
                     }
-                    sent += 1;
-                }
-                let r = match step {
-                    Step::Line(_) => continue,
-                    Step::End => match std::mem::take(&mut handed).end() {
-                        Ok(()) => continue,
-                        Err(f) => break 'all Err(f),
-                    },
-                    Step::Unsteady(_) => {
-                        let mut wait = w.wait();
-                        let got = match w.next_frame("a request of the replay check", &mut wait) {
-                            Ok(got) => got,
-                            Err(f) => break 'all Err(failed(f)),
-                        };
-                        if ids.pop_front() != Some(got.id) {
-                            break 'all Err(runtime("the replay check got a reply out of order"));
-                        }
-                        match heard(got).and_then(|got| steady(&got)) {
-                            Ok(()) => continue,
-                            Err(e) => break 'all Err(e),
-                        }
-                    }
-                    Step::Together(_) => {
-                        let Some(group) = at_once.pop_front() else {
-                            break 'all Err(runtime("the replay check lost a request"));
-                        };
-                        match group.finish(w, same_result) {
-                            Ok(_) => continue,
-                            Err(e) => break 'all Err(e),
-                        }
-                    }
-                    &Step::Call(i) => &calls.records[i],
                 };
-                if r.one_way {
-                    continue;
+                if let Err(f) = w.write_line(line) {
+                    break 'all Err(Failure::Runtime(f));
                 }
-                // The filters a JavaScript template asked for, answered as
-                // the first time.
-                w.answers_feed = Some(r.answers.iter().cloned().collect());
-                let mut wait = w.wait();
-                let got = loop {
-                    match w.next_frame("a request of the replay check", &mut wait) {
-                        Ok(f) if f.question => {
-                            if let Err(why) =
-                                w.answer(&f, &mut |_: &str, _: &[brrrty_js::Value]| {
-                                    Err("asks for a filter in the replay check".to_string())
-                                })
-                            {
-                                break 'all Err(runtime(why));
-                            }
-                        }
-                        Ok(f) => break f,
+                sent += 1;
+            }
+            let r = match step {
+                Step::Line(_) => continue,
+                Step::End => match std::mem::take(&mut handed).end() {
+                    Ok(()) => continue,
+                    Err(f) => break 'all Err(f),
+                },
+                Step::Unsteady(_) => {
+                    let mut wait = w.wait();
+                    let got = match w.next_frame("a request of the replay check", &mut wait) {
+                        Ok(got) => got,
                         Err(f) => break 'all Err(failed(f)),
+                    };
+                    if ids.pop_front() != Some(got.id) {
+                        break 'all Err(runtime("the replay check got a reply out of order"));
                     }
-                };
-                if crate::client::trace() {
-                    let now = Instant::now();
-                    let e = costs.entry((r.op, r.handle)).or_default();
-                    e.0 += 1;
-                    e.1 += now - last;
-                    last = now;
-                }
-                if ids.pop_front() != Some(got.id) {
-                    break 'all Err(runtime("the replay check got a reply out of order"));
-                }
-                let got = match heard(got) {
-                    Ok(got) => got,
-                    Err(e) => break 'all Err(e),
-                };
-                let same = if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
-                    && i >= planned.from
-                {
-                    // One that isn't the very same text is looked at when all are there.
-                    if planned.reply(i).is_none_or(|made| *made != *got.body) {
-                        early.push((i, got.body.clone()));
+                    match heard(got).and_then(|got| steady(&got)) {
+                        Ok(()) => continue,
+                        Err(e) => break 'all Err(e),
                     }
-                    true
-                } else if !r.left.is_empty() {
-                    let want = wants.pop_front();
-                    if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
-                        other.push(r.unit);
-                    }
-                    true
-                } else {
-                    r.unchecked || same_body(&got.body, &r.body)
-                };
-                if let Err(f) = handed.judge(r, &got.body, same) {
-                    break 'all Err(f);
                 }
+                Step::Together(_) => {
+                    let Some(group) = at_once.pop_front() else {
+                        break 'all Err(runtime("the replay check lost a request"));
+                    };
+                    match group.finish(w, same_result) {
+                        Ok(_) => continue,
+                        Err(e) => break 'all Err(e),
+                    }
+                }
+                &Step::Call(i) => &calls.records[i],
+            };
+            if r.one_way {
+                continue;
             }
-            Ok(other)
-        };
-        w.answers_feed = None;
-        w.answer_on(None);
-        drop(tx);
-        if crate::client::trace() {
-            let mut costs: Vec<_> = costs.into_iter().collect();
-            costs.sort_by_key(|c| std::cmp::Reverse(c.1.1));
-            for ((op, handle), (n, took)) in costs.into_iter().take(20) {
-                let of = handle
-                    .map(|h| format!(" of function #{h}"))
-                    .unwrap_or_default();
-                eprintln!("note:   replay: {n} {op}{of}, {:.3} s", took.as_secs_f64());
+            // The filters a JavaScript template asked for, answered as
+            // the first time.
+            w.answers_feed = Some(r.answers.iter().cloned().collect());
+            let mut wait = w.wait();
+            let got = loop {
+                match w.next_frame("a request of the replay check", &mut wait) {
+                    Ok(f) if f.question => {
+                        if let Err(why) = w.answer(&f, &mut |_: &str, _: &[brrrty_js::Value]| {
+                            Err("asks for a filter in the replay check".to_string())
+                        }) {
+                            break 'all Err(runtime(why));
+                        }
+                    }
+                    Ok(f) => break f,
+                    Err(f) => break 'all Err(failed(f)),
+                }
+            };
+            if crate::client::trace() {
+                let now = Instant::now();
+                let e = costs.entry((r.op, r.handle)).or_default();
+                e.0 += 1;
+                e.1 += now - last;
+                last = now;
+            }
+            if ids.pop_front() != Some(got.id) {
+                break 'all Err(runtime("the replay check got a reply out of order"));
+            }
+            let got = match heard(got) {
+                Ok(got) => got,
+                Err(e) => break 'all Err(e),
+            };
+            let same = if let (Some(planned), &Step::Call(i)) = (&calls.planned, step)
+                && i >= planned.from
+            {
+                // One that isn't the very same text is looked at when all are there.
+                if planned.reply(i).is_none_or(|made| *made != *got.body) {
+                    early.push((i, got.body.clone()));
+                }
+                true
+            } else if !r.left.is_empty() {
+                let want = wants.pop_front();
+                if !r.unchecked && want.as_ref() != Some(&result(&got.body)) {
+                    other.push(r.unit);
+                }
+                true
+            } else {
+                r.unchecked || same_body(&got.body, &r.body)
+            };
+            if let Err(f) = handed.judge(r, &got.body, same) {
+                break 'all Err(f);
             }
         }
-        if matches!(out, Err(Failure::Runtime(_))) {
-            // The writer may be blocked on a Node that no longer reads. One that only gave
-            // another result still reads, and may be writing a file.
-            w.stop();
+        Ok(other)
+    };
+    w.answers_feed = None;
+    if crate::client::trace() {
+        let mut costs: Vec<_> = costs.into_iter().collect();
+        costs.sort_by_key(|c| std::cmp::Reverse(c.1.1));
+        for ((op, handle), (n, took)) in costs.into_iter().take(20) {
+            let of = handle
+                .map(|h| format!(" of function #{h}"))
+                .unwrap_or_default();
+            eprintln!("note:   replay: {n} {op}{of}, {:.3} s", took.as_secs_f64());
         }
-        (out, writer.join().ok())
-    });
-    // For the calls still to come, if any.
-    if let Some(stdin) = stdin {
-        w.put_stdin(stdin);
+    }
+    if out.is_err() {
+        // The requests on their way are of no use to anyone. What Node has begun it finishes,
+        // as it may be writing a file (`finish_writes`).
+        w.over();
     }
     out
 }
@@ -1912,9 +1881,9 @@ impl State<'_> {
             }
             if let Some(d) = self.calls.dynamic.get(root) {
                 let line = self.rewrite(&parse(&d.line), false).to_string();
-                w.write_line(&line).map_err(Failure::Runtime)?;
+                w.write_line(line).map_err(Failure::Runtime)?;
                 for link in &d.links {
-                    w.write_line(link).map_err(Failure::Runtime)?;
+                    w.write_line(link.clone()).map_err(Failure::Runtime)?;
                 }
                 self.defined.insert(*root);
             }
@@ -1933,7 +1902,7 @@ impl State<'_> {
             texts.push(self.request(w, i, &self.calls.records[i].text)?);
         }
         let (group, line) = AtOnce::new(w, self.calls, order, texts.into_iter());
-        w.write_line(&line).map_err(Failure::Runtime)?;
+        w.write_line(line).map_err(Failure::Runtime)?;
         let got = group.finish(w, |a, b| self.same(a, b) || same_result(a, b))?;
         self.forgotten(w, &got)
     }
@@ -1950,7 +1919,7 @@ impl State<'_> {
         let text = &self.request(w, i, &plain)?;
         if r.one_way {
             let (_, line) = w.line_for(text, None);
-            return w.write_line(&line).map_err(Failure::Runtime);
+            return w.write_line(line).map_err(Failure::Runtime);
         }
         w.answers_feed = Some(r.answers.iter().cloned().collect());
         let got = send(w, text, self.calls.feed(i));
@@ -1989,7 +1958,7 @@ impl State<'_> {
             send(w, r#"{"op":"resetDefs"}"#, None)?;
             for (i, line) in self.calls.lines.iter().enumerate() {
                 if line.goes_ahead() || (!line.dynamic && i < self.changed) {
-                    w.write_line(&line.text).map_err(Failure::Runtime)?;
+                    w.write_line(line.text.clone()).map_err(Failure::Runtime)?;
                 }
             }
             self.defined.clear();
