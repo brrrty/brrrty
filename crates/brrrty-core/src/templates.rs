@@ -134,7 +134,7 @@ impl brrrty_webc::Session for CallsSession<'_> {
     fn eval(&self, code: &str, scope: &brrrty_webc::ExprScope<'_>) -> Result<Value, String> {
         self.calls.eval_expression(
             self.id,
-            scope.page_data,
+            scope.mode,
             code,
             scope.local,
             scope.under,

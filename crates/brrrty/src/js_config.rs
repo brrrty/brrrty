@@ -1814,7 +1814,7 @@ fn transform_call(content: &str, on: &TransformPage, buffer: bool) -> (Value, Ve
     o.insert("outputPath".to_string(), output.clone());
     o.insert("url".to_string(), url);
     o.insert("page".to_string(), page.clone());
-    o.insert("baseHref".to_string(), Value::Undefined);
+    o.insert("baseHref".to_string(), on.base_href.clone());
     let mut args = vec![Value::String(content.into()), output];
     // The worker's wrapper takes a third `true` as 11ty's Buffer (11ty passes two arguments).
     if buffer {
@@ -1850,7 +1850,7 @@ fn posthtml_run(
         o.insert("outputPath".to_string(), on.output_path.clone());
         o.insert("url".to_string(), field("url"));
         o.insert("page".to_string(), page.clone());
-        o.insert("baseHref".to_string(), Value::Undefined);
+        o.insert("baseHref".to_string(), on.base_href.clone());
         let context = Value::Object(std::sync::Arc::new(o));
         let entries: Vec<Value> = picked
             .iter()

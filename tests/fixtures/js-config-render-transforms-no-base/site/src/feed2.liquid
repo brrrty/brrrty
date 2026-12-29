@@ -1,0 +1,12 @@
+---
+permalink: /liquid.xml
+eleventyExcludeFromCollections: true
+---
+{%- for post in collections.post %}
+page: {{ post.content | renderTransforms: post.data.page }}
+none: {{ post.content | renderTransforms }}
+empty: {{ post.content | renderTransforms: post.data.page, "" }}
+undefined: {{ post.content | renderTransforms: post.data.page, missing }}
+slash: {{ post.content | renderTransforms: post.data.page, "/" }}
+dir: {{ post.content | renderTransforms: post.data.page, "/x/" }}
+{%- endfor %}

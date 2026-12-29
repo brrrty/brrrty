@@ -1,0 +1,6 @@
+<h1 :title="title.toUpperCase();" @text="this.title;"></h1>
+<p @text="let n = items.length; if (n > 1) { 'many' } else { 'few' }"></p>
+<p @text="function twice(s) { return s + s; } twice(title)"></p>
+<p @html="found = items.at(-1); `<b>${found}</b>`; // the last"></p>
+<i webc:if="items.includes('a');" @text="this.page.url"></i>
+<i webc:for="item of items;" @text="item;"></i>

@@ -15,9 +15,9 @@ use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::{Link, Vars, VarsThis};
 use brrrty_js::runtime::{
-    AddedMember, Begun, Contents, Decoded, FilterCall, Filters, Finished, FnHandle, Hook, JsError,
-    JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity, Refusal,
-    RuntimeFailure, Settle, TemplateId, This, Waited,
+    AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
+    JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity,
+    Refusal, RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
@@ -4023,7 +4023,7 @@ impl JsRuntime for Worker {
     fn eval_expression(
         &mut self,
         id: u64,
-        page_data: bool,
+        mode: ExprMode,
         code: &str,
         local: &Value,
         under: &Value,
@@ -4033,7 +4033,8 @@ impl JsRuntime for Worker {
         let mut text = String::with_capacity(256);
         let _ = write!(
             text,
-            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{page_data},\"code\":"
+            "{{\"op\":\"evalExpr\",\"sid\":{id},\"pageData\":{},\"typeJs\":{},\"code\":",
+            mode.page_data, mode.type_js
         );
         crate::wire::string(&mut text, code);
         text.push_str(",\"scope\":");

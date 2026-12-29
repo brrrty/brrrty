@@ -1,0 +1,7 @@
+<p @text="['title' in this, 'nope' in this, 'Math' in this, 'process' in this].join()"></p>
+<p @text="[Object.keys(this).length, ({...this}).title, Object.hasOwn(this, 'title'), JSON.stringify(this)].join()"></p>
+<p @text="[this.hasOwnProperty('title'), this.hasOwnProperty('Math'), this.title, String(this)].join()"></p>
+<p @text="made = 1; this.more = 2; [this.made, more, 'made' in this, 'more' in this, Object.keys(this)].join()"></p>
+<p @text="var kept = 3; [this.kept, 'kept' in this].join()"></p>
+<p><script webc:type="js">['title' in this, 'nope' in this, 'Math' in this, Object.hasOwn(this, 'nope'), this.title].join();</script></p>
+<my-this label="L"></my-this>
