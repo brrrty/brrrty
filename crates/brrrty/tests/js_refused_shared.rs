@@ -68,6 +68,7 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("showMine", (l) => l[0].data.mine.join());
   c.addFilter("sortMine", (l) => l[0].data.mine.sort().join());
   c.addFilter("sortThenRefuse", (l, posts) => { l.sort(); return posts[0].template.inputContent; });
+  c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
 };
@@ -328,4 +329,84 @@ fn a_change_to_a_list_that_an_earlier_page_reordered() {
         &["a", "c"],
     );
     refused_or(&w, &["1,2,3", "1,2,3,9"], &err);
+}
+
+/// Global data shows only on a page that can reach its key.
+#[test]
+fn pages_that_cannot_reach_the_changed_data_file_are_written() {
+    if !has_node() {
+        return;
+    }
+    let site = (
+        "src/_data/site.js",
+        "module.exports = { list: [3, 1, 2] };\n",
+    );
+    let part = ("src/_includes/part.njk", "{{ nums.list }}{{ site.list }}");
+    let computed = "module.exports = { eleventyComputed: { rel: (d) => d.nums.list } };\n";
+    for (a, b, data, want) in [
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ site.list }}",
+            "",
+            Some("3,1,2"),
+        ),
+        ("{{ site.list | up }}", "{{ nums.list }}", "", Some("3,1,2")),
+        (
+            "{{ site.list | up }}",
+            "{{ collections.post | titles }}",
+            "",
+            Some("two,one,three"),
+        ),
+        // Each of these shows it.
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ nums.list }}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{% include 'part.njk' %}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ '' | ctxNums }}",
+            "",
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ rel }}",
+            computed,
+            None,
+        ),
+        (
+            "{{ nums.list | up }}{{ nums.list }}",
+            "{{ collections.post | itemNums }}",
+            "",
+            None,
+        ),
+    ] {
+        let (w, err) = posts(
+            &[
+                NUMS,
+                site,
+                part,
+                ("src/a.njk", a),
+                ("src/b.njk", b),
+                (
+                    "src/b.11tydata.js",
+                    if data.is_empty() {
+                        "module.exports = {};\n"
+                    } else {
+                        data
+                    },
+                ),
+            ],
+            &["b"],
+        );
+        assert_eq!(w, [want.map(str::to_string)], "{a} {b}: {err}");
+    }
 }
