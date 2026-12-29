@@ -280,8 +280,7 @@ impl Lists {
 
 type Collections = Arc<IndexMap<String, Value>>;
 
-/// More orders than this, and a page that depends on them is refused untried, however few pages the
-/// site has.
+/// A page that depends on more orders than this is refused untried, however few pages the site has.
 pub(crate) const MOST_TRIES: usize = 320;
 
 /// The same for a site of `pages` pages. Each try is a render, so a large site has fewer.
