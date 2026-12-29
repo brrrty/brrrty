@@ -359,9 +359,29 @@ pub fn shared_writes() -> Vec<SharedWrite> {
     v
 }
 
+/// The pages (as [`SharedWrite::page`]) whose data went to a function whole, which may read any of it.
+static DATA_HANDED: LazyLock<RwLock<HashSet<usize>>> = LazyLock::new(RwLock::default);
+
+/// Note that the page being rendered hands a function all its data (`this.ctx`, a custom engine).
+pub fn note_data_handed() {
+    if let Some(page) = crate::functions::unit().and_then(|u| u.page)
+        && !data_handed(page)
+        && let Ok(mut pages) = DATA_HANDED.write()
+    {
+        pages.insert(page);
+    }
+}
+
+pub fn data_handed(page: usize) -> bool {
+    DATA_HANDED.read().is_ok_and(|p| p.contains(&page))
+}
+
 /// Forget what [`note_shared_write`] noted: a build starts.
 pub fn clear_shared_writes() {
     if let Ok(mut v) = SHARED_WRITES.lock() {
+        v.clear();
+    }
+    if let Ok(mut v) = DATA_HANDED.write() {
         v.clear();
     }
     if let Ok(mut v) = COLLECTION_LISTS.write() {
@@ -615,6 +635,13 @@ pub fn note_plain_data(key: &str, v: &Value) {
     if let Ok(mut d) = PLAIN_DATA.write() {
         d.push((key.to_string(), v.clone()));
     }
+}
+
+/// Whether a plain data file gives the pages' data `key`.
+pub fn is_plain_key(key: &str) -> bool {
+    PLAIN_DATA
+        .read()
+        .is_ok_and(|d| d.iter().any(|(k, _)| k == key))
 }
 
 /// The key of the plain data file that holds `list`, if one does.

@@ -2225,6 +2225,7 @@ impl Worker {
                             _ => text.push_str("{}"),
                         }
                         if let Some(vars) = n.vars {
+                            brrrty_js::traps::note_data_handed();
                             text.push_str(",\"ctx\":");
                             let start = text.len();
                             let forgotten = self.table.forgotten();
@@ -2516,6 +2517,7 @@ impl Worker {
             } => {
                 let mut added = Added::default();
                 let mut text = String::with_capacity(1024);
+                brrrty_js::traps::note_data_handed();
                 text.push_str("{\"op\":\"renderString\",\"ext\":");
                 crate::wire::string(&mut text, ext);
                 text.push_str(",\"path\":");

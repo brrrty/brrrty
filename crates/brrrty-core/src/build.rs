@@ -7180,16 +7180,50 @@ fn build_once(
             }
         }
     }
-    // Global data shows anywhere, and which pages read it isn't noted, so none that 11ty renders
-    // afterwards is written. Layouts render after every page's content.
-    if let Some(call) = shared_calls.iter().find(|c| c.anywhere) {
-        let by = prepared[call.page].source.shown.display();
+    // Which pages read global data isn't noted, so none that 11ty renders afterwards is written,
+    // unless nothing it is made of can reach what changed. Layouts render after every page's content.
+    let item_reads = turns.is_some();
+    if shared_calls
+        .iter()
+        .any(|c| c.anywhere || !c.global.is_empty())
+    {
         for r in ready.iter_mut() {
             let Ok((i, _, _, shown, _)) = r else { continue };
             let (i, shown) = (*i, *shown);
-            if i <= call.page && prepared[i].layouts().is_empty() {
-                continue;
-            }
+            let page = &prepared[i];
+            let source = &page.source;
+            let alone = page.layouts().is_empty();
+            // Liquid's `{{ [name] }}` reads a variable the text doesn't name.
+            let named = match source.engines {
+                Engines::Raw => true,
+                Engines::Template(lang) | Engines::Markdown { pre: Some(lang) } => {
+                    lang == crate::templates::Lang::Nunjucks
+                        || lang == crate::templates::Lang::Liquid && !source.body.contains('[')
+                }
+                Engines::Markdown { pre: None } => true,
+                Engines::Js(_)
+                | Engines::MarkdownJs(_)
+                | Engines::HtmlJs(_)
+                | Engines::JsMarkdown(_) => false,
+            };
+            let seen = alone && named && item_reads && source.feed.is_none();
+            let seen = seen && !traps::data_handed(i);
+            let view = View {
+                data: &page.data,
+                reads: &|_| false,
+                through: contents.through(i),
+            };
+            let mut shows = |g: &crate::shared_writes::GlobalList| {
+                !seen
+                    || reach.shows_item_list(&view, &g.list)
+                    || g.may_show(&[&source.body], &page.data)
+            };
+            let call = shared_calls
+                .iter()
+                .filter(|c| i > c.page || !alone)
+                .find(|c| c.anywhere || c.global.iter().any(&mut shows));
+            let Some(call) = call else { continue };
+            let by = prepared[call.page].source.shown.display();
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(

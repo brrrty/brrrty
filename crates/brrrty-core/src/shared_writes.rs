@@ -24,8 +24,71 @@ pub(crate) struct Change {
     /// The lists it changed that are in a page's own data: another page shows one only where it
     /// reads it from that page's collection item.
     pub lists: Vec<List>,
-    /// It changed what any page may show: global data, or something that isn't known.
+    /// It changed something that isn't known, or global data that isn't in `global`.
     pub anywhere: bool,
+    /// The lists of the global data it changed.
+    pub global: Vec<GlobalList>,
+}
+
+pub(crate) struct GlobalList {
+    pub list: List,
+    /// The keys of the pages' data that may give it.
+    keys: Vec<String>,
+}
+
+impl GlobalList {
+    fn new(list: &List, global: &Data) -> GlobalList {
+        let at = Arc::as_ptr(list) as usize;
+        let mut without = HashSet::new();
+        let found = &mut HashSet::new();
+        let wanted = HashSet::from([at]);
+        let holds = |v: &Value, without: &mut HashSet<usize>, found: &mut HashSet<usize>| {
+            found_in(v, &wanted, &Global::default(), without, found)
+        };
+        let of: Vec<&String> = global
+            .iter()
+            .filter(|(_, v)| holds(v, &mut without, found))
+            .map(|(k, _)| k)
+            .collect();
+        // Two JavaScript files may export one list, which Brrrty has as two.
+        let plain = of.iter().all(|k| traps::is_plain_key(k));
+        let keys = global.keys().filter(|k| {
+            of.contains(k)
+                || !plain && !traps::is_plain_key(k) && !["eleventy", "pkg"].contains(&k.as_str())
+        });
+        GlobalList {
+            list: list.clone(),
+            keys: keys.cloned().collect(),
+        }
+    }
+
+    /// Whether a page may show the list, going by what it is made of: its `texts`, which bring in no
+    /// others, and its `data`. What its functions are handed is for the caller to look at.
+    pub fn may_show(&self, texts: &[&str], data: &Data) -> bool {
+        const BRINGS_IN: [&str; 5] = ["include", "import", "extends", "render", "layout"];
+        let at = HashSet::from([Arc::as_ptr(&self.list) as usize]);
+        let mut without = HashSet::new();
+        texts.iter().any(|t| {
+            BRINGS_IN.iter().any(|w| t.contains(w)) || self.keys.iter().any(|k| mentions(t, k))
+        }) || data.iter().any(|(k, v)| {
+            k != "collections"
+                && !self.keys.contains(k)
+                && found_in(
+                    v,
+                    &at,
+                    &Global::default(),
+                    &mut without,
+                    &mut HashSet::new(),
+                )
+        })
+    }
+}
+
+/// Whether `text` has `name` as a word of its own.
+fn mentions(text: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    text.match_indices(name)
+        .any(|(at, _)| !text[..at].ends_with(part) && !text[at + name.len()..].starts_with(part))
 }
 
 /// The data pages share.
@@ -184,6 +247,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             names: BTreeSet::new(),
             lists: Vec::new(),
             anywhere: w.other,
+            global: Vec::new(),
         };
         for v in &w.values {
             let made = if let Value::Array(l) = v {
@@ -196,6 +260,8 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             let names = names_of(v);
             if !names.is_empty() {
                 change.names.extend(names);
+            } else if let (true, Value::Array(l)) = (global.same.contains(&at), v) {
+                change.global.push(GlobalList::new(l, shared.global));
             } else if global.same.contains(&at)
                 // `collections` itself.
                 || within(v).into_iter().any(|v| !names_of(v).is_empty())
@@ -237,6 +303,8 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             out[l.change].names.extend(names);
         }
     }
-    out.retain(|c| c.anywhere || !c.names.is_empty() || !c.lists.is_empty());
+    out.retain(|c| {
+        c.anywhere || !c.global.is_empty() || !c.names.is_empty() || !c.lists.is_empty()
+    });
     out
 }
