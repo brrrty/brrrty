@@ -512,6 +512,17 @@ fn the_state_is_looked_at_a_fixed_number_of_times() {
     assert_eq!(few, looks(10));
 }
 
+/// Its state wasn't looked at before the pages rendered, as it wasn't there.
+#[test]
+fn a_handler_that_a_page_adds_sees_the_log_in_11tys_order() {
+    if !has_node() {
+        return;
+    }
+    let render = format!("if (!added) {{ added = true; {WRITES_LOG} }} log.push(d.page.url);");
+    let (t, o) = build("let added = false; const log = [];", &render, &[]);
+    wrote(&t, &o, URLS);
+}
+
 /// 11ty adds the pages of folders with JavaScript data files in an order that changes from build to
 /// build, so rendering one page at a time tells nothing of the handler, and it would lose what the
 /// computed function adds to other pages. The pages are as without the handler.
