@@ -488,8 +488,26 @@ pub fn follow_item_keys(on: bool) {
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
     let mut read = KEYS_READ.write().unwrap_or_else(|e| e.into_inner());
     *read = on.then(Reads::default);
+    let mut kept = KEPT_WRITES.write().unwrap_or_else(|e| e.into_inner());
+    kept.clear();
     let build = BUILDS.fetch_add(1, Ordering::Relaxed) + 1;
     KEYS_BUILD.store(if on { build } else { 0 }, Ordering::Relaxed);
+}
+
+/// The pages (`page.inputPath`) with a write that [`kept_write_read`] is about.
+static KEPT_WRITES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Note that a tag of `page` wrote to an object of its data that the site's code kept, and read in a
+/// call that wasn't given it.
+pub fn note_kept_write(page: &str) {
+    let mut kept = KEPT_WRITES.write().unwrap_or_else(|e| e.into_inner());
+    kept.push(page.to_string());
+}
+
+/// Whether that is so of `page`, since [`follow_item_keys`].
+pub fn kept_write_read(page: &str) -> bool {
+    let kept = KEPT_WRITES.read().unwrap_or_else(|e| e.into_inner());
+    kept.iter().any(|p| p == page)
 }
 
 /// Whether anything in the build read `key` from a collection item's `data`, at any time since

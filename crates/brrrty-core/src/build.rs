@@ -7118,38 +7118,60 @@ fn build_once(
             *r = Err(Refused::Page(problem, None));
         }
     }
-    // What a tag wrote inside an object of its page's data is there in the collections too, for
-    // whatever reads that page's data after it. Which page wrote it is known here, and not who read
-    // it when: so a key that anything read from an item's data is refused, as a write to the key
-    // itself always is.
-    let mut unwritten_refusals: Vec<Problem> = Vec::new();
-    for i in (0..prepared.len()).filter(|&i| page_in_collections[i]) {
-        let in_layouts = layout_drawn[i].iter().flat_map(|l| &l.inside);
-        let mut keys = contents
-            .writes(i)
-            .into_iter()
-            .flat_map(|w| w.inside())
-            .chain(in_layouts.map(String::as_str));
-        let Some(key) = keys.find(|k| traps::item_key_read(k)) else {
-            continue;
+    // What a tag wrote inside an object of its page's data is there for whatever reads that object
+    // later: through the collections, or where the site's code kept it. Which page wrote it is known
+    // here, and not who read it when: so the page is refused if anything did, as for a write to the
+    // key itself. Looked at again once the `eleventy.after` handlers have run.
+    let inside_writes: Vec<(usize, Vec<String>)> = (0..prepared.len())
+        .filter_map(|i| {
+            let in_layouts = layout_drawn[i].iter().flat_map(|l| &l.inside).cloned();
+            let keys: Vec<String> = contents
+                .writes(i)
+                .into_iter()
+                .flat_map(|w| w.inside().map(str::to_string).collect::<Vec<_>>())
+                .chain(in_layouts)
+                .collect();
+            (!keys.is_empty()).then_some((i, keys))
+        })
+        .collect();
+    let read_elsewhere = |i: usize, keys: &[String]| -> Option<Problem> {
+        let kept = || match prepared[i].data.get("page").map(|p| p.get("inputPath")) {
+            Some(Value::String(path)) => traps::kept_write_read(&path),
+            // value-wildcard-ok: every page has one, and one that hasn't can't be asked about
+            _ => true,
         };
-        let shown = &prepared[i].source.shown;
-        let problem = Problem::error(
-            codes::DATA_UNSUPPORTED,
-            format!(
+        let through = keys
+            .iter()
+            .find(|k| page_in_collections[i] && traps::item_key_read(k));
+        let why = match through {
+            Some(key) => format!(
                 "a tag here writes inside `{key}` in the page's data, which is read through `collections` in this site"
             ),
+            None if kept() => format!(
+                "a tag here writes inside `{}` in the page's data, and the site's code keeps an object from there that it reads later, where 11ty shows the change",
+                keys.join("`, `")
+            ),
+            None => return None,
+        };
+        Some(
+            Problem::error(codes::DATA_UNSUPPORTED, why)
+                .with_path(&prepared[i].source.shown)
+                .with_help(crate::render::WRITES_INSIDE_HELP),
         )
-        .with_path(shown)
-        .with_help(crate::render::WRITES_INSIDE_HELP);
+    };
+    let mut unwritten_refusals: Vec<Problem> = Vec::new();
+    for (i, keys) in &inside_writes {
+        let Some(problem) = read_elsewhere(*i, keys) else {
+            continue;
+        };
         if let Some(log) = log {
-            log.problem(shown, &problem);
+            log.problem(&prepared[*i].source.shown, &problem);
         }
-        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if *j == i);
+        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if j == i);
         match ready.iter_mut().find(of) {
             Some(r) => *r = Err(Refused::Page(problem, None)),
             // 11ty renders a page without output too.
-            None if !writes(&prepared[i]) => unwritten_refusals.push(problem),
+            None if !writes(&prepared[*i]) => unwritten_refusals.push(problem),
             None => {}
         }
     }
@@ -7430,6 +7452,12 @@ fn build_once(
                     Problem::error(codes::CONFIG_ERROR, why)
                         .with_help("The pages were written before the handler failed."),
                 );
+            }
+            // The handlers may read what the pages' tags wrote, and got it as it was before.
+            for (i, keys) in &inside_writes {
+                if let Some(problem) = read_elsewhere(*i, keys) {
+                    report.problems.push(problem);
+                }
             }
         }
         _closing = js_calls.as_ref().map(|c| c.close());
