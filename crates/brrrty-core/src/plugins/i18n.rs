@@ -467,17 +467,14 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
             None => match page_url() {
                 Ok(here) => here,
                 Err(why) => {
-                    return match input {
-                        // A detached call throws in 11ty: only an unknown page is answered.
-                        Value::String(url)
-                            if matches!(js_caller(), Some(CallerPage::Unknown(_))) =>
-                        {
-                            map.locale_url_of_any_page(url)
-                        }
-                        _ => None,
+                    // A detached call throws in 11ty: only an unknown page is answered.
+                    if let Value::String(url) = input
+                        && matches!(js_caller(), Some(CallerPage::Unknown(_)))
+                        && let Some(found) = map.locale_url_of_any_page(url)
+                    {
+                        return Ok(Value::String(found.into()));
                     }
-                    .map(|u| Value::String(u.into()))
-                    .ok_or(why);
+                    return Err(why);
                 }
             },
         };
