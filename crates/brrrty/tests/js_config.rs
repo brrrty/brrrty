@@ -5395,6 +5395,42 @@ fn a_webc_setup_that_follows_the_page_is_refused() {
     }
 }
 
+/// `page` in a component that isn't given it is, in 11ty, that of whichever page called a filter
+/// last: plugin-webc's helpers write it on the global object. Six pages with one such component all
+/// got `/f/` (corpus `probes/webc-global-page`), so it is refused, and `$data.page` is the page's.
+#[test]
+fn a_component_that_reads_page_without_being_given_it_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let build = |component: &str| {
+        let base = "<!doctype html>\n<html><body><my-foot></my-foot></body></html>\n";
+        let t = setup_helpers_site(base, &[("_components/my-foot.webc", component)]);
+        let o = run(t.path(), "build", &[]);
+        (t, o)
+    };
+    for component in [
+        "<i @text=\"page.url\"></i>",
+        "<i @text=\"typeof page === `undefined` ? `none` : page.url\"></i>",
+        "<i><script webc:type=\"js\">this.page.url;</script></i>",
+        "<i @text=\"eleventy.generator\"></i>",
+    ] {
+        let (_t, o) = build(component);
+        let out = text(&o);
+        assert!(!o.status.success(), "{component}: {out}");
+        assert!(
+            out.contains("my-foot.webc") && out.contains("`$data."),
+            "{component}: {out}"
+        );
+    }
+    let (t, o) = build("<i @text=\"$data.page.url\"></i>");
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["a", "b", "c"] {
+        let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert!(html.contains(&format!("<i>/{page}/</i>")), "{html}");
+    }
+}
+
 /// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
 /// see the page's data.
 #[test]
