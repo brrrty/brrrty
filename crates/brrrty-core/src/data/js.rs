@@ -3,9 +3,9 @@
 //! data argument once, then asked for each file in build order.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, in_turn};
@@ -459,6 +459,7 @@ impl<'a> JsSession<'a> {
             again: self.again.clone(),
             next_page: Default::default(),
             pure: Default::default(),
+            asking: Default::default(),
         }))
     }
 
@@ -514,6 +515,43 @@ pub(crate) struct JsCalls {
     next_page: std::sync::atomic::AtomicU64,
     /// What pure functions returned for plain arguments (see [`PureMemo`]).
     pure: Mutex<PureMemo>,
+    /// The calls being made whose answer goes to [`PureMemo::tried`].
+    asking: Asking,
+}
+
+/// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
+/// so many ask the same at once: one makes the call, and the others wait for what it gives.
+#[derive(Default)]
+struct Asking {
+    now: Mutex<HashSet<u64>>,
+    done: Condvar,
+}
+
+/// A call noted in [`Asking`] until this is dropped, however the call ends.
+struct AskingGuard<'a>(&'a Asking, u64);
+
+impl Asking {
+    /// Note the call `key`. When another thread is making it, wait for that instead: `None`.
+    fn start(&self, key: u64) -> Option<AskingGuard<'_>> {
+        let mut now = lock(&self.now);
+        if now.insert(key) {
+            return Some(AskingGuard(self, key));
+        }
+        // Only so long: should that thread have to wait for this one, the call is made twice.
+        let most = std::time::Duration::from_secs(2);
+        drop(
+            self.done
+                .wait_timeout_while(now, most, |now| now.contains(&key)),
+        );
+        None
+    }
+}
+
+impl Drop for AskingGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.now).remove(&self.1);
+        self.0.done.notify_all();
+    }
 }
 
 /// Results of functions known to be pure (see [`Purity`]), by function and arguments: the same
@@ -1598,11 +1636,18 @@ impl Caller for JsCalls {
         if let Some((key, _)) = &same {
             traps::count_known(hash_of(key));
         }
+        // Held until the answer is stored.
+        let mut _asking = None;
         if reuses {
-            let known = same.as_ref().and_then(|(key, _)| {
+            let look = |(key, _): &(SameCall, Vec<Value>)| {
                 let pure = lock(&self.pure);
                 pure.tried.get(key).map(|(_, d)| (d.value.clone(), d.safe))
-            });
+            };
+            let mut known = same.as_ref().and_then(look);
+            if let (None, Some(same)) = (&known, &same) {
+                _asking = self.asking.start(hash_of(&same.0));
+                known = look(same);
+            }
             let known = match (known, trying) {
                 (None, Some(Trying::Follows)) if same.is_none() && !pure => {
                     let asked = self.asked(f, this, args, settle, &context);
@@ -2615,6 +2660,7 @@ mod tests {
                 again: Default::default(),
                 next_page: Default::default(),
                 pure: Default::default(),
+                asking: Default::default(),
             };
             Called { calls, made }
         }
