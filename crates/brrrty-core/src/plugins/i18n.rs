@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use brrrty_js::Value;
-use brrrty_js::functions::this_page;
+use brrrty_js::functions::{CallerPage, js_caller, this_page};
 
 use super::i18n_languages::LANGUAGES;
 
@@ -155,6 +155,9 @@ pub struct LocaleMap {
     options: Options,
     /// `urlToInputPath`'s keys.
     urls: std::collections::HashSet<String>,
+    /// Every language `locale_url` can take from a page, once each: those in the pages' URLs,
+    /// and the default for a page with none.
+    page_langs: Vec<String>,
     /// `inputPathToUrl`: each template's pages' URLs.
     input_to_urls: HashMap<String, Vec<String>>,
     /// `localeUrlsMap`: a URL to the pages in its group (itself included).
@@ -263,7 +266,14 @@ impl LocaleMap {
                 });
             }
         }
+        let page_langs: std::collections::BTreeSet<&str> = pages
+            .iter()
+            .map(|(url, _)| lang_from_url(url))
+            .filter(|l| !l.is_empty())
+            .chain([options.default_language.as_str()])
+            .collect();
         LocaleMap {
+            page_langs: page_langs.into_iter().map(String::from).collect(),
             options,
             urls: pages.iter().map(|(u, _)| u.clone()).collect(),
             input_to_urls,
@@ -320,6 +330,17 @@ impl LocaleMap {
             ));
         }
         Ok(url.to_string())
+    }
+
+    /// `locale_url` for a caller whose page Brrrty can't tell: the answer when every language a
+    /// page can be in gives the same one, else `None`.
+    fn locale_url_of_any_page(&self, url: &str) -> Option<String> {
+        let mut answers = self
+            .page_langs
+            .iter()
+            .map(|lang| self.locale_url(url, Some(lang), ""));
+        let first = answers.next()?.ok()?;
+        answers.all(|a| a.as_ref() == Ok(&first)).then_some(first)
     }
 
     /// `locale_url` given `false`, the `url` of a `permalink: false` page. 11ty's maps have a
@@ -448,7 +469,21 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
         let over = truthy_text(args.first());
         let here = match over {
             Some(_) => String::new(),
-            None => page_url()?,
+            // In a JavaScript layout 11ty's `this.page` is whichever page renders it first: a
+            // URL that is the same from every page doesn't need it.
+            None => match page_url() {
+                Ok(here) => here,
+                Err(why) => {
+                    // A detached call throws in 11ty: only an unknown page is answered.
+                    if let Value::String(url) = input
+                        && matches!(js_caller(), Some(CallerPage::Unknown(_)))
+                        && let Some(found) = map.locale_url_of_any_page(url)
+                    {
+                        return Ok(Value::String(found.into()));
+                    }
+                    return Err(why);
+                }
+            },
         };
         if let Value::Bool(false) = input
             && let Some(found) = map.locale_url_of_false(over.as_deref(), &here)
@@ -572,6 +607,25 @@ mod tests {
         let mut o = options("allow-fallback");
         o.eleventy_2 = true;
         LocaleMap::new(o, &templates, &pages, &[])
+    }
+
+    #[test]
+    fn a_big_site_has_a_handful_of_page_langs() {
+        let pages: Vec<(String, String)> = (0..2000)
+            .map(|i| {
+                let lang = ["en", "es"][i % 2];
+                (format!("/{lang}/{i}/"), format!("./src/{lang}/{i}.md"))
+            })
+            .chain([("/plain/".to_string(), "./src/plain.md".to_string())])
+            .collect();
+        let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
+        let mut o = options("never");
+        o.default_language = "fr".into();
+        let m = LocaleMap::new(o, &templates, &pages, &[]);
+        // The default is there for the page with no language.
+        assert_eq!(m.page_langs, ["en", "es", "fr"]);
+        assert_eq!(m.locale_url_of_any_page("/x/"), Some("/x/".to_string()));
+        assert_eq!(m.locale_url_of_any_page("/1/"), None);
     }
 
     #[test]
