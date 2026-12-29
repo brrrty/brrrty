@@ -45,6 +45,10 @@ These projects are released under the MIT License. Their notices:
   test data in crates/brrrty/tests/data
   Copyright 2017 Andrey Sitnik <andrey@sitnik.ru>
 
+- @photogabble/eleventy-plugin-interlinker 1.1.0: `index.js` and `src/`, as test
+  data in crates/brrrty/tests/data
+  Copyright (c) 2023 PhotoGabble
+
 - @11ty/eleventy-img 6.0.4: `img.js` and `src/`, as test data in
   crates/brrrty/tests/data
   Copyright (c) 2020 Zach Leatherman @zachleat
