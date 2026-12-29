@@ -1,14 +1,14 @@
 
 page: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
-<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html undefined undefined-->
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html true index.html undefined undefined-->
 none: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
-<!--/njk.xml ./src/feed.njk--><!--/njk.xml ./src/feed.njk ./_site/njk.xml ./_site/njk.xml undefined undefined-->
+<!--/njk.xml ./src/feed.njk--><!--/njk.xml ./src/feed.njk true njk.xml undefined undefined-->
 empty: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
-<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string -->
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html true index.html string -->
 undefined: <p class="t"><a href="/a//b/">a</a> <a href="r/">r</a></p>
-<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html undefined undefined-->
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html true index.html undefined undefined-->
 slash: <p class="t"><a href="/a/b/">a</a> <a href="r/">r</a></p>
-<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string /-->
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html true index.html string /-->
 dir: <p class="t"><a href="/x/a/b/">a</a> <a href="r/">r</a></p>
-<!--/post/ ./src/post.html--><!--/post/ ./src/post.html ./_site/post/index.html ./_site/post/index.html string /x/-->
-<!--/njk.xml ./src/feed.njk--><!--/njk.xml ./src/feed.njk ./_site/njk.xml ./_site/njk.xml undefined undefined-->
+<!--/post/ ./src/post.html--><!--/post/ ./src/post.html true index.html string /x/-->
+<!--/njk.xml ./src/feed.njk--><!--/njk.xml ./src/feed.njk true njk.xml undefined undefined-->
