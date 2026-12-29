@@ -1,7 +1,7 @@
-//! A Liquid filter whose promise rejects. Before LiquidJS 10.9.1 the reason becomes the filter's
-//! value (`toPromise` catches it on a generator's last step), so the page prints it; from 10.9.1
-//! it fails the build (#1354). Expected output is real 11ty's: 1.0.2 with LiquidJS 9, and 2.0.1
-//! with 10.8.3, 10.9.0 and 10.9.1.
+//! A Liquid filter whose promise rejects. In LiquidJS 9.42.0 to 10.9.0 the reason becomes the
+//! filter's value (`toPromise` catches it on a generator's last step), so the page prints it; in
+//! older and newer versions it fails the build (#1354). Expected output is real 11ty's: 1.0.2 with
+//! 9.32.0, 9.41.0, 9.42.0 and 9.43.0, and 2.0.1 with 10.8.3, 10.9.0 and 10.9.1.
 
 use std::fs;
 use std::path::Path;
@@ -85,7 +85,7 @@ fn read(root: &Path, page: &str, said: &str) -> String {
 }
 
 #[test]
-fn an_older_liquidjs_prints_why_the_filter_rejected() {
+fn liquidjs_9_42_0_to_10_9_0_prints_why_the_filter_rejected() {
     if !has_node() {
         return;
     }
@@ -114,7 +114,7 @@ fn an_older_liquidjs_prints_why_the_filter_rejected() {
         };
         expected += &format!("[{shown}] [{shown}] [{shown}]{truthy}\n");
     }
-    for version in ["9.43.0", "10.8.3", "10.9.0"] {
+    for version in ["9.42.0", "9.43.0", "10.8.3", "10.9.0"] {
         let (t, ok, said) = build(
             &[(LIQUIDJS, version)],
             &[
@@ -135,12 +135,18 @@ fn an_older_liquidjs_prints_why_the_filter_rejected() {
 }
 
 #[test]
-fn a_rejected_filter_fails_the_build_from_liquidjs_10_9_1() {
+fn a_rejected_filter_fails_the_build_in_any_other_liquidjs() {
     if !has_node() {
         return;
     }
     let pages = [("a.liquid", "{{ \"type\" | rejects }}")];
-    for installed in [&[(LIQUIDJS, "10.9.1")][..], &[(LIQUIDJS, "10.31.2")], &[]] {
+    for installed in [
+        &[(LIQUIDJS, "9.32.0")][..],
+        &[(LIQUIDJS, "9.41.0")],
+        &[(LIQUIDJS, "10.9.1")],
+        &[(LIQUIDJS, "10.31.2")],
+        &[],
+    ] {
         let (t, ok, said) = build(installed, &pages);
         assert!(!ok, "{installed:?}: {said}");
         assert!(said.contains("missing is not defined"), "{said}");
@@ -161,10 +167,10 @@ fn the_liquidjs_nested_in_11ty_wins() {
     assert!(!ok, "{said}");
 }
 
-/// LiquidJS only catches a filter's rejection: not what a filter throws before it returns, nor
+/// Those versions of LiquidJS only catch a filter's rejection: not what a filter throws before it returns, nor
 /// a shortcode's. Nunjucks fails on the same filter's, whichever page runs it first.
 #[test]
-fn an_older_liquidjs_still_fails_on_any_other_error() {
+fn a_liquidjs_that_prints_rejections_fails_on_any_other_error() {
     if !has_node() {
         return;
     }
