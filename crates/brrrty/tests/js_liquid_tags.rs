@@ -303,6 +303,159 @@ fn a_write_to_an_object_that_is_read_through_the_collections_is_refused() {
     }
 }
 
+/// The config's code can read what a page's tag wrote after every page is built: from a collection
+/// item it kept, or from the object itself. (11ty 3.1.8 writes `M` to `after.txt`.)
+#[test]
+fn a_write_that_an_after_handler_reads_is_an_error() {
+    let Some(m) = packages() else { return };
+    let items = r#"let items;
+        c.addCollection("x", (api) => { items = api.getAll(); return []; });
+        const read = () => items.map((p) => String(p.data.box.seen)).join();"#;
+    let object = r#"let k;
+        c.addFilter("keep", (o) => { k ??= o; return ""; });
+        const read = () => String(k.seen);"#;
+    for (kept, body) in [
+        (items, "{% set box seen M %}{{ box.seen }}"),
+        (object, "{{ box | keep }}{% set box seen M %}{{ box.seen }}"),
+    ] {
+        let after =
+            r#"c.on("eleventy.after", () => require("fs").writeFileSync("after.txt", read()));"#;
+        let s = Site::new(
+            &format!("{SET}{kept}{after}"),
+            "",
+            &[("_data/box.json", r#"{ "a": 1 }"#), ("m.liquid", body)],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{kept}: {text}");
+        assert!(text.contains("src/m.liquid"), "{kept}: {text}");
+        assert!(text.contains("a tag here writes"), "{kept}: {text}");
+    }
+}
+
+/// In 11ty an object the site's code kept from a page is that page's own, with what its tags wrote.
+/// (11ty 3.1.8 shows `M` in the first of these.) Whatever reads it, however it was kept.
+#[test]
+fn a_write_to_an_object_the_sites_code_kept_and_reads_later_is_refused() {
+    let Some(m) = packages() else { return };
+    let filters = r#"let k;
+        c.addFilter("keep", (o) => { k ??= o; return ""; });
+        c.addFilter("kget", () => String(k && k.seen));
+        c.addFilter("keys", () => Object.keys(k ?? {}).join());
+        c.addFilter("has", () => String("seen" in (k ?? {})));
+        c.addFilter("whole", () => k ?? "");
+        c.addFilter("json", () => JSON.stringify(k ?? 0));
+        c.addFilter("inspected", () => require("util").inspect(k));
+        c.addFilter("cloned", () => String(structuredClone(k ?? {}).seen));
+        c.addFilter("deep", () => String(k?.in?.seen));
+        c.addFilter("first", () => String(k?.[0]?.seen));"#;
+    let set = "{% set box seen M %}";
+    let keeps = format!("{{{{ box | keep }}}}{set}");
+    let list = "---\nown: [{ a: 1 }]\n---\n{{ own | keep }}{% set own.0 seen M %}";
+    let laid = |body: &str| format!("---\nlayout: w.liquid\n---\n{body}");
+    let js = "module.exports = { data: { layout: 'w.liquid' }, render(d) { return this.keep(d.box); } };";
+    for (writer, body, reader, read) in [
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | kget }}"),
+        // It has an object of its own there, which isn't the one that was kept.
+        (
+            "a.liquid",
+            keeps.clone(),
+            "b.liquid",
+            "{{ box.a }}{{ box | kget }}",
+        ),
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | keys }}"),
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | has }}"),
+        (
+            "a.liquid",
+            keeps.clone(),
+            "b.liquid",
+            "{% assign w = 1 | whole %}{{ w.seen }}",
+        ),
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | json }}"),
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | inspected }}"),
+        ("a.liquid", keeps.clone(), "b.liquid", "{{ 1 | cloned }}"),
+        ("a.liquid", keeps.clone(), "b.njk", "{{ box | kget }}"),
+        (
+            "a.liquid",
+            keeps.clone(),
+            "b.11ty.js",
+            "module.exports = function (d) { return this.kget(d.box); };",
+        ),
+        (
+            "a.liquid",
+            "{{ box | keep }}{% set box.in seen M %}".to_string(),
+            "b.liquid",
+            "{{ 1 | deep }}",
+        ),
+        ("a.liquid", list.to_string(), "b.liquid", "{{ 1 | first }}"),
+        (
+            "a.liquid",
+            laid("{{ box | keep }}"),
+            "b.liquid",
+            "{{ 1 | kget }}",
+        ),
+        (
+            "a.njk",
+            laid("{{ box | keep }}"),
+            "b.liquid",
+            "{{ box | kget }}",
+        ),
+        ("a.11ty.js", js.to_string(), "b.liquid", "{{ box | kget }}"),
+        // By the page's own layout, after its content was rendered.
+        (
+            "a.liquid",
+            format!("---\nlayout: k.liquid\n---\n{keeps}"),
+            "b.liquid",
+            "",
+        ),
+    ] {
+        let s = Site::new(
+            &format!("{SET}{filters}"),
+            "",
+            &[
+                ("_data/box.json", r#"{ "a": 1, "in": { "a": 1 } }"#),
+                ("_includes/w.liquid", "{% set box seen M %}{{ content }}"),
+                ("_includes/k.liquid", "{{ 1 | kget }}{{ content }}"),
+                (writer, &body),
+                (reader, read),
+            ],
+        );
+        let (ok, text) = s.build(Some(&m));
+        let case = format!("{writer} {body} / {reader} {read}: {text}");
+        assert!(!ok, "{case}");
+        assert_eq!(s.page("a/index.html"), "", "{case}");
+        assert!(text.contains(&format!("src/{writer}")), "{case}");
+    }
+}
+
+/// Code that keeps what it is given and reads it for that page alone, or never, is no matter.
+#[test]
+fn a_write_to_an_object_that_was_kept_and_isnt_read_elsewhere_is_built() {
+    let Some(m) = packages() else { return };
+    let filters = r#"const all = [], by = new Map();
+        c.addFilter("keep", (o) => { all.push(o); return ""; });
+        c.addFilter("memo", (o) => { if (!by.has(o)) by.set(o, o.a); return by.get(o); });
+        c.addFilter("same", (o) => String(all.includes(o)));"#;
+    let page = "{{ box | keep }}{{ box | memo }}{{ box | same }}{% set box seen M %}{{ box.seen }}{{ box | same }}";
+    let s = Site::new(
+        &format!("{SET}{filters}"),
+        "",
+        &[
+            ("_data/box.json", r#"{ "a": 1 }"#),
+            ("a.liquid", page),
+            ("b.liquid", page),
+            ("c.njk", "{{ box | memo }}"),
+            ("d.liquid", "{{ box | same }}"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "1trueMtrue", "{text}");
+    assert_eq!(s.page("b/index.html"), "1trueMtrue", "{text}");
+    assert_eq!(s.page("c/index.html"), "1", "{text}");
+    // Each page has its own object.
+    assert_eq!(s.page("d/index.html"), "false", "{text}");
+}
+
 /// 11ty's merge passes a frozen object as it is, and a write to it fails.
 #[test]
 fn a_write_to_an_object_of_a_site_that_freezes_data_is_refused() {
