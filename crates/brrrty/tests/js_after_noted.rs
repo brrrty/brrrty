@@ -265,10 +265,13 @@ fn a_registry_whose_order_does_not_show_is_built() {
             "cards.js",
             r#"const fs = require("fs"); const path = require("path"); const Image = require("@11ty/eleventy-img");
 const WIDTH = 9;
+const clean = (v) => String(v).replace(/&/g, "+").replace(/</g, "(");
 exports.create = () => {
   const jobs = new Map();
   const lines = (t) => { const out = []; for (const w of t.split("/")) if (w) out.push(w); return out; };
-  const svg = ({ at, u }) => { let s = ""; for (const l of lines(u)) s += l; return `${at}${WIDTH}${s}`; };
+  const cut = (l, most) => { if (l.length > most) { const kept = l.slice(0, most); kept[most - 1] = kept[most - 1].replace(/.$/, "") + "~"; return kept; } return l; };
+  const all_of = []; const add = (x) => all_of.push(x);
+  const svg = ({ at, u }) => { let s = cut([], 4).map((x, i) => `${i}${clean(x)}`).join(""); for (const l of lines(u)) s += l; return `${at}${WIDTH}${s}`; };
   const all = (run) => Promise.all([...jobs].map(run));
   return {
     register: (u, at) => { jobs.set(at + u.replace(/\//g, ""), { u, at }); return at; },
@@ -280,6 +283,7 @@ exports.create = () => {
     joined: () => fs.writeFileSync("n", [...jobs.keys()].join()),
     appended: () => { for (const [name] of jobs) fs.appendFileSync("n", name); },
     last: () => { for (const [name] of jobs) fs.writeFileSync("n", name); },
+    named: () => { for (const [name] of jobs) [name].map(add); fs.writeFileSync("n", all_of.join()); },
     pushed: () => { const out = []; const add = (x) => out.push(x); for (const [name] of jobs) add(name); fs.writeFileSync("n", out.join()); },
     counted: () => { let i = 0; for (const [name] of jobs) fs.writeFileSync(name + ".card", String(i++)); },
     given: () => all(([name]) => fs.appendFileSync("n", name)),
@@ -307,11 +311,95 @@ exports.create = () => {
         }
     }
     for does in [
-        "values", "joined", "appended", "last", "pushed", "counted", "given",
+        "values", "joined", "appended", "last", "named", "pushed", "counted", "given",
     ] {
         let (_t, o) = run(does);
         refused(&o, does);
     }
+}
+
+/// The same in ES modules, whose imports V8 keeps in a scope of their own.
+#[test]
+fn a_registry_in_an_es_module_is_built() {
+    if !has_node() {
+        return;
+    }
+    let page = "---\nlayout: in.njk\n---\nx";
+    let t = tempfile::tempdir().unwrap();
+    for (rel, body) in [
+        ("package.json", r#"{"type":"module"}"#),
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"import { create } from "./cards.js";
+export default (c) => {
+  const cards = create({ host: "example.com" });
+  c.on("eleventy.before", () => cards.reset());
+  c.on("eleventy.after", ({ directories, dir }) => cards.render((directories || dir).output));
+  c.addFilter("card", (u, at) => cards.register(u, at));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "cards.js",
+            r#"import path from "node:path";
+import crypto from "node:crypto";
+import Image from "@11ty/eleventy-img";
+const SIZE = 9;
+const escape = (v) => String(v).replace(/&/g, "&amp;");
+export function create({ host }) {
+  const jobs = new Map();
+  const draw = ({ at, u }) => `${at}${SIZE}${escape(host)}${u.split("/").filter(Boolean).map((w) => escape(w)).join()}`;
+  const register = (u, at) => {
+    const job = { u: String(u || ""), at };
+    const hash = crypto.createHash("sha256").update(draw(job)).digest("hex").slice(0, 4);
+    jobs.set(`${at}${u.replace(/[^a-z]/g, "")}`, job);
+    return hash;
+  };
+  const render = async (out) => {
+    const dir = path.join(out, "/cards/");
+    await Promise.all(
+      [...jobs].map(([name, job]) => Image(Buffer.from(draw(job)), { widths: [SIZE], outputDir: dir, filenameFormat: () => `${name}.png` })),
+    );
+  };
+  return { register, render, reset: () => jobs.clear(), width: SIZE };
+}
+"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/package.json",
+            r#"{"name":"@11ty/eleventy-img","version":"6.0.0","type":"module","main":"img.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-img/img.js",
+            "import fs from 'node:fs';\nexport default async (text, o) => { fs.mkdirSync(o.outputDir, { recursive: true }); fs.writeFileSync(o.outputDir + o.filenameFormat(), text); };\n",
+        ),
+        ("src/y.njk", page),
+        ("src/z.njk", page),
+        (
+            "src/_includes/in.njk",
+            "---\nlayout: out.njk\n---\n{{ page.url | card('in') }}{{ content | safe }}",
+        ),
+        (
+            "src/_includes/out.njk",
+            "{{ page.url | card('out') }}{{ content | safe }}",
+        ),
+    ] {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env("BRRRTY_JS_TRACE", "1")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let card = fs::read_to_string(t.path().join("_site/cards/outz.png")).unwrap();
+    assert_eq!(card, "out9example.comz");
 }
 
 /// 11ty renders every page's content before the first layout.
