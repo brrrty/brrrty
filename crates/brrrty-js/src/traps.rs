@@ -107,6 +107,8 @@ static WATCHED_COUNT: AtomicUsize = AtomicUsize::new(0);
 static WITHHELD: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock::default);
 /// How many objects are withholding, so a read can skip the lock when none.
 static WITHHELD_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Of the withheld keys, those that hold `""` while the config's collection callbacks run.
+static EMPTY_UNTIL_RUN: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock::default);
 
 /// The linked objects, by [`object_id`], with the value of each linked key.
 static LINKS: LazyLock<RwLock<PtrMap<Links>>> = LazyLock::new(RwLock::default);
@@ -708,7 +710,26 @@ pub fn withhold(id: usize, keys: Arc<[String]>) {
     }
 }
 
+/// Say which keys of an object registered with [`withhold`] hold `""` in 11ty while the config's
+/// collection callbacks run. A callback reads that; anything later still traps.
+pub fn withhold_empty_until_run(id: usize, keys: Arc<[String]>) {
+    if keys.is_empty() {
+        return;
+    }
+    if let Ok(mut m) = EMPTY_UNTIL_RUN.write() {
+        m.insert(id, keys);
+    }
+}
+
+/// The keys of `o` registered with [`withhold_empty_until_run`], if any were.
+pub fn empty_until_run_keys(o: &IndexMap<String, Value>) -> Option<Arc<[String]>> {
+    EMPTY_UNTIL_RUN.read().ok()?.get(&object_id(o)).cloned()
+}
+
 pub fn release(id: usize) {
+    if let Ok(mut m) = EMPTY_UNTIL_RUN.write() {
+        m.remove(&id);
+    }
     if let Ok(mut m) = WITHHELD.write()
         && m.remove(&id).is_some()
     {

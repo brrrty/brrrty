@@ -1148,19 +1148,29 @@ impl ItemsWithheld {
         {
             withheld.push(("pagination".to_string(), Withheld::NameOrder));
         }
-        self.add_item(item, &withheld);
+        // Those the page has no other reason to withhold.
+        let empty: Arc<[String]> = page
+            .deferred
+            .iter()
+            .filter(|d| d.is_empty_until_run())
+            .map(|d| d.root().to_string())
+            .filter(|k| !page.source.withheld.iter().any(|(w, _)| w == k))
+            .collect();
+        if let Some(data) = self.add_item(item, &withheld) {
+            traps::withhold_empty_until_run(data, empty);
+        }
     }
 
-    /// Register one item's `data` as lacking `withheld`.
-    fn add_item(&mut self, item: &Value, withheld: &[(String, Withheld)]) {
+    /// Register one item's `data` as lacking `withheld`, and give its id when it was.
+    fn add_item(&mut self, item: &Value, withheld: &[(String, Withheld)]) -> Option<usize> {
         if withheld.is_empty() {
-            return;
+            return None;
         }
         let Value::Object(item) = item else {
-            return;
+            return None;
         };
         let Some(Value::Object(data)) = item.get("data") else {
-            return;
+            return None;
         };
         let keys: Arc<[String]> = withheld.iter().map(|(k, _)| k.clone()).collect();
         traps::withhold(traps::object_id(data), keys);
@@ -1168,6 +1178,7 @@ impl ItemsWithheld {
         for (k, w) in withheld {
             self.reasons.entry(k.clone()).or_insert_with(|| w.clone());
         }
+        Some(traps::object_id(data))
     }
 }
 
