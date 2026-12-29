@@ -71,6 +71,9 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
   c.addFilter("push9", (l) => { l.push(9); return ""; });
   c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addFilter("quote", (l) => `${l.length} mentioned this`);
+  c.addShortcode("ctxTitle", function () { return this.ctx.title; });
+  c.addShortcode("ctxKeys", function () { return Object.keys(this.ctx).length > 0; });
   c.addShortcode("ctxMine", function () { return this.ctx.mine.join(); });
   c.addFilter("retitle", (l) => { l[0].data.title = "x"; return ""; });
   return { dir: { input: "src" } };
@@ -525,6 +528,38 @@ fn a_partial_that_does_not_see_the_pages_data() {
             ("f", Some("[][]")),
             ("d", None),
             ("e", None),
+        ],
+    );
+}
+
+/// A function has all the page's data in `this.ctx`: only what it reads there counts.
+#[test]
+fn a_function_that_is_handed_the_pages_data() {
+    if !has_node() {
+        return;
+    }
+    check(
+        &[
+            NUMS,
+            NUMS_UP,
+            ("src/_data/other.json", r#"{"list":[1]}"#),
+            ("src/_includes/q.njk", "{{ other.list | quote }}"),
+            ("src/_includes/n.njk", "{{ '' | ctxNums }}"),
+            // Its source has the word `this`, so Brrrty hands it the data.
+            ("src/b.njk", "{{ other.list | quote }}"),
+            ("src/c.njk", "---\nlayout: q.njk\n---\n"),
+            ("src/d.njk", "---\ntitle: d\n---\n{% ctxTitle %}"),
+            ("src/e.njk", "{{ '' | ctxNums }}"),
+            ("src/f.njk", "---\nlayout: n.njk\n---\n"),
+            ("src/g.njk", "{% ctxKeys %}"),
+        ],
+        &[
+            ("b", Some("1 mentioned this")),
+            ("c", Some("1 mentioned this")),
+            ("d", Some("d")),
+            ("e", None),
+            ("f", None),
+            ("g", None),
         ],
     );
 }
