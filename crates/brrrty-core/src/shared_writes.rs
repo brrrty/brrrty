@@ -40,6 +40,9 @@ pub(crate) struct ChangedDate {
     /// The objects and lists of the global data that it is in, for what a page read of the
     /// collection items' data.
     holders: Vec<usize>,
+    /// The input paths of the collection items it may be the date of: a page's `page.date` is its
+    /// item's.
+    of: HashSet<Arc<str>>,
 }
 
 /// A list or object a refused call changed.
@@ -219,14 +222,24 @@ impl ChangedDate {
         found
     }
 
+    /// Whether the page with this data is one of the items it may be the date of.
+    fn is_of(&self, data: &Data) -> bool {
+        let path = data.get("page").map(|p| p.get("inputPath"));
+        matches!(path, Some(Value::String(p)) if self.of.contains(&*p))
+    }
+
     fn shown_by(&self, r: &Rendering<'_>) -> bool {
-        // The `page` of another template has a date of its own.
-        let of = |k: &str| r.same_template || k != "page";
+        // The `page` of a template that isn't the changed item's has a date of its own.
+        let own = r.same_template || self.is_of(r.data);
+        let of = |k: &str| own || k != "page";
         let holds = |v: &Value| !is_item(v) && self.held_by(v, &|_| false, &mut HashSet::new());
         !self.holders.is_empty() && !r.item_reads && r.reads_items()
             || r.reads_of(&of, &|v| self.is(v), &holds)
     }
 }
+
+/// See [`Change::key`].
+type Key = (bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 
 impl Change {
     /// The addresses of what it changed, or of what holds that, for what a page read of the
@@ -237,15 +250,20 @@ impl Change {
     }
 
     /// What tells which pages show it, besides its own: of two that agree, the first is shown by all
-    /// that show the second. Dates go by their time.
-    pub fn key(&self) -> (bool, Vec<(usize, bool)>, Vec<u64>) {
+    /// that show the second. Dates go by their time and items.
+    pub fn key(&self) -> Key {
         let values = self
             .values
             .iter()
             .flat_map(|v| v.at.iter().map(|at| (*at, v.anew)));
         let mut values: Vec<_> = values.collect();
         values.sort_unstable();
-        let mut dates: Vec<_> = self.dates.iter().map(|d| d.time.to_bits()).collect();
+        let dates = self.dates.iter().map(|d| {
+            let mut of: Vec<_> = d.of.iter().cloned().collect();
+            of.sort_unstable();
+            (d.time.to_bits(), of)
+        });
+        let mut dates: Vec<_> = dates.collect();
         dates.sort_unstable();
         (self.anywhere, values, dates)
     }
@@ -268,6 +286,8 @@ pub(crate) struct Shared<'a> {
     /// What each page reads of the collection items' data is noted.
     pub item_reads: bool,
     pub page_data: &'a dyn Fn(usize) -> &'a Data,
+    /// Whether a page's render, its layouts' included, may have read the collection.
+    pub reads: &'a dyn Fn(usize, &str) -> bool,
     /// The data of each JavaScript directory and template data file, with whether each template has
     /// its own in 11ty.
     pub folders: Vec<(&'a Data, bool)>,
@@ -336,6 +356,56 @@ fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
         todo.extend(within(v));
     }
     out
+}
+
+/// The input paths of the items with `date` that the render of `page` may have it from. The date
+/// itself doesn't say: they are those in the page's data, and those of the collections it read. Any,
+/// where it is in none of these nor the page's own, or is in the data by itself.
+fn items_of(date: &ChangedDate, page: usize, shared: &Shared<'_>) -> HashSet<Arc<str>> {
+    let path_of = |item: &Value| {
+        let dated = date.is(&item.get("date")) || date.is(&item.get("page").get("date"));
+        match item.get("inputPath") {
+            Value::String(p) if dated => Some(p),
+            // value-wildcard-ok: every item has a path.
+            _ => None,
+        }
+    };
+    let data = (shared.page_data)(page);
+    let mut read = HashSet::new();
+    let mut seen = HashSet::new();
+    let others = data
+        .iter()
+        .filter(|(k, _)| !["collections", "page"].contains(&k.as_str()));
+    let mut todo: Vec<&Value> = others.map(|(_, v)| v).collect();
+    // The date is in the data by itself: a computed function may have taken it from any item.
+    let mut alone = false;
+    while let Some(v) = todo.pop() {
+        alone |= date.is(v);
+        if is_item(v) {
+            read.extend(path_of(v));
+        } else if address(v).is_some_and(|at| seen.insert(at)) {
+            match v {
+                Value::Array(l) => todo.extend(l.iter()),
+                Value::Object(o) => todo.extend(o.values()),
+                // value-wildcard-ok: nothing else has an address.
+                _ => {}
+            }
+        }
+    }
+    let mut any = HashSet::new();
+    for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
+        let paths: Vec<_> = within(items).into_iter().filter_map(path_of).collect();
+        if (shared.reads)(page, name) {
+            read.extend(paths.iter().cloned());
+        }
+        any.extend(paths);
+    }
+    let own = data.get("page").is_some_and(|p| date.is(&p.get("date")));
+    if alone || read.is_empty() && !own {
+        any
+    } else {
+        read
+    }
 }
 
 fn is_item(v: &Value) -> bool {
@@ -491,8 +561,10 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             let mut date = ChangedDate {
                 time,
                 holders: Vec::new(),
+                of: HashSet::new(),
             };
             date.holders = holders(&date, shared.global);
+            date.of = items_of(&date, w.page, shared);
             for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
                 let mut without = HashSet::new();
                 let skip = |at| global.all.contains(&at);

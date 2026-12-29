@@ -7254,6 +7254,14 @@ fn build_once(
             made: &|list| turns.as_ref().and_then(|t| t.reorders.made(list)),
             item_reads: turns.is_some(),
             page_data: &|i| &prepared[i].data,
+            reads: &|i, name| {
+                // The layouts of a refused page may have none to tell.
+                let layouts = match &layout_drawn[i] {
+                    Some(l) => l.shows(name),
+                    None => !prepared[i].layouts().is_empty(),
+                };
+                layouts || contents.shows(i, name)
+            },
             folders: dir_data.ran_data().collect(),
         },
     );
