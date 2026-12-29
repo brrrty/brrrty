@@ -62,7 +62,7 @@ impl CollectionApi {
             }
             return Err(invalid(
                 format!(
-                    "its result would hold {}, a page whose date Brrrty can't read, so it can't tell the order",
+                    "its result would hold {}, a page Brrrty couldn't build, so it can't tell the order",
                     path.strip_prefix("./").unwrap_or(&path)
                 ),
                 Position::NONE,

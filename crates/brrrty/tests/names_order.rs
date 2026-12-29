@@ -715,7 +715,7 @@ fn a_config_collection_that_is_given_the_name_pages_is_refused() {
                 out.contains("collection `all` failed: it is given the pages of src/tag-pages.njk"),
                 "{body}: {out}"
             );
-            assert!(!out.contains("whose date"), "{body}: {out}");
+            assert!(!out.contains("couldn't build"), "{body}: {out}");
             assert_eq!(written(&t, "list/index.html"), None, "{body}: {out}");
             assert_eq!(
                 written(&t, "fine/index.html").as_deref(),
