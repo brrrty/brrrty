@@ -1935,7 +1935,7 @@ function noteLost(target, key, followed = false) {
 // outputPath, in data, key]`. 11ty keeps all of it. Where that call or a later one is refused,
 // Brrrty takes none, and refuses what reads one of these.
 function wroteOnto({ own, log }) {
-  const { items, byPage } = collectionPages(own);
+  const { items, byPage, told } = collectionPages(own);
   const me = dataKeyOf(own);
   const self = me === null ? undefined : byPage.get(me);
   const out = new Map();
@@ -1946,7 +1946,14 @@ function wroteOnto({ own, log }) {
   const inside = [];
   for (const [target, key, followed] of log) {
     const data = target === own ? self : target;
-    if (data !== undefined && items.has(data) && typeof key === "string") add(items.get(data), true, key);
+    if (data !== undefined && items.has(data) && typeof key === "string") {
+      // Once is enough: Brrrty keeps them all, and every page may write onto every page.
+      let keys = told.get(data);
+      if (keys === undefined) told.set(data, (keys = new Set()));
+      if (keys.has(key)) continue;
+      keys.add(key);
+      add(items.get(data), true, key);
+    }
     // One that is followed is in a value written onto a page before, which was told then.
     else if (!followed && data !== undefined) inside.push([data, key]);
   }
@@ -2191,7 +2198,8 @@ function stillWaits(value) {
 }
 
 // The pages in a `collections` object, worked out once for all the calls that are given it: each
-// item's data to the item, the same by page (see `dataKeyOf`), the data written onto, and whether a
+// item's data to the item, the same by page (see `dataKeyOf`), the data written onto, the keys
+// there that Brrrty was told a call wrote (see `wroteOnto`), and whether a
 // function given it has waited (see `stillWaits`). It is looked at under any guard, so nothing
 // counts as a read of the site's.
 const pagesIn = new WeakMap();
@@ -2199,11 +2207,11 @@ const pagesIn = new WeakMap();
 function collectionPages(data) {
   const unguarded = (v) => guardTarget.get(v) ?? unwrapProxy(v);
   const given = ownDescriptor(data, "collections")?.value;
-  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set(), waited: false };
+  if (!isObject(given)) return { items: new Map(), byPage: new Map(), written: new Set(), told: new Map(), waited: false };
   const collections = unguarded(given);
   let pages = pagesIn.get(collections);
   if (pages !== undefined) return pages;
-  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set(), waited: false }));
+  pagesIn.set(collections, (pages = { items: new Map(), byPage: new Map(), written: new Set(), told: new Map(), waited: false }));
   for (const k of Reflect.ownKeys(collections)) {
     const value = reflectOwnDescriptor(collections, k)?.value;
     const list = isObject(value) ? unguarded(value) : null;
