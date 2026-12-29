@@ -1288,7 +1288,9 @@ impl Worker {
             && let Some(folder) = walk_memo::cache_folder(root, "node-compile-cache")
         {
             cmd.env("NODE_COMPILE_CACHE", &folder);
-            cmd.env("BRRRTY_COMPILE_CACHE", "1");
+            // The replay check's workers are to find it there.
+            let flush = replay.is_none() && order_check;
+            cmd.env("BRRRTY_COMPILE_CACHE", if flush { "flush" } else { "1" });
             // Not for the replay check's workers, which start beside the build's own.
             if replay.is_none() {
                 compiled = std::thread::Builder::new()
