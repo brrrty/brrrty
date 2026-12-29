@@ -61,6 +61,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/windows.mjs"),
     "\n",
+    include_str!("worker/linker.mjs"),
+    "\n",
     include_str!("worker/with_locals.mjs"),
     "\n",
     include_str!("worker/main.mjs"),
@@ -3237,8 +3239,34 @@ impl Worker {
         Some(replays)
     }
 
+    /// Whether what the functions that start together give is known to follow no order of the pages
+    /// (see the worker's `linker.mjs`).
+    fn starts_alike(&mut self, calls: &crate::replay::Calls) -> bool {
+        let text = op_text("startsApart", |t| {
+            let _ = write!(t, ",\"handles\":{}", json!(calls.started()));
+        });
+        let Ok(frame) = self.exchange(&text, None, "the order check's orders") else {
+            return false;
+        };
+        let reply: Json = serde_json::from_str(&frame.body).unwrap_or_default();
+        let alike = reply.get("ok").is_some_and(Json::is_null);
+        if trace() {
+            match reply["ok"].as_str() {
+                Some(why) => eprintln!("note: every order is tried: {why}"),
+                None if alike => eprintln!("note: two of the orders are enough"),
+                None => {}
+            }
+        }
+        alike
+    }
+
     /// Start the replays for the orders of [`JsRuntime::starts`] that the two don't take.
     fn start_others(&mut self, calls: &Arc<crate::replay::Calls>) {
+        // A serial build has only one of the two.
+        let more = calls.starts.as_ref().is_some_and(|s| s.len() > 2);
+        if more && !self.serial && self.starts_alike(calls) {
+            return;
+        }
         if let (Some(boot), Some(loads)) = (&self.boot, &self.loaded) {
             self.starters = crate::replay::Handle::start_others(boot, loads, calls);
         }
