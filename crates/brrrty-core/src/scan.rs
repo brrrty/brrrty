@@ -724,12 +724,13 @@ mod nunjucks {
                 for a in &m.args.positional {
                     bind(a, &mut inner);
                 }
+                // Given or not, a positional argument hides the data. A keyword argument that is
+                // `undefined` doesn't.
+                let args = inner.bound.clone();
                 for p in &m.args.keyword {
                     bind(&p.key, &mut inner);
                     expr(&p.value, f);
                 }
-                // Given or not, an argument hides the data.
-                let args = inner.bound.clone();
                 nodes(&m.body, &mut inner);
                 inner.paths.retain(|p| !args.contains(&p[0]));
                 f.filters.extend(inner.filters);

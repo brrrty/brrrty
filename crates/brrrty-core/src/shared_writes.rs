@@ -30,6 +30,16 @@ pub(crate) struct Change {
     pub anywhere: bool,
     /// The lists and objects it changed that pages may have in their data.
     pub values: Vec<Changed>,
+    pub dates: Vec<ChangedDate>,
+}
+
+/// A date a refused call changed. Dates have no address, so one is told by the time it had: another
+/// date with that time is taken for it.
+pub(crate) struct ChangedDate {
+    time: f64,
+    /// The objects and lists of the global data that it is in, for what a page read of the
+    /// collection items' data.
+    holders: Vec<usize>,
 }
 
 /// A list or object a refused call changed.
@@ -59,12 +69,23 @@ pub(crate) struct Rendering<'a> {
 impl Rendering<'_> {
     /// Whether it reads a value that `is` one, or `holds` one.
     fn reads(&self, is: &dyn Fn(&Value) -> bool, holds: &dyn Fn(&Value) -> bool) -> bool {
+        self.reads_of(&|_| true, is, holds)
+    }
+
+    /// The same of the variables `of` is true for.
+    fn reads_of(
+        &self,
+        of: &dyn Fn(&str) -> bool,
+        is: &dyn Fn(&Value) -> bool,
+        holds: &dyn Fn(&Value) -> bool,
+    ) -> bool {
         let Some(paths) = self.paths else {
-            return self.data.values().any(|v| is(v) || holds(v));
+            let mut all = self.data.iter().filter(|(k, _)| of(k));
+            return all.any(|(_, v)| is(v) || holds(v));
         };
         paths.iter().any(|p| {
             p.split_first()
-                .is_some_and(|(k, rest)| self.at(k, rest, is, holds))
+                .is_some_and(|(k, rest)| of(k) && self.at(k, rest, is, holds))
         })
     }
 
@@ -136,7 +157,7 @@ fn holds_shared(v: &Value) -> bool {
 
 impl Changed {
     /// Its addresses, for what a page read of the collection items' data.
-    pub fn addresses(&self) -> impl Iterator<Item = usize> {
+    fn addresses(&self) -> impl Iterator<Item = usize> {
         self.at.iter().copied()
     }
 
@@ -166,17 +187,67 @@ impl Changed {
     }
 }
 
+impl ChangedDate {
+    fn is(&self, v: &Value) -> bool {
+        matches!(v, Value::Date(d) if d.millis() == self.time)
+    }
+
+    /// Whether it is in `v`, but not inside a collection item in it, nor in what `skip` says.
+    /// `without` remembers what doesn't hold it.
+    fn held_by(
+        &self,
+        v: &Value,
+        skip: &dyn Fn(usize) -> bool,
+        without: &mut HashSet<usize>,
+    ) -> bool {
+        let Some(at) = address(v).filter(|at| !skip(*at)) else {
+            return false;
+        };
+        if !without.insert(at) {
+            return false;
+        }
+        let mut look = |v: &Value| self.is(v) || !is_item(v) && self.held_by(v, skip, without);
+        let found = match v {
+            Value::Array(l) => l.iter().any(&mut look),
+            Value::Object(o) => o.values().any(&mut look),
+            // value-wildcard-ok: nothing else has an address.
+            _ => false,
+        };
+        if found {
+            without.remove(&at);
+        }
+        found
+    }
+
+    fn shown_by(&self, r: &Rendering<'_>) -> bool {
+        // The `page` of another template has a date of its own.
+        let of = |k: &str| r.same_template || k != "page";
+        let holds = |v: &Value| !is_item(v) && self.held_by(v, &|_| false, &mut HashSet::new());
+        !self.holders.is_empty() && !r.item_reads && r.reads_items()
+            || r.reads_of(&of, &|v| self.is(v), &holds)
+    }
+}
+
 impl Change {
+    /// The addresses of what it changed, or of what holds that, for what a page read of the
+    /// collection items' data.
+    pub fn addresses(&self) -> impl Iterator<Item = usize> {
+        let dates = self.dates.iter().flat_map(|d| d.holders.iter().copied());
+        self.values.iter().flat_map(Changed::addresses).chain(dates)
+    }
+
     /// What tells which pages show it, besides its own: of two that agree, the first is shown by all
     /// that show the second.
-    pub fn key(&self) -> (bool, Vec<(usize, bool)>) {
+    pub fn key(&self) -> (bool, Vec<(usize, bool)>, Vec<u64>) {
         let values = self
             .values
             .iter()
             .flat_map(|v| v.at.iter().map(|at| (*at, v.anew)));
         let mut values: Vec<_> = values.collect();
         values.sort_unstable();
-        (self.anywhere, values)
+        let mut dates: Vec<_> = self.dates.iter().map(|d| d.time.to_bits()).collect();
+        dates.sort_unstable();
+        (self.anywhere, values, dates)
     }
 
     /// Whether a render shows what the call changed in the data of its page. (What it shows of a
@@ -184,6 +255,7 @@ impl Change {
     pub fn shown_by(&self, r: &Rendering<'_>) -> bool {
         self.anywhere && r.reads(&is_shared, &holds_shared)
             || self.values.iter().any(|v| v.shown_by(r))
+            || self.dates.iter().any(|d| d.shown_by(r))
     }
 }
 
@@ -240,6 +312,29 @@ fn within(v: &Value) -> Vec<&Value> {
         _ => Vec::new(),
     };
     out.retain(|v| address(v).is_some());
+    out
+}
+
+/// The lists and objects of the global data that have `date` directly in them.
+fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut todo: Vec<&Value> = global.values().collect();
+    while let Some(v) = todo.pop() {
+        let Some(at) = address(v).filter(|at| seen.insert(*at)) else {
+            continue;
+        };
+        let here = match v {
+            Value::Array(l) => l.iter().any(|v| date.is(v)),
+            Value::Object(o) => o.values().any(|v| date.is(v)),
+            // value-wildcard-ok: nothing else has an address.
+            _ => false,
+        };
+        if here {
+            out.push(at);
+        }
+        todo.extend(within(v));
+    }
     out
 }
 
@@ -390,7 +485,25 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             lists: Vec::new(),
             anywhere: w.other,
             values: Vec::new(),
+            dates: Vec::new(),
         };
+        for time in w.dates {
+            let mut date = ChangedDate {
+                time,
+                holders: Vec::new(),
+            };
+            date.holders = holders(&date, shared.global);
+            for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
+                let mut without = HashSet::new();
+                let skip = |at| global.all.contains(&at);
+                if let Value::Array(items) = items
+                    && items.iter().any(|i| date.held_by(i, &skip, &mut without))
+                {
+                    change.names.insert(name.clone());
+                }
+            }
+            change.dates.push(date);
+        }
         for v in &w.values {
             let made = if let Value::Array(l) = v {
                 (shared.made)(l).map(Value::Array)
@@ -451,7 +564,11 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
         }
     }
     out.retain(|c| {
-        c.anywhere || !c.values.is_empty() || !c.names.is_empty() || !c.lists.is_empty()
+        c.anywhere
+            || !c.values.is_empty()
+            || !c.dates.is_empty()
+            || !c.names.is_empty()
+            || !c.lists.is_empty()
     });
     out
 }

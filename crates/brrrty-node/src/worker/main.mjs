@@ -1976,13 +1976,18 @@ function markWrote(target) {
 }
 
 // What Brrrty is told of `targets`, which a refused call wrote to, so that it refuses the pages that
-// show them: the ids of the values it defined, and `other` where one can't be told. A value that came
-// in the request itself is the call's own, and no page has it.
+// show them: the ids of the values it defined, `dates` (the times of the dates it changed, as they
+// were: a date has no id), and `other` where one can't be told. A value that came in the request
+// itself is the call's own, and no page has it.
 function wroteTo(targets) {
   const ids = new Set();
   let other = false;
   const dates = new Set();
   for (const t of targets) {
+    if (dateBefore.has(t)) {
+      dates.add(dateBefore.get(t));
+      continue;
+    }
     if (t === null) {
       other = true;
       continue;
@@ -1990,24 +1995,15 @@ function wroteTo(targets) {
     const v = ownLists.get(t)?.of ?? t;
     const id = idOf.get(v);
     if (id !== undefined) ids.add(id);
-    else if (utilTypes.isDate(v)) dates.add(v);
-    else if (forgotten.has(v)) other = true;
+    else if (utilTypes.isDate(v) || forgotten.has(v)) other = true;
   }
-  // A date has no id: what holds it does.
-  if (dates.size > 0) {
-    objects.forEach((o, id) => {
-      if (!isObject(o) || utilTypes.isProxy(o)) return;
-      for (const k of Object.keys(o)) {
-        const d = reflectOwnDescriptor(o, k);
-        if (d && "value" in d && dates.has(d.value)) ids.add(id);
-      }
-    });
-  }
-  return { ids: [...ids].sort((a, b) => a - b), other };
+  return { ids: [...ids].sort((a, b) => a - b), dates: [...dates].sort((a, b) => a - b), other };
 }
+// The time each changed date had before the call.
+const dateBefore = new WeakMap();
 
 function bothWrote(a, b) {
-  return a === null ? b : { ids: [...a.ids, ...b.ids], other: a.other || b.other };
+  return a === null ? b : { ids: [...a.ids, ...b.ids], dates: [...a.dates, ...b.dates], other: a.other || b.other };
 }
 
 // What takes the writes of the config collection callback that is running (see `addCollection`):
@@ -4316,6 +4312,7 @@ function takeWrote() {
       if (OriginalDate.prototype.getTime.call(d) === t || Number.isNaN(t)) continue;
       out = true;
       noteLost(d);
+      dateBefore.set(d, t);
       targets.add(d);
     }
     st.touchedDates = new Map();
@@ -5142,7 +5139,10 @@ for (const name of Object.getOwnPropertyNames(Date.prototype)) {
   const original = Date.prototype[name];
   setFn(Date.prototype, name, function (...args) {
     if (handedDates.has(this)) noteDate(this);
-    if (plainReads && watchedObjects.has(this)) noteWrite(this);
+    if (plainReads && watchedObjects.has(this)) {
+      if (!dateBefore.has(this)) dateBefore.set(this, OriginalDate.prototype.getTime.call(this));
+      noteWrite(this);
+    }
     if (exportsMode === "frozen" && watchedObjects.has(this)) {
       cantVouch(`the site's code changes a Date a data file gave (\`${name}\`)`);
     }

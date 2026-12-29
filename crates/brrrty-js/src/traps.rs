@@ -339,6 +339,8 @@ pub struct SharedWrite {
     pub handed: Vec<String>,
     /// The lists and objects it changed.
     pub values: Vec<Value>,
+    /// The times of the dates it changed, as they were.
+    pub dates: Vec<f64>,
     /// It changed something else too, and what isn't known.
     pub other: bool,
 }
