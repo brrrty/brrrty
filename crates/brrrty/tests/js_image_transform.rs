@@ -613,15 +613,14 @@ fn a_picture_shown_again_is_not_encoded_again() {
         return;
     }
     // With `imgAttributes` of the site's own, and with the package's.
-    for options in ["", "htmlOptions: { fallback: \"smallest\" }"] {
+    for (options, widths) in [("", 2), ("widths: [80], htmlOptions: undefined", 1)] {
         for walk in [false, true] {
             let t = site_with_repeats(options, "");
             let (o, all) = build(t.path(), walk);
             assert!(o.status.success(), "{all}");
-            // Two widths of each picture.
             assert_eq!(
                 encoded(t.path()),
-                (PAGES + 1) * 2,
+                (PAGES + 1) * widths,
                 "{options}, walk: {walk}\n{all}"
             );
             assert_eq!(left_out(&all), PAGES * 2, "{options}\n{all}");
@@ -633,10 +632,7 @@ fn a_picture_shown_again_is_not_encoded_again() {
                 let img = &html[html.find("<img").unwrap()..];
                 assert!(img.contains(&format!("alt=\"{i}\"")), "{html}");
                 assert!(img.contains(&format!("alt=\"logo {i}\"")), "{html}");
-                assert!(
-                    img.contains("height=\"99\"") || !options.is_empty(),
-                    "{html}"
-                );
+                assert!(img.contains("height=\"99\""), "{html}");
                 assert!(feed.contains(img.trim()), "{feed}\n{img}");
             }
         }
