@@ -456,6 +456,180 @@ fn a_write_to_an_object_that_was_kept_and_isnt_read_elsewhere_is_built() {
     assert_eq!(s.page("d/index.html"), "false", "{text}");
 }
 
+/// An object is one object by every way the site's code comes to it: as an argument, in its list, by
+/// its key in `this.ctx`. What 11ty's pages share is one for all of them, and what it copies for each
+/// is that page's own. (11ty 3.1.8 writes the same.)
+#[test]
+fn an_object_is_the_same_by_every_way_to_it() {
+    let Some(m) = packages() else { return };
+    let config = r#"const lists = new Set(), weak = new WeakSet(), boxes = new Set();
+        const seen = (s) => (o) => { const had = s.has(o); s.add(o); return String(had); };
+        c.addFilter("idx", (l, o) => l.indexOf(o) + "/" + l.includes(o));
+        c.addFilter("is", (a, b) => String(a === b));
+        c.addFilter("ctx", function (o, k) { return String(this.ctx[k] === o); });
+        c.addFilter("seen", seen(lists));
+        c.addFilter("weak", seen(weak));
+        c.addFilter("each", (l) => l.map((o) => lists.has(o)).join());
+        c.addFilter("boxed", seen(boxes));"#;
+    let loop_of = |l: &str| format!("{{% for o in {l} %}}{{{{ {l} | idx: o }}}};{{% endfor %}}");
+    let njk_loop = |l: &str| format!("{{% for o in {l} %}}{{{{ {l} | idx(o) }}}};{{% endfor %}}");
+    let own = "---\nown: [{ a: 1 }, { a: 2 }]\n---\n";
+    let both = "0/true;1/true;";
+    let pages = [
+        ("a", "liquid", loop_of("objs"), both),
+        ("b", "njk", njk_loop("objs"), both),
+        ("c", "liquid", format!("{own}{}", loop_of("own")), both),
+        ("d", "njk", format!("{own}{}", njk_loop("own")), both),
+        (
+            "e",
+            "liquid",
+            "---\nlayout: l.liquid\n---\n".to_string(),
+            both,
+        ),
+        ("f", "njk", "---\nlayout: l.njk\n---\n".to_string(), both),
+        ("g", "liquid", loop_of("made"), both),
+        // In an object in a list, and in a list in an object.
+        ("h", "liquid", loop_of("deep.0.in.list"), both),
+        (
+            "i",
+            "liquid",
+            "{{ deep[0].in | is: deep[0].in }}{{ deep[0].in | seen }}".to_string(),
+            "truefalse",
+        ),
+        ("j", "liquid", "{{ deep[0].in | seen }}".to_string(), "true"),
+        (
+            "k",
+            "njk",
+            "{{ box | ctx('box') }}{{ box.in | is(box.in) }}{{ objs | ctx('objs') }}{{ pkg | ctx('pkg') }}".to_string(),
+            "truetruetruetrue",
+        ),
+        ("m", "liquid", "{{ objs[1] | seen }}{{ objs[1] | weak }}".to_string(), "falsefalse"),
+        ("n", "liquid", "{{ objs[1] | seen }}{{ objs[1] | weak }}{{ objs | each }}".to_string(), "truetruefalse,true"),
+        ("o", "njk", "{{ objs[1] | seen }}{{ objs[1] | weak }}".to_string(), "truetrue"),
+        ("p", "liquid", "{{ box | boxed }}{{ box | boxed }}".to_string(), "falsetrue"),
+        ("q", "njk", "{{ box | boxed }}{{ box | boxed }}".to_string(), "falsetrue"),
+    ];
+    let mut files = vec![
+        (
+            "_data/objs.json".to_string(),
+            r#"[{ "a": 1 }, { "a": 2 }]"#.to_string(),
+        ),
+        (
+            "_data/deep.json".to_string(),
+            r#"[{ "in": { "list": [{ "a": 1 }, { "a": 2 }] } }]"#.to_string(),
+        ),
+        (
+            "_data/box.json".to_string(),
+            r#"{ "a": 1, "in": { "a": 1 } }"#.to_string(),
+        ),
+        (
+            "_data/made.js".to_string(),
+            "module.exports = () => [{ a: 1 }, { a: 2 }];".to_string(),
+        ),
+        ("_includes/l.liquid".to_string(), loop_of("objs")),
+        ("_includes/l.njk".to_string(), njk_loop("objs")),
+    ];
+    for (name, ext, body, _) in &pages {
+        files.push((format!("{name}.{ext}"), body.clone()));
+    }
+    let refs: Vec<_> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_str()))
+        .collect();
+    let s = Site::new(&format!("{HI}{config}"), "", &refs);
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    let got: Vec<_> = pages
+        .iter()
+        .map(|(name, ..)| (*name, s.page(&format!("{name}/index.html"))))
+        .collect();
+    let want: Vec<_> = pages
+        .iter()
+        .map(|(n, _, _, w)| (*n, w.to_string()))
+        .collect();
+    assert_eq!(got, want);
+}
+
+/// 11ty's merge passes a frozen object as it is, so it is one object on every page.
+#[test]
+fn a_frozen_object_is_the_same_on_every_page() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        &format!(
+            r#"{HI} const all = new Set();
+            c.addFilter("seen", (o) => {{ const had = all.has(o); all.add(o); return String(had); }});"#
+        ),
+        "",
+        &[
+            (
+                "_data/ice.js",
+                "module.exports = { in: Object.freeze({ a: 1 }) };",
+            ),
+            ("a.liquid", "{{ ice.in | seen }}"),
+            ("b.liquid", "{{ ice.in | seen }}"),
+        ],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "false");
+    assert_eq!(s.page("b/index.html"), "true");
+}
+
+/// A computed function is given the page's data itself, so an object it keeps has what a tag of that
+/// page writes later. (11ty 3.1.8: `MM` where the page reads it, `M` elsewhere.) Such a page is right
+/// or refused.
+#[test]
+fn a_write_to_an_object_a_computed_function_kept_isnt_lost() {
+    let Some(m) = packages() else { return };
+    let set = "{% set box seen M %}{{ box.seen }}";
+    let front = |body: &str| format!("---\nbox: {{ a: 1 }}\n---\n{body}");
+    let read = "{{ 1 | kg }}";
+    let after = r#"c.on("eleventy.after", () => require("fs").writeFileSync("after.txt", get()));"#;
+    for (keep, get) in [
+        ("d.box", "globalThis.K?.seen"),
+        ("d", "globalThis.K?.box.seen"),
+        ("{ ...d }", "globalThis.K?.box.seen"),
+        ("() => d.box", "globalThis.K?.().seen"),
+        ("d.box", "Object.values(globalThis.K ?? {}).at(-1)"),
+    ] {
+        for global in [true, false] {
+            for (same_page, other, handler) in
+                [(true, false, ""), (false, true, ""), (false, false, after)]
+            {
+                let mut a = format!("{set}{}", if same_page { read } else { "" });
+                if !global {
+                    a = front(&a);
+                }
+                let computed = format!(
+                    "module.exports = {{ eleventyComputed: {{ cc: (d) => {{ globalThis.K ??= {keep}; return 1; }} }} }};"
+                );
+                let config = format!(
+                    r#"{SET} const get = () => String({get}); c.addFilter("kg", get); {handler}"#
+                );
+                let mut files = vec![("a.liquid", a.as_str()), ("a.11tydata.js", &computed)];
+                if global {
+                    files.push(("_data/box.json", r#"{ "a": 1 }"#));
+                }
+                if other {
+                    files.push(("b.liquid", read));
+                }
+                let s = Site::new(&config, "", &files);
+                let (ok, text) = s.build(Some(&m));
+                let case =
+                    format!("{keep} / {get} / global {global} / {same_page} {other}: {text}");
+                if ok {
+                    // Only where the page itself reads it does Brrrty know the order.
+                    assert!(same_page, "{case}");
+                    assert_eq!(s.page("a/index.html"), "MM", "{case}");
+                } else {
+                    assert!(text.contains("src/a.liquid"), "{case}");
+                    assert!(text.contains("a tag here writes"), "{case}");
+                }
+            }
+        }
+    }
+}
+
 /// 11ty's merge passes a frozen object as it is, and a write to it fails.
 #[test]
 fn a_write_to_an_object_of_a_site_that_freezes_data_is_refused() {
