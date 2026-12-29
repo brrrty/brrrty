@@ -443,3 +443,100 @@ export default function (eleventyConfig) {
     let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(got.trim(), "200 200 200");
 }
+
+/// Filters that follow one another in a chain (`x | a | b`).
+const CHAIN: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("late", (s) => s + "?");
+  eleventyConfig.addFilter("link", (u) => u.trim());
+  eleventyConfig.addFilter("parts", (s) => s.split(","));
+  eleventyConfig.addFilter("sorted", (l) => l.sort());
+  eleventyConfig.addFilter("year", (d) => new Date(d).getUTCFullYear());
+  return { dir: { input: "src" } };
+}
+"#;
+
+/// Build pages with `chain` 50 times on each, all of which are to give `want`: what the trace says.
+fn build_chain(chain: &str, want: &str) -> String {
+    let body = format!("{{% for n in range(0, 50) %}}{{{{ {chain} }}}};{{% endfor %}}");
+    let t = site(CHAIN, &many_pages(20, &body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{chain}\n{}", text(&o));
+    for i in 0..20 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page.trim(), format!("{want};").repeat(50), "{chain}");
+    }
+    text(&o)
+}
+
+/// 20 pages x 50 uses = 1,000 calls of one input.
+#[test]
+fn a_pure_filter_after_a_built_in_one_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    for (chain, f, want) in [
+        ("'a b' | slug | late", 0, "a-b?"),
+        ("'a b' | slug | link", 1, "a-b"),
+    ] {
+        let out = build_chain(chain, want);
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls in `{chain}`\n{out}");
+    }
+}
+
+#[test]
+fn pure_filters_in_a_chain_are_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let out = build_chain("'a' | late | link", "a?");
+    for f in [0, 1] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls of #{f}\n{out}");
+    }
+    let out = build_chain("'2024-05-06' | year | late", "2024?");
+    for f in [4, 0] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls of #{f}\n{out}");
+    }
+}
+
+/// The list the first filter gives is the one the second sorts, not a remembered copy, also where
+/// the same call was remembered outside a chain.
+#[test]
+fn a_list_a_pure_filter_gives_is_still_sorted_in_place_by_the_next() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% set l = 'c,a,b' | parts %}{{ l | join }} {% for n in range(0, 50) %}\
+                {{ 'c,a,b' | parts | sorted | join }};{% endfor %} {{ l | join }}";
+    let t = site(CHAIN, &many_pages(20, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert_eq!(page.trim(), format!("cab {} cab", "abc;".repeat(50)));
+    let calls = calls_of(&text(&o), 3);
+    assert!(calls >= 1000, "{calls} calls of a filter that sorts");
+}
+
+/// A filter that counts its calls is still called each time, whatever comes before or after it.
+#[test]
+fn a_filter_that_keeps_state_in_a_chain_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let count = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("late", (s) => s + "?");
+  eleventyConfig.addFilter("tick", (u) => { count++; return u; });
+  eleventyConfig.addFilter("total", (u) => u + count);
+  return { dir: { input: "src" } };
+}
+"#;
+    let body = "{% for n in range(0, 5) %}{{ 'a' | late | tick | late }}{% endfor %}{{ '' | total | late }}";
+    let t = site(config, &many_pages(1, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p0/index.html")).unwrap();
+    assert_eq!(page.trim(), format!("{}5?", "a??".repeat(5)));
+}
