@@ -893,6 +893,7 @@ pub(crate) fn raw_index(obj: &Val, key: &Val, ops: Ops) -> R<Val> {
         let item = match obj {
             Val::V(Value::Array(a)) => a.get(at).cloned().map(Val::V),
             Val::Arr(a) => a.borrow().get(at).cloned(),
+            // value-wildcard-ok: anything else is read below
             _ => None,
         };
         if let Some(v) = item.filter(|v| !matches!(v, Val::Func(_))) {
