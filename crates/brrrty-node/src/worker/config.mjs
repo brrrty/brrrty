@@ -1788,13 +1788,15 @@ function configRecorder() {
         throw orderAsked ?? e;
       };
       let result;
-      // A trial is a call 11ty doesn't make, over items it does share with the calls it makes: a
-      // write onto one is refused before it lands.
+      // A trial is a call 11ty doesn't make, over items it does share with the calls it makes: one
+      // that writes onto an item is refused. It runs on, so that all it writes is known (see
+      // `noteLost`), and the items are sent again.
       itemWrites = !trial ? follower : {
         follows(target, key) {
           const what = follower.names(target, key);
           if (what === null) return false;
-          return refuseOrder(`it writes \`${what}\` onto the pages it is given, and getAll() gives those in the order 11ty added them, ${unordered}. Take them from getFilteredByGlob() or getSortedByDate() instead, which give them by date`);
+          orderAsked ??= new Error(`it writes \`${what}\` onto the pages it is given, and getAll() gives those in the order 11ty added them, ${unordered}. Take them from getFilteredByGlob() or getSortedByDate() instead, which give them by date`);
+          return true;
         },
       };
       try {

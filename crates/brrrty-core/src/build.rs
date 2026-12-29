@@ -5296,6 +5296,13 @@ fn build_once(
             &opts.config.collections,
             order_unknown.as_deref().zip(add_orders.as_ref()),
             graphs,
+            // Why each key a failed callback wrote is left out of the items.
+            |key, why| {
+                lock(&shared.items_withheld)
+                    .reasons
+                    .entry(key.to_string())
+                    .or_insert_with(|| Withheld::Callback(why.to_string()));
+            },
             |i, so_far, names| {
                 let Slot::Deferred(d) = &slots[i] else {
                     return Ok(Vec::new());
@@ -5398,15 +5405,6 @@ fn build_once(
         );
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
-        }
-        // Why each key a failed callback wrote is left out of the items.
-        for written in built.written.values() {
-            for (key, why) in written.lost_own.iter().chain(&written.lost_data) {
-                lock(&shared.items_withheld)
-                    .reasons
-                    .entry(key.clone())
-                    .or_insert_with(|| Withheld::Callback(why.clone()));
-            }
         }
         // What the config's collections wrote onto their items is on the pages too, and every
         // holder of an item has it as it is now.

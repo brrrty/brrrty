@@ -21,7 +21,8 @@ use crate::frontmatter::Data;
 use crate::item_links::{OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
-    CollectionError, CollectionInput, CollectionPage, ConfigCollection, ListInOrders, UndatedPage,
+    CollectionError, CollectionFailure, CollectionInput, CollectionPage, ConfigCollection,
+    ListInOrders, UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -1112,7 +1113,14 @@ impl ItemWrites {
     }
 
     /// Leave out what a callback that failed for `why` wrote.
-    fn lose(&mut self, added: &[Page], lost: Vec<brrrty_js::functions::LostWrite>, why: &str) {
+    /// `note` is told of each key and `why`, before any page is made that could read it.
+    fn lose(
+        &mut self,
+        added: &[Page],
+        lost: Vec<brrrty_js::functions::LostWrite>,
+        why: &str,
+        note: &mut impl FnMut(&str, &str),
+    ) {
         for w in lost {
             let kept: &[&str] = if w.in_data {
                 &KEPT_DATA_KEYS
@@ -1123,6 +1131,7 @@ impl ItemWrites {
                 continue;
             }
             self.stale = true;
+            note(&w.key, why);
             let written = self.pages.entry(w.page).or_default();
             if w.in_data {
                 written.data.shift_remove(&w.key);
@@ -1271,7 +1280,7 @@ pub(crate) struct Built {
     /// are left out of `collections`; a read of one must be refused.
     pub broken: BTreeMap<String, Problem>,
     /// Those of `broken` whose callback did nothing but fail to give its list
-    /// ([`CollectionError::OnlyTheList`]).
+    /// ([`CollectionFailure::OnlyTheList`]).
     pub only_the_list: BTreeSet<String>,
     /// The lists of those of `only_the_list` whose lists are known.
     pub in_orders: BTreeMap<String, crate::any_order::Lists>,
@@ -1472,12 +1481,14 @@ fn names_in_any_order(
 /// collections so far (as an object); it runs in 11ty's order, so a
 /// template sees what 11ty shows it. For one that paginates `collections`
 /// itself with the order `unordered`, it also gets what
-/// [`names_in_any_order`] says of it.
+/// [`names_in_any_order`] says of it. `note_lost` is told each key a failed callback wrote onto an
+/// item, and why it failed, as soon as it has.
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
     unordered: Option<(&str, &Arc<AddOrders>)>,
     graphs: Graphs,
+    mut note_lost: impl FnMut(&str, &str),
     mut generate: impl FnMut(
         usize,
         &Arc<IndexMap<String, Value>>,
@@ -1580,7 +1591,7 @@ pub(crate) fn build(
                             format!("collection `{key}` failed: it writes `data.{k}` onto {page}, whose own `{k}` Brrrty doesn't have when the collections are made"),
                         )
                         .with_help("pages that read this collection were not written");
-                        writes.lose(&added, wrote, &problem.message);
+                        writes.lose(&added, wrote, &problem.message, &mut note_lost);
                         writes.resend(&mut added);
                         data.shift_remove(&key);
                         broken.insert(key, problem);
@@ -1594,35 +1605,45 @@ pub(crate) fn build(
                         }
                     }
                 }
-                // What else the function does with those pages isn't known either, so this is a
-                // failure of the function, not only of its list.
-                Err(CollectionError::Undated(by))
-                    if by_name.iter().any(|p| p.input_path == by) =>
-                {
-                    writes.resend(&mut added);
+                Err(CollectionError { why, lost }) => {
                     data.shift_remove(&key);
-                    let why = unordered.map_or("", |(why, _)| why);
-                    broken.insert(key.clone(), given_name_pages(&key, &by, why));
-                }
-                Err(CollectionError::Undated(by)) => {
+                    // Why it has no value, for what reads something it wrote.
+                    let reason = match why {
+                        // What else the function does with those pages isn't known either, so this
+                        // is a failure of the function, not only of its list.
+                        CollectionFailure::Undated(by)
+                            if by_name.iter().any(|p| p.input_path == by) =>
+                        {
+                            let why = unordered.map_or("", |(why, _)| why);
+                            let problem = given_name_pages(&key, &by, why);
+                            let reason = problem.message.clone();
+                            broken.insert(key, problem);
+                            reason
+                        }
+                        CollectionFailure::Undated(by) => {
+                            let reason = format!(
+                                "collection `{key}` would hold {by}, whose date Brrrty can't tell"
+                            );
+                            poisoned.insert(key, by);
+                            reason
+                        }
+                        CollectionFailure::OnlyTheList(problem, lists) => {
+                            only_the_list.insert(key.clone());
+                            if let Some(lists) = lists {
+                                in_orders.insert(key.clone(), lists);
+                            }
+                            let reason = problem.message.clone();
+                            broken.insert(key, problem);
+                            reason
+                        }
+                        CollectionFailure::Failed(problem) => {
+                            let reason = problem.message.clone();
+                            broken.insert(key, problem);
+                            reason
+                        }
+                    };
+                    writes.lose(&added, lost, &reason, &mut note_lost);
                     writes.resend(&mut added);
-                    data.shift_remove(&key);
-                    poisoned.insert(key, by);
-                }
-                Err(CollectionError::OnlyTheList(problem, lists)) => {
-                    writes.resend(&mut added);
-                    data.shift_remove(&key);
-                    only_the_list.insert(key.clone());
-                    if let Some(lists) = lists {
-                        in_orders.insert(key.clone(), lists);
-                    }
-                    broken.insert(key, problem);
-                }
-                Err(CollectionError::Failed(problem, lost)) => {
-                    writes.lose(&added, lost, &problem.message);
-                    writes.resend(&mut added);
-                    data.shift_remove(&key);
-                    broken.insert(key, problem);
                 }
             }
         }};

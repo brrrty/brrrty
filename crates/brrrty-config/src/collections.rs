@@ -20,7 +20,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use brrrty_core::{CollectionError, CollectionFn, CollectionInput, CollectionPage, Problem, codes};
+use brrrty_core::{
+    CollectionError, CollectionFailure, CollectionFn, CollectionInput, CollectionPage, Problem,
+    codes,
+};
 use brrrty_js::Value;
 use rhai::{Array, Dynamic, EvalAltResult, FnPtr, ImmutableString, Position};
 
@@ -216,6 +219,11 @@ fn run(
     at: Position,
     input: &CollectionInput,
 ) -> Result<Value, CollectionError> {
+    // A script's items are frozen, so it has written nothing.
+    let no_writes = |why| CollectionError {
+        why,
+        lost: Vec::new(),
+    };
     crate::api::start_clock();
     crate::object::clear_premature();
     let api = CollectionApi {
@@ -233,7 +241,7 @@ fn run(
     let result = brrrty_core::contain::catch(call);
     let premature = crate::object::take_premature();
     if let Some(path) = undated.lock().ok().and_then(|mut u| u.take()) {
-        return Err(CollectionError::Undated(path));
+        return Err(no_writes(CollectionFailure::Undated(path)));
     }
     // Even when the config catches it: its result would follow that order.
     if let Some(why) = unordered.lock().ok().and_then(|mut u| u.take()) {
@@ -244,13 +252,12 @@ fn run(
             at,
         );
         p.help = Some("Use `get_all_sorted()`, `get_filtered_by_tag()` or `get_filtered_by_glob()`, which are sorted by date. Pages that read this collection were not written.".into());
-        return Err(CollectionError::Failed(p, Vec::new()));
+        return Err(no_writes(CollectionFailure::Failed(p)));
     }
     let failed = |message: String, code, pos| {
-        Err(CollectionError::Failed(
-            problem(name, message, code, pos),
-            Vec::new(),
-        ))
+        Err(no_writes(CollectionFailure::Failed(problem(
+            name, message, code, pos,
+        ))))
     };
     let value = match result {
         Err(why) => return failed(why, codes::CONFIG_ERROR, at),

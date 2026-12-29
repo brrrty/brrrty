@@ -191,8 +191,8 @@ thread_local! {
     static SAFE_RESULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// A key of a collection item that a config collection's callback wrote before it failed: Brrrty
-/// takes none of its writes, so it doesn't have the value 11ty's item holds there.
+/// A key of a collection item that a config collection's callback wrote. When the callback fails,
+/// Brrrty takes none of its writes, so it doesn't have the value 11ty's item holds there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostWrite {
     /// The item's index among those the callback was given.
@@ -206,11 +206,11 @@ thread_local! {
     static LOST_WRITES: RefCell<Vec<LostWrite>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn set_lost_writes(lost: Vec<LostWrite>) {
-    LOST_WRITES.with_borrow_mut(|l| *l = lost);
+pub fn note_lost_writes(lost: Vec<LostWrite>) {
+    LOST_WRITES.with_borrow_mut(|l| l.extend(lost));
 }
 
-/// What the call that just failed on this thread wrote.
+/// What the collection callbacks called on this thread wrote since this was last asked.
 pub fn take_lost_writes() -> Vec<LostWrite> {
     LOST_WRITES.take()
 }

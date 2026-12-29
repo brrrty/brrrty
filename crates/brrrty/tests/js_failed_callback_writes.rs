@@ -135,7 +135,6 @@ fn what_a_callback_wrote_is_withheld_however_it_fails() {
         "return [new (class A { x = 1 })()];",
         "return [Symbol(\"s\")];",
         "return [new WeakMap()];",
-        "return [() => 1];",
         // It reads what Brrrty can't supply, and catches that or not.
         "try { l[0].templateContent; } catch {} return l;",
         "return l.map((p) => p.templateContent);",

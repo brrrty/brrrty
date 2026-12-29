@@ -62,6 +62,8 @@ function freshState() {
     // The time this call's clock is stopped at (`req.now`), or null.
     stoppedNow: null,
     refusedInCall: null,
+    // The items the running collection callback was given, and what it wrote (see `noteLost`).
+    lost: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -1888,17 +1890,19 @@ function unwrapProxy(v) {
 }
 unwrapHook = unwrapProxy;
 
-// The writes of the collection callback that is running, or just ran: where it fails, Brrrty
-// takes none of them, and refuses what reads a key they changed (`lostWrites`).
+// The writes of the collection callback that is running, or just ran. `endRequest` sends them with
+// its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
+// refuses what reads a key they changed.
 function noteLost(target, key) {
   S().lost?.log.push([target, key]);
 }
 
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
-// of the item or its `data`, or the key there whose value holds what was written to.
-function lostWrites({ items, log }) {
+// of the item or its `data`, or the key there whose value holds what was written to. Not the latter
+// when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
+function lostWrites({ items, log }, succeeded) {
   const found = new Map();
-  const add = (i, inData, key) => found.set(`${i} ${inData} ${key}`, [i, inData, key]);
+  const add = (i, inData, key) => found.set(`${i} ${inData} ${key}`, [i, inData, toWellFormed(key)]);
   const raws = items.map((item) => {
     const raw = unwrapProxy(item);
     const data = reflectOwnDescriptor(raw, "data");
@@ -1916,7 +1920,7 @@ function lostWrites({ items, log }) {
     if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
     else if (at === undefined) within.add(target);
   }
-  if (within.size) {
+  if (within.size && !succeeded) {
     const seen = new Map();
     const holdsOne = (v) => {
       v = unwrapProxy(v);
@@ -3712,7 +3716,9 @@ function takeWrote() {
   let out = false;
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
-      if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) out = true;
+      if (OriginalDate.prototype.getTime.call(d) === t || Number.isNaN(t)) continue;
+      out = true;
+      noteLost(d);
     }
     st.touchedDates = new Map();
     out ||= st.wrote;
@@ -7729,12 +7735,6 @@ function safeStringText(v) {
 
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
-  const { lost } = S();
-  S().lost = null;
-  // A date it set is found by its time, which `takeWrote` then forgets.
-  if (lost) {
-    for (const [d, t] of S().touchedDates) if (OriginalDate.prototype.getTime.call(d) !== t && !Number.isNaN(t)) lost.log.push([d]);
-  }
   const wroteData = takeWrote();
   if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}` };
   if (wroteData) {
@@ -7743,7 +7743,6 @@ function callRefusal(fn) {
     return {
       refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
       dropShared: true,
-      lost: lost ? lostWrites(lost) : undefined,
     };
   }
   return null;
@@ -8121,7 +8120,7 @@ async function callReplyLater(r) {
 function callReply(r) {
   const { lent, took, resorted, outdated, mixed } = r;
   const lists = { took, resorted, outdated, mixed };
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, lost: r.lost, ...lists };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
@@ -9156,6 +9155,17 @@ function endRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
+  const { lost } = s;
+  s.lost = null;
+  if (lost !== null && lost.log.length) {
+    const succeeded = reply.okText !== undefined;
+    reply.lost = lostWrites(lost, succeeded);
+    if (!succeeded) {
+      // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
+      dropPersistent();
+      reply.dropShared = true;
+    }
+  }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;
   }
