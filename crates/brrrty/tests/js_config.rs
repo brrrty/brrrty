@@ -946,6 +946,386 @@ module.exports = function (eleventyConfig) {
     assert!(!o.status.success(), "{}", text(&o));
 }
 
+/// A Liquid filter's `this.context.environments` is the data the template renders with: no
+/// assigns, loop variables or include parameters. The output is 11ty 3.1.8's for these files.
+#[test]
+fn a_liquid_filter_reads_the_pages_data_from_this_context() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("fill", function (s) {
+    const env = this.context.environments;
+    return s.replace(/\{([\w.]+)\}/g, (_, path) => {
+      const v = path.split(".").reduce((o, k) => (o == null ? o : o[k]), env);
+      return v === undefined ? "-" : String(v);
+    });
+  });
+  c.addAsyncFilter("fillLater", async function (list) {
+    const env = this.context.environments;
+    return list.map((s) => s.replace("{title}", env.title));
+  });
+  c.addFilter("keys", function () {
+    return Object.keys(this.context.environments).join(",");
+  });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_data/site.json", r#"{"name":"Site"}"#),
+            (
+                "index.liquid",
+                "---\nlayout: base.liquid\ntitle: Home\nitems: [\"{title} a\", \"b {title}\"]\n---\n{% assign local = \"L\" %}{% for n in (1..2) %}[{{ \"{title} {local} {n} {forloop.index}\" | fill }}]{% endfor %}\n{% increment count %} {% increment count %} {{ \"{count}\" | fill }}\n{% include \"part\", passed: \"P\" %}\n{{ items | fillLater | join: \"|\" }}\n{{ \"{site.name} {page.url} {page.fileSlug} {layout} {missing}\" | fill }}\n{{ \"\" | keys }}\n",
+            ),
+            (
+                "_includes/part.liquid",
+                "<p>{{ \"{title} {passed} {local}\" | fill }}</p>\n",
+            ),
+            (
+                "_includes/base.liquid",
+                "{{ content }}<footer>{{ \"{title} {local} {site.name}\" | fill }}</footer>\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "[Home - - -][Home - - -]\n0 1 2\n<p>Home - -</p>\n\nHome a|b Home\nSite /  base.liquid -\nsite,eleventy,pkg,layout,title,items,page,collections,count\n<footer>Home - Site</footer>\n"
+    );
+}
+
+/// `increment` and `decrement` add a counter to the data when they first run, so the keys are in
+/// that order. The output is 11ty 3.1.8's.
+#[test]
+fn a_liquid_filter_sees_counters_in_the_order_they_were_made() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("keys", function () { return Object.keys(this.context.environments).join(","); });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_includes/count.liquid", "{% increment inner %}"),
+            (
+                "index.liquid",
+                "---\nzed: 5\n---\n{% increment zeta %}{% increment alpha %}{% include \"count\" %}{% decrement zed %}{% increment beta %}{% increment alpha %}\n{{ \"\" | keys }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "000401\neleventy,pkg,zed,page,collections,zeta,alpha,inner,beta"
+    );
+}
+
+/// Where Brrrty has no `environments` for a filter, one that only has the word `context` in its
+/// source still runs, before and after the same filter ran where there are some. The output is
+/// 11ty 3.1.8's.
+#[test]
+fn a_liquid_filter_that_only_names_context_runs_without_environments() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("note", function (s) { const context = { a: 1 }; return s + context.a; });
+  c.addFilter("arrow", (s, context) => s + (context || "none"));
+  c.addAsyncFilter("later", async function (s) { const context = "c"; return s + context; });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "_includes/part.liquid",
+                "[{{ \"x\" | note }}{{ \"x\" | arrow }}{{ \"x\" | later }}{{ \"x\" | arrow: p }}]",
+            ),
+            (
+                "index.liquid",
+                "{% render \"part\", p: \"P\" %}{{ \"o\" | note }}{{ \"o\" | arrow }}{% render \"part\", p: \"P\" %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "[x1xnonexcxP]o1onone[x1xnonexcxP]"
+    );
+}
+
+/// What a Liquid filter can't be given of `this.context` refuses the page by name.
+#[test]
+fn a_liquid_filter_is_refused_what_brrrty_lacks_of_this_context() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("scopes", function () { return this.context.scopes.length; });
+  c.addFilter("write", function () { this.context.environments.title = "x"; return ""; });
+  c.addFilter("title", function () { return this.context.environments.title; });
+};
+"#;
+    for (template, why) in [
+        ("{{ 1 | scopes }}", "this.context.scopes"),
+        ("{{ 1 | write }}", "this.context.environments"),
+        ("{% render \"part\" %}", "partial"),
+    ] {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("index.liquid", template),
+                ("_includes/part.liquid", "{{ 1 | title }}"),
+            ],
+            &[],
+        );
+        assert!(!o.status.success(), "{template}: {}", text(&o));
+        assert!(text(&o).contains(why), "{template}: {}", text(&o));
+        assert!(!t.path().join("_site/index.html").exists(), "{template}");
+    }
+}
+
+/// Data Brrrty can't hand over (a function, a class instance, what holds one) isn't missing for a
+/// filter that reads the template's variables: a read, an `in`, an own-property check or a listing
+/// refuses the page, in each engine and in what the page includes or is wrapped in. A filter that
+/// reads another key gets it.
+#[test]
+fn a_filter_is_refused_data_that_cant_cross_from_the_templates_variables() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const vars = (self) => (self.context ? self.context.environments : self.ctx);
+  c.addFilter("get", function (k) { return typeof vars(this)[k]; });
+  c.addFilter("has", function (k) { return String(k in vars(this)); });
+  c.addFilter("own", function (k) { return String(Object.prototype.hasOwnProperty.call(vars(this), k)); });
+  c.addFilter("keys", function () { return Object.keys(vars(this)).join(","); });
+};
+"#;
+    let build = |ext: &str, body: &str, part: &str, layout: &str| {
+        build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("_data/fn.js", "module.exports = () => () => 1;"),
+                (
+                    "_data/inst.js",
+                    "class A { constructor() { this.x = 1; } }\nmodule.exports = () => new A();",
+                ),
+                ("_data/list.js", "module.exports = () => [() => 1];"),
+                (
+                    "index.11tydata.js",
+                    "module.exports = { own: new WeakMap(), ok: \"fine\" };",
+                ),
+                (
+                    &format!("index.{ext}"),
+                    &format!("---\nlayout: base.{ext}\n---\n{body}"),
+                ),
+                (&format!("_includes/part.{ext}"), part),
+                (
+                    &format!("_includes/base.{ext}"),
+                    &format!("{{{{ content }}}}{layout}"),
+                ),
+            ],
+            &[],
+        )
+    };
+    let ok = r#"{{ "ok" | get }} {{ "ok" | has }} {{ "ok" | own }} {{ "none" | get }}"#;
+    let mut wrong = Vec::new();
+    for ext in ["liquid", "njk"] {
+        let include = format!("{{% include \"part.{ext}\" %}}");
+        let (t, o) = build(ext, &format!("{ok}{include}"), ok, ok);
+        assert!(o.status.success(), "{ext}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "string true true undefined".repeat(3),
+            "{ext}"
+        );
+        let mut reads = vec![(r#"{{ "x" | keys }}"#.to_string(), "`", false)];
+        for how in ["has", "own"] {
+            reads.push((format!("{{{{ \"fn\" | {how} }}}}"), "fn", false));
+        }
+        for key in ["fn", "inst", "list", "own"] {
+            let everywhere = key == "fn";
+            reads.push((format!("{{{{ \"{key}\" | get }}}}"), key, everywhere));
+        }
+        for (read, key, everywhere) in &reads {
+            for (place, body, part, layout) in [
+                ("page", read.as_str(), "", ""),
+                ("include", include.as_str(), read.as_str(), ""),
+                ("layout", "", "", read.as_str()),
+            ] {
+                if place != "page" && !everywhere {
+                    continue;
+                }
+                let (t, o) = build(ext, body, part, layout);
+                if o.status.success()
+                    || t.path().join("_site/index.html").exists()
+                    || !text(&o).contains(key)
+                {
+                    wrong.push(format!("{ext} {place}: {read}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+    // A variable the template sets is its own, whatever the data had.
+    let (t, o) = build("njk", r#"{% set fn = "mine" %}{{ "fn" | get }}"#, "", "");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "string"
+    );
+}
+
+/// What a template or a computed value sets over data that can't cross. The output is 11ty 3.1.8's.
+/// Set whole it is known, but not where 11ty lists it; set inside, the rest is still lacking.
+#[test]
+fn a_filter_reads_what_was_set_over_data_that_cant_cross() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  const vars = (self) => (self.context ? self.context.environments : self.ctx);
+  c.addFilter("get", function (k) { return typeof vars(this)[k]; });
+  c.addFilter("keys", function () { return Object.keys(vars(this)).join(","); });
+};
+"#;
+    let whole = "---\neleventyComputed:\n  fn: whole\n---\n";
+    let nested = "---\neleventyComputed:\n  fn:\n    x: nested\n---\n";
+    let (get, keys) = (r#"{{ "fn" | get }}"#, r#"{{ "" | keys }}"#);
+    let set = r#"{% set fn = "mine" %}"#;
+    let pages = [
+        ("whole.liquid", format!("{whole}{get}"), Some("string")),
+        ("whole.njk", format!("{whole}{get}"), Some("string")),
+        ("set.njk", format!("{set}{get}"), Some("string")),
+        ("nested.liquid", format!("{nested}{get}"), None),
+        ("nested.njk", format!("{nested}{get}"), None),
+        ("whole.liquid", format!("{whole}{keys}"), None),
+        ("whole.njk", format!("{whole}{keys}"), None),
+        ("set.njk", format!("{set}{keys}"), None),
+    ];
+    let mut wrong = Vec::new();
+    for (name, page, expected) in &pages {
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("_data/fn.js", "module.exports = () => () => 1;"),
+                (name, page),
+            ],
+            &[],
+        );
+        let stem = name.split('.').next().unwrap();
+        let got = fs::read_to_string(t.path().join(format!("_site/{stem}/index.html"))).ok();
+        if got.as_deref() != *expected || o.status.success() != expected.is_some() {
+            wrong.push(format!("{name}: {page}\n{got:?}\n{}", text(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// `this.ctx` lists what the template set in the order it did, and a key the data has in its place.
+/// The order is 11ty 3.1.8's.
+#[test]
+fn a_nunjucks_filter_lists_variables_in_the_order_they_were_set() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("keys", function () { return Object.keys(this.ctx).join(","); });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_data/ok.json", "\"fine\""),
+            (
+                "index.njk",
+                r#"{% set ok = "mine" %}{% set zz = 1 %}{% set aa = 1 %}{% set zz = 2 %}{{ "" | keys }}"#,
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "ok,eleventy,pkg,page,collections,zz,aa"
+    );
+}
+
+/// A permalink and a computed value are rendered with the data too.
+#[test]
+fn a_filter_in_a_permalink_or_computed_value_is_refused_data_that_cant_cross() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("get", function (k) {
+    return typeof (this.context ? this.context.environments : this.ctx)[k];
+  });
+};
+"#;
+    for ext in ["liquid", "njk"] {
+        for (key, front) in [
+            ("fn", "permalink: '/{{ \"fn\" | get }}/'"),
+            ("fn", "eleventyComputed:\n  v: '{{ \"fn\" | get }}'"),
+            ("ok", "permalink: '/{{ \"ok\" | get }}/'"),
+            ("ok", "eleventyComputed:\n  v: '{{ \"ok\" | get }}'"),
+        ] {
+            let (_t, o) = build_with(
+                &[
+                    ("eleventy.config.js", config),
+                    ("_data/fn.js", "module.exports = () => () => 1;"),
+                    ("_data/ok.json", "\"fine\""),
+                    (
+                        &format!("index.{ext}"),
+                        &format!("---\n{front}\n---\n{{{{ v }}}}"),
+                    ),
+                ],
+                &[],
+            );
+            assert_eq!(
+                o.status.success(),
+                key == "ok",
+                "{ext} {front}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+/// The data is still there after an await, and each page's filter gets its own.
+#[test]
+fn an_async_liquid_filter_reads_each_pages_data_after_an_await() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addAsyncFilter("later", async function (s) {
+    await new Promise((r) => setTimeout(r, 5));
+    return `${s}:${this.context.environments.title}:${"title" in this.context.environments}`;
+  });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("a.liquid", "---\ntitle: A\n---\n{{ 1 | later }}"),
+            ("b.liquid", "---\ntitle: B\n---\n{{ 1 | later }}"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+    assert_eq!(page("_site/a/index.html"), "1:A:true");
+    assert_eq!(page("_site/b/index.html"), "1:B:true");
+}
+
 const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("where", function () {
     return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;
@@ -11648,6 +12028,54 @@ fn the_i18n_plugin_of_eleventy_2x_is_built_with_2x_rules() {
     assert_eq!(en, "fr=/fr/p/;");
 }
 
+/// A JavaScript layout's `this.page` is whichever page renders it first, but `locale_url` of a
+/// URL no language has a page for is the same for all of them (40 of 40 builds of 11ty 3.1.8 on
+/// a site of this shape). A URL with a page per language still depends on the page, and is
+/// refused.
+#[test]
+fn a_layouts_locale_url_is_written_when_no_page_changes_it() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function eleventyI18nPlugin(c, o){ c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin"; module.exports={EleventyI18nPlugin:eleventyI18nPlugin};"#;
+    let build = |url: &str| {
+        let layout = format!(
+            "module.exports = {{ render(d) {{ return this.locale_url('{url}') + d.content; }} }};\n"
+        );
+        let t = site(&[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("package.json", r#"{"name":"x"}"#),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+            ),
+            ("node_modules/@11ty/eleventy/index.js", pkg),
+            (
+                "eleventy.config.js",
+                "const { EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en' }); return { dir: { input: 'src' } }; };\n",
+            ),
+            ("src/_includes/l.11ty.js", &layout),
+            ("src/en/c.md", "---\nlayout: l.11ty.js\n---\nen\n"),
+            ("src/es/c.md", "---\nlayout: l.11ty.js\n---\nes\n"),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        (t, o)
+    };
+    let (t, o) = build("/thanks/");
+    assert!(o.status.success(), "{}", text(&o));
+    for lang in ["en", "es"] {
+        let page = fs::read_to_string(t.path().join(format!("_site/{lang}/c/index.html"))).unwrap();
+        assert_eq!(page, format!("/thanks/<p>{lang}</p>\n"));
+    }
+    let (_t, o) = build("/c/");
+    assert!(!o.status.success(), "{}", text(&o));
+    // The message wraps.
+    assert!(text(&o).contains("calls `this.locale_url`"), "{}", text(&o));
+}
+
 #[test]
 fn a_config_loads_once_when_no_page_calls_a_function() {
     if !has_node() {
@@ -15179,6 +15607,7 @@ exports.render = function (d) {
         &[
             ("src/_includes/l.11ty.js", &refused),
             ("src/en/a.njk", page),
+            ("src/es/a.njk", page),
         ],
     );
     let o = run(t.path(), "build", &[]);

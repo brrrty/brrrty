@@ -264,6 +264,7 @@ impl<'a> Renderer<'a> {
         mut self,
         program: &Arc<Program>,
         data: &Value,
+        lacks: &brrrty_js::Lacks,
     ) -> Result<Rendered, NunjucksError> {
         brrrty_js::traps::clear();
         GC.with(|g| g.borrow_mut().push(Gc::default()));
@@ -278,7 +279,7 @@ impl<'a> Renderer<'a> {
             self.chunk.ptr = Arc::as_ptr(items) as usize;
             self.chunk.root = Some(base.clone());
         }
-        let result = self.render_program(program, CtxVars::new(base), None);
+        let result = self.render_program(program, CtxVars::new(base, lacks.into()), None);
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
             gc.sweep();
         }

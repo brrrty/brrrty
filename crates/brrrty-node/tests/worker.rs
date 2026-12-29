@@ -693,7 +693,7 @@ fn calls_run_once_and_changing_their_arguments_is_refused() {
 #[test]
 fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
     use brrrty_js::TemplateVars;
-    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis, Vars};
     let Some(node) = node() else { return };
     let t = site(&[
         (
@@ -711,17 +711,16 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
     ]);
     let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
     let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
-    let mut vars = TemplateVars::default();
-    vars.values
-        .insert("title".into(), Value::String("T".into()));
+    let mut vars = TemplateVars::new(&Value::Undefined, &[]);
+    vars.set("title", Value::String("T".into()));
     let vars = std::sync::Arc::new(vars);
     let mut call = |file: &str, vars: Option<&std::sync::Arc<TemplateVars>>| {
         let f = ok(w.load(&t.path().join(file), false)).functions[0].1;
         let this = NunjucksThis {
             base: &base,
             guard: &[],
-            vars,
-            filter: true,
+            vars: vars.map_or(Vars::NotSent, Vars::Sent),
+            kind: brrrty_js::functions::VarsThis::NunjucksFilter,
         };
         w.call(
             f,
@@ -755,7 +754,7 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
 #[test]
 fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     use brrrty_js::TemplateVars;
-    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis};
+    use brrrty_js::functions::{NEEDS_CTX, NunjucksThis, Vars};
     let Some(node) = node() else { return };
     let t = site(&[(
         "count.js",
@@ -763,17 +762,16 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     )]);
     let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
     let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
-    let mut vars = TemplateVars::default();
-    vars.values
-        .insert("title".into(), Value::String("T".into()));
+    let mut vars = TemplateVars::new(&Value::Undefined, &[]);
+    vars.set("title", Value::String("T".into()));
     let vars = std::sync::Arc::new(vars);
     let f = ok(w.load(&t.path().join("count.js"), false)).functions[0].1;
     let mut call = |vars: Option<&std::sync::Arc<TemplateVars>>| {
         let this = NunjucksThis {
             base: &base,
             guard: &[],
-            vars,
-            filter: false,
+            vars: vars.map_or(Vars::NotSent, Vars::Sent),
+            kind: brrrty_js::functions::VarsThis::NunjucksShortcode,
         };
         w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)
     };

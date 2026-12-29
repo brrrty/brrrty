@@ -39,6 +39,7 @@ pub(super) fn increment(r: &mut Renderer<'_>, name: &str, step: f64, out: &mut S
     };
     let next = n + step;
     r.ctx.env.insert(name.to_string(), Value::Number(next));
+    r.ctx.environments.take();
     let shown = if step > 0.0 { n } else { next };
     r.write(out, &ops::num(shown))
 }

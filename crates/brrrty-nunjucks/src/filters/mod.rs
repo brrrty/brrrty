@@ -293,28 +293,14 @@ fn page(scope: &Rc<Scope>) -> Option<Value> {
 /// One that can't be a plain [`Value`] is withheld, so that reading it refuses. For
 /// [`CtxVars::handed`](crate::context::CtxVars::handed), which keeps them.
 fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::TemplateVars {
-    let mut out = brrrty_js::TemplateVars::default();
-    if let Value::Object(base) = vars.base() {
-        for (k, v) in base.iter() {
-            if !vars.own().contains_key(k) {
-                out.values.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    let mut own: Vec<_> = vars.own().iter().collect();
-    own.sort_by(|a, b| a.0.cmp(b.0));
-    for (k, v) in own {
+    let mut out = brrrty_js::TemplateVars::new(vars.base(), vars.lacks());
+    for (k, v) in vars.own() {
         match crate::render::grow(|| to_value(v, filter, "`this.ctx`", 0, false)) {
-            Ok(v) => {
-                out.values.insert(k.clone(), v);
-            }
-            Err(_) => {
-                out.values.shift_remove(k);
-                out.withheld.push((
-                    k.clone(),
-                    "set by the template to a macro, a function or a SafeString".to_string(),
-                ));
-            }
+            Ok(v) => out.set(k, v),
+            Err(_) => out.withhold(
+                k,
+                "set by the template to a macro, a function or a SafeString".to_string(),
+            ),
         }
     }
     out

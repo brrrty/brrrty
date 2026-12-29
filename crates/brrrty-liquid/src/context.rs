@@ -2,6 +2,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
+
+use indexmap::IndexMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -263,11 +265,17 @@ pub(crate) struct Context<'a> {
     /// What `increment` and `decrement` wrote into the data. LiquidJS
     /// writes into the data object itself; this keeps the caller's data
     /// unchanged.
-    pub env: HashMap<String, Value>,
+    pub env: IndexMap<String, Value>,
     /// `cycle` positions by fingerprint.
     pub cycles: HashMap<String, usize>,
     /// `offset: continue` positions by `continue-variable-collection`.
     pub continues: HashMap<String, Value>,
+    /// Where `data` and `env` are LiquidJS's `environments`, the keys `data` lacks. `None` in a
+    /// `{% render %}` partial, whose parameters Brrrty keeps with its `assign`s, and in an
+    /// evaluation over one item.
+    pub environments_lack: Option<std::rc::Rc<brrrty_js::Lacks>>,
+    /// The environments as a JavaScript filter is given them, kept until a counter changes.
+    pub environments: std::rc::Rc<RefCell<Option<std::sync::Arc<brrrty_js::TemplateVars>>>>,
     pub break_called: bool,
     pub continue_called: bool,
     /// Bytes written so far, captures included.
@@ -281,9 +289,11 @@ impl<'a> Context<'a> {
         Context {
             scopes: vec![HashMap::new()],
             data,
-            env: HashMap::new(),
+            env: IndexMap::new(),
             cycles: HashMap::new(),
             continues: HashMap::new(),
+            environments_lack: None,
+            environments: Default::default(),
             break_called: false,
             continue_called: false,
             written: 0,

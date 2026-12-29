@@ -1015,7 +1015,7 @@ impl Plan {
                 };
                 let scope = scope_with(data, so_far);
                 let out = langs
-                    .render_string(lang, &name, s, &scope, undefined)
+                    .render_string(lang, &name, s, &scope, traps, undefined)
                     .map_err(fail)?;
                 Ok(Value::String(out.into()))
             }

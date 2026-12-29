@@ -34,15 +34,73 @@ pub type FilterImpl = fn(&Value, &[Value], &FilterEnv) -> Result<Value, String>;
 pub type FilterFn =
     Arc<dyn Fn(&Value, &[Value], &FilterEnv) -> Result<Value, String> + Send + Sync>;
 
-/// A Nunjucks template's variables as 11ty's `this.ctx` holds them: the data plus what the
-/// template set at its top level.
-#[derive(Debug, Clone, Default)]
+/// The keys a template's data lacks because Brrrty can't hold their values, each with why. 11ty
+/// has them, so they aren't missing: a read of one refuses the page.
+pub type Lacks = [(String, String)];
+
+/// A template's variables as 11ty's `this.ctx` (Nunjucks) or `this.context.environments` (Liquid)
+/// holds them: the data plus what the template set there.
+#[derive(Debug, Clone)]
 pub struct TemplateVars {
-    /// The variables Brrrty can hand over.
-    pub values: indexmap::IndexMap<String, Value>,
-    /// Variables it can't (a macro, or a `SafeString` inside an object): the name and why.
-    /// Reading one refuses the page.
-    pub withheld: Vec<(String, String)>,
+    values: indexmap::IndexMap<String, Value>,
+    withheld: Vec<(String, String)>,
+    /// A variable that 11ty has in another place among them.
+    unplaced: Option<String>,
+}
+
+impl TemplateVars {
+    /// The variables of a template that renders with `data`, which lacks `lacks`. One of those
+    /// that the data has after all (a computed value, a layout's `content`) was set since. A list
+    /// or an object there may be only what a computed value set inside it.
+    pub fn new(data: &Value, lacks: &Lacks) -> Self {
+        let values = match data {
+            Value::Object(o) => o.as_ref().clone(),
+            // value-wildcard-ok: a template's data is an object
+            _ => Default::default(),
+        };
+        let part = |v: &Value| matches!(v, Value::Undefined | Value::Array(_) | Value::Object(_));
+        let (withheld, whole): (Vec<_>, Vec<_>) =
+            (lacks.iter().cloned()).partition(|(k, _)| values.get(k).is_none_or(part));
+        let unplaced = whole.into_iter().next().map(|(k, _)| k);
+        Self {
+            values,
+            withheld,
+            unplaced,
+        }
+    }
+
+    /// The template set `name`, whatever the data had there.
+    pub fn set(&mut self, name: &str, v: Value) {
+        if let Some(i) = self.withheld.iter().position(|(k, _)| k == name) {
+            self.withheld.remove(i);
+            self.unplaced.get_or_insert_with(|| name.to_string());
+        }
+        self.values.insert(name.to_string(), v);
+    }
+
+    /// The template set `name` to something Brrrty can't hand over.
+    pub fn withhold(&mut self, name: &str, why: String) {
+        self.values.shift_remove(name);
+        self.withheld.retain(|(k, _)| k != name);
+        self.withheld.push((name.to_string(), why));
+    }
+
+    /// Those Brrrty can hand over.
+    pub fn values(&self) -> &indexmap::IndexMap<String, Value> {
+        &self.values
+    }
+
+    /// Variables it can't (a function in the data, a macro, a `SafeString` inside an object): the
+    /// name and why. Reading one refuses the page.
+    pub fn withheld(&self) -> &Lacks {
+        &self.withheld
+    }
+
+    /// A variable that 11ty lists elsewhere: the data's was withheld, so its place isn't known,
+    /// and it was set since. Listing the variables refuses the page.
+    pub fn unplaced(&self) -> Option<&str> {
+        self.unplaced.as_deref()
+    }
 }
 
 /// Builds a template's [`TemplateVars`] when a call needs them: most functions never read

@@ -52,20 +52,61 @@ pub enum This<'a> {
 /// What a refusal says when a function read `this.ctx` and none was sent.
 pub const NEEDS_CTX: &str = "\u{1}needs-ctx";
 
-/// What `this` is for a function Nunjucks calls: a filter (`filter`) gets 11ty's whole
-/// `Context`, a shortcode a small object.
+/// Which function a [`NunjucksThis`] is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarsThis {
+    /// A Nunjucks filter: 11ty's `this` is its whole `Context`, which has `ctx` and
+    /// `getVariables()`.
+    NunjucksFilter,
+    /// A Nunjucks shortcode, whose small `this` has `ctx`.
+    NunjucksShortcode,
+    /// A Liquid filter: the variables are the render's data, as `this.context.environments`.
+    LiquidFilter,
+}
+
+impl VarsThis {
+    /// Its name in a request to Node.
+    pub fn name(self) -> &'static str {
+        match self {
+            VarsThis::NunjucksFilter => "filter",
+            VarsThis::NunjucksShortcode => "shortcode",
+            VarsThis::LiquidFilter => "liquid",
+        }
+    }
+}
+
+/// What a call says of the template's variables.
+#[derive(Debug, Clone, Copy)]
+pub enum Vars<'a> {
+    /// They can be had, but the function hasn't been seen to read them: nothing is sent, and one
+    /// that may read them answers [`NEEDS_CTX`] before it runs, so the caller can retry with them.
+    NotSent,
+    /// Brrrty doesn't have them where the function is called: it runs, and a read refuses.
+    Unavailable,
+    Sent(&'a std::sync::Arc<crate::eleventy::TemplateVars>),
+}
+
+impl<'a> Vars<'a> {
+    /// The variables, where the call has them.
+    pub fn sent(self) -> Option<&'a std::sync::Arc<crate::eleventy::TemplateVars>> {
+        match self {
+            Vars::Sent(vars) => Some(vars),
+            Vars::NotSent | Vars::Unavailable => None,
+        }
+    }
+}
+
+/// What `this` is for a function that may read the template's variables: one Nunjucks calls, or
+/// a Liquid filter.
 #[derive(Debug, Clone, Copy)]
 pub struct NunjucksThis<'a> {
     /// `page` and `eleventy`.
     pub base: &'a Value,
     /// Keys whose read refuses: parts of 11ty's `this` Brrrty doesn't model.
     pub guard: &'a [(&'a str, &'a str)],
-    /// The template's variables, as `this.ctx`.
-    /// `None` when the function hasn't been seen to read `this.ctx`: nothing is sent, and a
-    /// read answers [`NEEDS_CTX`] so the caller can retry with them.
-    pub vars: Option<&'a std::sync::Arc<crate::eleventy::TemplateVars>>,
-    /// A filter's `this` is a `Context`, which has `getVariables()`.
-    pub filter: bool,
+    /// The template's variables, as `this.ctx` (a Liquid filter's `this.context.environments`).
+    pub vars: Vars<'a>,
+    pub kind: VarsThis,
 }
 
 /// How a call's result is used.

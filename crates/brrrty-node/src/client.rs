@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::Link;
+use brrrty_js::functions::{Link, Vars, VarsThis};
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
     JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity,
@@ -2263,7 +2263,8 @@ impl Worker {
                 // What a SafeString the function returns becomes: Nunjucks keeps it safe,
                 // Liquid writes its text, any other caller refuses it.
                 let safe_string = match this {
-                    This::Nunjucks(_) => "keep",
+                    This::Nunjucks(n) if n.kind != VarsThis::LiquidFilter => "keep",
+                    This::Nunjucks(_) => "text",
                     This::Guarded(..) => "text",
                     This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
                 };
@@ -2290,7 +2291,7 @@ impl Worker {
                             }
                             _ => text.push_str("{}"),
                         }
-                        if let Some(vars) = n.vars {
+                        if let Some(vars) = n.vars.sent() {
                             text.push_str(",\"ctx\":");
                             let start = text.len();
                             let forgotten = self.table.forgotten();
@@ -2306,7 +2307,8 @@ impl Worker {
                                 self.stats.vars.0 += 1;
                                 // They may hold `collections`, which a function may be handed.
                                 let again =
-                                    self.table.own_object(&vars.values, &mut text, &mut added)?;
+                                    self.table
+                                        .own_object(vars.values(), &mut text, &mut added)?;
                                 again.map(|again| Written {
                                     vars: vars.clone(),
                                     forgotten,
@@ -2321,17 +2323,27 @@ impl Worker {
                         }
                         guard = Some(n.guard);
                         match n.vars {
-                            None => {
-                                let kind = if n.filter { "filter" } else { "shortcode" };
-                                let _ = write!(text, ",\"njk\":\"{kind}\"");
+                            Vars::NotSent => {
+                                let _ = write!(text, ",\"njk\":\"{}\"", n.kind.name());
                             }
-                            Some(vars) => {
+                            Vars::Unavailable => {
                                 let _ = write!(
                                     text,
-                                    ",\"njk\":{{\"filter\":{},\"withheld\":",
-                                    n.filter
+                                    ",\"njk\":{{\"kind\":\"{}\",\"unavailable\":true}}",
+                                    n.kind.name()
                                 );
-                                pairs(&mut text, &vars.withheld);
+                            }
+                            Vars::Sent(vars) => {
+                                let _ = write!(
+                                    text,
+                                    ",\"njk\":{{\"kind\":\"{}\",\"withheld\":",
+                                    n.kind.name()
+                                );
+                                pairs(&mut text, vars.withheld());
+                                if let Some(name) = vars.unplaced() {
+                                    text.push_str(",\"unplaced\":");
+                                    crate::wire::string(&mut text, name);
+                                }
                                 text.push('}');
                             }
                         }
@@ -2383,6 +2395,10 @@ impl Worker {
                 }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
+                }
+                // A filter in a computed value's text: the worker says what it wrote onto pages.
+                if brrrty_js::traps::computed_page().is_some() {
+                    text.push_str(",\"computed\":true");
                 }
                 let safe = context.safe_args;
                 if !safe.is_empty() {
@@ -5861,8 +5877,8 @@ mod guard_once {
         let nunjucks = |guard| NunjucksThis {
             base: &base,
             guard,
-            vars: None,
-            filter: true,
+            vars: Vars::NotSent,
+            kind: brrrty_js::functions::VarsThis::NunjucksFilter,
         };
         let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
         text(This::Nunjucks(&nunjucks(GUARD)));
@@ -5906,16 +5922,16 @@ mod guard_once {
         };
         assert_eq!(w.begin_calls(), JsResult::Ok(()));
         let site = Value::from_json(&serde_json::json!({"a": 1}));
-        let mut vars = TemplateVars::default();
-        vars.values.insert("site".to_string(), site.clone());
+        let mut vars = TemplateVars::new(&Value::Undefined, &[]);
+        vars.set("site", site.clone());
         let vars = Arc::new(vars);
         let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
         let read = |w: &mut Worker| {
             let this = NunjucksThis {
                 base: &base,
                 guard: &[],
-                vars: Some(&vars),
-                filter: true,
+                vars: Vars::Sent(&vars),
+                kind: brrrty_js::functions::VarsThis::NunjucksFilter,
             };
             let args = [Value::String("site".into())];
             let JsResult::Ok(d) = w.call(get, This::Nunjucks(&this), &args, Settle::AsIs) else {
@@ -5966,8 +5982,8 @@ mod guard_once {
             let this = NunjucksThis {
                 base: &base,
                 guard: &[],
-                vars: Some(vars),
-                filter: true,
+                vars: Vars::Sent(vars),
+                kind: brrrty_js::functions::VarsThis::NunjucksFilter,
             };
             let JsResult::Ok(d) = w.call(
                 get,
@@ -5979,10 +5995,9 @@ mod guard_once {
             };
             (d.value, w.stats.sent - before)
         };
-        let mut vars = TemplateVars::default();
+        let mut vars = TemplateVars::new(&Value::Undefined, &[]);
         for i in 0..100 {
-            vars.values
-                .insert(format!("name{i}"), Value::Number(f64::from(i)));
+            vars.set(&format!("name{i}"), Value::Number(f64::from(i)));
         }
         let (value, first) = call(&vars, "name7");
         assert_eq!(value, Value::Number(7.0));
@@ -5991,14 +6006,12 @@ mod guard_once {
         assert!(second * 4 < first, "{second} bytes, after {first}");
         // Set again by the template: the function sees what they are now, and then before.
         let old = vars.clone();
-        vars.values
-            .insert("name8".to_string(), Value::String("new".into()));
+        vars.set("name8", Value::String("new".into()));
         assert_eq!(call(&vars, "name8").0, Value::String("new".into()));
         assert_eq!(call(&old, "name8").0, Value::Number(8.0));
         // More sets of them than either side keeps.
         for i in 0..100 {
-            vars.values
-                .insert("name8".to_string(), Value::Number(f64::from(1000 + i)));
+            vars.set("name8", Value::Number(f64::from(1000 + i)));
             assert_eq!(call(&vars, "name8").0, Value::Number(f64::from(1000 + i)));
         }
         assert_eq!(call(&old, "name8").0, Value::Number(8.0));
