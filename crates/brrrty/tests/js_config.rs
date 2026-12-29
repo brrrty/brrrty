@@ -5277,6 +5277,124 @@ fn a_throwing_webc_setup_is_refused_naming_the_component() {
     );
 }
 
+const SETUP_HELPERS_CONFIG: &str = r#"export default function (config) {
+  config.addTemplateFormats("webc");
+  config.addBundle("css");
+  config.addGlobalData("site", { name: "Demo" });
+  // Pages have data of the same name as this filter.
+  config.addFilter("menu", (items) => items.map((i) => i.url).sort());
+  config.addFilter("here", function () { return this.page.url; });
+  config.addShortcode("badge", (s) => `[${s}]`);
+  config.addNunjucksFilter("njkOnly", (s) => s);
+  return { dir: { input: "src" }, htmlTemplateEngine: "webc", markdownTemplateEngine: "webc" };
+}
+"#;
+
+/// Three pages, two with data called `menu` as the config's filter is, in the layout `base`.
+fn setup_helpers_site(base: &str, more: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut files = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{ \"type\": \"module\" }\n"),
+        ("eleventy.config.js", SETUP_HELPERS_CONFIG),
+        ("src/_includes/base.webc", base),
+        (
+            "src/a.md",
+            "---\nlayout: base.webc\nmenu:\n  key: a\nnjkOnly: data\n---\nA page.\n",
+        ),
+        (
+            "src/b.md",
+            "---\nlayout: base.webc\nmenu:\n  key: b\n  order: 2\nnjkOnly: data\n---\nB page.\n",
+        ),
+        (
+            "src/c.html",
+            "---\nlayout: base.webc\nnjkOnly: data\n---\n<p>C page.</p>\n",
+        ),
+    ];
+    files.extend_from_slice(more);
+    site(&files)
+}
+
+/// brrrty#1352: a `webc:setup` script calls the config's filters and shortcodes by name, and a
+/// helper wins over page data of its name, in expressions too. The script runs once per build, and
+/// what it read (`site`, `collections`) is the same for every page, so they all share the run. The
+/// expected bytes are 11ty 3.1.8's with plugin-webc 0.11.2 (corpus `probes/webc-setup-helpers`).
+#[test]
+fn webc_setup_calls_the_configs_filters_over_page_data_of_their_name() {
+    if !has_node() {
+        return;
+    }
+    let base = r#"<!doctype html>
+<html>
+<head>
+<script webc:setup>
+  const { name } = site,
+    links = menu(collections.all),
+    mark = badge(name),
+    kind = typeof menu + "," + typeof njkOnly;
+</script>
+<title @text="name"></title>
+</head>
+<body><p @text="links.join(' ')"></p><i @text="mark"></i><b @text="kind"></b><u @text="typeof menu"></u><s @text="typeof njkOnly"></s><my-note></my-note><main @html="content"></main></body>
+</html>
+"#;
+    let note = r#"<script webc:setup>
+  const count = menu(collections.all).length;
+</script>
+<em @text="count + ' ' + typeof menu"></em>
+"#;
+    // One with a `.11ty.js` template too, whose site has its `collections` guarded.
+    let js = (
+        "src/d.11ty.js",
+        "export const data = { eleventyExcludeFromCollections: true };\nexport default () => 'js';\n",
+    );
+    for more in [&[][..], &[js][..]] {
+        let mut files = vec![("_components/my-note.webc", note)];
+        files.extend_from_slice(more);
+        let t = setup_helpers_site(base, &files);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        for (page, letter) in [("a", "A"), ("b", "B"), ("c", "C")] {
+            assert_eq!(
+                fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+                format!(
+                    "<!doctype html>\n<html>\n<head>\n\n<title>Demo</title>\n</head>\n\
+                     <body><p>/a/ /b/ /c/</p><i>[Demo]</i><b>function,string</b><u>function</u>\
+                     <s>string</s>\n<em>3 function</em>\n<main><p>{letter} page.</p>\n</main>\n\n\
+                     </body>\n</html>"
+                )
+            );
+        }
+    }
+}
+
+/// A setup whose result follows the page is still refused: 11ty gives every page the first one's
+/// (corpus `probes/webc-setup-page` wrote `/c/` on all three), whether the script reads the page's
+/// data itself, a filter it calls reads `this.page`, or it adds to the page's bundle.
+#[test]
+fn a_webc_setup_that_follows_the_page_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (script, expr) in [
+        ("const url = here();", "url"),
+        ("const url = page.url;", "url"),
+        ("const url = () => here();", "url()"),
+        ("const url = css('p{}', 'default', page.url);", "typeof url"),
+    ] {
+        let base = format!(
+            "<!doctype html>\n<html><head><script webc:setup>{script}</script></head><body><p @text=\"{expr}\"></p></body></html>\n"
+        );
+        let t = setup_helpers_site(&base, &[]);
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert!(!o.status.success(), "{script}: {out}");
+        assert!(
+            out.contains("base.webc") && out.contains("(`page`)") && out.contains("once per build"),
+            "{script}: {out}"
+        );
+    }
+}
+
 /// A site with a `.11ty.js` template guards its `collections`; a WebC page's expressions still
 /// see the page's data.
 #[test]
