@@ -744,6 +744,11 @@ pub struct Worker {
     ends_free: HashSet<u64>,
     /// [`Worker::missed_files`] the replays were sent with the calls so far.
     calls_missed: Vec<Json>,
+    /// The passes of eleventy-img's transform made before the replays began on the calls made with
+    /// them: the replays haven't been told of these.
+    images_apart: Vec<Arc<Record>>,
+    /// As `calls_missed`, of those passes alone.
+    images_missed: Vec<Json>,
     /// A call changed a value the worker kept.
     dropped: bool,
     phase: Phase,
@@ -1405,6 +1410,8 @@ impl Worker {
             ahead: None,
             ends_free: HashSet::new(),
             calls_missed: Vec::new(),
+            images_apart: Vec::new(),
+            images_missed: Vec::new(),
             dropped: false,
             phase: Phase::Loading,
             load_handles: 0,
@@ -3122,16 +3129,17 @@ impl Worker {
         {
             return Err("there are none");
         }
-        if self.call_log.iter().any(|r| r.images) {
-            // Only the end of the build tells whether these are checked.
-            return Err("one made images");
-        }
         if self.drew_seeded {
             return Err("one drew a seeded random number");
         }
         let mut records = self.call_log.clone();
         // Those the replays have come first already.
         let mut rest = records.split_off(self.replayed);
+        // Only the end of the build tells whether these are checked.
+        let images: Vec<_> = rest.extract_if(.., |r| r.images).collect();
+        if rest.is_empty() && planned.is_empty() {
+            return Err("there are none but those that made images");
+        }
         rest.sort_by_key(|r| r.at);
         // Of the pages' contents, none renders again once they are all done.
         drop_superseded(&mut rest);
@@ -3184,6 +3192,8 @@ impl Worker {
         self.encoded = frame.head["encoded"].take();
         calls.encoded = self.encoded.clone();
         self.calls_missed.push(calls.missed.clone());
+        self.images_missed.push(frame.head["imagesMissed"].take());
+        self.images_apart.extend(images);
         calls.feeds = crate::replay::feeds(&calls.records);
         let before = std::mem::replace(&mut self.replayed, made.len());
         self.lines_sent = calls.lines.len();
@@ -3405,8 +3415,10 @@ impl Worker {
         let Some(replays) = self.replays.take() else {
             return JsResult::Ok(left.to_vec());
         };
+        let apart = std::mem::take(&mut self.images_apart);
+        let mut unsure = None;
         if images_held {
-            let all = self.call_log.len();
+            let all = self.call_log.len() + apart.len();
             self.call_log.retain(|r| !r.images);
             if trace() {
                 eprintln!(
@@ -3414,9 +3426,14 @@ impl Worker {
                     all - self.call_log.len()
                 );
             }
+        } else if !apart.is_empty() {
+            // The replays have made calls that come after some of these.
+            self.call_log.extend(apart);
+            self.calls_missed.append(&mut self.images_missed);
+            unsure = Some("the passes that made images are checked too".to_string());
         }
         // Those checked while they were made aren't checked again, unless that says nothing.
-        let unsure = self.unsure(&missed, passed, left);
+        let unsure = unsure.or_else(|| self.unsure(&missed, passed, left));
         let ahead = self.ahead.take();
         let done: HashSet<u64> = ahead
             .into_iter()

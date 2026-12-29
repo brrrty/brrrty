@@ -9851,19 +9851,22 @@ async function handle(req) {
       await filesWritten();
       // `leftOut`: the order check leaves eleventy-img's passes out. `passed`: they missed some.
       const passed = req.leftOut === true && fileMisses.images.size > 0;
-      if (req.leftOut !== true) for (const [p, n] of fileMisses.images) countMiss(fileMisses.counts, p, n);
-      fileMisses.images.clear();
-      const missed = [...fileMisses.counts].filter(([p]) => {
+      // For the replays that run while the build goes on, which don't make those passes, they are apart.
+      if (req.leftOut !== true && req.contents !== true) for (const [p, n] of fileMisses.images) countMiss(fileMisses.counts, p, n);
+      const there = ([p]) => {
         try {
           const now = fs.lstatSync(p, { throwIfNoEntry: false });
           return now === undefined ? req.contents === true : now.isFile();
         } catch {
           return false;
         }
-      });
+      };
+      const missed = [...fileMisses.counts].filter(there);
+      const imagesMissed = req.contents === true ? [...fileMisses.images].filter(there) : [];
       fileMisses.counts.clear();
+      fileMisses.images.clear();
       fileMisses.wrote = false;
-      return { ok: null, missed, passed, wrote, encoded: encodedSoFar() };
+      return { ok: null, missed, imagesMissed, passed, wrote, encoded: encodedSoFar() };
     }
     case "filesWritten": {
       await filesWritten();
