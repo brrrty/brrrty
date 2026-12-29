@@ -736,9 +736,9 @@ fn pages_tried_in_every_order_make_few_calls() {
     let filters = "c.addFilter('same', function (list) { return list.filter((p) => p.fileSlug !== this.page.lang); });\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
     let t = menu(MENU, filters, &files);
     let (out, calls) = traced(&t);
-    // Two for each page, and two for each order: two threads may each make those. With no reuse it
-    // is two for each page in each order, 800.
-    assert!((80..=140).contains(&calls), "{calls} calls: {out}");
+    // Two for each page, and one for each order: threads that ask the same at once wait for the one
+    // that asked first. With no reuse it is two for each page in each order, 800.
+    assert!((80..=120).contains(&calls), "{calls} calls: {out}");
 }
 
 /// Build with the trace on: what it printed, and the most calls it counted for one function.
@@ -748,7 +748,7 @@ fn traced(t: &tempfile::TempDir) -> (String, usize) {
         .arg("build")
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
-        .env("RAYON_NUM_THREADS", "2")
+        .env("RAYON_NUM_THREADS", "8")
         .output()
         .expect("run brrrty");
     let out = text(&o);
