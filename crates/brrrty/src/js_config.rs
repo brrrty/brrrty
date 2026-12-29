@@ -2169,12 +2169,11 @@ fn events_run(
                 ));
             }
             // One that ran, reading what may be another in 11ty.
-            Ok(match get(&reply, "unsure") {
-                Some(Value::String(what)) => Some(format!(
+            Ok(text(get(&reply, "unsure")).map(|what| {
+                format!(
                     "{what}, which the pages' renders change: Brrrty can't tell whether 11ty's order leaves it the same"
-                )),
-                _ => None,
-            })
+                )
+            }))
         },
     )
 }
