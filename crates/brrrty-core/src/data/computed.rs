@@ -171,6 +171,11 @@ enum Late {
 }
 
 impl AfterCollections {
+    /// The dotted path it sets, in parts.
+    pub(crate) fn path(&self) -> &[String] {
+        &self.path
+    }
+
     /// The top-level data key it sets.
     pub(crate) fn root(&self) -> &str {
         &self.path[0]
@@ -427,6 +432,41 @@ fn unsupported(message: String, help: String) -> Problem {
 }
 
 impl Plan {
+    /// The keys set inside a list or object `under` has. 11ty 2.x writes those into the one
+    /// that every page of a pagination shares (see [`shared_between_pages`]).
+    fn nested_under<'a>(&'a self, under: &'a Data) -> impl Iterator<Item = &'a [String]> {
+        self.leaves.iter().filter_map(move |leaf| {
+            let [root, _, ..] = leaf.path.as_slice() else {
+                return None;
+            };
+            matches!(under.get(root), Some(Value::Object(_) | Value::Array(_)))
+                .then_some(leaf.path.as_slice())
+        })
+    }
+
+    /// The first key the pages of a pagination share on 11ty 2.x, and don't all set to the same
+    /// value, so that all but the last would show another page's. `under` is the template's data;
+    /// each page is its data with the computed values, and what it still has to compute.
+    pub(crate) fn shared_between_pages<'a>(
+        &self,
+        under: &Data,
+        pages: impl Iterator<Item = (&'a Data, &'a [AfterCollections])> + Clone,
+    ) -> Option<String> {
+        // One page shares with no other.
+        pages.clone().nth(1)?;
+        self.nested_under(under)
+            .find(|path| {
+                // A value made after the collections isn't known yet.
+                let unknown = pages
+                    .clone()
+                    .any(|(_, later)| later.iter().any(|d| d.path() == *path));
+                let mut values = pages.clone().map(|(data, _)| lodash_get(data, path));
+                let first = values.next();
+                unknown || values.any(|v| Some(v) != first)
+            })
+            .map(|path| path.join("."))
+    }
+
     /// Whether an entry sets `root` at the top level of the data.
     pub fn sets_root(&self, root: &str) -> bool {
         self.leaves

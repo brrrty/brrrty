@@ -2950,6 +2950,19 @@ impl Place<'_, '_> {
             out.extend(page);
         }
         self.check_undefined(&undefined)?;
+        if let (Some(plan), Some(under)) = (self.plan, &fallback)
+            && let Some(key) = plan
+                .shared_between_pages(under, out.iter().map(|p| (&p.data, p.deferred.as_slice())))
+        {
+            return Err(Problem::error(
+                codes::COMPUTED_UNSUPPORTED,
+                format!(
+                    "computed key `{key}` is inside data every page of this pagination shares on 11ty 2.x, so 11ty shows one page's value on all of them"
+                ),
+            )
+            .with_path(&self.source.shown)
+            .with_help("Compute a key the template's data doesn't have already, or upgrade the site to 11ty 3, which gives each page its own."));
+        }
         // 11ty keeps one write flag for all of a template's pages
         // (`Template.behavior`, which pagination's clones share): a page
         // whose permalink function gives `false` (or `{ build: false }`)
