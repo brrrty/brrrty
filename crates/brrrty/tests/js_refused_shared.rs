@@ -1567,3 +1567,247 @@ fn the_computed_value_of_a_refused_page_on_its_item() {
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
     }
 }
+
+const TWO_LISTS: (&str, &str) = (
+    "src/_data/nums.json",
+    r#"{"list":[3,1,2],"rows":[7,5,6],"free":[9,8]}"#,
+);
+
+/// 11ty doesn't stop a page at the call Brrrty refuses, so what the page changes after it counts.
+#[test]
+fn what_a_page_changes_after_its_first_refused_call() {
+    if !has_node() {
+        return;
+    }
+    let up = "{{ nums.list | push9 }}";
+    let more = r#"c.addFilter("aMap", () => new Map([[1, 2]]));
+  c.addShortcode("sorts", (l) => { l.push(9); return ""; });
+  c.addPairedShortcode("around", (text) => text);"#;
+    let shows = "{{ nums.rows | join: ',' }}";
+    let (njk, liquid) = ("{{ nums.rows }}", shows);
+    for (ext, body) in [
+        ("njk", format!("{up}{{{{ nums.rows | push9 }}}}")),
+        ("liquid", format!("{up}{{{{ nums.rows | push9 }}}}")),
+        // A shortcode, and one in a loop, a condition or an include.
+        ("njk", format!("{up}{{% sorts nums.rows %}}")),
+        ("liquid", format!("{up}{{% sorts nums.rows %}}")),
+        (
+            "njk",
+            format!(
+                "{{% for x in [1] %}}{{% if x %}}{up}{{% endif %}}{{% endfor %}}{{{{ nums.rows | push9 }}}}"
+            ),
+        ),
+        (
+            "njk",
+            format!(
+                "{{% for x in [1, 2] %}}{{% if x == 1 %}}{up}{{% else %}}{{{{ nums.rows | push9 }}}}{{% endif %}}{{% endfor %}}"
+            ),
+        ),
+        (
+            "liquid",
+            format!(
+                "{{% for x in (1..2) %}}{{% if x == 1 %}}{up}{{% else %}}{{{{ nums.rows | push9 }}}}{{% endif %}}{{% endfor %}}"
+            ),
+        ),
+        ("njk", format!("{up}{{% include \"i.njk\" %}}")),
+        (
+            "njk",
+            format!("{{% block b %}}{up}{{{{ nums.rows | push9 }}}}{{% endblock %}}"),
+        ),
+        // The first is in the body of a paired shortcode, in a loop's list, or a method.
+        (
+            "njk",
+            format!("{{% around %}}{up}{{% endaround %}}{{{{ nums.rows | push9 }}}}"),
+        ),
+        (
+            "liquid",
+            format!("{{% around %}}{up}{{% endaround %}}{{{{ nums.rows | push9 }}}}"),
+        ),
+        (
+            "njk",
+            "{% for x in nums.list | push9 %}{{ x }}{% endfor %}{{ nums.rows | push9 }}"
+                .to_string(),
+        ),
+        (
+            "njk",
+            "{{ nums.list.reverse() }}{{ nums.rows | push9 }}".to_string(),
+        ),
+        // The first is one Brrrty follows until the page shows the list again.
+        (
+            "njk",
+            "{{ nums.list | up }}{{ nums.list }}{{ nums.rows | push9 }}".to_string(),
+        ),
+        // It is refused for something else.
+        ("njk", "{{ 1 | aMap }}{{ nums.rows | push9 }}".to_string()),
+        (
+            "liquid",
+            "{{ 1 | aMap }}{{ nums.rows | push9 }}".to_string(),
+        ),
+    ] {
+        let page = format!("src/a.{ext}");
+        let (w, err) = build_with(
+            more,
+            &[
+                TWO_LISTS,
+                (&page, &body),
+                ("src/_includes/i.njk", "{{ nums.rows | push9 }}"),
+                ("src/b.njk", njk),
+                ("src/c.liquid", liquid),
+                ("src/d.njk", "{{ nums.free }}"),
+            ],
+            &["a", "b", "c", "d"],
+        );
+        let what = format!("{ext} {body}: {err}");
+        assert_eq!(w[0], None, "{what}");
+        refused_or(&w[1..3], &["7,5,6,9", "7,5,6,9"], &what);
+        assert_eq!(w[3].as_deref(), Some("9,8"), "{what}");
+    }
+}
+
+/// A value that isn't there because its call was refused is given to no later one.
+#[test]
+fn a_refused_calls_value_is_given_to_no_other() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"let kept = "";
+  c.addFilter("keep", (x) => { kept += `<${x}>`; return ""; });
+  c.addFilter("kept", () => kept);
+  c.addPairedShortcode("keeps", (x) => { kept += `<${x}>`; return ""; });"#;
+    for (ext, body) in [
+        ("njk", "{% set x = nums.list | push9 %}{{ x | keep }}"),
+        (
+            "njk",
+            "{% set x %}{{ nums.list | push9 }}{% endset %}{{ x | keep }}",
+        ),
+        ("njk", "{% keeps %}{{ nums.list | push9 }}{% endkeeps %}"),
+        ("njk", "{{ nums.list | push9 | keep }}"),
+        (
+            "njk",
+            "{% macro m() %}{{ nums.list | push9 }}{% endmacro %}{{ m() | keep }}",
+        ),
+        ("liquid", "{% assign x = nums.list | push9 %}{{ x | keep }}"),
+        (
+            "liquid",
+            "{% capture x %}{{ nums.list | push9 }}{% endcapture %}{{ x | keep }}",
+        ),
+        ("liquid", "{% keeps %}{{ nums.list | push9 }}{% endkeeps %}"),
+    ] {
+        let page = format!("src/a.{ext}");
+        let (w, err) = build_with(
+            more,
+            &[TWO_LISTS, (&page, body), ("src/b.njk", "[{{ 1 | kept }}]")],
+            &["a", "b"],
+        );
+        let what = format!("{ext} {body}: {err}");
+        assert_eq!(w[0], None, "{what}");
+        assert!(!err.contains("undefined"), "{what}");
+        for text in ["[<>]", "[<undefined>]"] {
+            assert_ne!(w[1].as_deref(), Some(text), "{what}");
+        }
+    }
+}
+
+/// Posts in the folders `a` and `b`; `b1`'s computed `k` is this text.
+fn computed_text(
+    known: bool,
+    more: &str,
+    text: &str,
+    a1: &str,
+    pages: &[&str],
+) -> (Vec<Option<String>>, String) {
+    let b1 = format!("---\ndate: 2020-01-03\neleventyComputed:\n  k: \"{text}\"\n---\n{{{{ k }}}}");
+    let tags = "module.exports = { tags: \"post\" };\n";
+    let more = format!(
+        r#"{more}
+  c.addFilter("marks", (l) => l.map((p) => p.data.mark || "").join());"#
+    );
+    let mut files = vec![
+        ("src/a/a1.njk", a1),
+        ("src/a/a2.njk", "---\ndate: 2020-01-02\n---\n[{{ mark }}]"),
+        ("src/b/b1.njk", b1.as_str()),
+        ("src/b/b2.njk", "---\ndate: 2020-01-04\n---\n[{{ mark }}]"),
+        ("src/b/b3.njk", "---\ndate: 2020-01-05\n---\nx"),
+        (
+            "src/c.njk",
+            "---\ndate: 2020-01-06\ntags: []\n---\n{{ collections.post | marks }}",
+        ),
+        (
+            "src/d.njk",
+            "---\ndate: 2020-01-07\ntags: []\n---\n{{ collections.post[0].url }}",
+        ),
+    ];
+    if known {
+        files.push(("src/src.11tydata.js", tags));
+    } else {
+        files.extend([("src/a/a.11tydata.js", tags), ("src/b/b.11tydata.js", tags)]);
+    }
+    build_with(&more, &files, pages)
+}
+
+const PLAIN_A1: &str = "---\ndate: 2020-01-01\n---\n[{{ mark }}]";
+
+/// The same in a computed text.
+#[test]
+fn what_a_computed_text_changes_after_its_first_refused_call() {
+    if !has_node() {
+        return;
+    }
+    for known in [true, false] {
+        let (w, err) = computed_text(
+            known,
+            r#"c.addFilter("m", (l) => { l[0].data.mark = "new"; return "k"; });
+  c.addFilter("m2", (l) => { l[1].data.mark = "new2"; return "k"; });"#,
+            "{{ collections.post | m }}{{ collections.post | m2 }}",
+            PLAIN_A1,
+            &["a/a1", "a/a2", "b/b2", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        refused_or(&w[..2], &["[new]", "[new2]"], &what);
+        assert_eq!(w[2].as_deref(), Some("[]"), "{what}");
+        assert_eq!(w[3].as_deref(), Some("x"), "{what}");
+    }
+}
+
+/// A filter in a computed text that is handed a list from a page's data, not the page.
+#[test]
+fn what_a_filter_in_a_computed_text_wrote_to_a_list_of_a_page() {
+    if !has_node() {
+        return;
+    }
+    for known in [true, false] {
+        let (w, err) = computed_text(
+            known,
+            r#"c.addFilter("m", (l) => { l.push("new"); return "k"; });"#,
+            "{{ collections.post[0].data.mark | m }}",
+            "---\ndate: 2020-01-01\nmark: [old]\n---\n[{{ mark }}]",
+            &["a/a1", "c", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        let c = if known { "old,new,,,," } else { "old,new,,," };
+        refused_or(&w[..1], &["[old,new]"], &what);
+        assert!(w[1].as_deref().is_none_or(|w| w.starts_with(c)), "{what}");
+        assert_eq!(w[2].as_deref(), Some("x"), "{what}");
+    }
+}
+
+/// A filter in a computed text that reorders a collection.
+#[test]
+fn a_collection_a_computed_text_reorders() {
+    if !has_node() {
+        return;
+    }
+    for known in [true, false] {
+        let (w, err) = computed_text(
+            known,
+            r#"c.addFilter("m", (l) => { l.reverse(); return "k"; });"#,
+            "{{ collections.post | m }}",
+            PLAIN_A1,
+            &["d", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        let first = if known { "/c/" } else { "/b/b3/" };
+        refused_or(&w[..1], &[first], &what);
+        assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+    }
+}
