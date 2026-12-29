@@ -155,6 +155,9 @@ pub struct LocaleMap {
     options: Options,
     /// `urlToInputPath`'s keys.
     urls: std::collections::HashSet<String>,
+    /// Every language `locale_url` can take from a page, once each: those in the pages' URLs,
+    /// and the default for a page with none.
+    page_langs: Vec<String>,
     /// `inputPathToUrl`: each template's pages' URLs.
     input_to_urls: HashMap<String, Vec<String>>,
     /// `localeUrlsMap`: a URL to the pages in its group (itself included).
@@ -263,7 +266,14 @@ impl LocaleMap {
                 });
             }
         }
+        let page_langs: std::collections::BTreeSet<&str> = pages
+            .iter()
+            .map(|(url, _)| lang_from_url(url))
+            .filter(|l| !l.is_empty())
+            .chain([options.default_language.as_str()])
+            .collect();
         LocaleMap {
+            page_langs: page_langs.into_iter().map(String::from).collect(),
             options,
             urls: pages.iter().map(|(u, _)| u.clone()).collect(),
             input_to_urls,
@@ -325,15 +335,12 @@ impl LocaleMap {
     /// `locale_url` for a caller whose page Brrrty can't tell: the answer when every language a
     /// page can be in gives the same one, else `None`.
     fn locale_url_of_any_page(&self, url: &str) -> Option<String> {
-        let default = self.options.default_language.as_str();
-        let of = |lang: &str| self.locale_url(url, Some(lang), "");
-        let first = of(default).ok()?;
-        self.urls
+        let mut answers = self
+            .page_langs
             .iter()
-            .map(|u| lang_from_url(u))
-            .filter(|l| !l.is_empty())
-            .all(|l| of(l).as_ref() == Ok(&first))
-            .then_some(first)
+            .map(|lang| self.locale_url(url, Some(lang), ""));
+        let first = answers.next()?.ok()?;
+        answers.all(|a| a.as_ref() == Ok(&first)).then_some(first)
     }
 
     /// `locale_url` given `false`, the `url` of a `permalink: false` page. 11ty's maps have a
