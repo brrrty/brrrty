@@ -8649,6 +8649,19 @@ function setupOwn(tree) {
   return own;
 }
 
+// Run `code` as @11ty/webc runs an expression or a `webc:type="js"` element: a script over `scope`,
+// which is its `this` too, and whose value is its last statement's. In a block, so that a function
+// it declares is found before `scope` is asked for its name.
+function runScript(code, scope) {
+  return new RawFunction("__brrrtyScope", `with (__brrrtyScope) { return eval(${JSON.stringify(`{\n${code}\n}`)}); }`).call(scope, scope);
+}
+
+// A script as a message shows it: its first line.
+function shownScript(code) {
+  const [line, ...rest] = code.trim().split("\n");
+  return rest.length > 0 ? `${line} ...` : line;
+}
+
 // How many values `sameValue` looks at before it gives up and calls two of them different.
 const SAME_VALUE_LIMIT = 10_000;
 
@@ -9512,13 +9525,13 @@ async function handle(req) {
           // Whatever the script reads that isn't its own, even if this page has no such key.
           read(String(k));
           if (k === "$data") return page;
-          return has(k) ? page[k] : undefined;
+          return has(k) ? page[k] : globalThis[k];
         },
       });
       const pick = names.map((n) => `if (typeof ${n} !== "undefined") __brrrtyGlobals[${JSON.stringify(n)}] = ${n};`).join("\n");
       try {
         // A top-level `return` ends the script with no data, as in webc.
-        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`)(scope)) ?? {};
+        run.declared = (await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) {\n${code}\n;const __brrrtyGlobals = {};\n${pick}\nreturn __brrrtyGlobals;\n}`).call(scope, scope)) ?? {};
       } catch (e) {
         if (e && e.brrrtyRefusal) return { refused: `the \`webc:setup\` script of ${req.file} reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
@@ -9563,16 +9576,17 @@ async function handle(req) {
           // A helper wins over the page's data of its name, as in @11ty/webc's `getData`.
           if (Object.hasOwn(helpers, k)) return helpers[k];
           if (fromPage(k)) return page[k];
-          return k in helpers ? helpers[k] : undefined;
+          // Only `this.<name>` gets here for one of JavaScript's own.
+          return k in helpers ? helpers[k] : globalThis[k];
         },
       });
       let value;
       try {
-        value = await new AsyncFunction("__brrrtyScope", `with (__brrrtyScope) { return (\n${code}\n); }`)(scope);
+        value = await runScript(code, scope);
       } catch (e) {
-        if (e && e.brrrtyRefusal) return { refused: `the expression \`${code}\` reads something that ${e.brrrtyRefusal}` };
+        if (e && e.brrrtyRefusal) return { refused: `the expression \`${shownScript(code)}\` reads something that ${e.brrrtyRefusal}` };
         const msg = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
-        return { refused: `the expression \`${code}\` failed: ${msg}` };
+        return { refused: `the expression \`${shownScript(code)}\` failed: ${msg}` };
       }
       if (setupRun !== undefined && setupRun.sid !== req.sid && setupRun.readCount > readsBefore) {
         const differs = setupDiffers(setupRun, page);
