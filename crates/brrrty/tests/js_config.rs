@@ -945,6 +945,56 @@ module.exports = function (eleventyConfig) {
     assert!(!o.status.success(), "{}", text(&o));
 }
 
+/// A Liquid filter's `this.context.environments` is the data the template renders with: no
+/// assigns, loop variables or include parameters. The output is 11ty 3.1.8's for these files.
+#[test]
+fn a_liquid_filter_reads_the_pages_data_from_this_context() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("fill", function (s) {
+    const env = this.context.environments;
+    return s.replace(/\{([\w.]+)\}/g, (_, path) => {
+      const v = path.split(".").reduce((o, k) => (o == null ? o : o[k]), env);
+      return v === undefined ? "-" : String(v);
+    });
+  });
+  c.addAsyncFilter("fillLater", async function (list) {
+    const env = this.context.environments;
+    return list.map((s) => s.replace("{title}", env.title));
+  });
+  c.addFilter("keys", function () {
+    return Object.keys(this.context.environments).sort().join(",");
+  });
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("_data/site.json", r#"{"name":"Site"}"#),
+            (
+                "index.liquid",
+                "---\nlayout: base.liquid\ntitle: Home\nitems: [\"{title} a\", \"b {title}\"]\n---\n{% assign local = \"L\" %}{% for n in (1..2) %}[{{ \"{title} {local} {n} {forloop.index}\" | fill }}]{% endfor %}\n{% increment count %} {% increment count %} {{ \"{count}\" | fill }}\n{% include \"part\", passed: \"P\" %}\n{{ items | fillLater | join: \"|\" }}\n{{ \"{site.name} {page.url} {page.fileSlug} {layout} {missing}\" | fill }}\n{{ \"\" | keys }}\n",
+            ),
+            (
+                "_includes/part.liquid",
+                "<p>{{ \"{title} {passed} {local}\" | fill }}</p>\n",
+            ),
+            (
+                "_includes/base.liquid",
+                "{{ content }}<footer>{{ \"{title} {local} {site.name}\" | fill }}</footer>\n",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "[Home - - -][Home - - -]\n0 1 2\n<p>Home - -</p>\n\nHome a|b Home\nSite /  base.liquid -\ncollections,count,eleventy,items,layout,page,pkg,site,title\n<footer>Home - Site</footer>\n"
+    );
+}
+
 const CTX_CONFIG: &str = r#"module.exports = function (eleventyConfig) {
   eleventyConfig.addShortcode("where", function () {
     return `${this.ctx.page.url}|${this.ctx.title}|${this.ctx.local}|${this.page.url}`;
