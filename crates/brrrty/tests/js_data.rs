@@ -228,6 +228,43 @@ fn a_message_about_a_value_that_cannot_cross_refuses_it_instead_of_calling_it_nu
 }
 
 #[test]
+fn a_function_that_throws_on_what_was_read_from_a_refused_value_names_the_value() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/c.js",
+            "class I { constructor() { this.t = { year: 7 }; } } module.exports = { i: new I() };",
+        ),
+        (
+            "src/_data/h.js",
+            "module.exports = { t: (x) => x.year, s: (x) => 'got ' + x };",
+        ),
+        ("src/throws.njk", "{{ h.t(c.i.t) }}"),
+        ("src/returns.njk", "{{ h.s(c.i.t) }}"),
+        ("src/_includes/l.njk", "{{ h.t(c.i.t) }}{{ content }}"),
+        ("src/layout.njk", "---\nlayout: l.njk\n---\nx"),
+        (
+            "src/link.njk",
+            "---\npermalink: \"{{ h.t(c.i.t) }}/\"\n---\nx",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let out = text(&o);
+    assert!(!out.contains("js-data-function"), "{out}");
+    assert!(!out.contains("TypeError"), "{out}");
+    for page in ["throws.njk", "returns.njk", "layout.njk", "link.njk"] {
+        let line = out.lines().find(|l| l.contains(&format!("src/{page}:")));
+        let line = line.unwrap_or_else(|| panic!("{page}: {out}"));
+        assert!(line.contains("data.i"), "{page}: {out}");
+    }
+    assert!(out.contains("js-data-value"), "{out}");
+}
+
+#[test]
 fn a_data_file_that_exits_stops_the_build_with_its_status() {
     if !has_node() {
         return;
