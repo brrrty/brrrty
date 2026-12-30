@@ -34,3 +34,38 @@ jobs:
         run: cargo xtask check-fixtures-kept --base origin/${{ github.base_ref }}
       - run: cargo test --workspace
       - run: node --test npm/test/launcher.test.mjs .github/scripts/release-retry.test.mjs
+
+  # The oldest Node and Rust that Brrrty says it supports (site/docs/stability.md);
+  # stability.rs holds both versions to the code. Neither runs the whole suite.
+  oldest-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+      - run: node --version | grep '^v18\.'
+      # Builds with JavaScript data, templates and config, compared with 11ty's files.
+      - run: cargo test -p brrrty --test fixtures every_fixture_matches_reference_output
+        env:
+          BRRRTY_FIXTURES: >-
+            js-data-basic js-data-cjs-default js-data-computed js-data-esm-pkg
+            js-data-local js-data-npm js-data-values js-templates js-templates-esm
+            js-templates-collections js-config-events js-config-path-prefix
+            js-config-url-transform js-config-template-content
+            js-config-passthrough-filter js-config-filter-class-instances
+
+  oldest-rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.89"
+      - uses: Swatinem/rust-cache@v2
+      # `+1.89`, or `rust-toolchain.toml` picks stable.
+      - run: cargo +1.89 check --workspace --locked
