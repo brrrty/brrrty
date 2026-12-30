@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::{Link, Vars, VarsThis};
+use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
     JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity,
@@ -1543,12 +1544,38 @@ impl Worker {
         }
     }
 
+    /// Note how this Node left the files the site's code wrote (see [`order_check::stamped`]).
+    pub(crate) fn note_stamps(&self, frame: &Frame) {
+        let stamps = frame.head.get("stamps").and_then(Json::as_array);
+        let stamps = stamps.into_iter().flatten().filter_map(|s| {
+            let part = |i: usize| s.get(i)?.as_str();
+            let stamp = order_check::Stamp {
+                modified: part(1)?.parse().ok()?,
+                size: part(2)?.parse().ok()?,
+            };
+            Some((PathBuf::from(part(0)?), stamp))
+        });
+        order_check::stamped(&self.root, stamps);
+    }
+
+    /// Note which files this build's own code wrote before anything read them.
+    fn note_made(&mut self) {
+        let text = op_text("filesWritten", |_| {});
+        let Ok(frame) = self.exchange(&text, None, "the files the site's code wrote") else {
+            return;
+        };
+        self.note_stamps(&frame);
+        let made = frame.head.get("made").and_then(Json::as_array);
+        let made = made.into_iter().flatten().filter_map(Json::as_str);
+        order_check::set_made(&self.root, made.map(PathBuf::from).collect());
+    }
+
     /// Have the files loaded listed while the replays run in Nodes of their own: before Node 22.15 it
     /// takes a while, and this Node has nothing else to do. What it loads after the pages' calls gave
     /// no page anything.
     fn list_loaded(&mut self) {
         self.listed = None;
-        self.listed = Some(self.loaded());
+        self.listed = Some(self.list_of_loaded());
     }
 
     /// Note whether this build froze the data files' values or had to walk them, for the
@@ -4868,9 +4895,17 @@ impl JsRuntime for Worker {
     }
 
     fn loaded(&mut self) -> Option<Vec<PathBuf>> {
-        if let Some(listed) = self.listed.take() {
-            return listed;
+        // Now, not when the list was made: the pages' calls and the replays may have written since.
+        self.note_made();
+        match self.listed.take() {
+            Some(listed) => listed,
+            None => self.list_of_loaded(),
         }
+    }
+}
+
+impl Worker {
+    fn list_of_loaded(&mut self) -> Option<Vec<PathBuf>> {
         let text = op_text("loaded", |_| {});
         match self.request(Request::new("loaded", text), "the list of files loaded") {
             JsResult::Ok(d) => {
