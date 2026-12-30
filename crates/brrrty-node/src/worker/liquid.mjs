@@ -307,7 +307,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     // The config's filters, then those Brrrty has under a name of their own or in their place.
     const ours = new Set(host.filters);
     for (const f of functions) {
-      if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn);
+      if (f.kind === "filter" && (f.engine === "all" || f.engine === "liquid") && !lostIn(f, "liquid") && !ours.has(f.name)) addFilter(f.name, f.fn);
     }
     for (const name of ours) addFilter(name, hostFilter(name, host.i18n));
   };

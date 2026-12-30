@@ -254,6 +254,16 @@ pub fn apply(
     ignores.append(&mut config.ignores);
     config.ignores = ignores;
 
+    if let Some(replaced) = val("replacedFilters") {
+        for (engine, names) in [
+            ("nunjucks", &mut config.replaced_filters.nunjucks),
+            ("liquid", &mut config.replaced_filters.liquid),
+            ("javascript", &mut config.replaced_filters.javascript),
+        ] {
+            names.extend(strings(get(replaced, engine)));
+        }
+    }
+
     if let Some(Value::Bool(on)) = val("useGitIgnore") {
         // The Rhai config's call comes after, so it wins.
         config.use_gitignore.get_or_insert(*on);
@@ -321,6 +331,8 @@ pub fn apply(
                     brrrty_core::plugins::bundle::parse_selector(selector)
                         .map_err(|why| bad("bundleHtmlContentFromSelector", &why))?;
                     bundle.selector = Some(selector.to_string());
+                    // 11ty: a selector calls `setDelayed(true)`, over `delayed`.
+                    bundle.delayed = true;
                 }
                 None | Some(Value::Undefined) | Some(Value::Null) | Some(Value::Bool(false)) => {}
                 Some(Value::String(_)) => {}
@@ -1094,18 +1106,23 @@ fn add_filters(
         let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn")) else {
             continue;
         };
+        // Whether another function of its name is that engine's (`filterWinners` in `config.mjs`).
+        let lost_in = strings(get(f, "lost"));
+        let lost = |engine: &str| lost_in.iter().any(|e| e == engine);
         let engine = match text(get(f, "engine")).as_deref() {
             Some("all") => FilterEngine::All,
             Some("nunjucks") => FilterEngine::Nunjucks,
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
             Some("javascript") => {
-                config.js_this.push((name, JsThis::Node(h.0)));
+                if !lost("javascript") {
+                    config.js_this.push((name, JsThis::Node(h.0)));
+                }
                 continue;
             }
             _ => continue,
         };
-        if engine == FilterEngine::All {
+        if engine == FilterEngine::All && !lost("javascript") {
             config.js_this.push((name.clone(), JsThis::Node(h.0)));
         }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
@@ -1204,7 +1221,7 @@ fn add_filters(
                 run(&all, ctx)
             })
         };
-        if engine != FilterEngine::Liquid {
+        if engine != FilterEngine::Liquid && !lost("nunjucks") {
             let run = make(
                 njk,
                 if shortcode.is_some() {
@@ -1235,7 +1252,7 @@ fn add_filters(
                 }),
             }
         }
-        if engine != FilterEngine::Nunjucks {
+        if engine != FilterEngine::Nunjucks && !lost("liquid") {
             let run = make(
                 if shortcode.is_some() {
                     Settle::Await

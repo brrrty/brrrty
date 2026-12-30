@@ -29,7 +29,7 @@ use crate::data::{
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::item_links::{OldItem, Remade};
-use crate::layout::{ChainError, LayoutFile, Layouts};
+use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
@@ -53,6 +53,7 @@ use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
+use brrrty_js::runtime::LoadTime;
 use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
@@ -687,7 +688,8 @@ fn liquid_host(
     let later = config.filters.iter().map(|f| f.name.clone()).chain(
         plugin_filters(rss, config.html_base, prefix.unwrap_or("/"))
             .into_iter()
-            .map(|(n, _)| n.to_string()),
+            .map(|(n, _)| n.to_string())
+            .filter(|n| !config.replaced_filters.liquid.contains(n)),
     );
     let render_plugin: &[&str] = if config.render_plugin {
         &["renderTemplate", "renderFile"]
@@ -792,15 +794,17 @@ fn js_this_functions(
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
 /// others (`getBundle`, ...) refuse the render.
+///
+/// A plugin's is here also when the JS config replaced it: Node runs what `this` has
+/// (`JsSession::node_filters`), and that may call the plugin's, from `getFilter`.
 fn js_filters(
-    config: &[crate::options::ConfigFilter],
+    options: &crate::ConfigOptions,
     rss: bool,
-    html_base: Option<crate::plugins::rss::HtmlBase>,
-    path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
     bundles: Option<Arc<crate::plugins::bundle::Bundles>>,
 ) -> crate::data::JsFilters {
+    let path_prefix = options.path_prefix.as_deref();
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
     for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
@@ -839,9 +843,14 @@ fn js_filters(
     }
     let args_filters = plugin_own
         .into_iter()
-        .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
         .chain(
-            plugin_filters(rss, html_base, path_prefix.unwrap_or("/"))
+            options
+                .filters
+                .iter()
+                .map(|f| (f.name.clone(), f.run.clone())),
+        )
+        .chain(
+            plugin_filters(rss, options.html_base, path_prefix.unwrap_or("/"))
                 .into_iter()
                 .map(|(n, f)| (n.to_string(), f)),
         );
@@ -1053,7 +1062,11 @@ fn load_js_templates(
                             js_template_data(&t.data, &shown).map(|own| {
                                 let mut data = front;
                                 data.extend(own);
-                                (t.id, data)
+                                JsLayout {
+                                    id: t.id,
+                                    data,
+                                    load: t.load,
+                                }
                             })
                         }
                         Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
@@ -1062,14 +1075,18 @@ fn load_js_templates(
                 }
                 None => match js.load_template(&full, &shown, true) {
                     JsTemplateLoad::Loaded(t) => {
-                        js_template_data(&t.data, &shown).map(|d| (t.id, d))
+                        js_template_data(&t.data, &shown).map(|data| JsLayout {
+                            id: t.id,
+                            data,
+                            load: t.load,
+                        })
                     }
                     JsTemplateLoad::Failed(p) => Err(p),
                     JsTemplateLoad::Unavailable => return None,
                 },
             };
-            if let Ok((_, d)) = &r {
-                names.extend(layout_name(d));
+            if let Ok(l) = &r {
+                names.extend(layout_name(&l.data));
             }
             let real = full.canonicalize().unwrap_or_else(|_| full.clone());
             found.insert(real, r);
@@ -1102,7 +1119,7 @@ fn names_md_layout(
         }
         let real = file.canonicalize().unwrap_or_else(|_| file.clone());
         names.extend(match js.get(&real) {
-            Some(Ok((_, data))) => layout_name(data),
+            Some(Ok(l)) => layout_name(&l.data),
             Some(Err(_)) => None,
             None => layouts.parent_of(&file),
         });
@@ -2470,6 +2487,7 @@ fn load_page_inner(
                 ),
                 engine: engine_of(shared, &layout.shown),
                 parent: parent.clone(),
+                load: layout.load,
             },
         ));
         name = parent;
@@ -4190,7 +4208,13 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
     )
 }
 
+/// Held for a whole build: what a build notes as it goes (see [`brrrty_js::traps`]) is kept for
+/// the process, so two at once would read each other's.
+static ONE_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) -> BuildReport {
+    // A build that panicked leaves nothing the next one doesn't clear.
+    let _one = ONE_BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     match rayon::ThreadPoolBuilder::new()
         .stack_size(RENDER_STACK)
@@ -4699,7 +4723,9 @@ fn build_once(
     let rss = opts.config.rss_filters || !opts.config.feeds.is_empty();
     if rss {
         for (name, f) in crate::plugins::rss::universal_filters() {
-            engine.register_args_filter(name, f);
+            if !opts.config.replaced_filters.liquid.contains(name) {
+                engine.register_args_filter(name, f);
+            }
         }
     }
     if let Some(plugin) = opts.config.html_base.filter(|_| !rss) {
@@ -4707,7 +4733,9 @@ fn build_once(
             plugin,
             opts.config.path_prefix.as_deref().unwrap_or("/"),
         ) {
-            engine.register_args_filter(name, f);
+            if !opts.config.replaced_filters.liquid.contains(name) {
+                engine.register_args_filter(name, f);
+            }
         }
     }
     // 11ty gives Nunjucks the same filters, and the RSS plugin's
@@ -4755,6 +4783,7 @@ fn build_once(
         rss.then_some(opts.config.rss_version),
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
+        &opts.config.replaced_filters.nunjucks,
     );
     if let Some(b) = &bundles {
         b.register(&mut nunjucks);
@@ -4925,10 +4954,8 @@ fn build_once(
             .map(|p| (name.clone(), highlight_js_function(p))),
     });
     let js_filter_fns = js_filters(
-        &opts.config.filters,
+        &opts.config,
         rss,
-        opts.config.html_base,
-        opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
         i18n_own
             .into_iter()
@@ -4953,6 +4980,7 @@ fn build_once(
     )
     .into_iter()
     .map(|(n, _)| n)
+    .filter(|n| !opts.config.replaced_filters.javascript.contains(*n))
     .collect();
     js.node_filters = js_this
         .iter()
@@ -5151,7 +5179,9 @@ fn build_once(
             Virtual {
                 content: feed.content(),
                 data: feed.data.clone(),
-                feed: Some(feed.template.clone()),
+                // With a filter of the site's own in it, Nunjucks renders the plugin's template.
+                feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
+                    .then(|| feed.template.clone()),
             },
         );
     }
@@ -5498,6 +5528,15 @@ fn build_once(
                 .or_insert_with(|| layout.clone());
         }
     }
+    let eleventy_major = brrrty_js::eleventy_version(&root).major();
+    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
+    unplace_js_layouts(
+        &mut templates,
+        &order_layouts,
+        &slash_path(&input_rel),
+        eleventy_major,
+        node_major,
+    );
     let order_inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
     let js_data_unrun = templates.iter().filter(|t| t.js_data_unrun).count();
     // 11ty adds a template whose data waits on `import()` (a JavaScript
@@ -5507,12 +5546,11 @@ fn build_once(
     // don't depend on it, and refuses the reads that do.
     let order_unknown = OrderUnknown::of(&templates);
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
     let placed = crate::order::entry_order_on_node(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
-        brrrty_js::eleventy_version(&root).major(),
+        eleventy_major,
         node_major,
     );
     if crate::trace::enabled() {
@@ -5528,7 +5566,7 @@ fn build_once(
             &dir_data,
             order_layouts,
             slash_path(&input_rel),
-            Timing::on_node(brrrty_js::eleventy_version(&root).major(), node_major),
+            Timing::on_node(eleventy_major, node_major),
         )
     });
     let config_names: HashSet<String> = opts
@@ -6873,10 +6911,13 @@ fn build_once(
         data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
         ..jobs[i].job
     };
+    let pages: Vec<usize> = (0..prepared.len())
+        .filter(|&i| writes(&prepared[i]))
+        .collect();
     // With many pages, the last of the config's transforms run once every page's layouts have: the
     // order check can then run them at the same time.
     let apart = last_stage(&opts.config).is_some()
-        && prepared.iter().filter(|p| writes(p)).count() >= APART_FROM
+        && pages.len() >= APART_FROM
         && js_calls.as_ref().is_some_and(|c| c.can_plan(&[]));
     // By page, the render those transforms belong to, and whether they are given a Buffer.
     let rests: Vec<OnceLock<(brrrty_js::functions::Unit, bool)>> =
@@ -6891,215 +6932,216 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    let layouts = (0..prepared.len())
-        .into_par_iter()
-        .filter(|&i| writes(&prepared[i]))
-        .map(|i| -> Ready<'_> {
-            let p = &prepared[i];
-            let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
-            let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
-            let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
-            if let Some(problem) = unsupported_layout(p) {
-                // A survey also records what the page's content would have been refused for.
-                if let Some(log) = log {
-                    log.problem(&p.source.shown, &problem);
-                    if let Err((hidden, other)) = contents.content(i) {
-                        note(log, &p.source.shown, &hidden, other);
-                    }
+    // `wait`: the last transforms don't run here.
+    let layouts = |i: usize, wait: bool| -> Ready<'_> {
+        let p = &prepared[i];
+        let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
+        let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
+        let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
+        if let Some(problem) = unsupported_layout(p) {
+            // A survey also records what the page's content would have been refused for.
+            if let Some(log) = log {
+                log.problem(&p.source.shown, &problem);
+                if let Err((hidden, other)) = contents.content(i) {
+                    note(log, &p.source.shown, &hidden, other);
                 }
-                return Err(Refused::Layout(problem));
             }
-            let src = &p.source;
-            let shown = &src.shown;
-            let output_rel = p.output_rel.as_deref().unwrap_or(Path::new(""));
-            let Some(dest) = contained_output_path(&out, output_rel) else {
-                return Err(Refused::Page(
-                    Problem::error(
-                        codes::OUTPUT_ESCAPES,
-                        format!(
-                            "{} would be written outside the output folder",
-                            output_rel.display()
-                        ),
-                    )
-                    .with_path(shown),
-                    None,
-                ));
+            return Err(Refused::Layout(problem));
+        }
+        let src = &p.source;
+        let shown = &src.shown;
+        let output_rel = p.output_rel.as_deref().unwrap_or(Path::new(""));
+        let Some(dest) = contained_output_path(&out, output_rel) else {
+            return Err(Refused::Page(
+                Problem::error(
+                    codes::OUTPUT_ESCAPES,
+                    format!(
+                        "{} would be written outside the output folder",
+                        output_rel.display()
+                    ),
+                )
+                .with_path(shown),
+                None,
+            ));
+        };
+        let content = contents.content(i).inspect_err(|(p, other)| {
+            if let Some(log) = log {
+                note(log, shown, p, *other);
+            }
+        })?;
+        // A JavaScript layout may read the collections, in Node.
+        let may_read = has_js_layout(p);
+        let notes = LayoutNotes::default();
+        let run = |job: &Job<'_>, follow| run_layouts(i, job, content, follow, &notes);
+        // Layouts that reorder a list are checked (see [`crate::reorders`]).
+        let render = |job: &Job<'_>| {
+            let Some(turns) = &turns else {
+                return run(job, false).0;
             };
-            let content = contents.content(i).inspect_err(|(p, other)| {
-                if let Some(log) = log {
-                    note(log, shown, p, *other);
-                }
-            })?;
-            // A JavaScript layout may read the collections, in Node.
-            let may_read = has_js_layout(p);
-            let notes = LayoutNotes::default();
-            let run = |job: &Job<'_>, follow| run_layouts(i, job, content, follow, &notes);
-            // Layouts that reorder a list are checked (see [`crate::reorders`]).
-            let render = |job: &Job<'_>| {
-                let Some(turns) = &turns else {
-                    return run(job, false).0;
-                };
-                let (first, made) = run(job, true);
-                if made.is_empty() {
+            let (first, made) = run(job, true);
+            if made.is_empty() {
+                return first;
+            }
+            // Its lists were its own, so this is what 11ty gives, whatever it would give next.
+            // Nothing runs again: that could change what the site's code keeps.
+            if made.iter().any(|r| r.by_render) {
+                let mut turns = lock(turns);
+                let last = turns.last.clone();
+                let all = made.iter().all(|r| r.by_render);
+                let unit = brrrty_js::functions::unit().map(|u| u.id);
+                if let (true, Some(unit)) = (all, unit)
+                    && let Some(mut moved) = turns.reorders.layout_move(i, &last, &made)
+                {
+                    moved.rendered = Some(Rendered {
+                        unit,
+                        layouts: notes.chain.take(),
+                    });
+                    lock(&layout_moves).push(moved);
                     return first;
                 }
-                // Its lists were its own, so this is what 11ty gives, whatever it would give next.
-                // Nothing runs again: that could change what the site's code keeps.
-                if made.iter().any(|r| r.by_render) {
-                    let mut turns = lock(turns);
-                    let last = turns.last.clone();
-                    let all = made.iter().all(|r| r.by_render);
-                    let unit = brrrty_js::functions::unit().map(|u| u.id);
-                    if let (true, Some(unit)) = (all, unit)
-                        && let Some(mut moved) = turns.reorders.layout_move(i, &last, &made)
-                    {
-                        moved.rendered = Some(Rendered { unit, layouts: notes.chain.take() });
-                        lock(&layout_moves).push(moved);
-                        return first;
-                    }
-                    let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
-                    traps::note_shared_write(traps::SharedWrite {
-                        page: i,
-                        why: why.to_string(),
-                        function: None,
-                        handed: Vec::new(),
-                        values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
-                        dates: Vec::new(),
-                        other: false,
-                    });
-                    let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
-                        .with_path(shown)
-                        .with_help("Sort or reverse a copy (`[...list].reverse()`).");
-                    return Attempt {
-                        result: Err((problem, Default::default())),
-                        ..first
-                    };
-                }
-                let left = {
-                    let mut turns = lock(turns);
-                    let last = turns.last.clone();
-                    turns.reorders.layout_move(i, &last, &made).map(|m| {
-                        let data = turns.reorders.data(&p.data, &m.left);
-                        (m, data)
-                    })
-                };
-                let gave = first.result.as_ref().ok();
-                lock(&repeats).push(Repeat {
+                let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
+                traps::note_shared_write(traps::SharedWrite {
                     page: i,
-                    first: gave.map(|o| (o.html.clone(), o.js.clone())),
-                    added: added(i),
-                    left,
+                    why: why.to_string(),
+                    function: None,
+                    handed: Vec::new(),
+                    values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
+                    dates: Vec::new(),
+                    other: false,
                 });
-                first
-            };
-            let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
-            let Attempt {
-                result: rendered,
-                reads,
-                ..
-            } = any_order::render(
-                names.as_ref(),
-                &layout_job(i),
-                places,
-                render,
-            );
-            let mut drawn = draws.finish();
-            let seen = drawn.reads.clone();
-            drawn.touched |= may_read;
-            drawn.reads.all |= may_read;
-            let layout_drawn = LayoutDrawn {
-                drawn,
-                seen,
-                unseen: notes.unseen.get(),
-                through: notes.through.take(),
-                reads: reads
-                    .iter()
-                    .filter_map(|(id, _)| contents.page_of(*id))
-                    .collect(),
-                inside: match &rendered {
-                    Ok(r) => r.writes.inside().map(str::to_string).collect(),
-                    Err(_) => Vec::new(),
-                },
-            };
-            if let Some(j) = reads
-                .iter()
-                .find(|(_, o)| *o == Outcome::Refused)
-                .and_then(|(id, _)| contents.page_of(*id))
-            {
-                let problem = contents.needs_problem(i, j);
-                if let Some(log) = log {
-                    note(log, shown, &problem, Some(j));
-                }
-                return Err(Refused::Page(problem, Some(j)));
+                let problem = Problem::error(codes::DATA_UNSUPPORTED, why)
+                    .with_path(shown)
+                    .with_help("Sort or reverse a copy (`[...list].reverse()`).");
+                return Attempt {
+                    result: Err((problem, Default::default())),
+                    ..first
+                };
             }
-            // A read of something Brrrty can't give is why the layouts failed,
-            // not the error the missing value caused.
-            let mut rendered = rendered.map_err(|(p, undefined)| {
-                let p = check(i, &undefined).unwrap_or(p);
-                if let Some(log) = log {
-                    log.problem(shown, &p);
-                }
-                (p, None)
-            })?;
-            // 11ty's HTML pass (posthtml) prints the `undefined` of a template (a custom extension's
-            // `compile`, an `.11ty.js` `render`) as text, so
-            // the page is written with it; without such a pass nothing is written.
-            if matches!(rendered.js, Some(Value::Undefined))
-                && html_pass_runs(
-                    &opts.config,
-                    bundles.as_deref(),
-                    content_map,
-                    p.page_extension(),
-                )
+            let left = {
+                let mut turns = lock(turns);
+                let last = turns.last.clone();
+                turns.reorders.layout_move(i, &last, &made).map(|m| {
+                    let data = turns.reorders.data(&p.data, &m.left);
+                    (m, data)
+                })
+            };
+            let gave = first.result.as_ref().ok();
+            lock(&repeats).push(Repeat {
+                page: i,
+                first: gave.map(|o| (o.html.clone(), o.js.clone())),
+                added: added(i),
+                left,
+            });
+            first
+        };
+        let places = p.places.as_ref().filter(|_| !p.layouts().is_empty());
+        let Attempt {
+            result: rendered,
+            reads,
+            ..
+        } = any_order::render(names.as_ref(), &layout_job(i), places, render);
+        let mut drawn = draws.finish();
+        let seen = drawn.reads.clone();
+        drawn.touched |= may_read;
+        drawn.reads.all |= may_read;
+        let layout_drawn = LayoutDrawn {
+            drawn,
+            seen,
+            unseen: notes.unseen.get(),
+            through: notes.through.take(),
+            reads: reads
+                .iter()
+                .filter_map(|(id, _)| contents.page_of(*id))
+                .collect(),
+            inside: match &rendered {
+                Ok(r) => r.writes.inside().map(str::to_string).collect(),
+                Err(_) => Vec::new(),
+            },
+        };
+        if let Some(j) = reads
+            .iter()
+            .find(|(_, o)| *o == Outcome::Refused)
+            .and_then(|(id, _)| contents.page_of(*id))
+        {
+            let problem = contents.needs_problem(i, j);
+            if let Some(log) = log {
+                note(log, shown, &problem, Some(j));
+            }
+            return Err(Refused::Page(problem, Some(j)));
+        }
+        // A read of something Brrrty can't give is why the layouts failed,
+        // not the error the missing value caused.
+        let mut rendered = rendered.map_err(|(p, undefined)| {
+            let p = check(i, &undefined).unwrap_or(p);
+            if let Some(log) = log {
+                log.problem(shown, &p);
+            }
+            (p, None)
+        })?;
+        // 11ty's HTML pass (posthtml) prints the `undefined` of a template (a custom extension's
+        // `compile`, an `.11ty.js` `render`) as text, so
+        // the page is written with it; without such a pass nothing is written.
+        if matches!(rendered.js, Some(Value::Undefined))
+            && html_pass_runs(
+                &opts.config,
+                bundles.as_deref(),
+                content_map,
+                p.page_extension(),
+            )
+        {
+            if opts
+                .config
+                .js_transforms
+                .iter()
+                .any(|t| t.stage == crate::options::TransformStage::First)
             {
-                if opts.config.js_transforms.iter().any(|t| t.stage == crate::options::TransformStage::First) {
-                    let (what, func) = if opts
-                        .config
-                        .custom_extensions
-                        .iter()
-                        .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
-                    {
-                        ("custom template's", "compile")
-                    } else {
-                        ("template's", "render")
-                    };
-                    let p = Problem::error(
+                let (what, func) = if opts
+                    .config
+                    .custom_extensions
+                    .iter()
+                    .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
+                {
+                    ("custom template's", "compile")
+                } else {
+                    ("template's", "render")
+                };
+                let p = Problem::error(
                         codes::JS_DATA_FUNCTION,
                         format!("this {what} `{func}` gave `undefined`: 11ty hands a real `undefined` to the config's integer-named transforms, and Brrrty can't run them on it"),
                     )
                     .with_path(shown)
                     .with_help(format!("Return a string from `{func}`, or `permalink: false` to keep the page out of the output."));
-                    if let Some(log) = log {
-                        log.problem(shown, &p);
-                    }
-                    return Err(Refused::Page(p, None));
+                if let Some(log) = log {
+                    log.problem(shown, &p);
                 }
-                rendered.html = "undefined".to_string();
-                rendered.js = None;
+                return Err(Refused::Page(p, None));
             }
-            // What a JavaScript template or layout gave, when it isn't text.
-            if let Some(value) = &rendered.js {
-                if matches!(value, Value::Undefined) {
-                    // A custom template whose `compile` returned `undefined` is skipped on
-                    // purpose (the documented way to leave Sass partials out): no warning.
-                    let input_path = &prepared[i].source.input_path;
-                    if opts
-                        .config
-                        .custom_extensions
-                        .iter()
-                        .any(|c| rel_has_extension(input_path, &c.name))
-                    {
-                        return Err(Refused::Empty(i, None));
-                    }
-                    let p = Problem::warning(
+            rendered.html = "undefined".to_string();
+            rendered.js = None;
+        }
+        // What a JavaScript template or layout gave, when it isn't text.
+        if let Some(value) = &rendered.js {
+            if matches!(value, Value::Undefined) {
+                // A custom template whose `compile` returned `undefined` is skipped on
+                // purpose (the documented way to leave Sass partials out): no warning.
+                let input_path = &prepared[i].source.input_path;
+                if opts
+                    .config
+                    .custom_extensions
+                    .iter()
+                    .any(|c| rel_has_extension(input_path, &c.name))
+                {
+                    return Err(Refused::Empty(i, None));
+                }
+                let p = Problem::warning(
                         codes::JS_TEMPLATE_EMPTY,
                         "this template's `render` gave `undefined`, so no file is written for it, as in 11ty (which says nothing)",
                     )
                     .with_path(shown)
                     .with_help("Return a string, or set `permalink: false` to keep the page out of the output on purpose.");
-                    return Err(Refused::Empty(i, Some(p)));
-                }
-                let p = Problem::error(
+                return Err(Refused::Empty(i, Some(p)));
+            }
+            let p = Problem::error(
                     codes::JS_TEMPLATE_VALUE,
                     format!(
                         "this template's `render` gave {}, which 11ty can't write: it stops the whole build (\"The return value from the render function for the 11ty.js template was not a String or Buffer\")",
@@ -7108,69 +7150,72 @@ fn build_once(
                 )
                 .with_path(shown)
                 .with_help("Return a string, or give the page a layout, which prints what `render` gave.");
-                if let Some(log) = log {
-                    log.problem(shown, &p);
-                }
-                return Err(Refused::Page(p, None));
+            if let Some(log) = log {
+                log.problem(shown, &p);
             }
-            if let Some(problem) =
-                missing_data_problem(&rendered.undefined, &p.withheld(), &data_dir, state)
-            {
-                let problem = problem.with_path(shown);
-                if let Some(log) = log {
-                    log.problem(shown, &problem);
-                }
-                return Err(Refused::Page(problem, None));
+            return Err(Refused::Page(p, None));
+        }
+        if let Some(problem) =
+            missing_data_problem(&rendered.undefined, &p.withheld(), &data_dir, state)
+        {
+            let problem = problem.with_path(shown);
+            if let Some(log) = log {
+                log.problem(shown, &problem);
             }
-            if let Some(problem) = unported {
-                if let Some(log) = log {
-                    log.problem(shown, problem);
-                }
-                return Err(Refused::Page(problem.clone(), None));
+            return Err(Refused::Page(problem, None));
+        }
+        if let Some(problem) = unported {
+            if let Some(log) = log {
+                log.problem(shown, problem);
             }
-            // The transform pass 11ty runs on a written page: see `run_transforms`.
-            let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
-            // 11ty hands the page's first transform the Buffer its render resolved to, unless a
-            // layout wrapped it.
-            let buffer = p.layouts().is_empty() && contents.buffered(i);
-            let on = TransformPage {
-                page: &page,
-                output_path: p.transform_path(&page),
-                base_href: Value::Undefined,
-            };
-            let html = first_transforms(
+            return Err(Refused::Page(problem.clone(), None));
+        }
+        // The transform pass 11ty runs on a written page: see `run_transforms`.
+        let page = p.data.get("page").cloned().unwrap_or(Value::Undefined);
+        // 11ty hands the page's first transform the Buffer its render resolved to, unless a
+        // layout wrapped it.
+        let buffer = p.layouts().is_empty() && contents.buffered(i);
+        let on = TransformPage {
+            page: &page,
+            output_path: p.transform_path(&page),
+            base_href: Value::Undefined,
+        };
+        let html = first_transforms(
+            &opts.config,
+            bundles.as_deref(),
+            content_map,
+            rendered.html,
+            &on,
+            p.page_extension(),
+            false,
+            buffer,
+        )
+        .and_then(|(html, buffer)| {
+            if wait && let Some(unit) = brrrty_js::functions::unit() {
+                let _ = rests[i].set((unit, buffer));
+                return Ok(html);
+            }
+            last_transforms(
                 &opts.config,
                 bundles.as_deref(),
-                content_map,
-                rendered.html,
+                html,
                 &on,
-                p.page_extension(),
                 false,
                 buffer,
+                None,
             )
-            .and_then(|(html, buffer)| {
-                if apart && let Some(unit) = brrrty_js::functions::unit() {
-                    let _ = rests[i].set((unit, buffer));
-                    return Ok(html);
-                }
-                last_transforms(
-                    &opts.config,
-                    bundles.as_deref(),
-                    html,
-                    &on,
-                    false,
-                    buffer,
-                    None,
-                )
-            })
-            .map_err(|f| transform_failed(f, shown))?;
-            Ok((i, dest, html, shown.as_path(), layout_drawn))
-        });
-    // A posthtml plugin may wait (eleventy-img's transform does, for its images).
-    let ready: Vec<Ready<'_>> = if opts.config.js_posthtml.is_some() {
-        collect_waiting(layouts, js_calls.clone())
-    } else {
-        layouts.collect()
+        })
+        .map_err(|f| transform_failed(f, shown))?;
+        Ok((i, dest, html, shown.as_path(), layout_drawn))
+    };
+    let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
+        let laid = pages.par_iter().map(|&i| layouts(i, wait));
+        // A posthtml plugin may wait (eleventy-img's transform does, for its images).
+        if opts.config.js_posthtml.is_some() {
+            collect_waiting(laid, js_calls.clone())
+        } else {
+            laid.collect()
+        }
     };
     let ready = if apart {
         // The page after its last transforms, called when it is their turn.
@@ -7219,9 +7264,9 @@ fn build_once(
         };
         let unit =
             |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
-        last_transforms_of(ready, js_calls.as_deref(), unit, plan, last)
+        last_transforms_of(&pages, lay_out, js_calls.as_deref(), unit, plan, last)
     } else {
-        ready
+        lay_out(&pages, false)
     };
     let repeats = repeats.into_inner().unwrap_or_else(|e| e.into_inner());
     let refused: HashMap<usize, Problem> = repeats
@@ -8333,6 +8378,53 @@ fn rel_has_extension(rel: &Path, ext: &str) -> bool {
 /// How a refusal names a JavaScript template 11ty adds when it has loaded.
 const JS_TEMPLATE: &str = "a JavaScript template (.11ty.js)";
 
+/// How a refusal names a page whose JavaScript layout [`unplace_js_layouts`] can't time.
+const JS_LAYOUT: &str = "a page whose JavaScript layout waits for something as it loads (a module it imports, or a promise)";
+/// The same for one 11ty may import once or twice.
+const JS_LAYOUT_TWICE: &str =
+    "a page whose JavaScript layout is named in two ways (with and without its extension, say)";
+
+/// Marks the pages whose place in 11ty's order follows how a JavaScript layout loads
+/// ([`crate::order::unsteady_layouts`]), where another way would change the order.
+fn unplace_js_layouts(
+    templates: &mut [Templ],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    eleventy_major: u64,
+    node_major: impl FnOnce() -> Option<u32>,
+) {
+    let unsteady = crate::order::unsteady_layouts(layouts);
+    if unsteady.is_empty() {
+        return;
+    }
+    // Beside pages whose own place isn't known there is no one order to compare with.
+    if OrderUnknown::of(templates).pages.is_none() {
+        let inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
+        let timing = Timing::on_node(eleventy_major, node_major);
+        // A JavaScript data file may wait for something outside too, and so may the layout: which
+        // is done first isn't known.
+        let clash = templates.iter().any(|t| !t.js_data.is_empty())
+            && layouts.values().any(|l| l.load == LoadTime::Outside);
+        if !clash
+            && crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing)
+        {
+            return;
+        }
+    }
+    for t in templates {
+        let mut own = t.order_layouts.iter().filter(|(n, _)| unsteady.contains(n));
+        if t.order.unplaced.is_none()
+            && let Some((_, first)) = own.next()
+        {
+            let slow = first.load != LoadTime::Known || own.any(|(_, l)| l.load != LoadTime::Known);
+            let why = if slow { JS_LAYOUT } else { JS_LAYOUT_TWICE };
+            t.order.unplaced = Some(why.to_string());
+            // Goes with the pages that wait.
+            t.order.date = DateSource::Git;
+        }
+    }
+}
+
 /// The engine 11ty loads for the template or layout file at `path`.
 fn engine_of(shared: &Shared<'_>, path: &Path) -> OrderEngine {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -8698,8 +8790,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
-/// config's in Node, then the URL callbacks), then the bundles with a selector, the config's own
-/// transforms, the `delayed` bundles and the plugins' transforms. `on` is the page they are for, `extension` its output
+/// config's in Node, then the URL callbacks), then the config's own transforms, the `delayed`
+/// bundles (those with a selector among them) and the plugins' transforms. `on` is the page they are for, `extension` its output
 /// path's. This is the pass of a string given to `renderTransforms` (a feed's entry, say); a written
 /// page's is the same in two halves, [`first_transforms`] and [`last_transforms`].
 pub(crate) fn run_transforms(
@@ -8758,29 +8850,35 @@ const APART_FROM: usize = 64;
 /// How many of those run before the others are planned: they show whether that is any use.
 const FIRST: usize = 16;
 
-/// The pages `ready` after `last` ran their last transforms. When nothing speaks against it, `plan`
-/// tells the runtime of them first, so that the order check runs them at the same time.
+/// `pages` after `lay_out` ran their layouts and `last` their last transforms. When nothing speaks
+/// against it, `plan` tells the runtime of those first, so that the order check runs them at the
+/// same time. Only for that are the pages' texts all held until the last layout has run: else each
+/// page's transforms run right after its layouts (`lay_out` with `false`).
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
-    ready: Vec<Result<R, E>>,
+    pages: &[usize],
+    lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
     calls: Option<&crate::data::JsCalls>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
     plan: impl Fn(&R),
     last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
-    let (mut first, mut rest) = (ready, Vec::new());
-    if first.len() > FIRST {
-        rest = first.split_off(FIRST);
-    }
+    let (first, rest) = pages.split_at(pages.len().min(FIRST));
     let run = |pages: Vec<Result<R, E>>| -> Vec<Result<R, E>> {
         (pages.into_par_iter())
             .map(|r| r.and_then(|r| last(r, None)))
             .collect()
     };
+    let first = lay_out(first, true);
     let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
     // What the layouts did says nothing about the transforms.
     let calls = calls.filter(|c| c.can_plan(&[]));
     let mut done = run(first);
-    let order = calls.filter(|c| c.can_plan(&shown)).and_then(|c| {
+    let Some(calls) = calls.filter(|c| c.can_plan(&shown)) else {
+        done.extend(lay_out(rest, false));
+        return done;
+    };
+    let rest = lay_out(rest, true);
+    let order = Some(calls).filter(|c| c.can_plan(&[])).and_then(|c| {
         rest.iter().flatten().for_each(plan);
         c.check_planned()
     });
@@ -8966,19 +9064,6 @@ fn first_transforms(
             &tree,
             crate::plugins::rss::posthtml::Closing::Default,
         );
-    }
-    // The bundles' next stage: the code of a bundle with a selector goes in. 11ty has it in
-    // before the config's transforms run (they see code, never a placeholder), unless the
-    // bundle is `delayed`: that one goes in after the config's own transforms and before its
-    // plugins'.
-    if let Some(b) = bundles {
-        html = if entry {
-            b.finish_entry(on.page, html)
-                .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
-        } else {
-            b.finish(on.page, html)
-                .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
-        };
     }
     if last_stage(config) == Some(TransformStage::Plugin) {
         for t in transforms_at(config, TransformStage::Config) {

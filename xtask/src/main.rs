@@ -11,6 +11,8 @@ mod nanoid;
 #[cfg(test)]
 mod release_workflow;
 mod settings;
+#[cfg(test)]
+mod tracked_files;
 mod upstream;
 mod upstream_builds;
 mod value_match;

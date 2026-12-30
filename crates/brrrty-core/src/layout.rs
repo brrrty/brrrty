@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
+use brrrty_js::runtime::LoadTime;
 
 use crate::data::{json_text, key_line};
 use crate::frontmatter::{Data, split_front_matter_js};
@@ -63,6 +64,8 @@ pub(crate) struct LayoutFile {
     pub body_line: usize,
     /// The file line of the front matter `layout` key.
     pub layout_line: Option<usize>,
+    /// What loading a JavaScript one waits for.
+    pub load: LoadTime,
 }
 
 #[derive(Debug, Clone)]
@@ -115,10 +118,16 @@ pub(crate) struct Layouts<'a> {
     virtuals: HashMap<PathBuf, (String, Data)>,
 }
 
-/// JavaScript layouts loaded in Node, by canonical path: each instance's id
-/// and its data, or why it can't be used.
-pub(crate) type JsLayouts =
-    HashMap<PathBuf, Result<(brrrty_js::runtime::TemplateId, Data), Problem>>;
+/// JavaScript layouts loaded in Node, by canonical path, or why one can't be used.
+pub(crate) type JsLayouts = HashMap<PathBuf, Result<JsLayout, Problem>>;
+
+/// A JavaScript layout loaded in Node.
+pub(crate) struct JsLayout {
+    /// Its instance's id.
+    pub id: brrrty_js::runtime::TemplateId,
+    pub data: Data,
+    pub load: LoadTime,
+}
 
 /// The help for a JavaScript template or layout while JavaScript is off.
 pub(crate) const JS_OFF_HELP: &str = "JavaScript templates run in your site's own Node: add `config.set_js_data(\"node\");` to brrrty.config.rhai, or build with --js-data=node. Liquid, Nunjucks, Markdown and HTML work without it.";
@@ -551,7 +560,7 @@ impl<'a> Layouts<'a> {
             || self.is_custom(&lower)
         {
             return match self.js.as_ref().and_then(|js| js.get(&real)) {
-                Some(Ok((id, data))) => Ok(Arc::new(LayoutFile {
+                Some(Ok(JsLayout { id, data, load })) => Ok(Arc::new(LayoutFile {
                     shown,
                     real,
                     kind: Kind::Js(*id),
@@ -559,6 +568,7 @@ impl<'a> Layouts<'a> {
                     data: data.clone(),
                     body_line: 0,
                     layout_line: None,
+                    load: *load,
                 })),
                 Some(Err(p)) => Err(Failure::File(p.clone())),
                 None if self.js.is_some() => Err(file(
@@ -633,6 +643,7 @@ impl<'a> Layouts<'a> {
         };
         Ok(Arc::new(LayoutFile {
             layout_line: key_line(&text, "layout"),
+            load: LoadTime::Known,
             shown,
             real,
             kind,

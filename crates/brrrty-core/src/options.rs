@@ -1,5 +1,6 @@
 use crate::frontmatter::Data;
 use crate::problem::{Problem, codes};
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 /// Options for one build.
@@ -352,8 +353,11 @@ pub struct ConfigOptions {
     pub js_config: Option<(JsData, Option<usize>)>,
     /// `addNunjucksGlobal` data values from the JS config, in the order added.
     pub nunjucks_globals: Vec<(String, brrrty_js::Value)>,
-    /// Filters from the JS config, in the order added.
+    /// Filters from the JS config, in the order added, without those another one of the name
+    /// replaced in their engine.
     pub js_filters: Vec<JsConfigFilter>,
+    /// Plugin filters the config's own replaced.
+    pub replaced_filters: ReplacedFilters,
     /// Every function the JS config put on a JavaScript template's `this` (`addFilter`,
     /// `addShortcode`, `addPairedShortcode` and their async forms, and `addJavaScriptFunction`,
     /// `addJavaScriptFilter`, `addJavaScriptShortcode`, `addPairedJavaScriptShortcode`), as
@@ -795,6 +799,18 @@ impl std::fmt::Debug for JsConfigFilter {
     }
 }
 
+/// The names of the filters Brrrty runs for a plugin whose place a function of the JS config has,
+/// by engine, as the worker settled it (`filterWinners` in `config.mjs`). Where the plugin's
+/// stands instead, the config's isn't in [`ConfigOptions::js_filters`] or
+/// [`ConfigOptions::js_this`].
+#[derive(Debug, Clone, Default)]
+pub struct ReplacedFilters {
+    pub nunjucks: HashSet<String>,
+    pub liquid: HashSet<String>,
+    /// On a JavaScript template's `this`.
+    pub javascript: HashSet<String>,
+}
+
 /// A shortcode the JS config added (`addShortcode`, `addPairedShortcode` and their async and
 /// engine-only forms): it runs in Node. `run` gets the body first when `paired`.
 #[derive(Clone)]
@@ -1144,8 +1160,8 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
-    /// `delayed`: the swap moves after the config's own transforms (they see the placeholder). Without
-    /// it a selector's swap comes after the posthtml pass but before the transforms.
+    /// `delayed`, or a `selector` (which sets it): the swap moves after the config's own
+    /// transforms (they see the placeholder).
     pub delayed: bool,
     /// The bundle comes from eleventy-plugin-bundle 1.x, which never registers a bundle manager
     /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets

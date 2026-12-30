@@ -312,3 +312,33 @@ fn every_test_and_job_the_page_names_exists() {
     }
     assert!(named > 0, "the page names no test");
 }
+
+/// `main` gets a push more often than a macOS run finishes, so a run that a
+/// push cancels would mostly never report.
+#[test]
+fn a_newer_push_does_not_cancel_a_macos_run() {
+    let workflow = read(".github/workflows/macos.yml");
+    assert!(
+        workflow.contains("\n  cancel-in-progress: false\n"),
+        "{workflow}"
+    );
+}
+
+/// The page says macOS holds the output promise, so a workflow has to run the
+/// whole suite there on `main`.
+#[test]
+fn the_page_lists_macos_and_its_workflow_runs_the_full_suite() {
+    let platforms = section("Supported versions");
+    assert!(
+        platforms.contains("macOS on Apple silicon (`macos.yml`)"),
+        "{platforms}"
+    );
+    let workflow = read(".github/workflows/macos.yml");
+    for part in [
+        "branches: [main]",
+        "runs-on: macos-latest",
+        "cargo test --workspace",
+    ] {
+        assert!(workflow.contains(part), "macos.yml lacks {part}");
+    }
+}
