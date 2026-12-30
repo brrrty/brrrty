@@ -7703,6 +7703,10 @@ function eleventyInputPath(file) {
   return `./${path.relative(root, f).split(path.sep).join("/")}`;
 }
 
+// On an instance of the worker's own, which the site's code never sees: a custom engine's render is
+// called on what 11ty gives it, without the filters.
+const UNSEEN = Symbol("unseen");
+
 function customInstance(ext, inputPath, content, layout = false) {
   noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
@@ -7711,6 +7715,7 @@ function customInstance(ext, inputPath, content, layout = false) {
   let innerTrapped = false;
   let userFn;
   return {
+    [UNSEEN]: true,
     get aliasedRender() {
       return inner?.render;
     },
@@ -7833,6 +7838,7 @@ let lastCustomRender = null;
 function customPermalinkInstance(ext, file, permalink) {
   noteRan(permalink, relFile(file));
   return {
+    [UNSEEN]: true,
     describedRender() {
       return lastCustomRender?.describedRender?.() ?? { name: `the \`${String(ext).toLowerCase()}\` extension's render` };
     },
@@ -8244,7 +8250,7 @@ async function renderWith(t, data, first, scope, follows) {
       const eleventy = wdata.eleventy;
       if (eleventy) inst.eleventy = eleventy;
     }
-    Object.assign(inst, filterFunctions(onInstance(inst)));
+    if (inst[UNSEEN] !== true) Object.assign(inst, filterFunctions(onInstance(inst)));
     addExportsToBundles(inst, wdata.page?.url);
     value = inst.render.call(inst, wdata);
     if (Buffer.isBuffer(value)) value = value.toString();
