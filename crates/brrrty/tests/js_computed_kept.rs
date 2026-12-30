@@ -160,6 +160,21 @@ fn a_returned_list_that_a_shortcode_changes() {
 }
 
 #[test]
+fn a_list_shown_through_a_collection_is_refused() {
+    let post = "{% for p in collections.post %}{{ p.data.a | join: \",\" }};{% endfor %}";
+    as_11ty_or_refused(ONE, &keeps("", "list"), post, &format!("{ALL};").repeat(4));
+}
+
+#[test]
+fn a_list_no_page_shows_is_built() {
+    let keys = keeps("", "list");
+    let Some(built) = build_config(ONE, &keys, "{{ page.fileSlug }}") else {
+        return;
+    };
+    assert_eq!(built.unwrap(), ["a1", "a2", "b1", "b2"]);
+}
+
+#[test]
 fn a_copy_of_the_list_is_built() {
     for data_files in [ONE, TWO] {
         let Some(built) = build_config(data_files, &keeps(TIMERS, "[...list]"), POST) else {

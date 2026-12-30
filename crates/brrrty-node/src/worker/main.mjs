@@ -10152,7 +10152,7 @@ function compareGiven(given) {
 //
 // 11ty holds the object a computed function returned, and renders after all of them have run. Brrrty
 // has what it held when the call ended. So the worker keeps what that was, and compares once the
-// build's calls and renders are over (`returnedChanged`).
+// build's calls and renders are over (`returnedChanged`). Which pages show the key, Brrrty tells.
 
 // Only the value and what it holds directly are looked at: all of a large value, on every page,
 // nearly doubled the worker's time.
@@ -10161,40 +10161,38 @@ function compareGiven(given) {
 let returned = new WeakMap();
 let returnedRefs = [];
 
-function noteReturned(fn, value) {
+function noteReturned(key, fn, value) {
   if (!mayBeKept(value)) return;
-  for (const x of noteOneReturned(fn, value)) if (mayBeKept(x)) noteOneReturned(fn, x);
+  for (const x of noteOneReturned(key, fn, value)) if (mayBeKept(x)) noteOneReturned(key, fn, x);
 }
 
-// Notes what `o` holds, unless that is on record, and gives it.
-function noteOneReturned(fn, o) {
+// Notes what `o` holds, unless that is on record, and that `key` returned it. Gives what it holds.
+function noteOneReturned(key, fn, o) {
   const known = returned.get(o);
-  if (known !== undefined) return known.held;
+  if (known !== undefined) {
+    known.keys.add(key);
+    return known.held;
+  }
   const { kind, held } = look(o);
-  returned.set(o, { kind, held, fn });
+  returned.set(o, { kind, held, fn, keys: new Set([key]) });
   returnedRefs.push(new WeakRef(o));
   return held;
 }
 
-// The computed function whose value changed since it returned it, if any did.
+// Each computed key whose value changed since its function returned it, with why that refuses.
 function returnedChanged() {
-  let changed = null;
+  const changed = new Map();
   for (const ref of returnedRefs) {
     const o = ref.deref();
     if (o === undefined) continue;
-    const { kind, held, fn } = returned.get(o);
-    if (!stillHolds({ o, kind }, held)) {
-      changed = fn;
-      break;
-    }
+    const { kind, held, fn, keys } = returned.get(o);
+    if (stillHolds({ o, kind }, held)) continue;
+    for (const key of keys) if (!changed.has(key)) changed.set(key, fn);
   }
   returned = new WeakMap();
   returnedRefs = [];
-  if (changed === null) return { okText: "null" };
-  return {
-    refused: `${describeFn(changed)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`,
-    impure: true,
-  };
+  const why = (fn) => `${describeFn(fn)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`;
+  return { ok: [...changed].map(([key, fn]) => [key, why(fn)]) };
 }
 
 function changesGivenWhy(who) {
@@ -10419,7 +10417,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     setOnPage(p, req.set, r.value);
   }
   // (A replay runs what the build ran and didn't refuse.)
-  if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(fn, r.value);
+  if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(req.set, fn, r.value);
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }

@@ -3678,12 +3678,6 @@ impl Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
-        // Not `request`, which has the replays make it too.
-        match self.returned_changed() {
-            Ok(None) => {}
-            Ok(Some(why)) => return JsResult::Refused(Refusal { why, impure: true }),
-            Err(f) => return JsResult::Failed(f),
-        }
         match self.kept_lists_change() {
             Ok(false) => {}
             Ok(true) => {
@@ -3923,16 +3917,6 @@ impl Worker {
         f.again = true;
         self.failed = Some(f.clone());
         f
-    }
-
-    /// Why the build is refused, where what a computed function returned changed after its call.
-    fn returned_changed(&mut self) -> Result<Option<String>, RuntimeFailure> {
-        let frame = self.exchange(
-            &op_text("returnedChanged", |_| {}),
-            None,
-            "what the computed functions returned",
-        )?;
-        Ok(frame.head["refused"].as_str().map(str::to_string))
     }
 
     /// Whether a list that a filter of the config keeps between pages changed. Only the order check
@@ -4995,6 +4979,28 @@ impl JsRuntime for Worker {
         match self.exchange(&text, None, what) {
             Ok(frame) => self.interpret(frame, what),
             Err(f) => JsResult::Failed(f),
+        }
+    }
+
+    fn returned_changed(&mut self) -> JsResult<Vec<(String, String)>> {
+        let text = op_text("returnedChanged", |_| {});
+        // Not `request`, which has the replays make it too.
+        let what = "what the computed functions returned";
+        let frame = match self.exchange(&text, None, what) {
+            Ok(frame) => frame,
+            Err(f) => return JsResult::Failed(f),
+        };
+        let text = |v: &Value| match v {
+            Value::String(s) => Some(s.to_string()),
+            _ => None,
+        };
+        let pair = |v: &Value| match v {
+            Value::Array(p) => Some((text(p.first()?)?, text(p.get(1)?)?)),
+            _ => None,
+        };
+        match frame.value() {
+            Some(Value::Array(l)) => JsResult::Ok(l.iter().filter_map(pair).collect()),
+            _ => JsResult::Ok(Vec::new()),
         }
     }
 
