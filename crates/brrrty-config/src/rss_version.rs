@@ -213,6 +213,83 @@ mod tests {
         assert_eq!(reads("config.add_plugin(\"syntaxhighlight\");"), (true, 1));
     }
 
+    /// Only the versions asked for are taken from it: the rest, megabytes of it, is skipped.
+    #[test]
+    fn the_rest_of_the_lockfile_is_skipped() {
+        let lock = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{"name":"site"}},"node_modules/other":{{"size":1e999}},"node_modules/{PACKAGE}":{{"requires":{{"version":"9.9.9"}},"version":"3.1.0"}}}}}}"#
+        );
+        assert_eq!(
+            from_files(Some(&lock), None, None).as_deref(),
+            Some("3.1.0")
+        );
+    }
+
+    #[test]
+    fn the_version_in_the_lockfile() {
+        let version = |lock: &str| {
+            let lock = lock.replace("PKG", PACKAGE);
+            from_files(Some(&lock), Some(r#"{"version":"0.0.1"}"#), None).unwrap()
+        };
+        let none = "0.0.1";
+        for (lock, expected) in [
+            (
+                "\u{feff}{\"packages\":{\"node_modules/PKG\":{\"version\":\"3.0.0\"}}}",
+                "3.0.0",
+            ),
+            // Before npm 7.
+            (r#"{"dependencies":{"PKG":{"version":"2.0.0"}}}"#, "2.0.0"),
+            // Both, in either order: `packages` counts.
+            (
+                r#"{"dependencies":{"PKG":{"version":"2.0.0"}},"packages":{"node_modules/PKG":{"version":"3.0.0"}}}"#,
+                "3.0.0",
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"link":true}},"dependencies":{"PKG":{"version":"2.0.0"}}}"#,
+                "2.0.0",
+            ),
+            // The last of two counts, as in `JSON.parse`.
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0","version":"3.0.0"}}}"#,
+                "3.0.0",
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0"}},"packages":{}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0"},"node_modules/PKG":7}}"#,
+                none,
+            ),
+            // One inside another package isn't the site's.
+            (
+                r#"{"packages":{"node_modules/a/node_modules/PKG":{"version":"1.0.0"},"PKG":{"version":"1.0.0"}}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":["node_modules/PKG"],"dependencies":{"PKG":"1.0.0"}}"#,
+                none,
+            ),
+            (r#"{"packages":{"node_modules/PKG":{"version":3}}}"#, none),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":null}}}"#,
+                none,
+            ),
+            ("[]", none),
+            // Not whole.
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"3.0.0"}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"3.0.0"}}} x"#,
+                none,
+            ),
+        ] {
+            assert_eq!(version(lock), expected, "{lock}");
+        }
+    }
+
     #[test]
     fn checks_the_installed_version() {
         let t = tempfile::tempdir().unwrap();
