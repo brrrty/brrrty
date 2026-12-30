@@ -118,7 +118,7 @@ fn only_a_const_that_holds_a_primitive_is_a_constant() {
             }
             std::fs::write(dir.path().join(format!("c{i}.{ext}")), text).unwrap();
             script.push_str(&format!(
-                "{load}(\"./c{i}.{ext}\");\ngot.push(areOuterConstants(given, new Set([\"x\"])));\n"
+                "{load}(\"./c{i}.{ext}\");\ngot.push(helpersAround(given, new Map([[\"x\", new Set([\"value\"])]])) !== null);\n"
             ));
             wanted.push((format!("{ext}: {text}"), *want));
         }
