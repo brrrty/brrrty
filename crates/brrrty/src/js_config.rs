@@ -331,6 +331,8 @@ pub fn apply(
                     brrrty_core::plugins::bundle::parse_selector(selector)
                         .map_err(|why| bad("bundleHtmlContentFromSelector", &why))?;
                     bundle.selector = Some(selector.to_string());
+                    // 11ty: a selector calls `setDelayed(true)`, over `delayed`.
+                    bundle.delayed = true;
                 }
                 None | Some(Value::Undefined) | Some(Value::Null) | Some(Value::Bool(false)) => {}
                 Some(Value::String(_)) => {}
