@@ -242,8 +242,8 @@ impl ChangedDate {
 type Key = (bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 
 impl Change {
-    /// The addresses of what it changed, or of what holds that, for what a page read of the
-    /// collection items' data.
+    /// The addresses of what it changed, or of what holds that, in the sets they are looked for by:
+    /// for what a page read of the collection items' data.
     pub fn addresses(&self) -> impl Iterator<Item = &Addresses> {
         let dates = self.dates.iter().map(|d| &d.holders);
         self.values.iter().map(|v| &v.at).chain(dates)
@@ -462,7 +462,7 @@ fn items_in(v: &Value) -> Vec<&Value> {
     out
 }
 
-/// The lists and objects of the global data that have `date` directly in them.
+/// The addresses of the lists and objects of the global data that have `date` directly in them.
 fn holders(date: &ChangedDate, global: &Data) -> Addresses {
     let mut seen = HashSet::new();
     let mut out = HashSet::new();

@@ -221,7 +221,7 @@ pub(crate) struct TextReads {
     pub handed: BTreeSet<Handed>,
 }
 
-/// What `source` reads, or `None` when the text doesn't tell.
+/// What `source` reads and hands to calls, or `None` when the text doesn't tell.
 pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<TextReads> {
     let langs = site.langs;
     let mut found = Found {
