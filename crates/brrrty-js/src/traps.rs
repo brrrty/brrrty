@@ -981,7 +981,8 @@ pub fn withhold(id: usize, keys: Arc<[String]>) {
 }
 
 /// Say which keys of an object registered with [`withhold`] hold `""` in 11ty while the config's
-/// collection callbacks run. A callback reads that; anything later still traps.
+/// collection callbacks run, and whether they still do after. A callback reads that; anything later
+/// traps, but for a computed function that [`LateReads`] lets read it.
 pub fn withhold_empty_until_run(id: usize, empty: EmptyKeys) {
     if empty.keys.is_empty() {
         return;
@@ -1000,7 +1001,7 @@ pub struct EmptyKeys {
     pub at_start: bool,
 }
 
-/// The keys of `o` registered with [`withhold_empty_until_run`], if any were.
+/// What `o` is registered with in [`withhold_empty_until_run`], if it is.
 pub fn empty_until_run_keys(o: &IndexMap<String, Value>) -> Option<EmptyKeys> {
     EMPTY_UNTIL_RUN.read().ok()?.get(&object_id(o)).cloned()
 }

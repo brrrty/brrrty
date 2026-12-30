@@ -213,8 +213,8 @@ impl AfterCollections {
         self.empty
     }
 
-    /// Whether that `""` is in the page's data, rather than nothing, which a collection callback's
-    /// reader can't tell apart but by `typeof` and the like.
+    /// Whether that `""` is in the page's data, for certain. A page that computes nothing with a
+    /// function has nothing there instead (probed on 2.0.1, 3.0.0, 3.1.2 and 3.1.8).
     pub(crate) fn is_set_empty(&self) -> bool {
         self.empty && self.beside_function
     }
