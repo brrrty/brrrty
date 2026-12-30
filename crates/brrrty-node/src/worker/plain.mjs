@@ -9,12 +9,18 @@
 
 const PLAIN_METHODS = new Set(["replace", "startsWith", "endsWith", "includes"]);
 const UNFOLLOWED = ["?"];
+// `(data) => data.languages[data.lang].dir`: nothing but a look up, by a name that is itself read. That
+// part isn't in the subset and is always come to, so the tree would only say to ask Node. Told by the
+// text, as the parser takes milliseconds to load. An optional `?.` may end before it.
+const LOOKS_UP = /^(?:\(\s*[\w$]+\s*\)|[\w$]+)\s*=>\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[\w$]+|\s*\[\s*(?:\d+|"[^"\\]*"|'[^'\\]*'|[A-Za-z_$][\w$.]*)\s*\])*$/;
+const BY_A_NAME_READ = /\[\s*[A-Za-z_$]/;
 
 function plainTree(fn) {
   if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
   const text = Function.prototype.toString.call(fn);
   // A method, a class or an `async` function isn't followed.
   if (text.length > 4000 || !/^(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(text)) return null;
+  if (BY_A_NAME_READ.test(text) && LOOKS_UP.test(text)) return null;
   const acorn = acornParser();
   if (acorn === null) return null;
   let root;

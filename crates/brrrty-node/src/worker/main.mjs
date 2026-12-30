@@ -6196,10 +6196,14 @@ try {
   realRoot = root;
 }
 
+// Asked of the system in one go: `fs.realpathSync` looks at each folder on the way. Only on Linux, as
+// macOS gives the names back as the disk spells them.
+const realFile = process.platform === "linux" ? fs.realpathSync.native : fs.realpathSync;
+
 function relFile(file) {
   let real = file;
   try {
-    real = fs.realpathSync(file);
+    real = realFile(file);
   } catch {
     real = file;
   }
