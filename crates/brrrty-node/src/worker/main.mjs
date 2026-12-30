@@ -7231,11 +7231,23 @@ function untilSentBack(req, run) {
 
 // The handles below this are the config's functions.
 let configHandles = 0;
-// Those of them that calls have run.
+// Those of them that calls have run, whichever way (`callFunction`, `provenCall`, a chain): which way
+// one goes differs from build to build, and the next build looks for those that aren't here.
 const configCalled = new Set();
+// Where the build leaves the order check out, those the build that last ran it called, and the first
+// call of another: it may sort a list that only one page is given, which nothing shows to be kept.
+let configChecked = null;
+let uncheckedCall = null;
 
 function noteConfigCall(handle) {
-  if (handle < configHandles) configCalled.add(handle);
+  if (handle >= configHandles) return;
+  configCalled.add(handle);
+  if (configChecked !== null && uncheckedCall === null && !configChecked.has(handle)) uncheckedCall = handle;
+}
+
+// What that call is of, once there is such a list: the build has to run again, with the check.
+function needsCheckFor() {
+  return uncheckedCall !== null && listsWereGiven ? describeFn(handles[uncheckedCall]) : undefined;
 }
 
 function register(fn) {
@@ -11159,6 +11171,10 @@ async function handle(req) {
       return { ok: null, why };
     }
     case "callsBegin": {
+      if (Array.isArray(req.checked)) {
+        configChecked = new Set(req.checked);
+        for (const handle of configCalled) noteConfigCall(handle);
+      }
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
       clockPhase = "calls";
@@ -11361,12 +11377,17 @@ async function handle(req) {
       return { ok: withUnsteadyLists(req.renders) };
     case "returnedChanged":
       return returnedChanged();
-    case "keptListsChange":
+    case "keptListsChange": {
+      const unchecked = needsCheckFor();
+      // The pages' calls are over: what the `eleventy.after` handlers run is no page's.
+      configChecked = null;
+      uncheckedCall = null;
       return {
         ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
-        given: listsWereGiven,
+        unchecked,
         called: [...configCalled],
       };
+    }
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
@@ -11696,6 +11717,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
+  noteConfigCall(req.handle);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
@@ -11910,6 +11932,7 @@ function finishRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
+  else if (uncheckedCall !== null && calling) reply.unchecked = needsCheckFor();
   const { lost, onto } = s;
   s.lost = null;
   s.onto = null;
