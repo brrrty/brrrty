@@ -4466,14 +4466,32 @@ function noteListGiven(list) {
   listsGivenAgain.set(list, order);
 }
 
-// A `.11ty.js` template (or a permalink or computed function) calls the config's filters itself,
-// outside `runOnce`: what they give it is noted the same way (#1448). A promise gives one that
-// still rejects unhandled where nothing waits for it, as 11ty's does.
-function noteGivenBy(result) {
-  if (utilTypes.isPromise(result)) return result.then(noteGivenBy);
-  const list = unwrapProxy(result);
-  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list);
-  return result;
+// The lists the config's functions gave since the outermost one now running was called by site code.
+let givenInside = null;
+
+// A `.11ty.js` template (or a permalink or computed function) calls the config's functions itself,
+// outside `runOnce`: the list one gives is noted the same way (#1448). Not given again: a list the
+// caller passed in, and one that another function called inside this one has just given.
+//
+// A promise is handed on as it is, and the list it gives isn't noted: one derived from it would be
+// another object, settling later, and a `then` on the side would hide a rejection that nothing
+// waits for.
+function callNotingList(fn, self, args) {
+  const outermost = givenInside === null;
+  if (outermost) givenInside = new Set();
+  try {
+    const result = fn.apply(self, args);
+    const list = unwrapProxy(result);
+    if (Array.isArray(list) && !Object.isFrozen(list) && !givenInside.has(list)) {
+      givenInside.add(list);
+      if (!args.some((a) => unwrapProxy(a) === list)) noteListGiven(list);
+      // The config may keep it from here on: this is the order it was first seen in.
+      else if (!listsGivenOnce.has(list)) listsGivenOnce.set(list, list.slice());
+    }
+    return result;
+  } finally {
+    if (outermost) givenInside = null;
+  }
 }
 
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
@@ -8487,7 +8505,7 @@ function filterFunctions(who, brrrtys = false) {
             if (!(k in ctx) && inst[k] !== undefined) ctx[k] = inst[k];
           }
         }
-        return noteGivenBy(own.apply(ctx, args));
+        return callNotingList(own, ctx, args);
       };
       continue;
     }
