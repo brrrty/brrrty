@@ -444,7 +444,7 @@ module.exports = function (c) {
     }
 }
 
-/// The plugin's text with a comment more: the same function, but not one known to be published.
+/// The text of `plugin` with a comment more: the same function, but not one known to be published.
 fn unknown(plugin: &str) -> String {
     format!("// Edited.\n{plugin}")
 }

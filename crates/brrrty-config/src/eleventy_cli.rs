@@ -1310,7 +1310,7 @@ const MAX_FILES: usize = 64;
 
 /// The file Node runs for `spec` (relative to `base`, a path inside `root`):
 /// the path itself, then with `.js`, `.mjs` or `.cjs`, then a folder's `index`.
-fn resolve(root: &Path, base: &Path, spec: &str) -> Option<PathBuf> {
+fn resolve(root: &Path, base: &Path, spec: &str) -> Option<std::path::PathBuf> {
     let rel = normalize(&base.join(spec))?;
     let mut tries = vec![rel.clone()];
     for ext in ["js", "mjs", "cjs"] {
@@ -1327,7 +1327,7 @@ fn resolve(root: &Path, base: &Path, spec: &str) -> Option<PathBuf> {
 }
 
 /// `p` with `.` and `..` worked out, `None` if it leaves the project.
-fn normalize(p: &Path) -> Option<PathBuf> {
+fn normalize(p: &Path) -> Option<std::path::PathBuf> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for c in p.components() {
