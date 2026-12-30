@@ -1612,15 +1612,7 @@ fn what_a_page_changes_after_its_first_refused_call() {
             "njk",
             format!("{{% block b %}}{up}{{{{ nums.rows | push9 }}}}{{% endblock %}}"),
         ),
-        // The first is in the body of a paired shortcode, in a loop's list, or a method.
-        (
-            "njk",
-            format!("{{% around %}}{up}{{% endaround %}}{{{{ nums.rows | push9 }}}}"),
-        ),
-        (
-            "liquid",
-            format!("{{% around %}}{up}{{% endaround %}}{{{{ nums.rows | push9 }}}}"),
-        ),
+        // The first is in a loop's list, or a method.
         (
             "njk",
             "{% for x in nums.list | push9 %}{{ x }}{% endfor %}{{ nums.rows | push9 }}"
@@ -1693,16 +1685,141 @@ fn a_refused_calls_value_is_given_to_no_other() {
         let page = format!("src/a.{ext}");
         let (w, err) = build_with(
             more,
-            &[TWO_LISTS, (&page, body), ("src/b.njk", "[{{ 1 | kept }}]")],
+            &[
+                TWO_LISTS,
+                (&page, body),
+                ("src/b.njk", "[{{ 1 | kept | safe }}]"),
+            ],
             &["a", "b"],
         );
         let what = format!("{ext} {body}: {err}");
         assert_eq!(w[0], None, "{what}");
         assert!(!err.contains("undefined"), "{what}");
-        for text in ["[<>]", "[<undefined>]"] {
-            assert_ne!(w[1].as_deref(), Some(text), "{what}");
+        // No later call ran: what one kept would show here.
+        assert_eq!(w[1].as_deref(), Some("[]"), "{what}");
+    }
+}
+
+/// Filters that keep what they were given, for the page `s`.
+const SEES: &str = r#"let kept = "", seen = "good", count = 0;
+  c.addFilter("push9l", (l) => { l.push(9); return l; });
+  c.addFilter("push9t", (l) => { l.push(9); return "t"; });
+  c.addFilter("cut", function (l) { count = 1; try { this.env.x; } catch (e) { throw e; } count = 2; return ""; });
+  c.addFilter("counted", () => count);
+  c.addFilter("keep", (x) => { kept += `<${x}>`; return ""; });
+  c.addFilter("kept", () => kept);
+  c.addFilter("check", (x) => { if (x === undefined || x === "") seen = "bad"; return ""; });
+  c.addFilter("long", (l) => { if (l.length !== 4) seen = "bad"; return ""; });
+  c.addFilter("listLong", (o) => { if (o.list.length !== 4) seen = "bad"; return ""; });
+  c.addFilter("four", (n) => { if (n !== 4) seen = "bad"; return ""; });
+  c.addFilter("two", (n) => { if (n !== 2) seen = "bad"; return ""; });
+  c.addFilter("seen", () => seen);
+  c.addPairedShortcode("around", (text) => text);"#;
+
+/// What the refused statement would have set or changed, had it run to its end, is given to no
+/// later call as it was before: the render ends there. `s` shows what the calls were given.
+#[test]
+fn a_statement_that_could_set_something_ends_the_render() {
+    if !has_node() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (ext, body) in [
+        // The body that sets it never ran.
+        (
+            "njk",
+            r#"{% if nums.list | push9 %}{% else %}{% set x = "ok" %}{% endif %}{{ x | check }}{{ x | keep }}"#,
+        ),
+        (
+            "njk",
+            r#"{% if nums.none %}{% elif nums.list | push9t %}{% set x = "ok" %}{% endif %}{{ x | check }}{{ x | keep }}"#,
+        ),
+        (
+            "njk",
+            r#"{% switch nums.list | push9t %}{% case "t" %}{% set x = "ok" %}{% endswitch %}{{ x | check }}{{ x | keep }}"#,
+        ),
+        (
+            "njk",
+            r#"{% set x = "start" %}{% for y in nums.list | push9l %}{% set x = y %}{% endfor %}{{ x | keep }}"#,
+        ),
+        (
+            "njk",
+            "{% set l = nums.free %}{% if nums.list | push9t %}{% set l = nums.rows %}{% endif %}{{ l | push9 }}",
+        ),
+        (
+            "liquid",
+            r#"{% assign t = 1 %}{% for i in (1..1) %}{% assign u = nums.list | push9t %}{% endfor %}{{ u | check }}{{ u | keep }}"#,
+        ),
+        (
+            "liquid",
+            r#"{% include "i{{ nums.list | push9 }}" %}{{ x | check }}{{ x | keep }}"#,
+        ),
+        // A method of the template's own list, or a filter, never ran.
+        (
+            "njk",
+            "{% set l = [] %}{{ l.push(nums.list | push9t) }}{{ l.length | keep }}{{ l[0] | check }}",
+        ),
+        (
+            "njk",
+            "{% set l = [] %}{{ (nums.list | push9) ~ l.push(1) }}{{ l[0] | check }}",
+        ),
+        (
+            "njk",
+            "{% around %}{{ nums.list | push9 }}{% set x = 1 %}{% endaround %}{{ x | check }}",
+        ),
+        // The function itself stopped halfway.
+        ("njk", "{{ nums.list | cut }}{{ 1 | counted | two }}"),
+        ("liquid", "{{ nums.list | cut }}{{ 1 | counted | two }}"),
+    ] {
+        let page = format!("src/a.{ext}");
+        wrong.extend(seen_wrong(&page, body));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the refused call did change isn't there for Brrrty's later calls.
+#[test]
+fn a_call_that_would_be_given_what_changed_ends_the_render() {
+    if !has_node() {
+        return;
+    }
+    let up = "{{ nums.list | push9 }}";
+    let mut wrong = Vec::new();
+    for ext in ["njk", "liquid"] {
+        for later in [
+            "{{ nums.list | long }}",
+            "{{ nums | listLong }}",
+            "{{ nums.list.length | four }}",
+            "{{ nums.list | join: \",\" | size | four }}",
+            "{% if nums.list[3] %}{% else %}{{ \"\" | check }}{% endif %}",
+        ] {
+            if later.contains("join:") && ext == "njk" {
+                continue;
+            }
+            let page = format!("src/a.{ext}");
+            wrong.extend(seen_wrong(&page, &format!("{up}{later}")));
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is wrong in the pages after `page`, whose text is `body`.
+fn seen_wrong(page: &str, body: &str) -> Option<String> {
+    let (w, err) = build_with(
+        SEES,
+        &[
+            TWO_LISTS,
+            (page, body),
+            ("src/_includes/i.liquid", "{% assign x = 3 %}"),
+            ("src/d.njk", "{{ nums.free }}"),
+            ("src/k.njk", "[{{ 1 | kept | safe }}]"),
+            ("src/s.njk", "[{{ 1 | seen }}]"),
+        ],
+        &["a", "d", "k", "s"],
+    );
+    let want = [None, Some("9,8"), Some("[]"), Some("[good]")];
+    let got: Vec<_> = w.iter().map(Option::as_deref).collect();
+    (got != want).then(|| format!("{page} {body}: {got:?}\n{err}"))
 }
 
 /// Posts in the folders `a` and `b`; `b1`'s computed `k` is this text.
