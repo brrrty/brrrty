@@ -7,7 +7,7 @@
 //! wasn't needed. So does a lockfile, `package.json` or `.env*` file, even one that is copied.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
@@ -170,15 +170,16 @@ impl Watch {
         let loaded = report.js_loaded.as_ref()?;
         let mut rules = Rules::new(&self.root, opts, report)?;
         let mut elsewhere = BTreeSet::new();
+        let mut packages = HashMap::new();
         for f in loaded {
-            match place(&self.root, f) {
+            match place(&self.root, f, &mut packages) {
                 Place::Project(rel) => drop(rules.loaded.insert(rel)),
                 Place::Package(json) | Place::Elsewhere(json) => drop(elsewhere.insert(json)),
             }
         }
         for f in &report.reads {
             // Of the project's own files, those that aren't content count anyway.
-            match place(&self.root, &self.root.join(f)) {
+            match place(&self.root, &self.root.join(f), &mut packages) {
                 Place::Project(_) => {}
                 Place::Package(json) => drop(elsewhere.insert(json)),
                 Place::Elsewhere(f) => {
@@ -244,8 +245,9 @@ impl Watch {
 
 /// The files of the project that this build made from its others ([`order_check::made`]).
 fn made_in(root: &Path) -> BTreeSet<PathBuf> {
+    let mut packages = HashMap::new();
     (order_check::made(root).into_iter())
-        .filter_map(|f| match place(root, &f) {
+        .filter_map(|f| match place(root, &f, &mut packages) {
             Place::Project(rel) => Some(rel),
             _ => None,
         })
@@ -328,14 +330,20 @@ enum Place {
     Elsewhere(PathBuf),
 }
 
-fn place(root: &Path, file: &Path) -> Place {
+/// `packages`: which `package.json` were there, kept from one file to the next, as a site loads
+/// hundreds of files from a few packages.
+fn place(root: &Path, file: &Path, packages: &mut HashMap<PathBuf, bool>) -> Place {
     let parts: Vec<Component> = file.components().collect();
     if let Some(at) = parts.iter().rposition(|c| c.as_os_str() == "node_modules") {
         let scoped =
             (parts.get(at + 1)).is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('@'));
         let package: PathBuf = parts.iter().take(at + 2 + usize::from(scoped)).collect();
         let json = package.join("package.json");
-        if json.is_file() {
+        let there = match packages.get(&json) {
+            Some(there) => *there,
+            None => *packages.entry(json.clone()).or_insert(json.is_file()),
+        };
+        if there {
             return Place::Package(json);
         }
         return Place::Elsewhere(file.to_path_buf());
@@ -742,7 +750,8 @@ impl Record {
 
     /// Whether every file Node loaded is one the record has.
     fn knows(&self, root: &Path, loaded: &[PathBuf]) -> bool {
-        loaded.iter().all(|f| match place(root, f) {
+        let mut packages = HashMap::new();
+        loaded.iter().all(|f| match place(root, f, &mut packages) {
             Place::Project(rel) => self.rules.loaded.contains(&rel),
             Place::Package(f) | Place::Elsewhere(f) => self.elsewhere.contains_key(&f),
         })
