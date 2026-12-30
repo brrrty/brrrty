@@ -4356,6 +4356,10 @@ impl JsRuntime for Worker {
         }
     }
 
+    fn checks_order(&self) -> bool {
+        self.order_check
+    }
+
     fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
         self.names_read(f, "ofThis")
     }

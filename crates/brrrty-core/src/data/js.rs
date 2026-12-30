@@ -468,6 +468,8 @@ impl<'a> JsSession<'a> {
             pure: Default::default(),
             asking: Default::default(),
             waiting: Default::default(),
+            stage: Default::default(),
+            checks_order: Default::default(),
         }))
     }
 
@@ -527,6 +529,10 @@ pub(crate) struct JsCalls {
     asking: Asking,
     /// How many calls are waiting for their answer.
     waiting: std::sync::atomic::AtomicU32,
+    /// The pages being rendered.
+    stage: Mutex<Stage>,
+    /// See [`JsRuntime::checks_order`].
+    checks_order: std::sync::OnceLock<bool>,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -574,6 +580,8 @@ struct PureMemo {
     unproven: HashMap<FnHandle, Unproven>,
     /// One of those has been looked at, so the debugger has been on.
     looked_at_one: bool,
+    /// What answering at once would have saved on the calls of all of them.
+    trips: Trips,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<PureCall, Decoded>,
@@ -629,6 +637,56 @@ struct Unproven {
     repeats: u32,
     /// What the quickest call took.
     quickest: Option<Duration>,
+    /// What answering its calls at once would have saved.
+    trips: Trips,
+}
+
+/// What calls that aren't proven cost over ones that are, where the order check is off: those are
+/// answered at once, with nothing looked at before or after them, whatever their arguments.
+#[derive(Clone, Copy, Default)]
+struct Trips {
+    /// On all calls so far.
+    saves: Duration,
+    /// On those since the pages of `stage` began.
+    here: Duration,
+    stage: u32,
+}
+
+/// The pages being rendered: their content, then their layouts.
+#[derive(Clone, Copy, Default)]
+struct Stage {
+    number: u32,
+    pages: usize,
+    begun: usize,
+}
+
+/// A call that took longer than this found Node busy with something else.
+const LONGEST_TRIP: Duration = Duration::from_micros(100);
+
+/// With fewer pages begun, they say little about the others.
+const LEAST_PAGES: usize = 16;
+
+impl Trips {
+    /// Note a call that took `trip`. About half of it is what an answer at once does without.
+    fn note(&mut self, trip: Duration, stage: Stage) {
+        let saves = trip.min(LONGEST_TRIP) / 2;
+        self.saves += saves;
+        if self.stage != stage.number {
+            (self.stage, self.here) = (stage.number, Duration::ZERO);
+        }
+        self.here += saves;
+    }
+
+    /// Whether a proof that takes `proof` pays: it would have by now, or it will twice over if the
+    /// pages still to come make as many calls as those before.
+    fn pay(&self, proof: Duration, stage: Stage) -> bool {
+        let to_come = stage.pages.saturating_sub(stage.begun) as f64;
+        self.saves >= proof
+            || self.stage == stage.number
+                && stage.begun >= LEAST_PAGES
+                && self.here.as_secs_f64() * to_come / stage.begun as f64
+                    >= 2.0 * proof.as_secs_f64()
+    }
 }
 
 /// With fewer calls made again the proof waits, however long they took: the first of a build find
@@ -649,16 +707,17 @@ impl Unproven {
     }
 
     /// Note that a call was answered after `waited`, with `at_once` calls on their way. Node runs
-    /// one at a time, so it waited for the others too.
-    fn took(&mut self, waited: Duration, at_once: u32) {
+    /// one at a time, so it waited for the others too. What the call itself took of that.
+    fn took(&mut self, waited: Duration, at_once: u32) -> Duration {
         let call = waited / at_once.max(1);
         self.quickest = Some(self.quickest.map_or(call, |q| q.min(call)));
+        call
     }
 }
 
 /// About what a proof that needs a function's file takes: V8's debugger goes over every script Node
-/// has loaded. It does that for the first one only (`later`): the rest is parsing the file, if it is
-/// another. `BRRRTY_JS_PROOF_MS` is for the tests.
+/// has loaded. It does that for the first one only (not `later`): the rest is parsing the file, if it
+/// is another. `BRRRTY_JS_PROOF_MS` is for the tests.
 fn proof_takes(later: bool) -> Duration {
     static TAKES: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     let first = *TAKES.get_or_init(|| {
@@ -950,6 +1009,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The runtime the pages on this thread call functions through, if any.
 pub(crate) fn calls() -> Option<Arc<JsCalls>> {
     CALLS.with(|c| c.borrow().clone())
+}
+
+/// The pages of a stage of the build, `pages` of them, are about to render.
+pub(crate) fn pages_begin(pages: usize) {
+    if let Some(c) = calls() {
+        let mut stage = lock(&c.stage);
+        *stage = Stage {
+            number: stage.number + 1,
+            pages,
+            begun: 0,
+        };
+    }
+}
+
+/// One of them begins.
+pub(crate) fn page_begins() {
+    if let Some(c) = calls() {
+        lock(&c.stage).begun += 1;
+    }
 }
 
 impl JsCalls {
@@ -1724,7 +1802,7 @@ impl Caller for JsCalls {
             Purity::Unknown
         };
         let (purity, unproven) = match purity {
-            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle),
+            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked),
             known => (known, false),
         };
         let (key, dates) = self.pure_call(f, purity, this, args, settle);
@@ -1832,8 +1910,17 @@ impl Caller for JsCalls {
         let after_it = self.waiting.fetch_sub(1, relaxed);
         if unproven {
             let at_once = after_it.max(before_it + 1);
+            let checks_order = self.checks_order();
             let mut pure = lock(&self.pure);
-            (pure.unproven.entry(f).or_default()).took(sent.elapsed(), at_once);
+            let pure = &mut *pure;
+            let of_it = pure.unproven.entry(f).or_default();
+            let trip = of_it.took(sent.elapsed(), at_once);
+            // One in a chain isn't answered at once, proven or not.
+            if !linked && !checks_order {
+                let stage = *lock(&self.stage);
+                of_it.trips.note(trip, stage);
+                pure.trips.note(trip, stage);
+            }
         }
         let r = results
             .pop()
@@ -2097,6 +2184,12 @@ impl JsCalls {
         *lock(&self.pure).known.entry(f).or_insert(purity)
     }
 
+    /// See [`JsRuntime::checks_order`]. Not for where [`PureMemo`] is locked.
+    fn checks_order(&self) -> bool {
+        let ask = || (lock(&self.runtime).as_ref()).is_none_or(|r| r.checks_order());
+        *self.checks_order.get_or_init(ask)
+    }
+
     /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
     /// if that pays by now, and whether this call counts towards that.
     fn prove_if_it_pays(
@@ -2105,15 +2198,25 @@ impl JsCalls {
         this: This<'_>,
         args: &[Value],
         settle: Settle,
+        linked: bool,
     ) -> (Purity, bool) {
         // By the widest of what the proof may allow.
         let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
             return (Purity::Unproven, false);
         };
+        let checks_order = self.checks_order();
         {
             let mut pure = lock(&self.pure);
-            let takes = proof_takes(pure.looked_at_one);
-            if !(pure.unproven.entry(f).or_default()).pays(&call, takes) {
+            let pure = &mut *pure;
+            let (later, takes) = (proof_takes(true), proof_takes(pure.looked_at_one));
+            let of_it = pure.unproven.entry(f).or_default();
+            let saves_calls = of_it.pays(&call, takes);
+            // What only the first proof takes, all of them share.
+            let saves_trips = || {
+                let stage = *lock(&self.stage);
+                of_it.trips.pay(later, stage) && pure.trips.pay(takes, stage)
+            };
+            if !saves_calls && (checks_order || linked || !saves_trips()) {
                 return (Purity::Unproven, true);
             }
             pure.looked_at_one = true;
@@ -2747,6 +2850,52 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn a_proof_is_made_once_answering_at_once_pays_for_it() {
+        let us = Duration::from_micros;
+        let proof = Duration::from_millis(40);
+        // How many of `pages` have begun when it is, with ten calls on each.
+        let until = |trip: Duration, pages: usize| {
+            let mut trips = Trips::default();
+            (1..=pages).find(|&begun| {
+                let stage = Stage {
+                    number: 1,
+                    pages,
+                    begun,
+                };
+                (0..10).for_each(|_| trips.note(trip, stage));
+                trips.pay(proof, stage)
+            })
+        };
+        // Half of 40 us, 200 us a page: the pages to come make up for it twice from 400 of them on.
+        assert_eq!(until(us(40), 420), Some(LEAST_PAGES));
+        // Fewer don't, and all of them don't make up for it once.
+        assert_eq!(until(us(40), 150), None);
+        // They do once, which shows when it has happened.
+        assert_eq!(until(us(40), 300), Some(200));
+        // A call that waited for something else says no more than a slow one.
+        assert_eq!(until(us(50_000), 60), None);
+
+        // Another stage's pages make calls of their own.
+        let content = Stage {
+            number: 1,
+            pages: 1000,
+            begun: 1000,
+        };
+        let mut trips = Trips::default();
+        (0..1000).for_each(|_| trips.note(us(40), content));
+        let layouts = Stage {
+            number: 2,
+            pages: 1000,
+            begun: 20,
+        };
+        assert!(!trips.pay(proof, layouts));
+        trips.note(us(40), layouts);
+        assert!(!trips.pay(proof, layouts));
+        (0..1000).for_each(|_| trips.note(us(40), layouts));
+        assert!(trips.pay(proof, layouts));
+    }
+
     /// A runtime whose functions have the purity `.0`, count their calls and return the last
     /// argument.
     struct Fake(Purity, Arc<std::sync::atomic::AtomicUsize>);
@@ -2872,6 +3021,8 @@ mod tests {
                 pure: Default::default(),
                 asking: Default::default(),
                 waiting: Default::default(),
+                stage: Default::default(),
+                checks_order: Default::default(),
             };
             Called { calls, made }
         }
