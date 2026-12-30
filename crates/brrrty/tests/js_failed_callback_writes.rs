@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn has_node() -> bool {
     let found = Command::new("node").arg("--version").output().is_ok();
@@ -37,6 +38,24 @@ fn built_as(
     files: &[(&str, &str)],
     flags: &[&str],
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let config = format!(
+        "module.exports = (c) => {{
+  c.addCollection(\"a\", (api) => {{
+    {callback}
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    built_from(&config, files, flags)
+}
+
+/// The same, with `config` as the whole of `eleventy.config.js`. Gives up on a build that hasn't
+/// ended in 90 s.
+fn built_from(
+    config: &str,
+    files: &[(&str, &str)],
+    flags: &[&str],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -45,17 +64,7 @@ fn built_as(
     };
     write("package.json", "{\"type\":\"commonjs\"}");
     write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
-    write(
-        "eleventy.config.js",
-        &format!(
-            "module.exports = (c) => {{
-  c.addCollection(\"a\", (api) => {{
-    {callback}
-  }});
-  return {{ dir: {{ input: \"src\" }} }};
-}};\n"
-        ),
-    );
+    write("eleventy.config.js", config);
     for name in ["one", "two"] {
         write(
             &format!("src/p/{name}.md"),
@@ -65,18 +74,33 @@ fn built_as(
     for (path, text) in files {
         write(&format!("src/{path}"), text);
     }
-    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+    let said = t.path().join("said.log");
+    let log = fs::File::create(&said).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
         .args(flags)
         .current_dir(t.path())
-        .output()
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
         .unwrap();
-    assert!(!o.status.success(), "the callback fails");
-    let out = format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(90) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "the build never ended:\n{}",
+                fs::read_to_string(&said).unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let out = fs::read_to_string(&said).unwrap();
+    assert!(!status.success(), "nothing failed: {out}");
     let read = move |page: &str| {
         fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
     };
@@ -958,4 +982,50 @@ fn what_differs_in_the_data_a_refused_callback_replaced_is_withheld() {
         Some("[a,b|0|post][a,b|0|post]"),
         "{out}"
     );
+}
+
+/// A filter in a computed text does it: the build ends, and the page with that text is refused with
+/// the filter named.
+#[test]
+fn a_filter_in_a_computed_text_that_replaces_the_data_of_items_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let each = "for (const p of [].concat(l)) p.data = { ...p.data, dk: 1 };";
+    for (page, posts, body) in [
+        ("comp.njk", "collections.post", format!("{each} return 1;")),
+        (
+            "comp.liquid",
+            "collections.post",
+            format!("{each} return 1;"),
+        ),
+        (
+            "comp.njk",
+            "collections.post[0]",
+            format!("{each} return 1;"),
+        ),
+        (
+            "comp.njk",
+            "collections.post",
+            format!("{each} throw new Error(\"no\");"),
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{
+  c.addFilter(\"put\", (l) => {{ {body} }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        );
+        let comp =
+            format!("---\neleventyComputed:\n  t: \"{{{{ {posts} | put }}}}\"\n---\n<{{{{ t }}}}>");
+        let (read, out) = built_from(&config, &[(page, &comp), URLS], &[]);
+        assert_eq!(read("comp"), None, "{page} {posts} {body}: {out}");
+        assert!(out.contains(page), "{page} {posts} {body}: {out}");
+        assert!(out.contains("`put`"), "{page} {posts} {body}: {out}");
+        assert_eq!(
+            read("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{page} {posts} {body}: {out}"
+        );
+    }
 }
