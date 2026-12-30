@@ -247,17 +247,32 @@ class SentMark extends Given {
   #turn = 0;
   // Whether it is part of what a computed function returned (see `returnsWritten`).
   #returned = false;
+  // Whether it crossed other than in a data file's value (see `hasCrossed`).
+  #crossed = false;
   // Those that can't have the mark, where JavaScript doesn't add private fields to a frozen object.
   static #others = new WeakMap();
   static #othersReturned = new WeakSet();
+  static #othersCrossed = new WeakSet();
+  // While a global or directory data file's value is encoded (not a template's own data).
+  static asData = false;
 
   static add(o) {
-    if (#turn in o) return;
-    try {
-      new SentMark(o);
-    } catch {
-      if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+    if (!(#turn in o)) {
+      try {
+        new SentMark(o);
+      } catch {
+        if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+        if (!SentMark.asData) SentMark.#othersCrossed.add(o);
+        return;
+      }
     }
+    if (!SentMark.asData) o.#crossed = true;
+  }
+
+  // Whether `o` crossed in anything but a global or directory data file's value: from a function,
+  // or in a template's own data. There a page can have the object itself and not 11ty's copy.
+  static hasCrossed(o) {
+    return #turn in o ? o.#crossed : SentMark.#othersCrossed.has(o);
   }
 
   static has(o) {
