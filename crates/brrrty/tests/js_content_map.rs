@@ -233,3 +233,17 @@ fn the_urls_of_a_page_that_failed_are_said_to_be_missing() {
         "{out}"
     );
 }
+
+/// The message names the config's own line, not one of Brrrty's.
+#[test]
+fn a_handler_that_reads_what_brrrty_does_not_model_names_its_line() {
+    if !has_node() {
+        return;
+    }
+    let config = "let ext;\n  c.on(\"eleventy.extensionmap\", (m) => { ext = m; });\n  c.on(\"eleventy.contentMap\", () => { ext.getKey(\"md\"); });";
+    let site = Site::new(config, &[("src/a.njk", "x")]);
+    let (ok, out) = site.run("build");
+    assert!(!ok, "{out}");
+    assert!(out.contains("`getKey` is not supported"), "{out}");
+    assert!(out.contains("(eleventy.config.js:5:"), "{out}");
+}

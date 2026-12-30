@@ -26,6 +26,10 @@ module.exports = function (c) {
   c.addFilter("maps", () => JSON.stringify(maps, null, 1));
   c.addFilter("same", () => given[0] === maps.urlToInputPath && given[1] === maps.inputPathToUrl);
   c.addFilter("schemas", () => `${schemaSaw.length > 0} ${schemaSaw.every(Boolean)}`);
+  let extensions;
+  c.on("eleventy.extensionmap", (m) => { extensions = m; });
+  c.addExtension("foo", { key: "html" });
+  c.addFilter("bare", (paths) => paths.map((p) => extensions.removeTemplateExtension(p)).join("|"));
   c.addGlobalData("eleventyDataSchema", () => () => void schemaSaw.push(Boolean(maps)));
   c.addCollection("late", (api) => api.getFilteredByTag("post").reverse());
   return { dir: { input: "src" } };

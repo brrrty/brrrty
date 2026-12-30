@@ -8,6 +8,10 @@
    "inputPath": "./src/missing.liquid",
    "groupNumber": 0
   },
+  "/bare.txt": {
+   "inputPath": "./src/bare.njk",
+   "groupNumber": 0
+  },
   "/maps.json": {
    "inputPath": "./src/maps.njk",
    "groupNumber": 0
@@ -83,6 +87,10 @@
   "/all/2/": {
    "inputPath": "./src/a-all.njk",
    "groupNumber": 0
+  },
+  "/all/3/": {
+   "inputPath": "./src/a-all.njk",
+   "groupNumber": 0
   }
  },
  "inputPathToUrl": {
@@ -91,6 +99,9 @@
   ],
   "./src/missing.liquid": [
    "/404.html"
+  ],
+  "./src/bare.njk": [
+   "/bare.txt"
   ],
   "./src/empty.njk": [],
   "./src/maps.njk": [
@@ -133,7 +144,8 @@
   "./src/a-all.njk": [
    "/all/0/",
    "/all/1/",
-   "/all/2/"
+   "/all/2/",
+   "/all/3/"
   ]
  }
 }
