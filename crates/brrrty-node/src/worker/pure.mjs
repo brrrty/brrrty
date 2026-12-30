@@ -1274,9 +1274,11 @@ const TAKES_PARENS = new Set(["if", "for", "while", "switch", "return", "typeof"
 // false only when it assigns to nothing but plain names, deletes nothing, and calls nothing but the
 // members above. (A getter of the site's that writes when it is read isn't looked for.)
 function mayWriteOntoPages(fn) {
-  // The text of a bound function says nothing.
-  if (typeof fn !== "function" || isNative(fn)) return true;
-  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (typeof fn !== "function") return true;
+  const text = Function.prototype.toString.call(fn);
+  // A bound function's says nothing.
+  if (/\{\s*\[native code\]\s*\}$/.test(text)) return true;
+  const tokens = pureTokens(text);
   if (tokens === null) return true;
   const is = (k, v) => tokens[k] !== undefined && tokens[k].t === "p" && tokens[k].v === v;
   const word = (k, ...vs) => tokens[k] !== undefined && tokens[k].t === "id" && !isMember(tokens, k) && vs.includes(tokens[k].v);
