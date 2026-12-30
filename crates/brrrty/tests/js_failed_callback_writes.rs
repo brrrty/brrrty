@@ -1073,3 +1073,140 @@ fn what_differs_in_the_data_that_computed_code_replaced_is_withheld() {
         assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
     }
 }
+
+/// Three sites whose code runs `each` for every post `p` of a list: a collection callback, a filter
+/// in a computed text and a computed function. The config, and the files beside it.
+fn from_each_place(each: &str) -> [(String, Vec<(&'static str, String)>); 3] {
+    let run = |list: &str| format!("const l = {list}; for (const p of l) {{ {each} }}");
+    let config = |adds: String| {
+        format!(
+            "module.exports = (c) => {{
+  {adds}
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        )
+    };
+    let text = "---\neleventyComputed:\n  t: \"{{ collections.post | put }}\"\n---\n<{{ t }}>";
+    [
+        (
+            config(format!(
+                "c.addCollection(\"a\", (api) => {{ {} return l; }});",
+                run("api.getFilteredByTag(\"post\")")
+            )),
+            vec![],
+        ),
+        (
+            config(format!(
+                "c.addFilter(\"put\", (all) => {{ {} return \"x\"; }});",
+                run("all")
+            )),
+            vec![("comp.njk", text.to_string())],
+        ),
+        (
+            config(String::new()),
+            vec![
+                ("comp.njk", "<{{ t }}>".to_string()),
+                (
+                    "comp.11tydata.js",
+                    format!(
+                        "module.exports = {{ eleventyComputed: {{ t: (d) => {{ {} return \"x\"; }} }} }};\n",
+                        run("d.collections.post")
+                    ),
+                ),
+            ],
+        ),
+    ]
+}
+
+/// `each` leaves the posts with data Brrrty can't tell: a page that reads any of it, by any engine,
+/// and the posts' own pages, are refused, and a page that reads only URLs is written.
+#[track_caller]
+fn all_data_unknown(each: &str) {
+    let readers = [
+        (
+            "dk.njk",
+            "{% for p in collections.post %}[{{ p.data.dk }}]{% endfor %}",
+        ),
+        (
+            "n.liquid",
+            "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}",
+        ),
+        (
+            "js.11ty.js",
+            "module.exports = (d) => d.collections.post.map((p) => `[${p.data.dk}]`).join(\"\");\n",
+        ),
+        (
+            "content.njk",
+            "{% for p in collections.post %}{{ p.templateContent }}{% endfor %}",
+        ),
+    ];
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let files: Vec<_> = files.chain(readers).chain([URLS]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        for unwritten in ["dk", "n", "js", "content", "comp", "p/one", "p/two"] {
+            assert_eq!(page(unwritten), None, "{unwritten}: {config}: {out}");
+        }
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{config}: {out}"
+        );
+    }
+}
+
+/// A trap of the site's own that throws doesn't stop the build from ending.
+#[test]
+fn data_replaced_by_a_proxy_whose_traps_throw_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown(
+        "p.data = new Proxy({ ...p.data }, { ownKeys() { throw new Error(\"no list\"); } });",
+    );
+    all_data_unknown(
+        "const no = () => { throw new Error(\"no\"); }; p.data = new Proxy({ ...p.data }, { getOwnPropertyDescriptor: no, getPrototypeOf: no, has: no });",
+    );
+}
+
+/// What it gives isn't what its target has.
+#[test]
+fn data_replaced_by_a_proxy_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown(
+        "p.data = new Proxy({ ...p.data }, { get: (t, k) => (k === \"dk\" ? 1 : t[k]) });",
+    );
+}
+
+/// Keys that aren't the new object's own.
+#[test]
+fn data_replaced_by_an_object_with_a_prototype_or_a_getter_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown("p.data = Object.assign(Object.create({ dk: 1 }), p.data);");
+    all_data_unknown(
+        "const now = { ...p.data, dk: 1 }; Object.defineProperty(p, \"data\", { get: () => now });",
+    );
+}
+
+/// The worker runs out of stack on its way through the items: the call is refused, and what it
+/// wrote is unknown.
+#[test]
+fn a_call_whose_writes_cant_be_worked_out_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let each = "let deep = {}; for (let i = 0; i < 100000; i++) deep = { deep }; const box = {}; p.data.box = box; box.deep = deep; p.data.meta.n = 1; p.k = 1;";
+    all_data_unknown(each);
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let reads = "{% for p in collections.post %}[{{ p.k }}]{% endfor %}";
+        let files: Vec<_> = files.chain([("k.njk", reads), URLS]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        assert_eq!(page("k"), None, "{config}: {out}");
+        assert!(page("y").is_some(), "{config}: {out}");
+    }
+}
