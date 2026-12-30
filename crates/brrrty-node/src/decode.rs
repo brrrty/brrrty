@@ -8,6 +8,7 @@ use std::sync::Arc;
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
 use brrrty_js::runtime::{Decoded, FnHandle, PathPart};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value as Json;
 
 /// Decode one encoded value.
@@ -175,6 +176,91 @@ pub(crate) fn whole(body: &str, pieces: &Pieces) -> Result<String, String> {
     Ok(out)
 }
 
+/// Reads plain JSON (`{"$j": ...}`, see `worker/encode.mjs`) as the value
+/// it is, with no tree of JSON in between.
+#[derive(Clone, Copy)]
+struct Plain;
+
+impl<'de> DeserializeSeed<'de> for Plain {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Plain {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("plain data")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Value, E> {
+        Ok(Value::Bool(b))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Value, E> {
+        Ok(Value::Number(n as f64))
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Value, E> {
+        Ok(Value::Number(n as f64))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Value, E> {
+        Ok(Value::Number(n))
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Value, E> {
+        Ok(Value::String(s.into()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(v) = a.next_element_seed(self)? {
+            out.push(v);
+        }
+        Ok(Value::Array(Arc::new(out)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+        let mut out = indexmap::IndexMap::new();
+        while let Some(k) = a.next_key::<String>()? {
+            out.insert(k, a.next_value_seed(self)?);
+        }
+        Ok(Value::Object(Arc::new(out)))
+    }
+}
+
+/// A reply whose `ok` is plain data, read straight from its text: what
+/// comes before the `ok`, and its value. `None` for any other reply.
+pub(crate) fn plain_reply(body: &[u8]) -> Option<(Vec<u8>, Result<Decoded, String>)> {
+    // `ok` is the reply's last part. A quote in a string is escaped, and no
+    // key in plain data starts with `$`, so only the reply itself has this.
+    const MARK: &[u8] = br#""ok":{"$j":"#;
+    // The fields before it are few and short.
+    let at = body.windows(MARK.len()).take(256).position(|w| w == MARK)?;
+    let text = body[at + MARK.len()..].strip_suffix(b"}}")?;
+    let mut head = body[..at]
+        .strip_suffix(b",")
+        .unwrap_or(&body[..at])
+        .to_vec();
+    head.push(b'}');
+    let mut de = serde_json::Deserializer::from_slice(text);
+    de.disable_recursion_limit();
+    let ok = Plain
+        .deserialize(&mut de)
+        .and_then(|v| de.end().map(|()| v))
+        .map(|value| Decoded { value, ..empty() })
+        .map_err(|e| format!("not plain data: {e}"));
+    Some((head, ok))
+}
+
 fn empty() -> Decoded {
     Decoded {
         value: Value::Undefined,
@@ -215,6 +301,16 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value], pieces: &Pieces) -> Resul
         && let Some(Json::String(s)) = o.get("$url")
     {
         d.value = Value::Url(s.as_str().into());
+        return Ok(d);
+    }
+    // A data file's plain data, as JSON: nothing in it is a wire form.
+    if let Json::Object(o) = json
+        && o.len() == 1
+        && let Some(inner) = o.get("$j")
+    {
+        d.value = Plain
+            .deserialize(inner)
+            .map_err(|e| format!("not plain data: {e}"))?;
         return Ok(d);
     }
     let mut path = Vec::new();
