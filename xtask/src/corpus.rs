@@ -31,13 +31,13 @@
 //! clone either way: natively one hard-linked to the files 11ty read, so both
 //! builds see the same file times.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use brrrty_compat::{AllowList, Outcome, compare_dirs};
+use brrrty_compat::{AllowList, CompareReport, Outcome, compare_dirs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -235,7 +235,8 @@ pub struct Compare {
     pub missing_paths: Vec<String>,
     pub extra_paths: Vec<String>,
     /// The files 11ty's own builds differ in, when Brrrty's output is equal to
-    /// a later one of them rather than the first.
+    /// a later one of them rather than the first, and the pictures counted
+    /// identical because 11ty doesn't write them one way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub varies: Vec<String>,
 }
@@ -1971,6 +1972,11 @@ fn case_sensitive(dir: &Path) -> bool {
 
 fn compare(reference: &Path, actual: &Path, full: bool, work: &Path) -> Option<Compare> {
     let report = compare_dirs(reference, actual, &AllowList::empty()).ok()?;
+    Some(summarize(&report, full, work))
+}
+
+/// The counts and names of `report`, which is also written to `work`.
+fn summarize(report: &CompareReport, full: bool, work: &Path) -> Compare {
     let _ = fs::write(work.join("report.md"), report.to_markdown(200));
     let c = report.counts();
     let mut out = Compare {
@@ -1994,7 +2000,7 @@ fn compare(reference: &Path, actual: &Path, full: bool, work: &Path) -> Option<C
             list.push(p);
         }
     }
-    Some(out)
+    out
 }
 
 /// How many more times 11ty builds a site whose files differ.
@@ -2003,8 +2009,61 @@ const REBUILDS: usize = 5;
 /// How many times when the only files that differ are pictures.
 const PICTURE_REBUILDS: usize = 10;
 
+/// The pictures 11ty's own builds have written in more than one way, each
+/// with the sizes it came in.
+type Unstable = BTreeMap<PathBuf, BTreeSet<u64>>;
+
+/// Whether an encoder wrote this file, which may not give the same bytes twice:
+/// sharp's GIF encoder doesn't when it encodes several at once.
+fn is_picture(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["avif", "gif", "jpeg", "jpg", "png", "webp"]
+            .iter()
+            .any(|p| e.eq_ignore_ascii_case(p))
+    })
+}
+
+/// Adds the pictures that differ `between` two of 11ty's builds.
+fn note_unstable(unstable: &mut Unstable, between: &CompareReport, builds: [&Path; 2]) {
+    for f in &between.results {
+        if matches!(f.outcome, Outcome::Different { .. }) && is_picture(&f.path) {
+            let sizes = unstable.entry(f.path.clone()).or_default();
+            sizes.extend(builds.iter().filter_map(|b| file_size(&b.join(&f.path))));
+        }
+    }
+}
+
+fn file_size(path: &Path) -> Option<u64> {
+    fs::metadata(path).ok().map(|m| m.len())
+}
+
+/// Counts as identical the pictures in `report` that 11ty doesn't write one
+/// way, and gives their names. One more than 1% from every size 11ty wrote is
+/// some other picture, not another encoding, and stays different.
+fn accept_unstable(report: &mut CompareReport, actual: &Path, unstable: &Unstable) -> Vec<String> {
+    let mut accepted = Vec::new();
+    for f in &mut report.results {
+        if !matches!(f.outcome, Outcome::Different { .. }) {
+            continue;
+        }
+        let Some(sizes) = unstable.get(&f.path) else {
+            continue;
+        };
+        let near = file_size(&actual.join(&f.path))
+            .is_some_and(|n| sizes.iter().any(|&s| n.abs_diff(s) <= s / 100));
+        if near {
+            f.outcome = Outcome::Identical;
+            accepted.push(f.path.display().to_string());
+        }
+    }
+    accepted
+}
+
 /// 11ty's own builds of a site aren't always the same, so Brrrty's output is
 /// compared with a few more of them. `rebuild` builds the reference again.
+///
+/// A page must be as one build wrote it. A picture that 11ty writes in more
+/// than one way may be a way no build here got, and isn't counted.
 fn compare_rebuilds(
     first: Compare,
     reference: &Path,
@@ -2015,39 +2074,64 @@ fn compare_rebuilds(
     if first.different + first.missing + first.extra == 0 {
         return first;
     }
-    for _ in 0..REBUILDS {
+    // A picture may seldom vary: more builds when nothing else differs.
+    let pictures_only = first.missing + first.extra == 0
+        && first.different == first.different_paths.len()
+        && first
+            .different_paths
+            .iter()
+            .all(|p| is_picture(Path::new(p)));
+    let builds = if pictures_only {
+        PICTURE_REBUILDS
+    } else {
+        REBUILDS
+    };
+    let mut unstable = Unstable::new();
+    for _ in 0..builds {
         let Some(again) = rebuild() else { break };
-        // Each build is compared whole: a mix of two is one 11ty never wrote.
-        let Ok(report) = compare_dirs(&again, actual, &AllowList::empty()) else {
+        let Ok(between) = compare_dirs(reference, &again, &AllowList::empty()) else {
             break;
         };
+        note_unstable(&mut unstable, &between, [reference, &again]);
+        // Each build is compared whole: a mix of two is one 11ty never wrote.
+        let Ok(mut report) = compare_dirs(&again, actual, &AllowList::empty()) else {
+            break;
+        };
+        let accepted = accept_unstable(&mut report, actual, &unstable);
         let c = report.counts();
         if c.equivalent + c.different + c.missing + c.extra > 0 {
             continue;
         }
-        let Ok(between) = compare_dirs(reference, &again, &AllowList::empty()) else {
-            break;
-        };
-        let Some(mut matched) = compare(&again, actual, first.mode == "full", work) else {
-            break;
-        };
-        matched.varies = between
+        let mut matched = summarize(&report, first.mode == "full", work);
+        let mut varies: BTreeSet<String> = between
             .results
             .iter()
             .filter(|f| !matches!(f.outcome, Outcome::Identical))
             .map(|f| f.path.display().to_string())
-            .take(LISTED)
             .collect();
+        varies.extend(accepted);
+        matched.varies = varies.into_iter().take(LISTED).collect();
         return matched;
     }
-    first
+    // No build matched. The pictures still aren't what differs.
+    let Ok(mut report) = compare_dirs(reference, actual, &AllowList::empty()) else {
+        return first;
+    };
+    let accepted = accept_unstable(&mut report, actual, &unstable);
+    if accepted.is_empty() {
+        return first;
+    }
+    let mut out = summarize(&report, first.mode == "full", work);
+    out.varies = accepted.into_iter().take(LISTED).collect();
+    out
 }
 
 /// Records the comparison the rebuilds settled on.
 fn settle(r: &mut SiteResult, compare: Compare) {
     // 11ty's builds can differ in which files they write: count the one that
-    // matched, which is equal to Brrrty's in every file.
-    if !compare.varies.is_empty() {
+    // matched, which has each of Brrrty's files.
+    let matched = compare.equivalent + compare.different + compare.missing + compare.extra == 0;
+    if matched && !compare.varies.is_empty() {
         r.reference_files = Some(compare.identical);
     }
     r.compare = Some(compare);
@@ -2442,7 +2526,10 @@ mod tests {
         let mut builds = 0;
         let out = compare_rebuilds(first, &reference, &actual, dir.path(), || {
             builds += 1;
-            Some(write("_ref_again", eleventy[builds.min(eleventy.len() - 1)]))
+            Some(write(
+                "_ref_again",
+                eleventy[builds.min(eleventy.len() - 1)],
+            ))
         });
         (out, builds)
     }
