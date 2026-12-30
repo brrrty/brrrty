@@ -36,6 +36,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/proxy.mjs"),
     "\n",
+    include_str!("worker/harmless.mjs"),
+    "\n",
     include_str!("worker/config.mjs"),
     "\n",
     include_str!("worker/liquid.mjs"),
@@ -68,6 +70,18 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/main.mjs"),
 );
+
+/// The config methods that never change the pages a build writes (`worker/harmless.mjs`, which
+/// the worker reads as well).
+pub fn harmless_methods() -> &'static [&'static str] {
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        include_str!("worker/harmless.mjs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect()
+    });
+    &NAMES
+}
 
 /// The file name of the worker's source. Stack frames in it are the
 /// worker's own, not the site's: `[eval` in older Node, this now.

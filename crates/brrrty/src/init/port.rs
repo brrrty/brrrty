@@ -78,29 +78,13 @@ const JS_RUNS: &[&str] = &[
     "setDataDirectory",
     "setLayoutsDirectory",
 ];
-/// Config methods it records as unsupported that leave the written pages alone: only
-/// these stay a warning. Every other unsupported method blocks (a TODO when ported,
-/// a refusal at build time).
-const JS_HARMLESS: &[&str] = &[
-    "addWatchTarget",
-    "setWatchThrottleWaitTime",
-    "setWatchJavaScriptDependencies",
-    "setChokidarConfig",
-    "setServerOptions",
-    "setServerPassthroughCopyBehavior",
-    "setBrowserSyncConfig",
-    "browserSyncConfig",
-    "setQuietMode",
-    "setFreezeReservedData",
-    "setUseTemplateCache",
-    "addLinter",
-];
 
 /// The recorder reports `method` as unsupported: it changes what pages are written
-/// unless it's known harmless, and the JS config doesn't apply it.
+/// unless it's known harmless ([`brrrty_node::harmless_methods`]: only those stay a warning),
+/// and the JS config doesn't apply it.
 pub(crate) fn js_blocks(method: &str) -> bool {
     let m = method.trim_end_matches(" = ");
-    !JS_HARMLESS.contains(&m) && !JS_RUNS.contains(&m) && !is_shortcode(m)
+    !brrrty_node::harmless_methods().contains(&m) && !JS_RUNS.contains(&m) && !is_shortcode(m)
 }
 
 fn is_shortcode(m: &str) -> bool {
