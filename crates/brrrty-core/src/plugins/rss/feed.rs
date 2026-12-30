@@ -218,6 +218,19 @@ pub(crate) fn source(t: &FeedTemplate) -> String {
         .replace("{LIMIT}", &t.limit.to_string())
 }
 
+/// The names after a `|` in a feed's template, which are the filters it calls.
+pub(crate) fn filters_called(source: &str) -> Vec<&str> {
+    source
+        .split('|')
+        .skip(1)
+        .map(|after| {
+            let after = after.trim_start();
+            let end = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            &after[..end.unwrap_or(after.len())]
+        })
+        .collect()
+}
+
 /// A rendered feed, and the top-level data it read that nothing defined.
 pub(crate) struct Rendered {
     pub text: String,

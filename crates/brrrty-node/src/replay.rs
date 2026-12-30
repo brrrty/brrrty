@@ -1562,6 +1562,9 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
 /// How many requests may be on their way before their replies are read.
 const AHEAD: usize = 512;
 
+/// And how many bytes of them, as each is a copy: a transform's request has the page's whole text.
+const AHEAD_BYTES: usize = 8 << 20;
+
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
 /// [`Handle::finish`]'s, and `early` is [`replay`]'s.
@@ -1575,6 +1578,9 @@ fn ahead(
     let mut ids: VecDeque<u64> = VecDeque::new();
     let mut at_once: VecDeque<AtOnce> = VecDeque::new();
     let mut sent = 0;
+    // The bytes of each step sent so far, and of those not done.
+    let mut sizes: Vec<usize> = Vec::with_capacity(steps.len());
+    let mut under_way = 0;
     let mut handed = Handed::default();
     // What each kind of call cost this Node, which runs them one after another: the time
     // since the reply before (`BRRRTY_JS_TRACE`).
@@ -1589,7 +1595,13 @@ fn ahead(
             if cancelled.load(Ordering::SeqCst) {
                 break 'all Err(stopped());
             }
-            while sent < steps.len() && sent - done < AHEAD {
+            if done > 0 {
+                under_way -= sizes[done - 1];
+            }
+            let room = |sent: usize, bytes: usize| {
+                sent <= done || sent - done < AHEAD && bytes < AHEAD_BYTES
+            };
+            while sent < steps.len() && room(sent, under_way) {
                 let line = match &steps[sent] {
                     &Step::Line(i) => calls.lines[i].text.to_string(),
                     Step::End => break,
@@ -1622,6 +1634,8 @@ fn ahead(
                         line
                     }
                 };
+                sizes.push(line.len());
+                under_way += line.len();
                 if let Err(f) = w.write_line(line) {
                     break 'all Err(Failure::Runtime(f));
                 }

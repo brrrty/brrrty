@@ -306,6 +306,7 @@ impl SiteConfig {
             js_data: self.js_data,
             js_config: self.js_config,
             js_filters: Vec::new(),
+            replaced_filters: Default::default(),
             // `add_plugin("syntaxhighlight")` gives JavaScript templates its function. The 11ty
             // config's functions come after, so one of the same name replaces it.
             js_this: self

@@ -7920,11 +7920,12 @@ function askRenderTransforms(self, [content, page, base], who) {
 // `who` says what a filter finds at `this.page`. There is no default, so that
 // a caller can't leave it out and get "no page" without a word: it is one of
 // `AS_CALLED`, `onInstance` or `onOpenPage`.
-function filterFunctions(who) {
+// `brrrtys` leaves out the config's functions: the site's own Nunjucks has its filters already.
+function filterFunctions(who, brrrtys = false) {
   const { inst, open } = who;
   const out = {};
   for (const name of filterNames) {
-    const own = nodeFilters.get(name);
+    const own = brrrtys ? undefined : nodeFilters.get(name);
     if (own !== undefined) {
       out[name] = function (...args) {
         const ctx = this || {};

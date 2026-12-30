@@ -126,7 +126,13 @@ export default {
         panic!("not a number")
     };
     eprintln!("ratio {ratio}");
-    assert!(ratio < 30.0, "{ratio} times a plain list's time");
+    // GitHub's macOS runners have measured 38 and 40 without the fault.
+    let most = if cfg!(target_os = "macos") {
+        48.0
+    } else {
+        30.0
+    };
+    assert!(ratio < most, "{ratio} times a plain list's time");
 }
 
 /// The list methods that run over the list itself give what they give on a plain list.
