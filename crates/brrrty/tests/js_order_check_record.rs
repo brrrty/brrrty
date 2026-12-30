@@ -956,6 +956,7 @@ module.exports = (c) => {
   c.addFilter('byRank', (l) => l.sort(rank));
   c.addFilter('byTitle', (l) => l.sort(title));
   c.addFilter('freshByRank', function (l) { return this.byRank(this.fresh(l)); });
+  c.addFilter('boxed', (o) => o.items.sort(rank));
   c.addFilter('withTag', (l) => Object.assign(Promise.resolve(l.length), { tag: 'T' }));
   c.addFilter('cached', (l) => (memo.promise ??= Promise.resolve(l.length)));
   c.addFilter('later', async (l) => l.length);
@@ -1196,6 +1197,7 @@ fn an_edit_that_sorts_a_new_list_in_a_js_template_skips_the_check() {
         "this.byRank(this.byTitle(this.fresh(l)))",
         "this.freshByRank(l)",
         "this.byRank([...l])",
+        "this.boxed({ items: this.fresh(l) })",
     ] {
         let page = |more: &str| js_page(&format!("return {sorted}{JS_TITLES} {more}"));
         let s = keeps_a_list(&[]);
@@ -1210,6 +1212,70 @@ fn an_edit_that_sorts_a_new_list_in_a_js_template_skips_the_check() {
         let html = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
         assert_eq!(html.trim(), format!("{BY_RANK},"), "{sorted}");
     }
+}
+
+/// The same, where a computed function returns the list: one call gives it twice, by the filter and
+/// as its own result.
+#[test]
+fn an_edit_that_sorts_a_new_list_in_a_computed_function_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    for sorted in [
+        "this.fresh(l).sort((a, b) => b.data.rank - a.data.rank)",
+        "this.byRank(this.fresh(l))",
+        "this.boxed({ items: this.fresh(l) })",
+    ] {
+        let computed = format!(
+            "eleventyComputed: {{ picked: function (d) {{ const l = d.collections.post || []; return {sorted}; }} }}"
+        );
+        for js_page in [false, true] {
+            let s = keeps_a_list(&["plain\n"; 5]);
+            for i in 0..4 {
+                let page = format!("proj/src/q{i:02}");
+                if js_page {
+                    fs::remove_file(s.dir.path().join(format!("{page}.md"))).unwrap();
+                    s.write(
+                        &format!("{page}.11ty.js"),
+                        &format!("module.exports = class {{ data() {{ return {{ {computed} }}; }} render(d) {{ return d.picked{JS_TITLES} }} }};\n"),
+                    );
+                } else {
+                    s.write(
+                        &format!("{page}.11tydata.js"),
+                        &format!("module.exports = {{ {computed} }};\n"),
+                    );
+                    s.write(&format!("{page}.md"), "{{ picked | titles }},\n");
+                }
+            }
+            let case = format!("{sorted}, .11ty.js: {js_page}");
+            assert!(!s.skips(&[]), "{case}");
+            assert!(s.skips(&[]), "{case}");
+            s.write("proj/src/q04.md", "edited\n");
+            assert!(s.skips(&[]), "{case}");
+            let html = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
+            assert!(html.contains(&format!("{BY_RANK},")), "{case}: {html}");
+        }
+    }
+}
+
+/// A kept list that computed functions are given by a filter, one page's call after another's: each
+/// is a call of its own, though the worker runs them one at a time.
+#[test]
+fn an_edit_that_sorts_a_list_kept_for_computed_functions_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&["{{ shown }}\n", "{{ shown }}\n", "plain\n", "{{ shown }}\n"]);
+    for i in [0, 1, 3] {
+        s.write(
+            &format!("proj/src/q{i:02}.11tydata.js"),
+            "module.exports = { eleventyComputed: { shown: function (d) { return this.tagged(d.collections.post || [], (d.collections.post || []).length ? 'x' : 'none').map((p) => p.data.title).join(); } } };\n",
+        );
+    }
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    checks_and_shows(&s, &[BY_TITLE, BY_TITLE, "sorted", BY_TITLE]);
 }
 
 /// A `.11ty.js` page gets the very promise a filter returns: its properties, its identity and when
