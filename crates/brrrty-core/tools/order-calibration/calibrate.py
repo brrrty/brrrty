@@ -110,9 +110,12 @@ def main():
                 bad += 1
                 print(f"s{i}: order differs\n  11ty {want}\n  sim  {got}")
             if os.environ.get("BRRRTY"):
-                # A layout whose module imports others takes a time Brrrty doesn't know.
+                # Brrrty doesn't know the time a layout takes whose module imports others, or
+                # whether 11ty imports one with two names once.
+                named = {t["layout"] for t in templates} | {parent for _, _, parent in layouts.values()}
+                js = [file for name, (file, ext, _) in layouts.items() if name in named and ext.startswith("js")]
                 imports = any(ext == "js+import" for _, ext, _ in layouts.values())
-                diffs = compare_outputs(site, out, imports)
+                diffs = compare_outputs(site, out, imports or len(js) > len(set(js)))
                 if diffs == "refused":
                     refused += 1
                 elif diffs:

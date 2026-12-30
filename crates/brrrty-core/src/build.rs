@@ -8372,9 +8372,12 @@ const JS_TEMPLATE: &str = "a JavaScript template (.11ty.js)";
 
 /// How a refusal names a page whose JavaScript layout [`unplace_js_layouts`] can't time.
 const JS_LAYOUT: &str = "a page whose JavaScript layout waits for something as it loads (a module it imports, or a promise)";
+/// The same for one 11ty may import once or twice.
+const JS_LAYOUT_TWICE: &str =
+    "a page whose JavaScript layout is named in two ways (with and without its extension, say)";
 
-/// Marks the pages whose place in 11ty's order follows how long a JavaScript layout takes to load,
-/// where that isn't known and another time would change the order.
+/// Marks the pages whose place in 11ty's order follows how a JavaScript layout loads
+/// ([`crate::order::unsteady_layouts`]), where another way would change the order.
 fn unplace_js_layouts(
     templates: &mut [Templ],
     layouts: &HashMap<String, OrderLayout>,
@@ -8382,20 +8385,26 @@ fn unplace_js_layouts(
     eleventy_major: u64,
     node_major: impl FnOnce() -> Option<u32>,
 ) {
-    if !layouts.values().any(|l| l.may_take_longer) {
+    let unsteady = crate::order::unsteady_layouts(layouts);
+    if unsteady.is_empty() {
         return;
     }
     // Beside pages whose own place isn't known there is no one order to compare with.
     if OrderUnknown::of(templates).pages.is_none() {
         let inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
         let timing = Timing::on_node(eleventy_major, node_major);
-        if crate::order::one_order_whatever_layouts_take(&inputs, layouts, input_dir, timing) {
+        if crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing) {
             return;
         }
     }
     for t in templates {
-        if t.order.unplaced.is_none() && t.order_layouts.iter().any(|(_, l)| l.may_take_longer) {
-            t.order.unplaced = Some(JS_LAYOUT.to_string());
+        let mut own = t.order_layouts.iter().filter(|(n, _)| unsteady.contains(n));
+        if t.order.unplaced.is_none()
+            && let Some((_, first)) = own.next()
+        {
+            let slow = first.may_take_longer || own.any(|(_, l)| l.may_take_longer);
+            let why = if slow { JS_LAYOUT } else { JS_LAYOUT_TWICE };
+            t.order.unplaced = Some(why.to_string());
             // Goes with the pages that wait.
             t.order.date = DateSource::Git;
         }

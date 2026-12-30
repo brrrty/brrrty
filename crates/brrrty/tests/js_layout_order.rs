@@ -168,3 +168,31 @@ fn a_layout_that_imports_a_module_is_refused_where_its_time_changes_the_order() 
     let order = added(&layouts(("j.11ty.js", J)), &pages("j.11ty.js"));
     assert_eq!(order.as_deref(), Ok("./d.md;./a.liquid;./e.liquid;"));
 }
+
+/// 11ty keeps a layout's import by the millisecond: `j` and `j.11ty.js` nearly always share one,
+/// but not in every build.
+#[test]
+fn a_javascript_layout_with_two_names_is_refused_where_a_second_import_changes_the_order() {
+    if !has_node() {
+        return;
+    }
+    let layouts = [("j.11ty.js", J), ("i.11ty.js", J)];
+    let out = added(
+        &layouts,
+        &[
+            ("a.liquid", "j.11ty.js"),
+            ("b.liquid", "i.11ty.js"),
+            ("c.liquid", "j"),
+        ],
+    )
+    .expect_err("refused");
+    assert!(
+        out.contains("a page whose JavaScript layout is named in two ways"),
+        "{out}"
+    );
+    let order = added(
+        &layouts,
+        &[("a.liquid", "j.11ty.js"), ("c.liquid", "j"), ("d.md", "")],
+    );
+    assert_eq!(order.as_deref(), Ok("./d.md;./a.liquid;./c.liquid;"));
+}
