@@ -49,16 +49,17 @@ pub fn recorded_options(
     options_for(root, flags, true)
 }
 
-/// Whether the build looks like one that runs the site's JavaScript: a flag says so, or the config
-/// names one of the calls that do.
-fn may_run_js(root: &Path, flags: &Flags) -> bool {
-    let on = |mode: Option<JsData>| mode == Some(JsData::Node);
-    let named = || {
-        let config = std::fs::read(root.join(brrrty_config::CONFIG_FILE)).unwrap_or_default();
-        let config = String::from_utf8_lossy(&config);
-        config.contains("set_js_config") || config.contains("set_js_data")
+/// Whether the build looks like one that runs the 11ty config, and like one that runs any of the
+/// site's JavaScript: a flag says so, or the config names one of the calls that do.
+fn may_run_js(root: &Path, flags: &Flags) -> (bool, bool) {
+    let text = std::fs::read(root.join(brrrty_config::CONFIG_FILE)).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let may = |flag: Option<JsData>, call: &str| match flag {
+        Some(mode) => mode == JsData::Node,
+        None => text.contains(call),
     };
-    on(flags.js_config) || on(flags.js_data) || named()
+    let config = may(flags.js_config, "set_js_config");
+    (config, config || may(flags.js_data, "set_js_data"))
 }
 
 fn options_for(
@@ -68,9 +69,17 @@ fn options_for(
 ) -> Result<(BuildOptions, Option<Watch>), Vec<Problem>> {
     let started = std::time::SystemTime::now();
     brrrty_js::order_check::begin(root);
-    // A site that runs JavaScript looks over its files while its config is read: Node starts only
-    // once both are done. Which it does is known after the config has run, and only guessed here.
-    let looks = recorded && flags.order_check != Some(false) && may_run_js(root, flags);
+    let run_mode = if flags.serve {
+        brrrty_node::RunMode::Serve
+    } else {
+        brrrty_node::RunMode::Build
+    };
+    // A site that runs JavaScript looks over its files, and starts Node, while its config is read:
+    // the site's code runs only once all are done. Which it does is known after the config has run,
+    // and only guessed here.
+    let (runs_config, runs_any) = may_run_js(root, flags);
+    let starting = runs_config.then(|| crate::js_config::Starting::now(root, run_mode));
+    let looks = recorded && flags.order_check != Some(false) && runs_any;
     let (site, looked) = std::thread::scope(|s| {
         let look = || Watch::new(root, flags, started);
         let looking = looks.then(|| std::thread::Builder::new().spawn_scoped(s, look).ok());
@@ -83,11 +92,6 @@ fn options_for(
     let mut config = site.map(|s| s.build_options()).unwrap_or_default();
     // `--js-config` over `config.set_js_config`: run the 11ty config in Node first.
     let js_config = flags.js_config.or(config.js_config.map(|(m, _)| m));
-    let run_mode = if flags.serve {
-        brrrty_node::RunMode::Serve
-    } else {
-        brrrty_node::RunMode::Build
-    };
     let asked = flags.order_check.or(config.order_check);
     let order_check = asked.unwrap_or(true);
     let runs_js = js_config == Some(JsData::Node)
@@ -112,7 +116,7 @@ fn options_for(
         brrrty_core::trace::phase("project looked at");
         crate::js_config::apply(
             root,
-            brrrty_node::ask_node(std::env::var_os("BRRRTY_NODE").as_deref()),
+            starting.unwrap_or_else(crate::js_config::Starting::later),
             &mut config,
             &mut dir,
             run_mode,
@@ -232,9 +236,9 @@ fn js_options(
                             &info.path,
                             &root,
                             mode,
-                            order_check,
                             &root.join(file),
-                        ),
+                        )
+                        .map(|w| w.build(order_check)),
                         None => brrrty_node::Worker::start_with(&info, &root, mode, order_check),
                     }
                     .map_err(|e| e.to_string())?;
