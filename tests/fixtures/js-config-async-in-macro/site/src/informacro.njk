@@ -1,0 +1,5 @@
+---
+permalink: /informacro.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% for i in [1,2] %}b{% include "inc.njk" %}c{% macro q() %}{{ "x" | later }}{% endmacro %}{% endfor %}d{% endmacro %}[{{ m() }}]Z

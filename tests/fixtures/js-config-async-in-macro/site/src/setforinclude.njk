@@ -1,0 +1,5 @@
+---
+permalink: /setforinclude.xml
+eleventyExcludeFromCollections: true
+---
+[{% set z %}a{% for i in [1,2] %}b{% include "incsc.njk" %}c{% endfor %}d{% endset %}{{ z }}]Z

@@ -1,0 +1,5 @@
+---
+permalink: /inifblockinclude.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% block k %}c{% include "inc.njk" %}{% endblock %}e{% endif %}d{% endmacro %}[{{ m() }}]Z

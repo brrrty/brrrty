@@ -1,0 +1,5 @@
+---
+permalink: /inifblock.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% block k %}c{{ "x" | later }}{% endblock %}e{% endif %}d{% endmacro %}[{{ m() }}]Z

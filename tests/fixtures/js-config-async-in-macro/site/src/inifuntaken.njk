@@ -1,0 +1,5 @@
+---
+permalink: /inifuntaken.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% if false %}{{ "x" | later }}{% endif %}{% endif %}d{% endmacro %}[{{ m() }}]Z

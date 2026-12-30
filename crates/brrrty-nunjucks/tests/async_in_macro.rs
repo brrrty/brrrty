@@ -6,11 +6,15 @@ use std::sync::Arc;
 use brrrty_js::Value;
 use brrrty_nunjucks::{Engine, EngineOptions, ErrorKind, FilterEnv, LoadError, Loader, Tz};
 
-struct NoFiles;
+/// `inc` waits for a filter.
+struct Files;
 
-impl Loader for NoFiles {
-    fn load(&self, _: &str) -> Result<(String, String), LoadError> {
-        Err(Default::default())
+impl Loader for Files {
+    fn load(&self, name: &str) -> Result<(String, String), LoadError> {
+        match name {
+            "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
+            _ => Err(Default::default()),
+        }
     }
 }
 
@@ -27,13 +31,14 @@ fn engine() -> Engine {
     e.mark_callback_filter("called_back");
     e.register_shortcode("fetch", false, same());
     e.mark_async_shortcode("fetch");
+    e.register_shortcode("wrap", true, same());
     e
 }
 
 fn render(tpl: &str) -> Result<String, brrrty_nunjucks::NunjucksError> {
     let e = engine();
     e.compile("t", tpl)
-        .and_then(|t| e.render(&t, &Value::from_json(&serde_json::json!({})), &NoFiles))
+        .and_then(|t| e.render(&t, &Value::from_json(&serde_json::json!({})), &Files))
 }
 
 fn in_macro(body: &str) -> String {
@@ -108,4 +113,78 @@ fn a_set_block_around_a_shortcode_keeps_what_came_before_it() {
         render("[{% set z %}a{% fetch 1 %}b{% endset %}{{ z }}]").unwrap(),
         "[a]"
     );
+}
+
+#[test]
+fn a_cut_ends_at_the_if_or_for_nunjucks_leaves_synchronous() {
+    let inc = "{% include 'inc' %}";
+    for (body, out) in [
+        (format!("a{{% if true %}}b{inc}c{{% endif %}}d"), "[abd]"),
+        (
+            format!("a{{% for i in [1, 2] %}}b{inc}c{{% endfor %}}d"),
+            "[abbd]",
+        ),
+        // Written in the block, though it never runs, a filter makes the block wait.
+        (
+            format!(
+                "a{{% if true %}}b{inc}c{{% if false %}}{{{{ 1 | later }}}}{{% endif %}}{{% endif %}}d"
+            ),
+            "[ab]",
+        ),
+        // So does any paired shortcode.
+        (
+            format!("a{{% if true %}}b{{% wrap %}}1{{% endwrap %}}{inc}c{{% endif %}}d"),
+            "[ab1]",
+        ),
+        // An `elif` is an `if` in the `else`: what comes before it doesn't count.
+        (
+            format!("a{{% if false %}}{{{{ 1 | later }}}}{{% elif true %}}b{inc}c{{% endif %}}d"),
+            "[abd]",
+        ),
+        (
+            format!(
+                "a{{% if false %}}{{% elif true %}}b{inc}c{{% elif 1 | later %}}{{% endif %}}d"
+            ),
+            "[ab]",
+        ),
+    ] {
+        assert_eq!(render(&in_macro(&body)).unwrap(), out, "{body}");
+    }
+}
+
+#[test]
+fn a_set_block_leaves_every_if_and_for_in_it_synchronous() {
+    for (body, out) in [
+        ("a{% if true %}b{% fetch 1 %}c{% endif %}d", "[abd]"),
+        (
+            "a{% for i in [1, 2] %}b{% fetch i %}c{% endfor %}d",
+            "[abbd]",
+        ),
+    ] {
+        let tpl = format!("[{{% set z %}}{body}{{% endset %}}{{{{ z }}}}]");
+        assert_eq!(render(&tpl).unwrap(), out, "{body}");
+    }
+}
+
+#[test]
+fn a_refusal_says_what_11ty_does_there() {
+    let either = "11ty fails there, or writes `[object Promise]`";
+    for (tpl, says) in [
+        ("{% set z %}{{ 1 | later }}{% endset %}", either),
+        (
+            "{% set z %}{% macro k() %}{{ 1 | later }}{% endmacro %}{{ k() }}{% endset %}",
+            either,
+        ),
+        (
+            "{% macro m(s=1 | later) %}{{ s }}{% endmacro %}{{ m() }}",
+            either,
+        ),
+        (
+            "{% filter upper %}{{ 1 | later }}{% endfilter %}",
+            "11ty fails there",
+        ),
+    ] {
+        let message = render(tpl).unwrap_err().message;
+        assert!(message.ends_with(says), "{tpl}: {message}");
+    }
 }

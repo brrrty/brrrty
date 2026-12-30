@@ -1,0 +1,5 @@
+---
+permalink: /inelseinclude.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if false %}{% else %}b{% include "incsc.njk" %}c{% endif %}d{% endmacro %}[{{ m() }}]Z
