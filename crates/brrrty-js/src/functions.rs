@@ -151,6 +151,9 @@ pub trait Caller: Send + Sync {
     /// ([`crate::runtime::JsRuntime::plan`]). Nothing is called.
     fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]);
 
+    /// Whether [`Caller::plan_chain`] tells the runtime of a call of these.
+    fn plans_chain(&self, fns: &[FnHandle]) -> bool;
+
     /// The render `unit` ([`Unit::id`]) is over. `Err` is why its page can't be used: a call changed
     /// what the page was given before.
     fn render_over(&self, _unit: u64) -> Result<(), String> {
