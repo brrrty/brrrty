@@ -1013,6 +1013,39 @@ fn a_collection_with_too_many_orders_stays_refused() {
     assert_eq!(written(&t, "r/index.html"), None);
 }
 
+/// `marked` uses a name from around it, so it is proven only once that pays (#1504), which goes by
+/// how long calls take. A page tried in several orders counts each call of an unproven function
+/// against its limit, so it has them proven at once, whatever they took (#1543).
+#[test]
+fn a_page_tried_in_several_orders_has_its_functions_proven_at_once() {
+    if !has_node() {
+        return;
+    }
+    let config = "const mark = '!'; c.addFilter('marked', (s) => s + mark); c.addFilter('size', (list) => list.length + mark);";
+    // Enough pages that one may take 1000 calls in all of its tries.
+    let names: Vec<String> = (0..246).map(|n| format!("src/p{n}.njk")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|n| (&**n, "p")).collect();
+    // The call that is handed the list differs from one try to the next, so each try makes all the
+    // calls after it that aren't known to keep nothing.
+    files.push((
+        "src/r.njk",
+        "{{ collections.listed | size }}{% for i in range(0, 800) %}{{ i | marked }}{% endfor %}",
+    ));
+    let t = site(LISTS, config, &files);
+    let build = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        // No proof would pay by itself.
+        .env("BRRRTY_JS_PROOF_MS", "100000")
+        .output()
+        .expect("run brrrty");
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    let marked: String = (0..800).map(|i| format!("{i}!")).collect();
+    assert_eq!(written(&t, "r/index.html"), Some(format!("249!{marked}")));
+}
+
 #[test]
 fn a_function_that_looks_for_a_refused_collection_is_an_error() {
     if !has_node() {
