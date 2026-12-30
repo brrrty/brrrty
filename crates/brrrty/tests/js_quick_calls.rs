@@ -722,3 +722,79 @@ fn a_late_write_is_seen_where_only_proven_functions_are_called_after_it() {
     let (o, all) = run(site(config, &pages).path(), &["build", "--no-order-check"]);
     assert!(!o.status.success(), "{all}");
 }
+
+/// What a data file gave, Node has already: where a function there reads a page's data, it isn't
+/// sent all of that again (#1313). A function that does read it sees the same as on any build.
+#[test]
+fn what_a_data_file_gave_is_not_sent_back_to_node() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let calls = 0;
+  c.addFilter("count", (l) => `${++calls && l.length} ${l[1].in.deep[0]} ${l === l.self} ${Object.keys(l[2])} ${JSON.stringify(l[3]).slice(0, 60)}`);
+};
+"#;
+    let data = "module.exports = () => Array.from({ length: 3000 }, (_, n) => (\n\
+        { 'name': `\u{e9} \"${n}\"`, 2: undefined, 1: -0, in: { deep: [`d${n}`, null, NaN] }, text: 'x'.repeat(100) }));\n";
+    let computed = "module.exports = { eleventyComputed: {\n\
+        a: (d) => { Math.abs(1); return d.title + '!'; },\n\
+        b: (d) => { Math.abs(1); return d.big ? `${d.reads ? d.big[7].name + Object.is(d.big[7][1], -0) + ('2' in d.big[7]) : 'no'}` : 'none'; },\n} };\n";
+    let page = |title: &str, more: &str| {
+        format!(
+            "---\ntitle: {title}\n{more}---\n{{{{ a }}}} {{{{ b | safe }}}} {{{{ big[7].name | safe }}}}\n"
+        )
+    };
+    let (one, two) = (page("one", ""), page("two", "reads: true\n"));
+    let t = site(
+        config,
+        &[
+            ("_data/big.js", data),
+            ("p/p.11tydata.js", computed),
+            ("p/one.njk", &one),
+            ("p/two.njk", &two),
+        ],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    let checked = |t: &tempfile::TempDir| {
+        assert_eq!(page_of(t, "p/one"), "one! no \u{e9} \"7\"");
+        assert_eq!(
+            page_of(t, "p/two"),
+            "two! \u{e9} \"7\"truetrue \u{e9} \"7\""
+        );
+    };
+    checked(&t);
+    let sent = sent_mb(&all);
+    assert!(sent < 0.1, "{sent} MB of definitions\n{all}");
+    // As the order check has it, with everything sent, and for a filter that is handed the value.
+    fs::write(t.path().join("c.njk"), "{{ big | count | safe }}").unwrap();
+    let said: Vec<String> = [&["build", "--no-order-check"][..], &["build"]]
+        .iter()
+        .map(|args| {
+            let (o, all) = run(t.path(), args);
+            assert!(o.status.success(), "{all}");
+            checked(&t);
+            page_of(&t, "c")
+        })
+        .collect();
+    assert_eq!(
+        said[0],
+        "3000 d1 false 1,2,name,in,text {\"1\":0,\"name\":\"\u{e9} \\\"3\\\"\",\"in\":{\"deep\":[\"d3\",null,null]},\"te"
+    );
+    assert_eq!(said[0], said[1]);
+}
+
+fn page_of(t: &tempfile::TempDir, name: &str) -> String {
+    page(t.path(), name).trim().to_string()
+}
+
+/// How many megabytes of definitions the trace says were sent by the end.
+fn sent_mb(all: &str) -> f64 {
+    let line = all
+        .lines()
+        .find(|l| l.contains("the pages' calls ended"))
+        .unwrap_or_else(|| panic!("no end of the calls in the trace:\n{all}"));
+    let from = line.split("definitions (").nth(1).unwrap();
+    from.split(' ').next().unwrap().parse().unwrap()
+}
