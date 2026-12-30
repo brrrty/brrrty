@@ -93,3 +93,78 @@ fn a_page_with_a_javascript_layout_is_added_when_its_import_is_done() {
         Ok("./d.md;./b.liquid;./c.liquid;./a.liquid;")
     );
 }
+
+#[test]
+fn several_javascript_layouts_each_have_their_place() {
+    if !has_node() {
+        return;
+    }
+    let child =
+        "exports.data = { layout: \"j.11ty.js\" };\nexports.render = (data) => data.content;\n";
+    let order = added(
+        &[("j.11ty.js", J), ("i.11ty.js", child)],
+        &[
+            ("a.liquid", "i.11ty.js"),
+            ("a2.liquid", "j.11ty.js"),
+            ("a3.md", "i.11ty.js"),
+            ("b.liquid", "l.md"),
+            ("c.liquid", "m.liquid"),
+            ("d.md", ""),
+        ],
+    );
+    assert_eq!(
+        order.as_deref(),
+        Ok("./d.md;./b.liquid;./c.liquid;./a2.liquid;./a.liquid;./a3.md;")
+    );
+}
+
+const IMPORTS: &str =
+    "import h from \"../lib/h.mjs\";\nexport default (data) => h + data.content;\n";
+const H: (&str, &str) = ("../lib/h.mjs", "export default \"h\";\n");
+
+/// A module the layout imports makes its load longer, by an amount that isn't known: its pages
+/// are last here however long that is.
+#[test]
+fn a_layout_that_imports_a_module_is_followed_where_its_time_changes_nothing() {
+    if !has_node() {
+        return;
+    }
+    let order = added(
+        &[("j.11ty.mjs", IMPORTS), H],
+        &[
+            ("a.liquid", "j.11ty.mjs"),
+            ("b.liquid", "l.md"),
+            ("c.liquid", "m.liquid"),
+            ("d.md", ""),
+        ],
+    );
+    assert_eq!(
+        order.as_deref(),
+        Ok("./d.md;./b.liquid;./c.liquid;./a.liquid;")
+    );
+}
+
+/// Beside a page that 11ty adds later than the layout's own file takes, the time of what it
+/// imports decides which of the two is first.
+#[test]
+fn a_layout_that_imports_a_module_is_refused_where_its_time_changes_the_order() {
+    if !has_node() {
+        return;
+    }
+    let layouts = |j: (&'static str, &'static str)| {
+        [
+            j,
+            H,
+            ("n.liquid", "---\nlayout: m.liquid\n---\n{{ content }}"),
+        ]
+    };
+    let pages = |j: &'static str| [("a.liquid", j), ("e.liquid", "n.liquid"), ("d.md", "")];
+    let out = added(&layouts(("j.11ty.mjs", IMPORTS)), &pages("j.11ty.mjs")).expect_err("refused");
+    assert!(
+        out.contains("a page whose JavaScript layout waits for something as it loads"),
+        "{out}"
+    );
+    // Without the import the place is known.
+    let order = added(&layouts(("j.11ty.js", J)), &pages("j.11ty.js"));
+    assert_eq!(order.as_deref(), Ok("./d.md;./a.liquid;./e.liquid;"));
+}

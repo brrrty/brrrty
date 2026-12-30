@@ -567,3 +567,71 @@ fn twins() -> brrrty_js::runtime::Twins {
         path_prefix: "/".into(),
     }
 }
+
+/// A layout whose import does more than read its own file says so: 11ty adds its pages later.
+#[test]
+fn a_layout_says_when_loading_it_waits_for_more_than_its_file() {
+    if node().is_none() {
+        return;
+    }
+    let cases = [
+        ("a.11ty.js", "module.exports = (d) => d.content;", false),
+        (
+            "b.11ty.js",
+            "const h = require('./h.cjs');\nmodule.exports = { data: () => ({ h }), render: () => 'x' };",
+            false,
+        ),
+        (
+            "c.11ty.mjs",
+            "export default async (d) => d.content;",
+            false,
+        ),
+        (
+            "d.11ty.mjs",
+            "const f = async () => { await 1; };\nexport default async (d) => { await f(); return (await import('./h.cjs')).default; };",
+            false,
+        ),
+        (
+            "e.11ty.mjs",
+            "import h from './h.cjs';\nexport default () => h;",
+            true,
+        ),
+        (
+            "f.11ty.mjs",
+            "import fs from 'node:fs';\nexport default () => typeof fs;",
+            true,
+        ),
+        ("g.11ty.mjs", "export { default } from './i.mjs';", true),
+        (
+            "h.11ty.mjs",
+            "const h = await Promise.resolve('h');\nexport default () => h;",
+            true,
+        ),
+        (
+            "i.11ty.mjs",
+            "for await (const x of [1]) x;\nexport default () => 'x';",
+            true,
+        ),
+        (
+            "j.11ty.js",
+            "module.exports = { data: async () => ({ k: 1 }), render: () => 'x' };",
+            true,
+        ),
+        (
+            "k.11ty.js",
+            "module.exports = { data: Promise.resolve({ k: 1 }), render: () => 'x' };",
+            true,
+        ),
+    ];
+    let mut files = vec![
+        ("h.cjs", "module.exports = 'h';"),
+        ("i.mjs", "export default () => 'i';"),
+    ];
+    files.extend(cases.iter().map(|(name, text, _)| (*name, *text)));
+    let t = site(&files);
+    let mut w = start(&t, &[]);
+    for (name, _, waits) in cases {
+        let loaded = ok(w.load_template(&t.path().join(name), true));
+        assert_eq!(loaded.waits, waits, "{name}");
+    }
+}

@@ -1064,4 +1064,92 @@ mod tests {
         ts[0].date = DateSource::File;
         assert_eq!(order(&ts, &l), ["b.md", "a.liquid"]);
     }
+
+    /// Measured on 3.1.8 (`probe/1019-js-layouts` in brrrty/corpus): a page with a JavaScript
+    /// layout is added at 90 on Node 24, and at 106 on Node 22, where Markdown pages ask for it last.
+    #[test]
+    fn a_javascript_layout_takes_its_import() {
+        let l = layouts(&[
+            ("j.11ty.js", None),
+            ("l.md", None),
+            ("m.liquid", Some("k.html")),
+            ("k.html", None),
+            ("p.liquid", Some("j.11ty.js")),
+            ("q.md", Some("j.11ty.js")),
+        ]);
+        let rest = [
+            t("b.liquid", 0, Some("l.md")),
+            t("c.liquid", 0, Some("m.liquid")),
+            t("d.md", 0, None),
+        ];
+        let on = |pages: &[OrderTemplate], timing| -> String {
+            let ts = [pages, &rest].concat();
+            let order = entry_order(&ts, &l, ".", timing);
+            let names = order.iter().map(|&i| ts[i].rel.display().to_string());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let j = Some("j.11ty.js");
+        let many = [
+            t("a.liquid", 0, j),
+            t("a2.md", 0, j),
+            t("a3.html", 0, j),
+            t("e/a4.liquid", 0, j),
+        ];
+        assert_eq!(
+            on(&many, &ELEVENTY_3),
+            "d.md b.liquid c.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        assert_eq!(
+            on(&many, &ELEVENTY_3_NODE_22),
+            "d.md c.liquid b.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        assert_eq!(
+            on(&many, &ELEVENTY_4),
+            "d.md b.liquid c.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        let parents = [
+            t("a.liquid", 0, Some("q.md")),
+            t("a1.liquid", 0, Some("p.liquid")),
+            t("a2.liquid", 0, j),
+            t("a3.liquid", 0, Some("q.md")),
+        ];
+        assert_eq!(
+            on(&parents, &ELEVENTY_3),
+            "d.md b.liquid c.liquid a2.liquid a.liquid a3.liquid a1.liquid"
+        );
+        assert_eq!(
+            on(&parents, &ELEVENTY_3_NODE_22),
+            "d.md b.liquid c.liquid a2.liquid a1.liquid a.liquid a3.liquid"
+        );
+    }
+
+    /// The first and last page of each kind say whether another load time changes the order: here
+    /// a page of another kind comes between the two that have the slow layout, or after them.
+    #[test]
+    fn a_longer_load_is_tried_until_it_changes_the_order() {
+        let mut l = layouts(&[
+            ("j.11ty.js", None),
+            ("i.11ty.js", None),
+            ("n.liquid", Some("m.liquid")),
+            ("m.liquid", Some("k.html")),
+            ("k.html", None),
+        ]);
+        let same = |ts: &[OrderTemplate], l: &HashMap<String, OrderLayout>| {
+            one_order_whatever_layouts_take(ts, l, ".", &ELEVENTY_3)
+        };
+        let slow = Some("j.11ty.js");
+        let early = [
+            t("a.liquid", 0, slow),
+            t("b.md", 0, None),
+            t("c.md", 0, slow),
+        ];
+        let late = [t("a.liquid", 0, slow), t("e.liquid", 0, Some("n.liquid"))];
+        assert!(same(&late, &l), "no layout may take longer");
+        l.retain(|name, _| name.contains('.'));
+        l.get_mut("j.11ty.js").unwrap().may_take_longer = true;
+        assert!(same(&early, &l));
+        assert!(!same(&late, &l));
+        l.get_mut("i.11ty.js").unwrap().may_take_longer = true;
+        assert!(!same(&early, &l), "two may each take their own time");
+    }
 }
