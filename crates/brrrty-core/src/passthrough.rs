@@ -28,14 +28,18 @@ pub struct Copies {
 }
 
 impl Copies {
-    /// `from` are the entries as [`crate::PassthroughEntry::from`] has them. One that isn't valid
-    /// copies nothing.
-    pub fn new<'a>(from: impl IntoIterator<Item = &'a str>) -> Copies {
+    /// `from` are the entries as [`crate::PassthroughEntry::from`] has them, for the project at
+    /// `root`. One that isn't valid copies nothing.
+    pub fn new<'a>(root: &Path, from: impl IntoIterator<Item = &'a str>) -> Copies {
         let mut copies = Copies {
             paths: Vec::new(),
             globs: Vec::new(),
         };
+        let roots = [root.to_path_buf()];
         for entry in from {
+            let absolute = absolute_inside(&roots, Path::new(entry));
+            let rel = absolute.as_ref().map(|a| a.rel.to_string_lossy());
+            let entry = rel.as_deref().unwrap_or(entry);
             if is_glob(entry) {
                 if !is_negated(entry) {
                     let entry = entry.replace('\\', "/");
@@ -58,6 +62,43 @@ impl Copies {
     pub fn has(&self, rel: &Path) -> bool {
         self.paths.iter().any(|p| rel.starts_with(p)) || self.globs.iter().any(|g| g.is_match(rel))
     }
+}
+
+/// A passthrough path written as an absolute path inside the project, as configs do with
+/// `path.join(__dirname, …)`.
+struct Absolute {
+    /// The same path relative to the project.
+    rel: PathBuf,
+    /// Where it goes in the output folder with no target: 11ty puts the whole path there.
+    nested: PathBuf,
+}
+
+/// `entry` as a path in the project, which `roots` spell, when it is absolute and inside it.
+/// It is matched as text, so this comes before reading glob characters: the project folder's
+/// own name can have them.
+fn absolute_inside(roots: &[PathBuf], entry: &Path) -> Option<Absolute> {
+    if !entry.is_absolute() {
+        return None;
+    }
+    let entry = crate::options::normalize(entry);
+    let rel = roots.iter().find_map(|r| entry.strip_prefix(r).ok())?;
+    Some(Absolute {
+        rel: rel.to_path_buf(),
+        nested: entry
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .collect(),
+    })
+}
+
+/// The ways an absolute path can name the project folder `root`, which is resolved: that, and
+/// the way `opts` was given it, through any symlinks.
+fn root_spellings(opts: &BuildOptions, root: &Path) -> [PathBuf; 2] {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    [
+        root.to_path_buf(),
+        crate::options::normalize(&cwd.join(&opts.root)),
+    ]
 }
 
 /// Running state while walking passthrough entries.
@@ -139,6 +180,7 @@ pub(crate) fn copy_passthrough_avoiding(
                 .iter()
                 .map(|p| (p.clone(), None, None, false)),
         );
+    let roots = root_spellings(opts, &root);
     for (entry, to, filter, from_config) in entries {
         let entry: PathBuf = entry;
         let filter = match filter.map(Filter::new).transpose() {
@@ -160,10 +202,15 @@ pub(crate) fn copy_passthrough_avoiding(
                 continue;
             }
         };
-        if from_config && is_glob(&entry.to_string_lossy()) {
-            if !is_negated(&entry.to_string_lossy()) {
+        let absolute = from_config
+            .then(|| absolute_inside(&roots, &entry))
+            .flatten();
+        let path = absolute.as_ref().map_or(entry.as_path(), |a| &a.rel);
+        // An absolute glob that leads outside the project is refused below, like any path.
+        if from_config && !path.is_absolute() && is_glob(&path.to_string_lossy()) {
+            if !is_negated(&path.to_string_lossy()) {
                 let to = to.filter(|t| !t.is_empty());
-                collect_glob(&entry, to, filter.as_ref(), &input, &mut c, opts);
+                collect_glob(path, to, filter.as_ref(), &input, &mut c, opts);
                 continue;
             }
             c.problems.push(
@@ -179,8 +226,8 @@ pub(crate) fn copy_passthrough_avoiding(
             );
             continue;
         }
-        let escapes = entry.is_absolute()
-            || entry.components().any(|c| {
+        let escapes = path.is_absolute()
+            || path.components().any(|c| {
                 matches!(
                     c,
                     Component::ParentDir | Component::Prefix(_) | Component::RootDir
@@ -196,11 +243,11 @@ pub(crate) fn copy_passthrough_avoiding(
                     ),
                 )
                 .with_path(&entry)
-                .with_help("remove `..` segments and absolute paths from passthrough entries"),
+                .with_help("keep passthrough entries inside the project, without `..` segments"),
             );
             continue;
         }
-        let clean: PathBuf = entry
+        let clean: PathBuf = path
             .components()
             .filter(|c| !matches!(c, Component::CurDir))
             .collect();
@@ -217,7 +264,8 @@ pub(crate) fn copy_passthrough_avoiding(
         }
         // 11ty treats an empty target like no target.
         let mapped = to.filter(|t| !t.is_empty());
-        let dest = destination(&source, &clean, mapped, &input, &out);
+        let nested = absolute.as_ref().map(|a| a.nested.as_path());
+        let dest = destination(&source, &clean, nested, mapped, &input, &out);
         if dest == out && (mapped.is_none() || !source.is_dir()) {
             let p = if mapped.is_none() {
                 Problem::error(
@@ -286,14 +334,23 @@ pub(crate) fn copy_passthrough_avoiding(
 }
 
 /// Where the entry at `source`, `clean` relative to the project, is copied to.
-fn destination(source: &Path, clean: &Path, to: Option<&str>, input: &Path, out: &Path) -> PathBuf {
+/// `nested` is [`Absolute::nested`] for an entry written as an absolute path.
+fn destination(
+    source: &Path,
+    clean: &Path,
+    nested: Option<&Path>,
+    to: Option<&str>,
+    input: &Path,
+    out: &Path,
+) -> PathBuf {
     match to {
         // A target is relative to the output folder, with any leading
         // slash dropped; `/` is the output folder itself.
         Some(t) => crate::options::normalize(&out.join(t.trim_start_matches('/'))),
-        None => match source.strip_prefix(input) {
-            Ok(rel) => out.join(rel),
-            Err(_) => out.join(clean),
+        None => match (nested, source.strip_prefix(input)) {
+            (Some(path), _) => out.join(path),
+            (None, Ok(rel)) => out.join(rel),
+            (None, Err(_)) => out.join(clean),
         },
     }
 }
@@ -316,17 +373,22 @@ pub(crate) fn make_target_parents(opts: &BuildOptions) {
         .iter()
         .map(|e| (Path::new(&e.from), e.to.as_deref(), true))
         .chain(opts.passthrough.iter().map(|p| (p.as_path(), None, false)));
+    let roots = root_spellings(opts, &root);
     for (entry, to, from_config) in entries {
-        if from_config && is_glob(&entry.to_string_lossy()) {
+        let absolute = from_config
+            .then(|| absolute_inside(&roots, entry))
+            .flatten();
+        let path = absolute.as_ref().map_or(entry, |a| &a.rel);
+        if from_config && is_glob(&path.to_string_lossy()) {
             continue;
         }
-        if !entry
+        if !path
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
         {
             continue;
         }
-        let clean: PathBuf = entry
+        let clean: PathBuf = path
             .components()
             .filter(|c| !matches!(c, Component::CurDir))
             .collect();
@@ -334,7 +396,9 @@ pub(crate) fn make_target_parents(opts: &BuildOptions) {
         if !source.exists() {
             continue;
         }
-        let dest = destination(&source, &clean, to.filter(|t| !t.is_empty()), &input, &out);
+        let nested = absolute.as_ref().map(|a| a.nested.as_path());
+        let to = to.filter(|t| !t.is_empty());
+        let dest = destination(&source, &clean, nested, to, &input, &out);
         if crate::build::is_inside(&out, &dest)
             && let Some(parent) = dest.parent()
         {
