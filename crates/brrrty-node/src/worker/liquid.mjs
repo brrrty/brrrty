@@ -397,7 +397,11 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
       const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
       const top = topLevelChanges(env, before);
-      return { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...top, ...written?.end(data, before, top.set.map(([, v]) => v)) };
+      const wrote = written?.end(data, before, top.set.map(([, v]) => v));
+      const result = { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...top, ...wrote };
+      // Unless the template wrote to the page's data, all of it was made here.
+      if (top.set.length === 0 && !(wrote?.inside.length > 0)) ownResults.add(result);
+      return result;
     } catch (e) {
       const refused = refusalIn(e);
       if (refused) throw refused;
