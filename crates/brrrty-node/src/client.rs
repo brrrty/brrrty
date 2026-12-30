@@ -37,6 +37,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/proxy.mjs"),
     "\n",
+    include_str!("worker/harmless.mjs"),
+    "\n",
     include_str!("worker/config.mjs"),
     "\n",
     include_str!("worker/liquid.mjs"),
@@ -69,6 +71,18 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/main.mjs"),
 );
+
+/// The config methods that never change the pages a build writes (`worker/harmless.mjs`, which
+/// the worker reads as well).
+pub fn harmless_methods() -> &'static [&'static str] {
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        include_str!("worker/harmless.mjs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect()
+    });
+    &NAMES
+}
 
 /// The file name of the worker's source. Stack frames in it are the
 /// worker's own, not the site's: `[eval` in older Node, this now.
@@ -5746,6 +5760,39 @@ mod encode_refused {
 
 #[cfg(test)]
 mod source {
+    use std::process::{Command, Stdio};
+
+    /// What 11ty does with a call made after its config is made is written down for every method of
+    /// the recorder that registers something (`AFTER_MERGE` in `config.mjs`, or the list of
+    /// harmless ones), never assumed, and in one place.
+    #[test]
+    fn every_registering_method_says_what_a_late_call_does() {
+        if Command::new("node").arg("--version").output().is_err() {
+            assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+            return;
+        }
+        let ask = "\nconst names = configRecorder().registering();\n\
+                 fs.writeSync(1, JSON.stringify([names.length > 50, names.filter((n) => !Object.hasOwn(AFTER_MERGE, n) && !HARMLESS.has(n)), Object.keys(AFTER_MERGE).filter((n) => HARMLESS.has(n))]));\n\
+                 process.exit(0);\n";
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("ask.mjs");
+        std::fs::write(&file, format!("{}{ask}", super::worker_source())).unwrap();
+        let out = Command::new("node")
+            .arg(&file)
+            .current_dir(t.path())
+            .env("ELEVENTY_ROOT", t.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            said,
+            "[true,[],[]]",
+            "methods in neither AFTER_MERGE nor HARMLESS, then methods in both\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// The comments are left out of what Node runs, each leaving its
     /// line behind, so a line number in a stack trace is the file's.
     #[test]

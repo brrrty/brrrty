@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.209 - 2026-12-30
+
+- Fixed a slowdown in 0.2.208, which took about 60 ms longer per build than 0.2.207 on nearly every site. One test site loses part of what 0.2.208 had gained: its first build was 8.7% faster than with 0.2.207, and is now 3.3% faster (#1490, #1496).
+- A filter that two places add under one name is now the one 11ty would use: the last one added, and in Nunjucks an async one over any sync one. Before, a page could silently get the filter of the HTML `<base>`, RSS or I18n plugin instead of yours, or the other way round (#1080, #1466, #1465).
+- A page with a `.11ty.js` layout is now added to the collections where 11ty adds it. Before, `getAll()` and the keys of `collections` could silently be in another order. Where that order can't be worked out, as with two layouts that import modules, or one that waits for a timer beside undated pages, the site is now refused (#1019, #1487).
+- With WebC's own bundle plugin added beside `addBundle`, pages now print the same bundle code as in 11ty, and a template's `bundle` export is dropped where 11ty drops it. Before, pages could silently differ (#1071, #1492).
+- Code bundled with `bundleHtmlContentFromSelector` now goes in after the config's transforms, as in 11ty. Before, a transform could silently change it (#1147, #1489).
+- A build after a content edit can now leave out the order check on a site whose data file writes a JSON, YAML, TOML, CSV or text index into the project on every build (#1316, #1472).
+- Faster builds with eleventy-navigation before 1.0.4, with many scripts in `package.json` and with filters in many files. One test site went from about 1.4 to 1.08 times 11ty's build time, without the order check (#1318, #1474).
+- Faster builds where filters get different values on nearly every call, when the order check is left out. One test site went from 1.45 to 1.19 times 11ty's build time (#1313, #1473).
+- With the order check, a build of many long pages with a transform in the config now uses less memory: 66 MB where it was 611 MB, on a test of 3,000 pages (#1329, #1479).
+- `serve` no longer starts a rebuild on Brrrty's own cache writes when the cache folder is inside an input folder, and two builds in one process no longer read each other's notes (#1375, #1478).
+
 ## 0.2.208 - 2026-12-29
 
 - With 11ty 4.0.0-alpha.5 and later, Liquid now treats `""`, `0` and `NaN` as false, as 11ty does. Before, they were true, and pages were silently written differently. One test site is now byte-identical (#1423, #1450).

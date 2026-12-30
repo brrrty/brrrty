@@ -31,6 +31,112 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty makes its own config from what the config and its plugins registered (`TemplateConfig`'s
+// `mergeConfig`) before it emits any event. What a call made later does (in a handler, or while
+// pages render) follows from how that merge took the value: a plain object is copied, so what is
+// added to it later is never read; a `Set`, a `Map`, or an array nothing was merged with is kept
+// as it is, so it is. Every method that registers something says here which it is, unless it never
+// changes a page (`HARMLESS`), and a late call of one in neither is refused by name. Read in 11ty 1.0.2, 2.0.1, 3.1.8 and 4.0.0-alpha.13, and
+// probed on the first three (brrrty#1148). `ignores` and `htmlTransformer` are objects 11ty keeps,
+// so they stay live too.
+const REGISTERS = /^(add|set|amend)/;
+// 11ty doesn't read it: the call does nothing.
+const COPIED = "copied";
+// 11ty reads it: the call is made as any other.
+const LIVE = "live";
+// 11ty reads part of it, which Brrrty doesn't follow.
+const PARTLY = "partly";
+const BUILT_IN_FORMATS = new Set(["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"]);
+// One of the three, or a function of the call's arguments and what the recorder knows (`late`).
+const AFTER_MERGE = {
+  addFilter: COPIED,
+  addAsyncFilter: COPIED,
+  addLiquidFilter: COPIED,
+  addNunjucksFilter: COPIED,
+  addNunjucksAsyncFilter: COPIED,
+  addJavaScriptFilter: COPIED,
+  addJavaScriptFunction: COPIED,
+  addShortcode: COPIED,
+  addAsyncShortcode: COPIED,
+  addLiquidShortcode: COPIED,
+  addNunjucksShortcode: COPIED,
+  addNunjucksAsyncShortcode: COPIED,
+  addJavaScriptShortcode: COPIED,
+  addPairedShortcode: COPIED,
+  addPairedAsyncShortcode: COPIED,
+  addPairedLiquidShortcode: COPIED,
+  addPairedNunjucksShortcode: COPIED,
+  addPairedNunjucksAsyncShortcode: COPIED,
+  addPairedJavaScriptShortcode: COPIED,
+  addTransform: COPIED,
+  addPreprocessor: COPIED,
+  addLiquidTag: COPIED,
+  addNunjucksTag: COPIED,
+  addNunjucksGlobal: COPIED,
+  addGlobalData: COPIED,
+  addLayoutAlias: COPIED,
+  // Also with `mode: "html-relative"`, kept in a `Set`: 11ty's plugin for it has read that by then.
+  addPassthroughCopy: COPIED,
+  addMarkdownHighlighter: COPIED,
+  addTemplate: COPIED,
+  addTemplateFormats: COPIED,
+  setTemplateFormats: COPIED,
+  setLibrary: COPIED,
+  setLiquidOptions: COPIED,
+  setLiquidParameterParsing: COPIED,
+  setNunjucksEnvironmentOptions: COPIED,
+  setNunjucksPrecompiledTemplates: COPIED,
+  setFrontMatterParsingOptions: COPIED,
+  setDataDeepMerge: COPIED,
+  setDataFileSuffixes: COPIED,
+  setDataFileBaseName: COPIED,
+  setDateTimeZone: COPIED,
+  setDynamicPermalinks: COPIED,
+  setLayoutResolution: COPIED,
+  setUseGitIgnore: COPIED,
+  setInputDirectory: COPIED,
+  setOutputDirectory: COPIED,
+  setDataDirectory: COPIED,
+  setIncludesDirectory: COPIED,
+  setLayoutsDirectory: COPIED,
+  // For engines 11ty 3 doesn't have: as in the config function.
+  addHandlebarsHelper: LIVE,
+  addHandlebarsShortcode: LIVE,
+  addPairedHandlebarsShortcode: LIVE,
+  setPugOptions: LIVE,
+  setEjsOptions: LIVE,
+  // Read from `UserConfig` itself.
+  addCollection: LIVE,
+  // An array, a `Set` and a `Map`.
+  addUrlTransform: LIVE,
+  addDateParsing: LIVE,
+  addDataExtension: LIVE,
+  // A `Set`, but the extensions a file is found by are read from it once, between the first two
+  // events. The engine of a format is read from it when a page first needs that one, so a late
+  // entry for a format 11ty has already does replace its engine.
+  addExtension: ([extensions], late) => {
+    if (late.event === "eleventy.config") return LIVE;
+    const names = [].concat(extensions).map((e) => String(e).toLowerCase());
+    // 11ty throws on an extension that was added before, and so does the method.
+    if (names.some((name) => late.hasExtension(name))) return LIVE;
+    return names.some((name) => BUILT_IN_FORMATS.has(name)) ? PARTLY : COPIED;
+  },
+  // An array per engine in a plain object: the array the config made is kept, a new one isn't seen.
+  amendLibrary: ([name], late) => (late.hasAmendments(String(name).toLowerCase()) ? LIVE : COPIED),
+  // 11ty skips a bundle it has. A new one gets no shortcode, but a page's `bundle` export fills it.
+  addBundle: ([name], late) => (late.hasBundle(String(name)) ? COPIED : PARTLY),
+  // 11ty 3 puts it in a queue it has run already, unless it is `immediate`. 11ty 2 goes on running
+  // plugins as they are added, as inside another plugin; Brrrty's own versions of plugins only
+  // work before the merge. 11ty 1 only has the queue.
+  addPlugin: ([plugin, options], late) => {
+    if (late.major === 1) return COPIED;
+    if (late.major === 2) return late.isBrrrtys(plugin) ? PARTLY : LIVE;
+    return options?.immediate ? LIVE : COPIED;
+  },
+};
+// The ones 11ty chains.
+const CHAINS = new Set(["addPassthroughCopy", "addGlobalData"]);
+
 // 11ty keeps what a transform returns as it is, writes a Buffer as its bytes, and hands the next
 // transform that Buffer. Brrrty passes text between transforms, so a Buffer result becomes its
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
@@ -936,6 +1042,8 @@ let frontMatterYaml = null;
 // The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
 let frontMatterOptions = {};
 let customConfig;
+// Reads `dir`, `pathPrefix` or `directories` of 11ty's own config (`resolved` in the recorder).
+let resolvedConfig;
 // The config's `addTemplate` calls: `{ inputPath, content, data }`.
 const virtualTemplates = [];
 
@@ -1048,6 +1156,18 @@ function eleventyWriteWrapper() {
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
+  // Whether 11ty's config has been made (see `AFTER_MERGE`), the event whose handlers run, and
+  // whether Brrrty has been sent what the config gave (`done`).
+  let merged = false;
+  let eventNow = null;
+  let sent = false;
+  // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
+  // `eleventyConfig` only gives back what a handler sets on it.
+  let built;
+  const resolved = (key) => (merged ? built[key] : target[key]);
+  // What was added by name after the merge: no page gets it, but `getFilter` and its like read
+  // `UserConfig`, so they do.
+  const addedLate = [];
   const unsupported = [];
   const ignores = new Set();
   const notedAt = (method) => unsupported.push({ method, at: configPlace() });
@@ -1133,7 +1253,7 @@ function configRecorder() {
       const added = { kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called };
       // Where 11ty puts it: only `addFilter` looks at the function, only `addNunjucksFilter` at the flag.
       if (asyncFlag || (engine === "all" ? util.types.isAsyncFunction(fn) : engine === "nunjucks" && flag)) nunjucksAsync.add(added);
-      functions.push(added);
+      (merged ? addedLate : functions).push(added);
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -1262,7 +1382,8 @@ function configRecorder() {
     // Native HtmlBase carries the `pathPrefix` itself, or an empty `baseHref`; any other one
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
     const emptyHref = native === "htmlbase" && options?.baseHref === "";
-    const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
+    const base = options && "baseHref" in options ? options.baseHref : proxy.pathPrefix;
+    const otherBase = native === "htmlbase" && !emptyHref && base !== resolved("pathPrefix");
     if (native && !otherBase) {
       if (native === "htmlbase") {
         addHtmlBaseFilters();
@@ -1370,14 +1491,14 @@ function configRecorder() {
   // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
   const universal = (kind) => {
     const out = Object.create(null);
-    for (const f of functions) {
+    for (const f of [...functions, ...addedLate]) {
       if ((f.kind === kind || (kind === "filter" && f.kind === "nativeFilter")) && f.engine === "all") out[f.name] = f.fn;
     }
     return out;
   };
   const javascriptFunctions = () => {
     const out = Object.create(null);
-    for (const f of functions) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
+    for (const f of [...functions, ...addedLate]) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
     return out;
   };
   methods.getFilter = (name) => {
@@ -2023,7 +2144,7 @@ function configRecorder() {
       // `defaultRenderer`); an alias of any other format is not modelled.
       const jsAlias = ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
       if (entry.key !== entry.extension && !jsAlias) notedAt("addExtension (an alias, option `key`)");
-      else if (["liquid", "md", "njk", "html", "11ty.js", "11ty.cjs", "11ty.mjs"].includes(name)) notedAt(`addExtension ("${name}", a built-in format)`);
+      else if (BUILT_IN_FORMATS.has(name)) notedAt(`addExtension ("${name}", a built-in format)`);
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {
         customExtensions.set(name, entry);
@@ -2391,11 +2512,15 @@ function configRecorder() {
       return dirMap.get(p);
     },
   });
+  // What the handlers called that 11ty doesn't read, to say so once.
+  const ignoredLate = new Set();
   const runInitEvents = async (returned) => {
+    built = { pathPrefix: target.pathPrefix, dir: target.dir, directories: target.directories };
+    merged = true;
     let templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,
       get inputDir() { return directories.input; },
-      getPathPrefix: () => proxy.pathPrefix,
+      getPathPrefix: () => resolved("pathPrefix"),
       existsCache,
     });
     // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
@@ -2418,7 +2543,7 @@ function configRecorder() {
         calls,
         returned,
         dirs: Object.fromEntries(["input", "output", "data", "includes", "layouts"].map((key) => [key, dirValue(key)])),
-        pathPrefix: proxy.pathPrefix,
+        pathPrefix: resolved("pathPrefix"),
         logger,
         // The site's own library, as Brrrty sets it up for the pages: 11ty amends a library once.
         markdown: markdownLibrary === undefined ? null : () => runMarkdown().library(),
@@ -2445,8 +2570,14 @@ function configRecorder() {
     for (const event of INIT_EVENTS) {
       // 11ty emits the last one without awaiting it.
       const step = event === "eleventy.directories" ? writeWrapper.unawaited : writeWrapper.awaited;
+      eventNow = event;
       for (const fn of handlers.get(event) || []) await step(() => fn.call(proxy, args[event]));
       handlers.delete(event);
+    }
+    eventNow = null;
+    if (ignoredLate.size > 0 && !REPLAY_ROLE) {
+      const calls = [...ignoredLate].map((key) => `\`${key}\``).join(", ");
+      process.stderr.write(`warning: ${calls} called in an \`eleventy.config\`, \`eleventy.extensionmap\` or \`eleventy.directories\` handler does nothing: 11ty has made its config by then, so Brrrty ignores it too. Call it in the config function or a plugin.\n`);
     }
   };
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
@@ -2547,7 +2678,7 @@ function configRecorder() {
     if (names.length === 0) return { late: handlers.has("afterBuild") || handlers.has("eleventy.after") };
     const given = { ...(extra || {}) };
     if (given.results !== undefined) given.results = pagesWritten(given.results);
-    const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
+    const arg = { directories, inputDir: directories.input, dir: resolved("dir"), ...given };
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
     const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
@@ -2678,24 +2809,57 @@ function configRecorder() {
     templateFormatsAdded: () => values.templateFormatsAdded || [],
   };
   const modelsKey = (key) => typeof key === "string" && key !== "then" && (Object.hasOwn(methods, key) || Object.hasOwn(named, key) || CONFIG_PROPS.has(key));
+  const late = {
+    get event() { return eventNow; },
+    get major() { return eleventyMajor(); },
+    hasExtension: (name) => customExtensions.has(name),
+    hasAmendments: (name) => name === "md" && markdownAmendments.length > 0,
+    // Bundle 1.x keeps its own list, so 11ty may not have that one.
+    hasBundle: (name) => !!values.bundles?.includes(name) && !values.bundleOptions[name].v1,
+    isBrrrtys: (plugin) => {
+      const fn = typeof plugin === "function" ? plugin : plugin?.configFunction;
+      return typeof fn === "function" && !!(nativePlugin(fn) || packageOf(fn));
+    },
+  };
+  // What a call of `key` does once 11ty has made its config, or undefined when nothing says.
+  const afterMerge = (key, given) => {
+    if (HARMLESS.has(key)) return LIVE;
+    const does = Object.hasOwn(AFTER_MERGE, key) ? AFTER_MERGE[key] : undefined;
+    return typeof does === "function" ? does(given, late) : does;
+  };
+  // Every call the config, its plugins and its handlers make comes through here, so what is late
+  // is decided when a method is called, wherever the config got it from.
+  const call = (key, given) => {
+    const namespace = activeNamespace;
+    const known = Object.hasOwn(methods, key);
+    if (merged && REGISTERS.test(key)) {
+      const does = afterMerge(key, given);
+      if (does === COPIED) {
+        // `getFilter` finds these (see `addedLate`).
+        if (Object.hasOwn(CONFIG_FUNCTIONS, key)) methods[key].apply(proxy, given);
+        ignoredLate.add(key);
+        calls.add(key, given, namespace);
+        return CHAINS.has(key) ? proxy : undefined;
+      }
+      if (does !== LIVE) {
+        const what = `${key} (called after 11ty has made its config)`;
+        // Brrrty has the list of what it refuses already: the call itself fails.
+        if (sent) throw new Error(`\`${what}\` is not supported by Brrrty yet: call it in the config function or a plugin`);
+        return void notedAt(what);
+      }
+    }
+    if (!known) notedAt(key);
+    const result = known ? methods[key].apply(proxy, given) : undefined;
+    calls.add(key, given, namespace);
+    return result;
+  };
   const proxy = new Proxy(target, {
     has: (_t, key) => modelsKey(key),
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
       if (Object.hasOwn(named, key)) return named[key]();
-      if (Object.hasOwn(methods, key)) {
-        return (...given) => {
-          const namespace = activeNamespace;
-          const result = methods[key].apply(proxy, given);
-          calls.add(key, given, namespace);
-          return result;
-        };
-      }
       if (CONFIG_PROPS.has(key)) return t[key];
-      return (...given) => {
-        notedAt(key);
-        calls.add(key, given, activeNamespace);
-      };
+      return (...given) => call(key, given);
     },
     set(t, key, value) {
       if (!CONFIG_PROPS.has(key)) notedAt(`${String(key)} = `);
@@ -2704,6 +2868,7 @@ function configRecorder() {
     },
   });
   customConfig = proxy;
+  resolvedConfig = resolved;
   return {
     proxy,
     values,
@@ -2728,9 +2893,12 @@ function configRecorder() {
         activeNamespace = namespace;
         await executePlugin(queue[i], true);
       }
-      executing = false;
+      // 11ty 2 never turns it off again.
+      executing = eleventyMajor() === 2;
       activeNamespace = "";
     },
+    // The methods `AFTER_MERGE` must have, for a test.
+    registering: () => Object.keys(methods).filter((name) => REGISTERS.test(name)),
     async done(returned) {
       // 11ty calls a function given to `addGlobalData` once and keeps what it returns
       // (a function stays a function: computed data is one).
@@ -2783,6 +2951,7 @@ function configRecorder() {
       }
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
+      sent = true;
       return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
     },
   };
