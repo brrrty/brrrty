@@ -390,6 +390,17 @@ pub enum Purity {
 /// [`JsRuntime::starts`]).
 pub const MOST_STARTS: usize = 32;
 
+/// See [`JsRuntime::reads_of_this`].
+#[derive(Clone, Debug, Default)]
+pub struct ThisReads {
+    /// The names it reads as `this.page.name`, all it reads of its `this`.
+    pub names: Vec<String>,
+    /// The arguments it reads a member by: only a call where each is a text that isn't in `not`
+    /// may be answered from before.
+    pub keys: Vec<usize>,
+    pub not: std::collections::HashSet<String>,
+}
+
 pub trait JsRuntime: Send {
     /// The data 11ty hands an exported function (`addGlobalData` values and
     /// `eleventy`), sent once before any file loads.
@@ -493,9 +504,8 @@ pub trait JsRuntime: Send {
         true
     }
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was
-    /// called in between: then the names it reads as `this.page.name`, all it reads of its `this`.
-    /// `None` when unsure.
-    fn reads_of_this(&mut self, _f: FnHandle) -> Option<Vec<String>> {
+    /// called in between: then what that takes. `None` when unsure.
+    fn reads_of_this(&mut self, _f: FnHandle) -> Option<ThisReads> {
         None
     }
     /// The names `f` reads as `this.ctx.name`, when that is all it reads of `this.ctx`. `None` when

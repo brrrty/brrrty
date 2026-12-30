@@ -377,3 +377,89 @@ fn a_transform_that_keeps_state_on_a_function_or_a_built_in_is_still_replayed() 
         }
     }
 }
+
+/// The calls of a menu filter, over a site whose menu is read in the layout of every page and in an
+/// order 11ty doesn't fix, and what one page was given.
+fn menu_calls(filter: &str, page: &str) -> (usize, String) {
+    let config = format!(
+        r#"export default function (c) {{
+  c.addCollection('menu', (api) => api.getAll().filter((p) => p.data.order));
+  c.addFilter('menu', {filter});
+  return {{ dir: {{ input: 'src' }} }};
+}}
+"#
+    );
+    let layout = format!("{{{{ collections.menu | {page} | join(' ') }}}}");
+    let mut files = vec![
+        (
+            "brrrty.config.rhai".to_string(),
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n".to_string(),
+        ),
+        ("src/_includes/l.njk".to_string(), layout),
+    ];
+    // A function in the data of one folder.
+    for (dir, more) in [("a", ", go: () => 1"), ("b", "")] {
+        files.push((
+            format!("src/{dir}/{dir}.11tydata.cjs"),
+            format!("module.exports = {{ from: '{dir}'{more} }};\n"),
+        ));
+    }
+    for n in 1..=40 {
+        let dir = if n % 2 == 1 { "a" } else { "b" };
+        files.push((
+            format!("src/{dir}/{n}.njk"),
+            format!("---\nlayout: l.njk\ndate: 2024-01-01\norder: {n}\n---\nx"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (&**p, &**b)).collect();
+    let t = site(&config, &files);
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let all = text(&o);
+    assert!(o.status.success(), "{filter} {page}\n{all}");
+    let calls = all
+        .lines()
+        .filter_map(|l| l.split_once("function #")?.1.split_once(": "))
+        .filter_map(|(_, rest)| rest.split_once(" calls")?.0.parse().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no count of calls\n{all}"));
+    let written = fs::read_to_string(t.path().join("_site/a/1/index.html")).unwrap();
+    (calls, written)
+}
+
+/// A key a filter is given is known at each call: where it names nothing that could run code, the
+/// call is shared as one with the key written out is (#1406).
+#[test]
+fn a_filter_given_the_key_it_sorts_by_is_called_as_often_as_one_that_names_it() {
+    if !has_node() {
+        return;
+    }
+    let sorted = |by: &str| {
+        format!(
+            "(list, key) => {{ {by}return [...list].sort((a, b) => (a.data[key] - b.data[key]) || (a.data.order - b.data.order)).map((p) => p.url); }}"
+        )
+    };
+    let (named, want) = menu_calls(
+        "(list) => [...list].sort((a, b) => a.data.order - b.data.order).map((p) => p.url)",
+        "menu",
+    );
+    let (given, written) = menu_calls(&sorted(""), "menu('order')");
+    assert_eq!(written, want);
+    assert!(given <= named, "{given} calls, {named} with the key named");
+    // A function in the data, what every object has, and a key that isn't the one it was given.
+    for (filter, page) in [
+        (sorted(""), "menu('go')"),
+        (sorted(""), "menu('constructor')"),
+        (sorted("key = key.trim(); "), "menu('order')"),
+        (sorted("{ const key = 'order'; } "), "menu('order')"),
+    ] {
+        let (calls, written) = menu_calls(&filter, page);
+        assert_eq!(written, want, "{filter} {page}");
+        assert!(calls > named, "{filter} {page}: {calls} calls");
+    }
+}
