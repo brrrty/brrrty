@@ -1453,3 +1453,51 @@ fn reads_are_tracked_only_where_a_tag_writes() {
     assert_eq!(page, "B");
     assert!(text.contains(AGAIN) && text.contains(TRACKED), "{text}");
 }
+
+/// Brrrty looks through what the site clones for the page's data. sharp clones its options, an
+/// image's bytes among them, for each file it makes, and listing the keys of those made a text of
+/// each byte's index: a second for each megabyte (#1433). Compared with that listing itself.
+#[test]
+fn cloning_an_images_bytes_doesnt_look_at_each_of_them() {
+    let Some(m) = packages() else { return };
+    let timed = r#"c.addFilter("timed", (v) => {
+        const bytes = Buffer.alloc(1 << 20);
+        const took = (f) => { const from = process.hrtime.bigint(); f(); return process.hrtime.bigint() - from; };
+        const listed = took(() => Reflect.ownKeys(bytes));
+        const cloned = took(() => structuredClone({ input: { buffer: bytes } }));
+        return cloned * 4n < listed ? "quick" : "slow";
+    });"#;
+    let s = Site::new(
+        &format!("{HI}{timed}"),
+        "",
+        &[("a.liquid", "{% hi %}{{ 1 | timed }}")],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "HIquick", "{text}");
+}
+
+/// What the site's code put on such bytes is still looked at.
+#[test]
+fn an_item_put_on_an_images_bytes_and_printed_is_read_whole() {
+    let Some(m) = packages() else { return };
+    for bytes in ["Buffer.alloc(5000)", "new Uint8Array(5000)", "{}"] {
+        let printed = format!(
+            r#"c.addFilter("printed", (l) => {{
+                const text = require("util").inspect(Object.assign({bytes}, {{ item: l[0] }}), {{ depth: 9 }});
+                return String(text.includes("seen"));
+            }});"#
+        );
+        let s = Site::new(
+            &format!("{SET}{printed}"),
+            "",
+            &[
+                ("_data/box.json", r#"{ "a": 1 }"#),
+                ("a.liquid", "---\ntags: t\n---\n{% set box seen M %}"),
+                ("z.liquid", "{{ collections.t | printed }}"),
+            ],
+        );
+        let (ok, text) = s.build(Some(&m));
+        assert!(!ok, "{bytes}: {}: {text}", s.page("z/index.html"));
+    }
+}

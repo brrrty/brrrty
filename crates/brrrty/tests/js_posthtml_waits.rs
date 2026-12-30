@@ -1,6 +1,7 @@
 //! A posthtml plugin that waits (eleventy-img's transform does, for its images) leaves Node free for
 //! other pages. 11ty has every page's pass on its way at once, so Brrrty must have more of them on
-//! their way than it has render threads, or the images are encoded a few at a time (#1268).
+//! their way than it has render threads, or the images are encoded a few at a time (#1268). The same
+//! goes for a config transform that waits, which may make images itself (#1433).
 
 use std::fs;
 use std::path::Path;
@@ -90,4 +91,76 @@ fn more_pages_wait_for_their_posthtml_pass_than_there_are_render_threads() {
         most >= Some(6),
         "at most {most:?} passes were on their way at once"
     );
+}
+
+const TRANSFORM_CONFIG: &str = r#"const fs = require("fs");
+let now = 0;
+module.exports = function (c) {
+  c.addTransform("waits", async function (content) {
+    fs.appendFileSync("passes.log", `${++now}\n`);
+    await new Promise((r) => setTimeout(r, 50));
+    now--;
+    return content.replace("page", "transformed page");
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// Builds `pages` pages with a transform that waits, on 2 render threads.
+fn transforms_wait_together(pages: usize, checked: bool) {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "package.json", r#"{"type":"commonjs"}"#);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(root, "eleventy.config.js", TRANSFORM_CONFIG);
+    for i in 0..pages {
+        write(root, &format!("src/p{i}.njk"), &format!("<p>page {i}</p>"));
+    }
+    let mut build = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    build.current_dir(root).arg("build");
+    if !checked {
+        build.arg("--no-order-check");
+    }
+    let o = build
+        .env("RAYON_NUM_THREADS", "2")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    for i in 0..pages {
+        let page = fs::read_to_string(root.join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page, format!("<p>transformed page {i}</p>"));
+    }
+    let log = fs::read_to_string(root.join("passes.log")).unwrap();
+    let most = log.lines().filter_map(|l| l.parse::<usize>().ok()).max();
+    assert!(
+        most >= Some(6),
+        "{pages} pages (order check: {checked}): at most {most:?} were on their way at once"
+    );
+}
+
+/// With few pages, each one's transforms run right after its layouts.
+#[test]
+fn more_pages_wait_for_their_transforms_than_there_are_render_threads() {
+    transforms_wait_together(24, false);
+}
+
+/// With more, they run after the last layout.
+#[test]
+fn many_pages_wait_for_their_transforms_together() {
+    transforms_wait_together(120, false);
+}
+
+/// And in the order the replays don't take, where those run them at the same time.
+#[test]
+fn planned_transforms_wait_together() {
+    transforms_wait_together(120, true);
 }

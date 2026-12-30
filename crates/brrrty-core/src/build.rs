@@ -7283,8 +7283,10 @@ fn build_once(
     };
     let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
         let laid = pages.par_iter().map(|&i| layouts(i, wait));
-        // A posthtml plugin may wait (eleventy-img's transform does, for its images).
-        if opts.config.js_posthtml.is_some() {
+        // A posthtml plugin may wait (eleventy-img's transform does, for its images), and so may
+        // the config's transforms, where they run here.
+        let transforms = !wait && last_stage(&opts.config).is_some();
+        if opts.config.js_posthtml.is_some() || transforms {
             collect_waiting(laid, js_calls.clone())
         } else {
             laid.collect()
@@ -7338,7 +7340,7 @@ fn build_once(
         };
         let unit =
             |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
-        last_transforms_of(&pages, lay_out, js_calls.as_deref(), unit, plan, last)
+        last_transforms_of(&pages, lay_out, js_calls.clone(), unit, plan, last)
     } else {
         lay_out(&pages, false)
     };
@@ -8955,28 +8957,28 @@ const FIRST: usize = 16;
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     pages: &[usize],
     lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
-    calls: Option<&crate::data::JsCalls>,
+    calls: Option<Arc<JsCalls>>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
     plan: impl Fn(&R),
     last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
     let (first, rest) = pages.split_at(pages.len().min(FIRST));
     let run = |pages: Vec<Result<R, E>>| -> Vec<Result<R, E>> {
-        (pages.into_par_iter())
-            .map(|r| r.and_then(|r| last(r, None)))
-            .collect()
+        // A transform may wait too: a site's own that makes images does, for each of them.
+        let pages = (pages.into_par_iter()).map(|r| r.and_then(|r| last(r, None)));
+        collect_waiting(pages, calls.clone())
     };
     let first = lay_out(first, true);
     let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
     // What the layouts did says nothing about the transforms.
-    let calls = calls.filter(|c| c.can_plan(&[]));
+    let planning = calls.as_deref().filter(|c| c.can_plan(&[]));
     let mut done = run(first);
-    let Some(calls) = calls.filter(|c| c.can_plan(&shown)) else {
+    let Some(planning) = planning.filter(|c| c.can_plan(&shown)) else {
         done.extend(lay_out(rest, false));
         return done;
     };
     let rest = lay_out(rest, true);
-    let order = Some(calls).filter(|c| c.can_plan(&[])).and_then(|c| {
+    let order = Some(planning).filter(|c| c.can_plan(&[])).and_then(|c| {
         rest.iter().flatten().for_each(plan);
         c.check_planned()
     });
@@ -8997,8 +8999,9 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     queue.sort_by_key(|(place, ..)| *place);
     let turns = Arc::new(Turns::default());
     let queue = Mutex::new(queue.into_iter());
-    let mut out: Vec<(usize, Result<R, E>)> = (0..rayon::current_num_threads())
+    let takers = (0..rayon::current_num_threads() * WAITING)
         .into_par_iter()
+        .with_max_len(1)
         .flat_map_iter(|_| {
             std::iter::from_fn(|| {
                 let (place, at, r) = lock(&queue).next()?;
@@ -9006,8 +9009,8 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
                 let turn = (place != usize::MAX).then(|| Turn::new(&turns, place));
                 Some((at, r.and_then(|r| last(r, turn))))
             })
-        })
-        .collect();
+        });
+    let mut out: Vec<(usize, Result<R, E>)> = collect_waiting(takers, calls.clone());
     out.sort_by_key(|(at, _)| *at);
     done.extend(out.into_iter().map(|(_, r)| r));
     done
