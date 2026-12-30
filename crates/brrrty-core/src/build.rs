@@ -7349,9 +7349,13 @@ fn build_once(
                 (t.plan)(html, &on, *buffer);
             }
         };
+        let plans = || {
+            let stage = last_stage(&opts.config);
+            (stage.and_then(|s| transforms_at(&opts.config, s).next())).is_some_and(|t| (t.plans)())
+        };
         let unit =
             |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
-        last_transforms_of(&pages, lay_out, js_calls.clone(), unit, plan, last)
+        last_transforms_of(&pages, lay_out, js_calls.clone(), unit, plans, plan, last)
     } else {
         lay_out(&pages, false)
     };
@@ -8988,13 +8992,14 @@ const FIRST: usize = 16;
 
 /// `pages` after `lay_out` ran their layouts and `last` their last transforms. When nothing speaks
 /// against it, `plan` tells the runtime of those first, so that the order check runs them at the
-/// same time. Only for that are the pages' texts all held until the last layout has run: else each
-/// page's transforms run right after its layouts (`lay_out` with `false`).
+/// same time (where it can: `plans`). Only for that are the pages' texts all held until the last
+/// layout has run: else each page's transforms run right after its layouts (`lay_out` with `false`).
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     pages: &[usize],
     lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
     calls: Option<Arc<JsCalls>>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
+    plans: impl Fn() -> bool,
     plan: impl Fn(&R),
     last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
@@ -9009,7 +9014,7 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     // What the layouts did says nothing about the transforms.
     let planning = calls.as_deref().filter(|c| c.can_plan(&[]));
     let mut done = run(first);
-    let Some(planning) = planning.filter(|c| c.can_plan(&shown)) else {
+    let Some(planning) = planning.filter(|c| plans() && c.can_plan(&shown)) else {
         done.extend(lay_out(rest, false));
         return done;
     };

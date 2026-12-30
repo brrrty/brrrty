@@ -1765,6 +1765,10 @@ impl Caller for NoCalls {
     }
 
     fn plan_chain(&self, _: &[FnHandle], _: This<'_>, _: &[Value]) {}
+
+    fn plans_chain(&self, _: &[FnHandle]) -> bool {
+        false
+    }
 }
 
 /// The operation that calls `fns` one after another.
@@ -2042,13 +2046,16 @@ impl Caller for JsCalls {
     }
 
     fn plan_chain(&self, fns: &[FnHandle], this: This<'_>, args: &[Value]) {
-        // Only a chain that goes out as one request can be told ahead.
-        if !self.calls_alone()
-            && fns.iter().all(|f| !self.skips_check(*f))
+        if self.plans_chain(fns)
             && let Some(rt) = lock(&self.runtime).as_mut()
         {
             rt.plan(together(fns, this, args));
         }
+    }
+
+    fn plans_chain(&self, fns: &[FnHandle]) -> bool {
+        // Only a chain that goes out as one request can be told ahead.
+        !self.calls_alone() && fns.iter().all(|f| !self.skips_check(*f))
     }
 
     fn render_over(&self, unit: u64) -> Result<(), String> {

@@ -1477,6 +1477,34 @@ fn cloning_an_images_bytes_doesnt_look_at_each_of_them() {
     assert_eq!(s.page("a/index.html"), "HIquick", "{text}");
 }
 
+/// Looking through what is cloned runs none of the site's code: a class of its own made from bytes
+/// is constructed, and asked for its length, only by the site.
+#[test]
+fn cloning_the_sites_own_kind_of_bytes_runs_none_of_its_code() {
+    let Some(m) = packages() else { return };
+    let ran = r#"let ran = 0;
+    class Bytes extends Uint8Array {
+        constructor(...args) { super(...args); ran++; }
+        get length() { ran++; return super.length; }
+    }
+    c.addFilter("ran", (v) => {
+        const bytes = new Bytes(4096);
+        const plain = Object.defineProperty(new Uint8Array(4096), "length", { get() { ran++; return 4096; } });
+        const before = ran;
+        structuredClone({ input: { buffer: bytes } });
+        structuredClone({ input: { buffer: plain } });
+        return `${before},${ran - before}`;
+    });"#;
+    let s = Site::new(
+        &format!("{HI}{ran}"),
+        "",
+        &[("a.liquid", "{% hi %}{{ 1 | ran }}")],
+    );
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("a/index.html"), "HI1,0", "{text}");
+}
+
 /// What the site's code put on such bytes is still looked at.
 #[test]
 fn an_item_put_on_an_images_bytes_and_printed_is_read_whole() {

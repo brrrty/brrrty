@@ -24,7 +24,7 @@ import threads from "node:worker_threads";
 import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -3595,15 +3595,30 @@ function noteDataPassed(values) {
 // Whether `o` is a typed array (an image's bytes, say) with nothing on it but its numbers. Listing its
 // keys makes a text of each index, a second for each megabyte, so what Node prints of it tells:
 // with a property of the site's on it, that isn't what a new one of the same bytes gives.
+// Only for JavaScript's own kinds and `Buffer`, asked as JavaScript made them: a class of the site's, or a
+// `length` it put on one, would run its code.
 const inspectBytes = util.inspect;
 const BYTES_ONLY = { customInspect: false, showHidden: true, maxArrayLength: 0, depth: 0 };
+const BYTES_ASKED = ["length", "buffer", "byteLength", "byteOffset", "BYTES_PER_ELEMENT", "constructor", Symbol.toStringTag];
 const MANY_BYTES = 1024;
+const bytesOf = Buffer.from;
+const BYTE_KINDS = new Map([
+  Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
+  BigInt64Array, BigUint64Array, Float32Array, Float64Array,
+].map((kind) => [kind.prototype, (...of) => new kind(...of)]));
+BYTE_KINDS.set(Buffer.prototype, (...of) => bytesOf(...of));
+const [bytesBuffer, bytesOffset, bytesLength] = ["buffer", "byteOffset", "length"].map((k) => {
+  const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), k);
+  return (o) => Reflect.apply(get, o, []);
+});
 function onlyBytes(o) {
-  if (!utilTypes.isTypedArray(o) || o.length < MANY_BYTES) return false;
+  if (!utilTypes.isTypedArray(o) || bytesLength(o) < MANY_BYTES) return false;
+  const kind = BYTE_KINDS.get(Object.getPrototypeOf(o));
+  // What printing it asks for by name.
+  if (kind === undefined || BYTES_ASKED.some((k) => reflectOwnDescriptor(o, k) !== undefined)) return false;
   try {
-    const { buffer, byteOffset, length } = o;
-    const bare = Buffer.isBuffer(o) ? Buffer.from(buffer, byteOffset, length) : new o.constructor(buffer, byteOffset, length);
-    return Object.getPrototypeOf(bare) === Object.getPrototypeOf(o) && inspectBytes(o, BYTES_ONLY) === inspectBytes(bare, BYTES_ONLY);
+    const bare = kind(bytesBuffer(o), bytesOffset(o), bytesLength(o));
+    return inspectBytes(o, BYTES_ONLY) === inspectBytes(bare, BYTES_ONLY);
   } catch {
     return false;
   }
