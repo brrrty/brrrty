@@ -3,13 +3,21 @@
 //! Nunjucks writes a macro, a `caller` and a `{% set %}` block's body as JavaScript functions
 //! that return their buffer. An asynchronous call opens a callback, and the function returns
 //! before it, so it gives back only what it had written. A template's root, blocks and includes
-//! wait. An asynchronous filter is lifted out of its statement, which in a `{% set %}` block, a
-//! `{% filter %}` block or a `caller` makes JavaScript that fails: 11ty's build stops there, so
-//! Brrrty refuses the page. Compared with 11ty 3.1.8 and nunjucks 3.2.4.
+//! wait.
+//!
+//! An `if` or a `for` closes the callbacks opened in it at its end, so the call ends only its
+//! body (one item's, in a `for`) and what follows is written. Unless Nunjucks's transformer
+//! gave the statement a callback of its own, for something asynchronous written in it
+//! ([`Arm::waits`]): then the cut goes on outwards. [`Renderer::until_cut`] is where one ends.
+//!
+//! An asynchronous filter is lifted out of its statement, which in a `{% filter %}` block or a
+//! `caller` makes JavaScript that fails. In a `{% set %}` block or a macro's default it isn't
+//! lifted, so 11ty fails or writes the promise. Brrrty refuses the page in all four. Compared
+//! with 11ty 3.1.8 and nunjucks 3.2.4.
 
 use std::rc::Rc;
 
-use crate::compile::E;
+use crate::compile::{Arm, E};
 use crate::context::Scope;
 use crate::jsops;
 use crate::parser::SHORTCODE_PREFIX;
@@ -62,14 +70,17 @@ impl Renderer<'_> {
                  which Brrrty can't tell; add it with `addAsyncFilter`, or call it outside",
             ));
         }
-        let fails = match self.lexical {
-            Lexical::Template | Lexical::Macro => false,
-            Lexical::SetBlock => short.is_none(),
-            Lexical::Caller | Lexical::Default | Lexical::FilterBlock => true,
+        let eleventy = match self.lexical {
+            Lexical::Template | Lexical::Macro => None,
+            Lexical::SetBlock if short.is_some() => None,
+            Lexical::SetBlock | Lexical::Default => {
+                Some("11ty fails there, or writes `[object Promise]`")
+            }
+            Lexical::Caller | Lexical::FilterBlock => Some("11ty fails there"),
         };
-        if fails {
+        if let Some(eleventy) = eleventy {
             return Err(jsops::unsupported(format!(
-                "Brrrty doesn't run the asynchronous `{shown}` in {place}: 11ty fails there"
+                "Brrrty doesn't run the asynchronous `{shown}` in {place}: {eleventy}"
             ))
             .with_help("call it outside, and pass the result in"));
         }
@@ -85,25 +96,39 @@ impl Renderer<'_> {
         f: impl FnOnce(&mut Self, &mut String) -> R<()>,
     ) -> R<String> {
         let outer = std::mem::replace(&mut self.lexical, lexical);
-        let frame = scope.tpl.frame();
-        let interleaved = self.interleaved;
         self.sync += 1;
         let mut out = String::new();
-        let ran = f(self, &mut out);
+        let cut = self.until_cut(scope, |r| f(r, &mut out));
         self.sync -= 1;
         self.lexical = outer;
-        match ran {
-            Ok(()) => Ok(out),
-            // The loops it was cut out of are left as they were.
+        if cut? && lexical == Lexical::FilterBlock {
+            return Err(jsops::unsupported(
+                "Brrrty doesn't run an asynchronous call under a `{% filter %}` block",
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Runs the body of an `if` or a `for`.
+    pub(crate) fn arm(&mut self, arm: &Arm, scope: &Rc<Scope>, out: &mut String) -> R<()> {
+        if arm.waits {
+            return self.exec(&arm.body, scope, out);
+        }
+        self.until_cut(scope, |r| r.exec(&arm.body, scope, out))?;
+        Ok(())
+    }
+
+    /// Runs `f`, where a cut ends; gives whether there was one. The loops it was cut out of
+    /// are left as they were.
+    fn until_cut(&mut self, scope: &Rc<Scope>, f: impl FnOnce(&mut Self) -> R<()>) -> R<bool> {
+        let frame = scope.tpl.frame();
+        let interleaved = self.interleaved;
+        match f(self) {
+            Ok(()) => Ok(false),
             Err(RenderErr::Cut) => {
                 scope.tpl.set_frame(frame);
                 self.interleaved = interleaved;
-                if lexical == Lexical::FilterBlock {
-                    return Err(jsops::unsupported(
-                        "Brrrty doesn't run an asynchronous call under a `{% filter %}` block",
-                    ));
-                }
-                Ok(out)
+                Ok(true)
             }
             Err(e) => Err(e),
         }

@@ -64,7 +64,7 @@ impl Renderer<'_> {
                         frame.set(name, v, false)?;
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         i += 1;
                         check_count(i, self.engine.item_limit)?;
                     }
@@ -89,7 +89,7 @@ impl Renderer<'_> {
                         let frame = tpl.frame();
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         i += 1;
                         check_count(i, self.engine.item_limit)?;
                     }
@@ -111,7 +111,7 @@ impl Renderer<'_> {
                         frame.set(&names[1], v, false)?;
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         check_count(i + 1, self.engine.item_limit)?;
                     }
                 }
@@ -211,7 +211,7 @@ impl Renderer<'_> {
             }
             self.loop_bindings(&frame, i, &len)?;
             self.step()?;
-            if let Err(e) = self.exec(&f.body, scope, out) {
+            if let Err(e) = self.arm(&f.body, scope, out) {
                 if callbacks.parallel && matches!(e, RenderErr::Cut) {
                     out.truncate(start);
                 }

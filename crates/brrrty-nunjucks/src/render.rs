@@ -492,11 +492,11 @@ impl<'a> Renderer<'a> {
             } => {
                 for (cond, body) in branches {
                     if self.eval(cond, scope)?.truthy() {
-                        return self.exec(body, scope, out);
+                        return self.arm(body, scope, out);
                     }
                 }
                 match else_ {
-                    Some(body) => self.exec(body, scope, out),
+                    Some(body) => self.arm(body, scope, out),
                     None => Ok(()),
                 }
             }

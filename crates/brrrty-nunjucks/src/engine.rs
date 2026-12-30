@@ -306,7 +306,8 @@ impl Engine {
         source: &str,
     ) -> Result<Arc<Program>, NunjucksError> {
         let t = crate::parse_with(name, source, &self.shortcodes, self.options.lex)?;
-        let program = crate::compile::compile(name, path, &t.nodes).map_err(|e| e.named(name))?;
+        let program =
+            crate::compile::compile(name, path, &t.nodes, self).map_err(|e| e.named(name))?;
         Ok(Arc::new(program))
     }
 

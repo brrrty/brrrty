@@ -254,6 +254,8 @@ impl Renderer<'_> {
         // Only a `caller` keeps the frame it is written in.
         let lexical = if def.keep_frame {
             Lexical::Caller
+        } else if def.in_set {
+            Lexical::SetBlock
         } else {
             Lexical::Macro
         };
