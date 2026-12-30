@@ -28,7 +28,7 @@ pub(crate) use global::{GlobalData, load_global};
 pub use js::JsFileState;
 pub(crate) use js::{
     JsCalls, JsFilters, JsPage, JsSession, JsTemplateLoad, calls as js_calls, first_unusable,
-    keep_in_node, value_problem,
+    keep_in_node, page_begins, pages_begin, value_problem,
 };
 pub(crate) use rhai::{is_js, port_of};
 
