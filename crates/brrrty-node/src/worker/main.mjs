@@ -4403,6 +4403,16 @@ function noteListGiven(list) {
   listsGivenAgain.set(list, order);
 }
 
+// A `.11ty.js` template (or a permalink or computed function) calls the config's filters itself,
+// outside `runOnce`: what they give it is noted the same way (#1448). A promise gives one that
+// still rejects unhandled where nothing waits for it, as 11ty's does.
+function noteGivenBy(result) {
+  if (utilTypes.isPromise(result)) return result.then(noteGivenBy);
+  const list = unwrapProxy(result);
+  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list);
+  return result;
+}
+
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
 // show.
 function keptListChanged() {
@@ -8414,7 +8424,7 @@ function filterFunctions(who, brrrtys = false) {
             if (!(k in ctx) && inst[k] !== undefined) ctx[k] = inst[k];
           }
         }
-        return own.apply(ctx, args);
+        return noteGivenBy(own.apply(ctx, args));
       };
       continue;
     }
