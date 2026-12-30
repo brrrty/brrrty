@@ -1456,6 +1456,11 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_WALK_WHY");
         }
+        if brrrty_js::follow::requested(root) {
+            cmd.env("BRRRTY_JS_TAG_WRITES", "follow");
+        } else {
+            cmd.env_remove("BRRRTY_JS_TAG_WRITES");
+        }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
         }
@@ -1608,6 +1613,13 @@ impl Worker {
 
     /// This build was sent back: it runs again as `walk` says, and this folder's next ones walk.
     fn sent_back(&self, walk: Walk) {
+        if walk.follow_writes {
+            brrrty_js::follow::request(&self.root);
+            // A build that was already walking has to hear that again.
+            if walk.only_follows_writes() && !self.started_walking {
+                return;
+            }
+        }
         if let Some(m) = &self.memo {
             let walk = Walk {
                 why: format!("this folder's last build was sent back: {}", walk.why),
@@ -3297,11 +3309,9 @@ impl Worker {
         if let Some(why) = reply.get("again") {
             // The worker froze the data files' values and can't vouch for
             // what it then saw: this folder's builds walk them from now on.
-            self.sent_back(Walk::asked(why, &reply));
-            let again = format!(
-                "the JavaScript worker has to check the data files' values after every call ({})",
-                why.as_str().unwrap_or("")
-            );
+            let walk = Walk::asked(why, &reply);
+            let again = walk.again();
+            self.sent_back(walk);
             if trace() {
                 eprintln!("note: the build is made again: {again}");
             }
@@ -3887,10 +3897,7 @@ impl Worker {
                 self.sent_back(walk.clone());
                 // Without the check nothing would have said so.
                 brrrty_js::order_check::decided(&self.root);
-                let again = format!(
-                    "the JavaScript worker has to check the data files' values after every call ({})",
-                    walk.why
-                );
+                let again = walk.again();
                 if trace() {
                     eprintln!("note: the build is made again: {again}");
                 }

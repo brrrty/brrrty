@@ -71,6 +71,15 @@ impl Site {
 
     /// Builds with the npm `modules`; what it said, and whether it succeeded.
     fn build(&self, modules: Option<&Path>) -> (bool, String) {
+        self.build_with(modules, &[])
+    }
+
+    /// As `build`, saying why a build was made again.
+    fn build_traced(&self, modules: Option<&Path>) -> (bool, String) {
+        self.build_with(modules, &[("BRRRTY_JS_TRACE", "1")])
+    }
+
+    fn build_with(&self, modules: Option<&Path>, env: &[(&str, &str)]) -> (bool, String) {
         if let Some(m) = modules {
             std::os::unix::fs::symlink(m, self.0.path().join("node_modules")).unwrap();
         }
@@ -80,6 +89,7 @@ impl Site {
             .env_remove("BRRRTY_NODE")
             .env_remove("SOURCE_DATE_EPOCH")
             .env("COLUMNS", "1000")
+            .envs(env.iter().copied())
             .output()
             .expect("run brrrty");
         let text = format!(
@@ -1410,6 +1420,38 @@ fn a_template_rendered_in_node_costs_one_request() {
     let (ended, text) = renders_ended(&s, &m);
     assert!(!ended, "{text}");
     assert_eq!(s.page("a/index.html"), "<HI>");
+}
+
+/// Keeping track of what a render reads costs time on every read (brrrty#1398), so a build does it
+/// only where a tag writes: from the start where its source shows that, and else once it has, by
+/// being run again.
+#[test]
+fn reads_are_tracked_only_where_a_tag_writes() {
+    let Some(m) = packages() else { return };
+    const AGAIN: &str = "the build is made again: a tag writes to an object in the page's data";
+    const TRACKED: &str = "what renders read is tracked";
+    let build = |config: &str, body: &str| {
+        let data = ("_data/box.json", r#"{ "a": "A" }"#);
+        let s = Site::new(config, "", &[data, ("a.liquid", body)]);
+        let (ok, text) = s.build_traced(Some(&m));
+        assert!(ok, "{text}");
+        (s.page("a/index.html"), text)
+    };
+
+    let (page, text) = build(HI, "{% hi %}{{ box.a }}");
+    assert_eq!(page, "HIA");
+    assert!(!text.contains(AGAIN) && !text.contains(TRACKED), "{text}");
+
+    let (page, text) = build(SET, "{% set box a B %}{{ box.a }}");
+    assert_eq!(page, "B");
+    assert!(!text.contains(AGAIN) && text.contains(TRACKED), "{text}");
+
+    // The write is in a function the tag calls, which its source doesn't show.
+    let hidden = r#"const put = (o) => { o.a = "B"; };
+        c.addLiquidTag("put", () => ({ render(ctx) { put(ctx.getSync(["box"])); return ""; } }));"#;
+    let (page, text) = build(hidden, "{% put %}{{ box.a }}");
+    assert_eq!(page, "B");
+    assert!(text.contains(AGAIN) && text.contains(TRACKED), "{text}");
 }
 
 /// Brrrty looks through what the site clones for the page's data. sharp clones its options, an

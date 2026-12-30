@@ -150,7 +150,7 @@ function navigationReply(fn, args) {
     return menu(known.replies);
   }
   // Where tags may write to a page's data, more is noted of a read than `itemKeys`.
-  if (writesFollowed || S().itemKeys.size > 0) return null;
+  if (writesTracked || S().itemKeys.size > 0) return null;
   const read = navigationRead(list);
   if (read === null) return null;
   if (known === undefined || !sameList(known.read, read)) {
