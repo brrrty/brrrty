@@ -310,7 +310,11 @@ pub fn render(results: &[SiteResult]) -> String {
         .collect();
     if !varying.is_empty() {
         let _ = writeln!(out, "\n## 11ty's own builds vary\n");
-        out.push_str("Brrrty's output is equal, in every file, to one of 11ty's builds.\n\n");
+        out.push_str(
+            "Files that aren't the same in each of 11ty's builds. Where a site counts as identical, \
+             each of Brrrty's files is as one build wrote it, or is a picture that 11ty writes \
+             in more than one way.\n\n",
+        );
         for (r, c) in varying {
             let files: Vec<_> = c.varies.iter().take(8).map(|p| format!("`{p}`")).collect();
             let _ = writeln!(out, "- {}: {}", r.slug, files.join(", "));

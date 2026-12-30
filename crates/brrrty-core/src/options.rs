@@ -1532,7 +1532,7 @@ pub struct CollectionError {
     /// What its function wrote onto its items, however it failed: Brrrty takes none of it, and
     /// refuses what reads it.
     pub lost: Vec<brrrty_js::functions::LostWrite>,
-    /// The earlier collections whose lists its function changed in place: 11ty shows the change in
+    /// The earlier collections with a list or object its function changed in place: 11ty shows the change in
     /// them, and Brrrty has them as they were, so it refuses what reads one.
     pub changed_lists: std::collections::BTreeSet<String>,
 }
