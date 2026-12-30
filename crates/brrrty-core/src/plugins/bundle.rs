@@ -8,11 +8,10 @@
 //! newline. Works in Nunjucks and Liquid.
 //!
 //! Options read: `toFileDirectory` and `getBundleFileUrl` (the code goes to a file named by a
-//! hash of it), `outputFileExtension`, `hoist`, and `bundleHtmlContentFromSelector`, which moves
-//! the content of matching elements into the bundle (a posthtml step) and makes the bundle
-//! "delayed": its placeholders are swapped in after the page's posthtml pass, before the config's
-//! transforms ([`Swap::AfterPosthtml`]). `delayed: true` (with or without a selector) swaps them
-//! after the config's own transforms instead ([`Swap::AfterTransforms`]) and ahead of its plugins':
+//! hash of it), `outputFileExtension`, `hoist`, `bundleHtmlContentFromSelector`, which moves
+//! the content of matching elements into the bundle (a posthtml step), and `delayed`. A
+//! `delayed` bundle, which any bundle with a selector is too, has its placeholders swapped in
+//! after the config's own transforms ([`Swap::AfterTransforms`]) and ahead of its plugins':
 //! the former see the placeholder, the latter the code. A bundle's own `transforms` run over its code at each `getBundle` and
 //! `getBundleFileUrl`. Not supported (named refusal): `shortcodeName`.
 
@@ -177,9 +176,7 @@ fn matches_selector(e: &Element, selectors: &[Selector]) -> bool {
 pub enum Swap {
     /// Before the posthtml pass (the default).
     Now,
-    /// After the posthtml pass, before the config's transforms: a bundle with a selector.
-    AfterPosthtml,
-    /// After the config's own transforms, before its plugins': `delayed: true`, whether or not there is a selector.
+    /// After the config's own transforms, before its plugins': a `delayed` bundle.
     AfterTransforms,
 }
 
@@ -187,8 +184,6 @@ impl Swap {
     fn of(b: &JsBundle) -> Swap {
         if b.delayed {
             Swap::AfterTransforms
-        } else if b.selector.is_some() {
-            Swap::AfterPosthtml
         } else {
             Swap::Now
         }
@@ -825,7 +820,7 @@ impl Bundles {
     }
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
-    /// `url` collected. A bundle with a selector waits for [`finish`](Self::finish). `page` is
+    /// `url` collected. A `delayed` bundle waits for [`finish_delayed`](Self::finish_delayed). `page` is
     /// the page's `page` data, which names that `url`.
     pub fn resolve(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace(page, html, Swap::Now, false, false)
@@ -836,11 +831,7 @@ impl Bundles {
     /// for a bundle's file (`getBundleFileUrl`) writes the file for the code collected so far.
     /// `page` is the post's `page` data.
     pub fn resolve_entry(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace_entry(page, html, Swap::Now)
-    }
-
-    fn replace_entry(&self, page: &Value, html: String, stage: Swap) -> Result<String, String> {
-        self.replace(page, html, stage, true, false)
+        self.replace(page, html, Swap::Now, true, false)
     }
 
     /// For a feed's entry or a page, the swap of only the file placeholders (`getBundleFileUrl`) in `html`,
@@ -849,19 +840,6 @@ impl Bundles {
     /// transforms see `page` as `this.page`.
     pub fn finish_files(&self, page: &Value, html: String) -> Result<String, String> {
         self.replace(page, html, Swap::AfterTransforms, true, true)
-    }
-
-    /// After the page's posthtml pass, before the config's transforms: the swap for the bundles
-    /// with a selector (not `delayed`). The page keeps what it collected when a `delayed` bundle
-    /// is still to come. `page` is the page's `page` data.
-    pub fn finish(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace(page, html, Swap::AfterPosthtml, false, false)
-    }
-
-    /// [`finish`](Self::finish) for a feed's entry, as [`resolve_entry`](Self::resolve_entry)
-    /// (`page`: the post's).
-    pub fn finish_entry(&self, page: &Value, html: String) -> Result<String, String> {
-        self.replace_entry(page, html, Swap::AfterPosthtml)
     }
 
     /// The last bundle stage, after the config's own transforms: the swap for the `delayed` bundles, and the
