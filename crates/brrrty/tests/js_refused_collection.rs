@@ -1043,7 +1043,7 @@ fn a_page_tried_in_several_orders_has_its_functions_proven_at_once() {
     let out = text(&build);
     assert!(build.status.success(), "{out}");
     let marked: String = (0..800).map(|i| format!("{i}!")).collect();
-    assert_eq!(written(&t, "r/index.html"), Some(format!("249!{marked}")));
+    assert_eq!(written(&t, "r/index.html"), Some(format!("250!{marked}")));
 }
 
 #[test]
