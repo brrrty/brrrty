@@ -815,6 +815,11 @@ impl Writer<'_> {
     /// `name` is its key: on most pages it is the same as on the page before, which is seen without
     /// writing it.
     fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
+        // One the worker has already (a data file's, which the pages share) is referred to by its
+        // id: nothing of it is compared or written.
+        if ptr_of(x).is_some_and(|p| self.table.ids.contains_key(&p)) {
+            return self.value(x, Place::Definition, out);
+        }
         let ids = self.table.flags.len();
         let of = copies::original(x);
         if let Some(last) = self.table.last_held.get_mut(name)
@@ -1521,6 +1526,23 @@ mod tests {
                 assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
             }
         }
+    }
+
+    /// Pages that hold one list or object, as they hold what a data file gave: it crosses with the
+    /// first of them, and the others only refer to it, without looking through it (a large one
+    /// times many pages is the build).
+    #[test]
+    fn a_large_value_pages_share_crosses_once_and_is_not_looked_through_again() {
+        const PAGES: usize = 20;
+        let shared = value(graph());
+        let pages: Vec<Value> = (0..PAGES).map(|n| page_with(n, shared.clone())).collect();
+        COMPARED.with(|c| c.set(0));
+        let lines = sent(&mut Table::default(), &Value::Array(Arc::new(pages)));
+        assert_eq!(lines.len(), 2, "its text, then the list");
+        assert_eq!(lines.concat().matches("\"id\":39,").count(), 1);
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), 1);
+        assert_eq!(lines[1].matches("\"graph\":{\"$R\":").count(), PAGES - 1);
+        assert_eq!(COMPARED.with(|c| c.get()), 0);
     }
 
     /// The reader of Node's replies knows which values are copies of one another.
