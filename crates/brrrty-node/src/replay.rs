@@ -853,7 +853,7 @@ fn compare_together(
     let mut added = Vec::with_capacity(order.len());
     for (&i, reply) in order.iter().zip(replies) {
         let r = &calls.records[i];
-        let (first, adds) = apart(result(&r.body));
+        let (first, adds) = apart(result(&r.body.text()));
         added.push(adds);
         if !r.unchecked && !same(&first, reply) {
             return Err(Failure::Differs(
@@ -980,7 +980,11 @@ impl Calls {
     /// ([`Together`]).
     fn adds(&self, i: usize) -> Option<usize> {
         let r = &self.records[i];
-        let (_, page) = r.text.split_once(ADDS).filter(|_| r.op == "pageCall")?;
+        if r.op != "pageCall" {
+            return None;
+        }
+        let text = r.text.text();
+        let (_, page) = text.split_once(ADDS)?;
         let end = page.find(|c: char| !c.is_ascii_digit());
         page[..end.unwrap_or(page.len())].parse().ok()
     }
@@ -991,7 +995,7 @@ impl Calls {
         let r = &self.records[i];
         let mut used = Vec::new();
         if r.names_made {
-            handles_in(&parse(&r.text), &mut used, true);
+            handles_in(&parse(&r.text.text()), &mut used, true);
         }
         for root in &r.dynamic {
             if let Some(d) = self.dynamic.get(root) {
@@ -1115,7 +1119,7 @@ impl Calls {
                 let r = &self.records[i];
                 if r.made {
                     let mut out = Vec::new();
-                    handles_in(&parse(&r.body), &mut out, false);
+                    handles_in(&parse(&r.body.text()), &mut out, false);
                     made.extend(out.into_iter().filter(|h| *h >= self.load_handles));
                 }
             }
@@ -1127,7 +1131,7 @@ impl Calls {
 /// What makes two records the same call: the function and what it was given. The rest of the
 /// request says which page asks.
 fn call_key(r: &Record) -> (Option<u32>, String) {
-    let args = parse(&r.text).get("args").map(Json::to_string);
+    let args = parse(&r.text.text()).get("args").map(Json::to_string);
     (r.handle, args.unwrap_or_default())
 }
 
@@ -1300,6 +1304,7 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
 
 /// How many requests may be on their way before their replies are read.
 const AHEAD: usize = 512;
+const AHEAD_BYTES: usize = 8 << 20;
 
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
@@ -1357,9 +1362,9 @@ fn ahead(
                         &Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::End => break,
                         Step::Together(order) => {
-                            let texts = order
-                                .iter()
-                                .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
+                            let texts = order.iter().map(|&i| {
+                                (calls.records[i].text.text().into_owned(), calls.feed(i))
+                            });
                             let (id, line) = w.line_for(&together_text(texts), None);
                             ids.push_back(id);
                             line
@@ -1375,10 +1380,11 @@ fn ahead(
                             let text: &str = if !r.left.is_empty() {
                                 let (t, want) = from_left(r, &mut moved);
                                 wants.push_back(want);
-                                own = t;
+                                own = Cow::Owned(t);
                                 &own
                             } else {
-                                &r.text
+                                own = r.text.text();
+                                &own
                             };
                             let (id, line) = w.line_for(text, calls.feed(i));
                             if !r.one_way {
@@ -1477,7 +1483,7 @@ fn ahead(
                     }
                     true
                 } else {
-                    r.unchecked || same_body(&got.body, &r.body)
+                    r.unchecked || same_reply(&got.body, r)
                 };
                 if let Err(f) = handed.judge(r, &got.body, same) {
                     break 'all Err(f);
@@ -1522,7 +1528,7 @@ impl Handed {
     /// Whether the replay may go on after a reply. `same`: it is the first run's.
     fn judge(&mut self, r: &Arc<Record>, got: &str, same: bool) -> Result<(), Failure> {
         let both = |key: &str| {
-            [&*r.body, got]
+            [&*r.body.text(), got]
                 .iter()
                 .all(|body| parse(body).get(key).is_some_and(|v| !v.is_null()))
         };
@@ -1735,7 +1741,7 @@ impl State<'_> {
         let mut texts = Vec::with_capacity(order.len());
         for &i in order {
             texts.push((
-                self.request(w, i, &self.calls.records[i].text)?,
+                self.request(w, i, &self.calls.records[i].text.text())?,
                 self.calls.feed(i),
             ));
         }
@@ -1754,7 +1760,7 @@ impl State<'_> {
             let (text, want) = from_left(r, &mut self.moved);
             (Cow::Owned(text), want)
         } else {
-            (Cow::Borrowed(&*r.text), Json::Null)
+            (r.text.text(), Json::Null)
         };
         let text = &self.request(w, i, &plain)?;
         if r.one_way {
@@ -1783,9 +1789,9 @@ impl State<'_> {
             }
             true
         } else if r.made || got.made {
-            self.same(&result(&r.body), &result(&got.body))
+            self.same(&result(&r.body.text()), &result(&got.body))
         } else {
-            same_body(&got.body, &r.body)
+            same_reply(&got.body, r)
         };
         self.handed.judge(r, &got.body, same)?;
         self.forgotten(w, &got)
@@ -1861,13 +1867,13 @@ fn from_left(r: &Record, moved: &mut HashSet<u64>) -> (String, Json) {
         .iter()
         .filter(|m| id(m).is_some_and(|l| moved.contains(&l)))
         .collect();
-    let text = match r.text.strip_prefix('{') {
+    let text = match r.text.text().strip_prefix('{') {
         Some(rest) if !given.is_empty() => {
             format!("{{\"left\":{},{rest}", json!(given))
         }
-        _ => r.text.to_string(),
+        _ => r.text.text().into_owned(),
     };
-    let mut want = result(&r.body);
+    let mut want = result(&r.body.text());
     if let Json::Object(o) = &mut want
         && let Some(Json::Array(mut moves)) = o.remove("moves")
     {
@@ -1888,6 +1894,11 @@ fn same_body(a: &str, b: &str) -> bool {
         return true;
     }
     same_result(&result(a), &result(b))
+}
+
+/// [`same_body`] of a reply and the first run's.
+fn same_reply(got: &str, r: &Record) -> bool {
+    r.body.is(got) || same_body(got, &r.body.text())
 }
 
 /// [`same_body`] of two replies as [`result`] gives them.
@@ -1921,10 +1932,10 @@ fn difference(r: &Record, got: &str) -> String {
             _ => j.to_string(),
         }
     };
-    let (mut first, mut second) = (full(&r.body), full(got));
+    let (mut first, mut second) = (full(&r.body.text()), full(got));
     if first == second {
         // The values print the same, so the reply differs elsewhere: show all of each.
-        (first, second) = (r.body.to_string(), got.to_string());
+        (first, second) = (r.body.text().into_owned(), got.to_string());
     }
     // Where the two first differ, in characters. A difference past the
     // short prefix shown for each would otherwise read as two equal texts.
@@ -2018,8 +2029,8 @@ mod difference_tests {
             page: None,
             op: "render",
             handle: None,
-            text: "".into(),
-            body: body.into(),
+            text: Arc::<str>::from("").into(),
+            body: Arc::<str>::from(body).into(),
             clock: None,
             made: false,
             dynamic: Vec::new(),
