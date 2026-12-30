@@ -3938,9 +3938,10 @@ impl Worker {
     }
 
     /// Why the order check has to say what the pages show of the lists the config keeps, if it
-    /// has to: one changed, or one may have where no call can tell. With it, whether that is all
-    /// it takes for no later build to leave the check out
+    /// has to: one changed, or a function was called that the last check didn't see ([`unchecked`]).
+    /// With it, whether that is all it takes for no later build to leave the check out
     /// ([`brrrty_js::order_check::decided`]): only the check tells whether a page shows a change.
+    /// It also keeps which functions were called, for the record.
     fn kept_lists_change(&mut self) -> Result<Option<(String, bool)>, RuntimeFailure> {
         // A call that was given none may have changed one, and no reply told. A list that only
         // loops show is followed by no render at all.
