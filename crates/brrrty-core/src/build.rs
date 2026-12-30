@@ -6306,7 +6306,7 @@ fn build_once(
         // 11ty starts every page's function at once, so what one that waits finds afterwards, and
         // what a page's second finds, is what all of them left: the order check starts them so too.
         // Where they wrote, in each order 11ty may; else in two, which its replays take with no more
-        // loads.
+        // loads, and then in one for each other page it may start last, in a Node already loaded.
         let second_key = prepared.iter().any(|p| {
             let functions = p.deferred.iter().filter(|d| d.is_function());
             functions.count() > 1
@@ -6321,7 +6321,9 @@ fn build_once(
                 .collect();
             match (&add_orders, &order_unknown.pages) {
                 (Some(orders), Some(_)) if added.is_empty() => {
-                    c.starts(orders.two_page_orders(pages, &page_entry));
+                    let (two, again) = orders.two_page_orders(pages, &page_entry);
+                    c.starts(two);
+                    c.starts_again(again);
                 }
                 (Some(orders), Some(_)) => c.starts(orders.start_orders(&pages, &page_entry)),
                 // Known: these calls were made in it.

@@ -150,6 +150,8 @@ pub(crate) struct Calls {
     /// The orders 11ty may start the calls of [`Together`] in, by the numbers of their pages, when
     /// one of them wrote (see [`brrrty_js::runtime::JsRuntime::starts`]).
     pub starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// See [`brrrty_js::runtime::JsRuntime::starts_again`].
+    pub starts_again: Option<Arc<Vec<Vec<usize>>>>,
     /// The last of `records` aren't made yet.
     pub planned: Option<Arc<Planned>>,
     /// What to compare once every call is made.
@@ -380,20 +382,12 @@ impl Handle {
                     if start >= many {
                         return Ok(Vec::new());
                     }
-                    // All it is sent is known already.
-                    let (tx, rx) = mpsc::channel();
-                    let ahead = calls.lines.iter().filter(|l| l.goes_ahead());
-                    let _ = tx.send(Msg::Loads(loads.clone()));
-                    for line in ahead {
-                        let _ = tx.send(Msg::Line(line.text.clone()));
-                    }
-                    let _ = tx.send(Msg::Run(calls.clone()));
                     let orders = Orders {
                         reverse: !calls.serial,
                         start,
                         only_start: true,
                     };
-                    let done = work(&boot, orders, rx, live, cancelled);
+                    let done = alone(&boot, &loads, &calls, orders, live, cancelled);
                     if done.is_err() {
                         // One is enough.
                         next.store(many, Ordering::SeqCst);
@@ -548,7 +542,7 @@ fn work(
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
         Ok(Msg::Loads(loads)) => {
-            let out = work_with(&mut w, &loads, orders, rx, live, cancelled);
+            let out = work_with(&mut w, boot, &loads, orders, rx, live, cancelled);
             // Stopped in the middle of a write, it would leave the file empty, whether the check
             // is done or the build has no more use for it. A Node that can't answer has nothing
             // left to finish.
@@ -599,7 +593,8 @@ fn finish_writes(w: &mut Worker) {
 
 fn work_with(
     w: &mut Worker,
-    loads: &Loads,
+    boot: &Boot,
+    loads: &Arc<Loads>,
     orders: Orders,
     rx: Receiver<Msg>,
     live: &Mutex<Live>,
@@ -671,6 +666,26 @@ fn work_with(
                     if let (Some(noted), Ok(_), false) = (&calls.noted, &done, orders.only_start) {
                         noted.compare(w)?;
                     }
+                    // Once, by the replay every build has, after all it compares: what these calls
+                    // leave behind can't change that.
+                    if done.is_ok() && !orders.only_start && !orders.reverse {
+                        let apart = starts_again(w, &calls, cancelled);
+                        if let Some(start) = apart {
+                            // The same calls made twice in one Node may differ for that alone.
+                            let fresh = Orders {
+                                reverse: !calls.serial,
+                                start,
+                                only_start: true,
+                            };
+                            if locked(live).site_code {
+                                finish_writes(w);
+                            }
+                            w.stop();
+                            *locked(live) = Live::default();
+                            let calls = Arc::new(calls.started_over());
+                            alone(boot, loads, &calls, fresh, live, cancelled)?;
+                        }
+                    }
                     return done;
                 }
                 // The renders to compare from the order they left are the layouts': none so far.
@@ -680,6 +695,57 @@ fn work_with(
             Err(_) => return Ok(Vec::new()),
         }
     }
+}
+
+/// How many calls [`starts_again`] may make beyond one order's: it takes as many of the orders as
+/// that allows, and one however large the site is.
+const MOST_AGAIN: usize = 10_000;
+
+/// Make the calls that 11ty starts at once in each of [`Calls::starts_again`], in a Node that has
+/// made them already. Gives the first order (as [`Orders::start`] counts them) that doesn't give
+/// what the build got.
+fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option<usize> {
+    let (starts, again) = (calls.starts.as_deref()?, calls.starts_again.as_deref()?);
+    if !calls.plain() {
+        return None;
+    }
+    let all: Vec<usize> = (0..calls.records.len()).collect();
+    let units = calls.units(&all, false);
+    let order = order_of(calls, &units, false);
+    for n in 0..again.len().min(MOST_STARTS) {
+        let Together {
+            before,
+            calls: at_once,
+        } = Together::of(calls, &units, &order, starts.len() + n);
+        if n > 0 && (n + 1) * at_once.len() > MOST_AGAIN {
+            break;
+        }
+        let mut steps: Vec<Step> = before.into_iter().map(Step::Call).collect();
+        steps.push(Step::Together(at_once));
+        if ahead(w, calls, &steps, &mut Vec::new(), cancelled).is_err() {
+            return Some(starts.len() + n);
+        }
+    }
+    None
+}
+
+/// A replay as far as the calls of [`Together`], in a Node of its own.
+fn alone(
+    boot: &Boot,
+    loads: &Arc<Loads>,
+    calls: &Arc<Calls>,
+    orders: Orders,
+    live: &Mutex<Live>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u64>, Failure> {
+    // All it is sent is known already.
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(Msg::Loads(loads.clone()));
+    for line in calls.lines.iter().filter(|l| l.goes_ahead()) {
+        let _ = tx.send(Msg::Line(line.text.clone()));
+    }
+    let _ = tx.send(Msg::Run(calls.clone()));
+    work(boot, orders, rx, live, cancelled)
 }
 
 fn unsure(f: Failure) -> Failure {
@@ -917,7 +983,9 @@ impl Together {
         let Some(pages) = calls.starts.as_deref() else {
             return out;
         };
-        let Some(pages) = pages.get(start).or(pages.first()) else {
+        let further = calls.starts_again.as_deref().map_or(&[][..], Vec::as_slice);
+        let at = start.checked_sub(pages.len()).and_then(|n| further.get(n));
+        let Some(pages) = pages.get(start).or(at).or(pages.first()) else {
             return out;
         };
         let place: HashMap<usize, usize> = pages.iter().enumerate().map(|(n, &p)| (p, n)).collect();
@@ -1251,6 +1319,30 @@ impl Calls {
             && self.records[self.replayed..]
                 .iter()
                 .all(|r| !r.made && !r.names_made && r.dynamic.is_empty())
+    }
+
+    /// These calls for a replay that has made none of them.
+    fn started_over(&self) -> Calls {
+        Calls {
+            records: self.records.clone(),
+            replayed: 0,
+            lines_sent: 0,
+            more: false,
+            contents_end: self.contents_end,
+            feeds: self.feeds.clone(),
+            load_handles: self.load_handles,
+            missed: self.missed.clone(),
+            encoded: self.encoded.clone(),
+            slowest: self.slowest,
+            dynamic: self.dynamic.clone(),
+            lines: self.lines.clone(),
+            dropped: self.dropped,
+            serial: self.serial,
+            starts: self.starts.clone(),
+            starts_again: self.starts_again.clone(),
+            planned: None,
+            noted: None,
+        }
     }
 
     /// The number of the page of record `i`, when it is one of the calls 11ty starts at once

@@ -873,6 +873,8 @@ pub struct Worker {
     starters: Vec<crate::replay::Handle>,
     /// See [`JsRuntime::starts`].
     starts: Option<Arc<Vec<Vec<usize>>>>,
+    /// See [`JsRuntime::starts_again`].
+    starts_again: Option<Arc<Vec<Vec<usize>>>>,
     /// See [`JsRuntime::computed_waited`].
     computed_waited: bool,
     /// How to start one more replay, and what it is told of the loads.
@@ -1545,6 +1547,7 @@ impl Worker {
             replays,
             starters: Vec::new(),
             starts: None,
+            starts_again: None,
             computed_waited: false,
             boot,
             loaded: None,
@@ -3391,6 +3394,7 @@ impl Worker {
             dropped: self.dropped,
             serial: self.serial,
             starts: self.starts.clone(),
+            starts_again: self.starts_again.clone(),
             planned: None,
             noted: None,
         };
@@ -3717,6 +3721,7 @@ impl Worker {
                 dropped: w.dropped,
                 serial: w.serial,
                 starts: w.starts.clone(),
+                starts_again: w.starts_again.clone(),
                 planned: None,
                 noted: noted.clone(),
             });
@@ -4890,6 +4895,10 @@ impl JsRuntime for Worker {
 
     fn computed_waited(&self) -> bool {
         self.computed_waited
+    }
+
+    fn starts_again(&mut self, orders: Vec<Vec<usize>>) {
+        self.starts_again = Some(Arc::new(orders));
     }
 
     fn starts(&mut self, orders: Vec<Vec<usize>>) {

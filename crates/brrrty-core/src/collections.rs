@@ -903,15 +903,20 @@ impl AddOrders {
 
     /// Two of [`AddOrders::page_orders`], the ones most unlike each other that have the first: as
     /// many as the order check's two replays take, however many there are. `pages` when they can't be
-    /// told.
-    pub fn two_page_orders(&self, pages: Vec<usize>, of: &[usize]) -> Vec<Vec<usize>> {
+    /// told. With them, of the rest, one for each page that neither of those two ends with: the last
+    /// page is the one whose variable the others find.
+    pub fn two_page_orders(
+        &self,
+        pages: Vec<usize>,
+        of: &[usize],
+    ) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
         let mut orders = self.page_orders(&pages, of).into_iter();
         let Some(first) = orders.next() else {
-            return vec![pages];
+            return (vec![pages], Vec::new());
         };
         let place: HashMap<usize, usize> = first.iter().enumerate().map(|(n, &p)| (p, n)).collect();
-        // How far the pages are from where the first has them. The last page is the one whose
-        // variable the others find, so an order that ends with another one goes before the rest.
+        // How far the pages are from where the first has them. An order that ends with another page
+        // goes before the rest.
         let unlike = |o: &Vec<usize>| {
             let far: usize = o
                 .iter()
@@ -920,8 +925,13 @@ impl AddOrders {
                 .sum();
             (o.last() != first.last(), far)
         };
-        let other = orders.max_by_key(unlike);
-        std::iter::once(first).chain(other).collect()
+        let mut rest: Vec<Vec<usize>> = orders.collect();
+        let other = (0..rest.len()).max_by_key(|&n| unlike(&rest[n]));
+        let other = other.map(|n| rest.remove(n));
+        let two: Vec<Vec<usize>> = std::iter::once(first).chain(other).collect();
+        let mut ends: HashSet<usize> = two.iter().filter_map(|o| o.last().copied()).collect();
+        rest.retain(|o| o.last().is_some_and(|&last| ends.insert(last)));
+        (two, rest)
     }
 
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
