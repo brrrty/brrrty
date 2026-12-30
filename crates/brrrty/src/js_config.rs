@@ -1069,7 +1069,13 @@ fn add_filters(
                     } else {
                         config.collections.push(brrrty_core::ConfigCollection {
                             name: name.clone(),
-                            run: js_collection(*h, &name, shown),
+                            run: js_collection(
+                                *h,
+                                &name,
+                                shown,
+                                (get(f, "mayWrite") != Some(&Value::Bool(false)))
+                                    .then(|| config.js_stopped.clone()),
+                            ),
                             holds_list: get(f, "givesList") != Some(&Value::Bool(true)),
                         });
                     }
@@ -1476,13 +1482,34 @@ fn bundle_transform(
 }
 
 /// A collection a JS config added: the function runs in Node over the items
-/// of the pages added so far (see `addCollection` in the worker's config).
-fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_core::CollectionFn {
+/// of the pages added so far (see `addCollection` in the worker's config). `stopped` when it may
+/// write onto them.
+fn js_collection(
+    h: brrrty_js::FnHandle,
+    name: &str,
+    shown: &Path,
+    stopped: Option<std::sync::Arc<brrrty_core::StoppedCallbacks>>,
+) -> brrrty_core::CollectionFn {
     use brrrty_core::{CollectionError, CollectionFailure, codes};
     use brrrty_js::functions::{Settle, This, note_lost_writes, take_lost_writes};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
+    let of = name.clone();
+    /// Which call of the callback this is.
+    enum Call {
+        /// The one 11ty makes.
+        First,
+        /// In each of these orders the pages may have been added in.
+        Trial(Vec<Vec<usize>>),
+        /// Only for what it writes: its result is always a failure.
+        Writes,
+    }
+    type CallOf<'a> = dyn Fn(
+            &brrrty_core::CollectionInput,
+            Call,
+        ) -> Result<brrrty_core::CollectionOutput, CollectionFailure>
+        + 'a;
     #[allow(clippy::result_large_err)]
-    let call = move |input: &brrrty_core::CollectionInput, orders: Option<Vec<Vec<usize>>>| {
+    let call = move |input: &brrrty_core::CollectionInput, kind: Call| {
         let failed = |why: String| {
             CollectionFailure::Failed(
                 Problem::error(
@@ -1554,12 +1581,16 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .collect(),
         );
         // The orders to try the callback in, when this is a trial.
-        let trial = orders.is_some();
-        let orders = orders.map_or(Value::Undefined, |orders| {
-            let numbers =
-                |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
-            list(orders.into_iter().map(numbers).collect())
-        });
+        let (orders, trial) = match kind {
+            Call::First => (Value::Undefined, Value::Bool(false)),
+            Call::Trial(orders) => {
+                let numbers =
+                    |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
+                let orders = list(orders.into_iter().map(numbers).collect());
+                (orders, Value::Bool(true))
+            }
+            Call::Writes => (Value::Undefined, Value::String("writes".into())),
+        };
         let this = Value::Undefined;
         caller
             .call(
@@ -1573,7 +1604,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     unordered,
                     by_date,
                     Value::Bool(input.tied_dates),
-                    Value::Bool(trial),
+                    trial,
                     undated_paths,
                     undated_tags,
                 ],
@@ -1607,16 +1638,20 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     // sort). The trial is a render of its own in the replay check: what it finds the first call
     // left isn't 11ty's.
     #[allow(clippy::result_large_err)]
-    let attempt = move |input: &brrrty_core::CollectionInput| {
+    let attempt = |call: &CallOf<'_>,
+                   input: &brrrty_core::CollectionInput,
+                   was_stopped: &mut bool| {
         let only_the_list = |refused: Result<_, CollectionFailure>, lists| match refused {
             Err(CollectionFailure::Failed(p)) => Err(CollectionFailure::OnlyTheList(p, lists)),
             other => other,
         };
-        let first = call(input, None);
+        let first = call(input, Call::First);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionFailure::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
             _ => false,
         };
+        // By what Brrrty couldn't give it: the order, or a page it has no place for.
+        *was_stopped = asked_order || matches!(first, Err(CollectionFailure::Undated(_)));
         if !asked_order {
             return first;
         }
@@ -1629,7 +1664,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let Some(orders) = input.other_orders() else {
             return first;
         };
-        match call(input, Some(orders)) {
+        match call(input, Call::Trial(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
             // is what to change, and the text says how.
             Err(CollectionFailure::Failed(p))
@@ -1671,9 +1706,22 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let _collection = brrrty_js::functions::CollectionGuard::enter();
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
-        let result = attempt(input);
+        if let Some(s) = stopped.as_ref().filter(|s| s.learns(&of)) {
+            // In the place of the call 11ty makes, so it finds what 11ty's does. No page is made of
+            // this pass.
+            let result = call(input, Call::Writes);
+            let lost = take_lost_writes();
+            s.learned(&of, &lost);
+            return result.map_err(|why| CollectionError { why, lost });
+        }
+        let mut was_stopped = false;
+        let result = attempt(&call, input, &mut was_stopped);
         // The one place a failure gets what the calls behind it wrote, the trial's too.
-        let lost = take_lost_writes();
+        let mut lost = take_lost_writes();
+        // The callback didn't get to all it writes, and 11ty runs all of it.
+        if let Some(s) = stopped.as_ref().filter(|_| was_stopped && result.is_err()) {
+            lost.extend(s.stopped(&of, input.pages.len()));
+        }
         result.map_err(|why| CollectionError {
             why: match why {
                 // A call that lost writes did more than list pages.

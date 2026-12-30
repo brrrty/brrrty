@@ -1637,6 +1637,7 @@ fn note_change(name: &str, why: &str, values: Vec<Value>, dates: Vec<f64>, other
         why: why.to_string(),
         function: Some(format!("`{name}()`")),
         handed: Vec::new(),
+        every_collection: false,
         values,
         dates,
         other,
