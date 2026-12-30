@@ -540,3 +540,44 @@ export default function (eleventyConfig) {
     let page = fs::read_to_string(t.path().join("_site/p0/index.html")).unwrap();
     assert_eq!(page.trim(), format!("{}5?", "a??".repeat(5)));
 }
+
+/// To see whether a filter's helper is always the same, the worker reads the script's text, for which
+/// it has to turn V8's debugger on. That goes over every script Node has loaded, so it is done once and
+/// not once for each file with filters.
+#[test]
+fn the_debugger_is_turned_on_once_for_the_filters_of_many_files() {
+    if !has_node() {
+        return;
+    }
+    let files = 6;
+    let imports: String = (0..files)
+        .map(|i| format!("import f{i} from \"./filters/f{i}.js\";\n"))
+        .collect();
+    let calls: String = (0..files).map(|i| format!("  f{i}(c);\n")).collect();
+    let config = format!(
+        "{imports}export default function (c) {{\n{calls}  return {{ dir: {{ input: \"src\" }} }};\n}}\n"
+    );
+    let used: String = (0..files)
+        .map(|i| format!("{{{{ \"x\" | f{i} }}}}"))
+        .collect();
+    let t = site(&config, &many_pages(40, &used));
+    fs::create_dir(t.path().join("filters")).unwrap();
+    for i in 0..files {
+        fs::write(
+            t.path().join(format!("filters/f{i}.js")),
+            format!(
+                "const mark = (s) => s + \"{i}\";\nexport default (c) => c.addFilter(\"f{i}\", (s) => mark(s));\n"
+            ),
+        )
+        .unwrap();
+    }
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // All of them were proven, each by its own script.
+    for i in 0..files {
+        assert!(calls_of(&out, i) <= 10, "filter {i}\n{out}");
+    }
+    let times = out.matches("note: the debugger was turned on").count();
+    assert_eq!(times, 1, "{out}");
+}

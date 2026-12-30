@@ -952,10 +952,12 @@ if (/(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-
 // Whether CommonJS source text (or a function body) is strict as a whole:
 // its directive prologue has "use strict". The common spellings are read
 // from the text: nothing before the first statement but white space and
-// comments, then plain strings each closed by `;`. Anything else that
-// starts with a string is decided by the parser, since whether a string
-// is a directive depends on what follows it (`"use strict"\n,0;` is an
-// expression).
+// comments, then plain strings each closed by `;`, or by the end of the line
+// where the next one starts with a word or a string, which can't go on with an
+// expression (but for `in` and `instanceof`). Anything else that starts with a
+// string is decided by the parser, since whether a string is a directive depends
+// on what follows it (`"use strict"\n,0;` is an expression).
+const NEXT_STATEMENT = /(?!in(?:stanceof)?(?![\w$]))[A-Za-z_$'"]/y;
 function isStrictSource(text) {
   const quick = strictByText(text);
   return quick === null ? strictByTree(text) : quick;
@@ -1002,9 +1004,14 @@ function strictByText(text) {
     }
     if (end >= text.length) return null;
     const after = skipBlank(text, end + 1);
-    if (after === -1 || text.charCodeAt(after) !== 59) return null;
+    if (after === -1) return null;
+    const closed = text.charCodeAt(after) === 59;
+    if (!closed) {
+      NEXT_STATEMENT.lastIndex = after;
+      if (!/[\n\r\u2028\u2029]/.test(text.slice(end + 1, after)) || !NEXT_STATEMENT.test(text)) return null;
+    }
     if (text.slice(i + 1, end) === "use strict") return true;
-    i = after + 1;
+    i = closed ? after + 1 : after;
   }
 }
 
@@ -1533,8 +1540,17 @@ const PACKAGE_FILE = /[\\/]node_modules[\\/]/;
 function tooLarge(source, file) {
   return source.length > LARGE && typeof file === "string" && PACKAGE_FILE.test(file) && MAY_DIFFER.test(source);
 }
-// `REQUIRES` for a file that isn't strict: these often load several files in one `var`.
-const SLOPPY_REQUIRES = /(?:^|[;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+// `REQUIRES` for a file that isn't strict: these often load several files in one `var`. The calls are
+// found first, then what is before each on its line: one pattern for both takes twenty times as long.
+const CALLS_REQUIRE = /require\(\s*(['"])([^'"\n]+)\1\s*\)/g;
+const BEFORE_REQUIRE = /(?:^|[\n;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?$/;
+function sloppyRequires(source) {
+  const names = [];
+  for (const m of source.matchAll(CALLS_REQUIRE)) {
+    if (BEFORE_REQUIRE.test(source.slice(Math.max(0, m.index - 200), m.index))) names.push(m[2]);
+  }
+  return names;
+}
 
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
@@ -1559,7 +1575,7 @@ function lookAhead(config) {
   followLoads(
     config,
     textOf,
-    (step, source) => Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]),
+    (step, source) => sloppyRequires(source),
     (step, source) => {
       if (!MAKES_FUNCTION.test(source) || (source.length > LARGE && PACKAGE_FILE.test(step.file))) return;
       try {
@@ -1572,7 +1588,7 @@ function lookAhead(config) {
   // Then by the text alone, which takes a small part of the time parsing does. Most sites that walk
   // have a file whose text shows why, and then nothing the other files hold matters.
   followLoads(config, textOf, (step, source) => {
-    const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
+    const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
     if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
     const ast = treeOf(step.file, source);
