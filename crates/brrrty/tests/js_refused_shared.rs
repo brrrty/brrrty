@@ -1638,6 +1638,13 @@ const READS: &str = r#"module.exports = function (c) {
 };
 "#;
 
+/// The templates `a` and `b`, and each way to read what was kept with the text 11ty has for it.
+type Kept = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
 /// `a` changes a value, `b` keeps it, `c` reads what was kept, in every way a value can be read.
 /// The expected text is 11ty 3.1.8's.
 #[test]
@@ -1650,7 +1657,7 @@ fn a_kept_value_is_read_in_any_way() {
     let (empty, keep_empty) = ("{{ nums.empt | push9 }}", "{{ nums.empt | keep }}");
     let (set_k, keep_k) = ("{{ nums.rows[0] | setK }}", "{{ nums.rows[0] | keep }}");
     let (year, keep_date) = ("{{ dt.when | setYear }}", "{{ dt.when | keep }}");
-    let rows: [(&str, &str, &[(&str, &str)]); 14] = [
+    let rows: [Kept; 14] = [
         (
             push,
             keep,
@@ -1727,7 +1734,7 @@ fn a_kept_value_is_read_in_any_way() {
 }
 
 /// What is wrong with the pages of one row of `a_kept_value_is_read_in_any_way`.
-fn read_kept(&(a, b, reads): &(&str, &str, &[(&str, &str)])) -> Option<String> {
+fn read_kept(&(a, b, reads): &Kept) -> Option<String> {
     let mut files: Vec<(String, String)> = [
         ("eleventy.config.js", READS),
         (
