@@ -1574,3 +1574,46 @@ fn the_computed_value_of_a_refused_page_on_its_item() {
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
     }
 }
+
+const KEEPS: &str = r#"module.exports = function (c) {
+  let kept = [];
+  let held = {};
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("keep", (l) => { kept = l; return ""; });
+  c.addFilter("kept", () => kept.join());
+  c.addFilter("keptAgain", () => kept);
+  c.addFilter("keepIn", (o) => { held = o; return ""; });
+  c.addFilter("keptIn", () => held.list.join());
+  c.addFilter("join", (l) => l.map((n) => n).join());
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// A list a function keeps from a call after the refused one holds the old value.
+#[test]
+fn a_list_a_function_kept_after_the_refused_change() {
+    if !has_node() {
+        return;
+    }
+    for (keep, kept) in [
+        ("{{ nums.list | keep }}", "{{ 1 | kept }}"),
+        ("{{ nums.list | keep }}", "{{ 1 | keptAgain }}"),
+        ("{{ nums | keepIn }}", "{{ 1 | keptIn }}"),
+    ] {
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", KEEPS),
+                NUMS,
+                ("src/a.njk", "{{ nums.list | push9 }}"),
+                ("src/b.njk", keep),
+                ("src/c.njk", kept),
+                ("src/d.njk", "{{ other | join }}"),
+                ("src/d.11tydata.json", r#"{"other":[1,2]}"#),
+            ],
+            &["c", "d"],
+        );
+        refused_or(&w, &["3,1,2,9", "1,2"], &err);
+        // A list nothing kept is read as ever.
+        assert_eq!(w[1].as_deref(), Some("1,2"), "{kept}: {err}");
+    }
+}
