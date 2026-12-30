@@ -110,6 +110,10 @@ fn base_source() -> &'static str {
     &SOURCE
 }
 
+/// Where a refusal's message lacks the place of the function it is about (see `refuserNamed` in the
+/// worker).
+const PLACE_MARK: &str = "\u{1}place\u{1}";
+
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
 
@@ -138,6 +142,7 @@ fn logged(op: &str) -> bool {
             | "loadsChanged"
             | "exportsFinal"
             | "describe"
+            | "placeOf"
             | "isPure"
             | "noted"
             | "unsureAfter"
@@ -3214,8 +3219,18 @@ impl Worker {
             });
         }
         if let Some(r) = reply.get("refused") {
+            let why = r.as_str().unwrap_or("");
             return JsResult::Refused(Refusal {
-                why: r.as_str().unwrap_or("").to_string(),
+                why: match reply.get("refuser").and_then(Json::as_u64) {
+                    Some(refuser) => {
+                        // A draft is thrown away, message and all, but not what it wrote.
+                        let wrote = reply.get("wrote").is_some_and(wrote_any);
+                        let shown = wrote || !brrrty_js::traps::is_draft();
+                        let place = shown.then(|| self.place_of(refuser));
+                        why.replace(PLACE_MARK, &place.unwrap_or_default())
+                    }
+                    None => why.to_string(),
+                },
                 impure: reply.get("impure").and_then(Json::as_bool) == Some(true),
             });
         }
@@ -3467,6 +3482,19 @@ impl Worker {
                     r.line(line.text.clone());
                 }
             }
+        }
+    }
+
+    /// Where the function a refusal is about is written, as ` (file:line:column)`; nothing where
+    /// Node can't say.
+    fn place_of(&mut self, refuser: u64) -> String {
+        let text = op_text("placeOf", |t| {
+            let _ = write!(t, ",\"refuser\":{refuser}");
+        });
+        let frame = self.exchange(&text, None, "a function's place").ok();
+        match frame.as_ref().and_then(Frame::value) {
+            Some(Value::String(s)) => s.to_string(),
+            _ => String::new(),
         }
     }
 
@@ -3997,6 +4025,19 @@ fn op_text(op: &str, rest: impl FnOnce(&mut String)) -> String {
     rest(&mut t);
     t.push('}');
     t
+}
+
+/// Whether a refused call's `wrote` tells of any change (see [`Worker::wrote_to`]): a render's always
+/// says, a change or not.
+fn wrote_any(wrote: &Json) -> bool {
+    let some = |key: &str| {
+        let list = wrote.get(key).and_then(Json::as_array);
+        list.is_none_or(|l| !l.is_empty())
+    };
+    !wrote.is_null()
+        && (some("ids")
+            || some("dates")
+            || wrote.get("other").and_then(Json::as_bool) != Some(false))
 }
 
 /// `[[key, why], ...]` as JSON text.

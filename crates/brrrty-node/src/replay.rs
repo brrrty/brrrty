@@ -2064,6 +2064,8 @@ fn result(body: &str) -> Json {
     if let Json::Object(o) = &mut j {
         o.remove("itemReads");
         o.remove("itemTraps");
+        // Which function a refusal is about, by a number of the worker's own too.
+        o.remove("refuser");
         o.remove("itemKeys");
         // What a call kept from an earlier one may spare it the wait; what it gives is compared.
         o.remove("waits");
