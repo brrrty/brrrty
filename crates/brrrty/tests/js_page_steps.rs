@@ -374,16 +374,17 @@ fn no_other_page_runs_between_a_pages_functions() {
 
 /// Loading Node's parser and its first use take milliseconds. A computed function that only looks
 /// something up by a name it has to read first (`data.languages[data.lang].dir`) runs in Node
-/// whatever the parser finds in it (brrrty#1337).
+/// whatever the parser finds in it, and so does one that starts with a name from around it, as
+/// `EleventyI18nPlugin`'s does (brrrty#1337).
 #[test]
-fn a_look_up_by_a_name_that_is_read_needs_no_parser() {
+fn a_function_that_runs_in_node_anyway_needs_no_parser() {
     if !has_node() {
         return;
     }
     let parses = |label: &str| {
         let t = tempfile::tempdir().unwrap();
         let data = format!(
-            "export default {{ sizes: {{ s: {{ of: [\"small\"] }} }}, size: \"s\", eleventyComputed: {{ label: {label} }} }};\n"
+            "const small = (d) => d.sizes.s.of[0];\nconst none = undefined;\nexport default {{ sizes: {{ s: {{ of: [\"small\"] }} }}, size: \"s\", eleventyComputed: {{ label: {label} }} }};\n"
         );
         for (rel, body) in [
             ("package.json", "{\"type\":\"module\"}"),
@@ -414,6 +415,10 @@ fn a_look_up_by_a_name_that_is_read_needs_no_parser() {
         "(data) => data.sizes[data.size].of[0]",
         "d => d.sizes[d.size].of[0]",
         "(data) => data[\"sizes\"][data.size].of[0]",
+        "(data) => {\n  return data.sizes[data.size].of[0];\n}",
+        "(data) => small(data)",
+        "(data) => {\n  return small(data) || data.size;\n}",
+        "(data) => none ?? data.sizes.s.of[0]",
     ] {
         assert!(!parses(label), "{label}");
     }
@@ -421,6 +426,10 @@ fn a_look_up_by_a_name_that_is_read_needs_no_parser() {
         "(data) => data.sizes.s.of[0]",
         "(data) => data.none || data.sizes[data.size].of[0]",
         "(data) => data.size ? data.sizes.s.of[0] : data.sizes[data.size]",
+        "(data) => Boolean(data.none) || data.sizes.s.of[0]",
+        "(data) => undefined || data.sizes.s.of[0]",
+        "(data) => null || data.sizes.s.of[0]",
+        "(small) => small.sizes.s.of[0]",
     ] {
         assert!(parses(label), "{label}");
     }
