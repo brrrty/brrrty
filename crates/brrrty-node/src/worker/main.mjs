@@ -79,6 +79,8 @@ function freshState() {
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // The function a refusal is about, where its message lacks the place (see `refuserNamed`).
+    refuser: null,
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
     noteChanges: null,
     // What such a render wrote to objects in that data (see `objectWrites`).
@@ -4014,6 +4016,9 @@ function backToOrder(list, lent, render) {
   order.forEach((x, i) => (list[i] = x));
   lent.now = order;
   lent.version++;
+  // Something other than this render changed it, so the site keeps it. Nothing else may tell: the list
+  // is as it was again, and one that then goes to a loop is followed no more (`crossedLists`).
+  lent.kept = true;
 }
 
 // By render, the lists it has copies of, or that are known to be kept. Weakly: once nothing of the
@@ -7713,9 +7718,8 @@ function customInstance(ext, inputPath, content, layout = false) {
       return inner?.render;
     },
     // What a refusal names: the extension's own `compile` and the function it returned, not this wrapper.
-    get describedRender() {
-      const place = userFn ? fnPlace(userFn) : "";
-      return `the \`${String(ext).toLowerCase()}\` extension's compiled render function${place ? ` (${place})` : ""}`;
+    describedRender() {
+      return { name: `the \`${String(ext).toLowerCase()}\` extension's compiled render function`, fn: userFn };
     },
     async render(data) {
       if (!compiled) {
@@ -7832,8 +7836,8 @@ let lastCustomRender = null;
 function customPermalinkInstance(ext, file, permalink) {
   noteRan(permalink, relFile(file));
   return {
-    get describedRender() {
-      return lastCustomRender?.describedRender ?? `the \`${String(ext).toLowerCase()}\` extension's render`;
+    describedRender() {
+      return lastCustomRender?.describedRender?.() ?? { name: `the \`${String(ext).toLowerCase()}\` extension's render` };
     },
     render: (data) => renderPermalinkValue(ext, file, permalink, data),
   };
@@ -8309,11 +8313,16 @@ function addExportsToBundles(inst, url) {
   }
 }
 
-function describeRender(inst) {
-  if (inst.aliasedRender === undefined && typeof inst.describedRender === "string") return inst.describedRender;
+// What messages call the render of `inst`, and its function where it has one (see `placed`).
+function renderNamed(inst) {
+  if (inst.aliasedRender === undefined && typeof inst.describedRender === "function") return inst.describedRender();
   // A custom extension's instance describes the aliased file's render, not its own wrapper.
   const render = inst.aliasedRender ?? inst.render;
-  return typeof render === "function" ? describeFn(render) : "the template's render";
+  return typeof render === "function" ? fnNamed(render) : { name: "the template's render" };
+}
+
+function describeRender(inst) {
+  return placed(renderNamed(inst));
 }
 
 // Why a render that just ran can't be used, if it can't.
@@ -8322,7 +8331,7 @@ function renderRefusal(inst, scope) {
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
   const wrote = bothWrote(kept, own);
-  if (S().refusedInCall !== null) return { refused: `${describeRender(inst)} ${S().refusedInCall}`, wrote };
+  if (S().refusedInCall !== null) return { refused: `${refuserNamed(renderNamed(inst))} ${S().refusedInCall}`, wrote };
   if (kept === null) return null;
   dropPersistent();
   return { ...changesData(inst, wrote), dropShared: true };
@@ -8807,20 +8816,55 @@ function fnPlace(fn) {
   }
 }
 
-// "the function `money` (src/_data/fmt.js:3:10)".
+// What messages call some functions, whole: "this template, or a tag, filter or shortcode it uses,".
 const described = new WeakMap();
 
-function describeFn(fn) {
+// What messages call `fn`: "the function `money`". `fn` is left out where no place follows.
+function fnNamed(fn) {
   // A wrapper the config made names the function the user wrote.
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
-  let text = described.get(fn);
+  const whole = described.get(fn);
+  if (whole !== undefined) return { name: whole };
+  return { name: `the function${fn && fn.name ? ` \`${toWellFormed(String(fn.name))}\`` : ""}`, fn };
+}
+
+// " (src/_data/fmt.js:3:10)", or nothing where that isn't known.
+const placeTexts = new WeakMap();
+function placeText(fn) {
+  if (typeof fn !== "function") return "";
+  let text = placeTexts.get(fn);
   if (text === undefined) {
-    const name = fn && fn.name ? ` \`${toWellFormed(String(fn.name))}\`` : "";
     const place = fnPlace(fn);
-    text = `the function${name}${place ? ` (${place})` : ""}`;
-    described.set(fn, text);
+    placeTexts.set(fn, (text = place ? ` (${place})` : ""));
   }
   return text;
+}
+
+function placed({ name, fn }) {
+  return name + placeText(fn);
+}
+
+// "the function `money` (src/_data/fmt.js:3:10)".
+function describeFn(fn) {
+  return placed(fnNamed(fn));
+}
+
+// Where the place goes in a refusal that leaves it out (`PLACE_MARK` in client.rs).
+const PLACE_MARK = "\u0001place\u0001";
+// The functions such refusals are about: Brrrty asks for a place by its number here.
+const refusers = [];
+const refuserIds = new WeakMap();
+
+// `placed`, for the function of the call that was just refused. Where the call read content that
+// isn't there yet, the page is most likely a draft: it renders again, and no one sees the message.
+// Finding a place takes tens of milliseconds where much code is loaded, so Brrrty then asks for it
+// if it shows the message after all.
+function refuserNamed({ name, fn }) {
+  if (S().itemTrapIds.size === 0 || typeof fn !== "function") return placed({ name, fn });
+  let id = refuserIds.get(fn);
+  if (id === undefined) refuserIds.set(fn, (id = refusers.push(fn) - 1));
+  S().refuser = id;
+  return name + PLACE_MARK;
 }
 
 // What a Liquid filter's promise gives in LiquidJS 9.42.0 to 10.9.0: its `toPromise` takes the
@@ -9061,7 +9105,7 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wrote = takeWrote();
-  if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}`, wrote: wrote ?? undefined };
+  if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined };
   if (wrote !== null) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
@@ -10574,6 +10618,8 @@ async function handle(req) {
       return { okText: JSON.stringify(await startsApart(req.handles)) };
     case "describe":
       return { ok: describeFn(getHandle(req.handle)) };
+    case "placeOf":
+      return { ok: placeText(refusers[req.refuser]) };
     case "feedCalls": {
       globalFeed = new Map(Object.entries(req.values || {}).map(([kind, list]) => [kind, feedOf(list)]));
       return { ok: null };
@@ -10726,13 +10772,13 @@ let running = false;
 // ran them one after another would be slower than 11ty. Such a request keeps its own state
 // (`freshState`), and the next starts when it first waits. The requests that change what
 // they read (a load, a definition of shared values, the end of the calls) wait for those
-// running to finish first. `isPure` changes nothing and reads only a function's source, and
-// Brrrty holds every page's calls until it is answered, so it doesn't wait either.
+// running to finish first. `isPure` and `placeOf` change nothing and read only a function's source,
+// and Brrrty holds every page's calls until they are answered, so they don't wait either.
 //
 // A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
 // it is by its id, and a page waiting for a quick call must not wait for the images of another.
 // The requests of one ticket run one after another, so their replies are in order.
-const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "renderOver"]);
+const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "placeOf", "renderOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "held", "own", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -11165,6 +11211,10 @@ function endRequest(req, run, reply) {
     clockSeal = clockRecord.length;
   }
   activeIds.delete(req.id);
+  if (s.refuser !== null) {
+    if (reply.refused !== undefined) reply.refuser = s.refuser;
+    s.refuser = null;
+  }
   if (s.itemReadIds.size || s.itemTrapIds.size) {
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];

@@ -6935,6 +6935,7 @@ fn build_once(
     // `wait`: the last transforms don't run here.
     let layouts = |i: usize, wait: bool| -> Ready<'_> {
         let p = &prepared[i];
+        crate::data::page_begins();
         let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
         let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
         let draws = PageGuard::enter(&p.source.shown, format!("layout {}", p.label()));
@@ -7218,6 +7219,7 @@ fn build_once(
             laid.collect()
         }
     };
+    crate::data::pages_begin(pages.len());
     let ready = if apart {
         // The page after its last transforms, called when it is their turn.
         let last = |r, turn: Option<Turn>| {

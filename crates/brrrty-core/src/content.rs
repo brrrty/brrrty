@@ -257,6 +257,7 @@ impl Run<'_, '_> {
     /// nothing else renders, like the pages 11ty tries again after every other template. That
     /// can't leave a page waiting for good: once nothing renders, all the parked ones do.
     fn draft<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
+        crate::data::page_begins();
         let page = &self.pages[i];
         let job = Job {
             data: self.turns.and_then(|t| t.data(i)).unwrap_or(page.job.data),
@@ -624,6 +625,7 @@ fn render_pass(
         yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
     };
+    crate::data::pages_begin(lock(&run.waits).active);
     rayon::scope(|s| {
         for (i, p) in pages.iter().enumerate() {
             if p.renderable && redo[i] {
