@@ -1104,3 +1104,141 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
         checks_and_shows(&s, &want);
     }
 }
+
+/// A site whose data file `src/_data/d.js` has `code`, with the folder `tools` for what it writes.
+/// `at()` is another text in every build.
+fn with_index(code: &str) -> Site {
+    let s = Site::new(&[
+        SITE[0],
+        (
+            "proj/.eleventy.js",
+            "module.exports = (c) => { c.addFilter('up', (s) => s.toUpperCase()); return { dir: { input: 'src' } }; };\n",
+        ),
+        ("proj/tools/keep.txt", ""),
+        ("proj/src/a.njk", "{{ 'a' | up }}\n"),
+        ("proj/src/post.md", "{{ 'post' | up }}\n"),
+    ]);
+    data_file(&s, code);
+    s
+}
+
+fn data_file(s: &Site, code: &str) {
+    s.write(
+        "proj/src/_data/d.js",
+        &format!(
+            "'use strict';\nconst fs = require('fs');\nconst index = __dirname + '/../../tools/index.json';\nconst at = () => JSON.stringify({{ at: process.hrtime.bigint().toString() }});\n{code}\n"
+        ),
+    );
+}
+
+const WRITES: &str = "fs.writeFileSync(index, at());\nmodule.exports = { a: 1 };";
+
+/// Whether each of `n` builds skipped the check.
+fn builds(s: &Site, n: usize) -> Vec<bool> {
+    (0..n)
+        .map(|_| {
+            settle();
+            s.skips(&[])
+        })
+        .collect()
+}
+
+/// An index that a data file writes in every build before anything reads it follows from the site's
+/// files (#1316), so it ends no record, however often the build after skips the check.
+#[test]
+fn an_index_a_data_file_writes_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    for code in [
+        WRITES,
+        "module.exports = async () => { await fs.promises.writeFile(index, at()); return fs.readFileSync(index, 'utf8').length; };",
+        "module.exports = () => new Promise((ok) => fs.writeFile(index, at(), () => ok(1)));",
+        "try { require('child_process').execSync('git rev-parse --short HEAD', { stdio: 'pipe' }); } catch {}\nfs.writeFileSync(index, at());\nmodule.exports = 1;",
+    ] {
+        let s = with_index(code);
+        let got = builds(&s, 4);
+        assert_eq!(got[0], false, "{code}");
+        assert_eq!(got[2..], [true, true], "{code}");
+        s.write("proj/src/post.md", "edited {{ 'post' | up }}\n");
+        assert!(s.skips(&[]), "after an edit: {code}");
+        // Something else wrote it.
+        s.write("proj/tools/index.json", "{}");
+        assert!(!s.skips(&[]), "an edit of the index: {code}");
+        assert_eq!(builds(&s, 2), [true, true], "{code}");
+    }
+}
+
+/// The data file is code: a change to it ends the record, though the index doesn't.
+#[test]
+fn a_change_to_the_data_file_that_writes_an_index_runs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = with_index(WRITES);
+    assert_eq!(builds(&s, 3)[2], true);
+    data_file(&s, &WRITES.replace("a: 1", "a: 2"));
+    assert!(!s.skips(&[]));
+    assert_eq!(builds(&s, 1), [true]);
+}
+
+/// What the site reads before it writes it is an input: the last build's index may say what this
+/// one does. So is one that something Brrrty can't follow may have read, or that a page includes.
+#[test]
+fn an_index_that_may_be_read_first_runs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let first = |read: &str| format!("{read}\n{WRITES}");
+    for code in [
+        first("if (fs.existsSync(index)) fs.readFileSync(index);"),
+        first("fs.closeSync(fs.openSync(index, 'a'));"),
+        first(
+            "fs.copyFileSync(__dirname + '/../../tools/keep.txt', index); fs.copyFileSync(index, index + '.old');",
+        ),
+        first("require('child_process').execSync('cat tools/index.json || true');"),
+        "fs.appendFileSync(index, at());\nmodule.exports = 1;".to_string(),
+        "fs.writeFileSync(index, at(), { flag: 'a' });\nmodule.exports = 1;".to_string(),
+    ] {
+        let s = with_index(&code);
+        assert_eq!(builds(&s, 4), [false; 4], "{code}");
+    }
+    let s = with_index(WRITES);
+    s.write(
+        "proj/src/a.njk",
+        "{{ 'a' | up }}{% include 'tools/index.json' %}\n",
+    );
+    assert_eq!(builds(&s, 4), [false; 4], "a page includes it");
+}
+
+/// A link to the index is the index.
+#[cfg(unix)]
+#[test]
+fn an_index_read_first_through_a_link_runs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = with_index(&format!(
+        "const other = __dirname + '/../../node_modules/tools/index.json';\nif (fs.existsSync(other)) fs.readFileSync(other);\n{WRITES}"
+    ));
+    fs::create_dir_all(s.dir.path().join("proj/node_modules")).unwrap();
+    std::os::unix::fs::symlink("../tools", s.dir.path().join("proj/node_modules/tools")).unwrap();
+    assert_eq!(builds(&s, 4), [false; 4]);
+}
+
+/// A build that skips the check and doesn't write the index any more reads what the last one left,
+/// which no check saw.
+#[test]
+fn a_build_that_stops_writing_the_index_ends_the_record() {
+    if !has_node() {
+        return;
+    }
+    let s = with_index(
+        "const on = fs.readFileSync(__dirname + '/on.json', 'utf8').includes('true');\nif (on) fs.writeFileSync(index, at());\nmodule.exports = 1;",
+    );
+    s.write("proj/src/_data/on.json", "true");
+    assert_eq!(builds(&s, 3)[2], true);
+    s.write("proj/src/_data/on.json", "false");
+    s.skips(&[]);
+    assert_eq!(builds(&s, 1), [false]);
+}
