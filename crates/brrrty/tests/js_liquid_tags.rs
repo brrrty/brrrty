@@ -1423,21 +1423,33 @@ fn a_template_rendered_in_node_costs_one_request() {
 }
 
 /// Keeping track of what a render reads costs time on every read (brrrty#1398), so a build does it
-/// only once a tag has written to an object in its page's data: that build is run again.
+/// only where a tag writes: from the start where its source shows that, and else once it has, by
+/// being run again.
 #[test]
-fn reads_are_tracked_only_once_a_tag_writes() {
+fn reads_are_tracked_only_where_a_tag_writes() {
     let Some(m) = packages() else { return };
     const AGAIN: &str = "the build is made again: a tag writes to an object in the page's data";
-    let files = |body: &'static str| [("_data/box.json", r#"{ "a": "A" }"#), ("a.liquid", body)];
-    let reads = Site::new(HI, "", &files("{% hi %}{{ box.a }}"));
-    let (ok, text) = reads.build_traced(Some(&m));
-    assert!(ok, "{text}");
-    assert!(!text.contains(AGAIN), "{text}");
-    assert_eq!(reads.page("a/index.html"), "HIA");
+    const TRACKED: &str = "what renders read is tracked";
+    let build = |config: &str, body: &str| {
+        let data = ("_data/box.json", r#"{ "a": "A" }"#);
+        let s = Site::new(config, "", &[data, ("a.liquid", body)]);
+        let (ok, text) = s.build_traced(Some(&m));
+        assert!(ok, "{text}");
+        (s.page("a/index.html"), text)
+    };
 
-    let writes = Site::new(SET, "", &files("{% set box a B %}{{ box.a }}"));
-    let (ok, text) = writes.build_traced(Some(&m));
-    assert!(ok, "{text}");
-    assert!(text.contains(AGAIN), "{text}");
-    assert_eq!(writes.page("a/index.html"), "B");
+    let (page, text) = build(HI, "{% hi %}{{ box.a }}");
+    assert_eq!(page, "HIA");
+    assert!(!text.contains(AGAIN) && !text.contains(TRACKED), "{text}");
+
+    let (page, text) = build(SET, "{% set box a B %}{{ box.a }}");
+    assert_eq!(page, "B");
+    assert!(!text.contains(AGAIN) && text.contains(TRACKED), "{text}");
+
+    // The write is in a function the tag calls, which its source doesn't show.
+    let hidden = r#"const put = (o) => { o.a = "B"; };
+        c.addLiquidTag("put", () => ({ render(ctx) { put(ctx.getSync(["box"])); return ""; } }));"#;
+    let (page, text) = build(hidden, "{% put %}{{ box.a }}");
+    assert_eq!(page, "B");
+    assert!(text.contains(AGAIN) && text.contains(TRACKED), "{text}");
 }
