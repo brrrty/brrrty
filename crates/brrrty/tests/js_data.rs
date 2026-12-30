@@ -1720,6 +1720,58 @@ fn a_hidden_change_to_an_object_a_function_returns_is_refused() {
     }
 }
 
+/// Where a template's own data replaces a string or a list with a data file's object, 11ty puts the
+/// object itself in the page, so a change to its hidden properties shows there.
+#[test]
+fn a_hidden_change_to_an_object_a_templates_own_data_gives_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let both = "Object.defineProperty(o, \"own\", { value: v, configurable: true }); o[Symbol.for(\"s\")] = v;";
+    let hidden = "Object.defineProperty(o, \"hid\", { value: { x: 1 } });";
+    let own = "d.title.own + \"|\" + String(d.title[Symbol.for(\"s\")])";
+    // Real 11ty 3.1.8 writes `[a|a|1]`, `[a|a|1]` and `[a|1]`.
+    let mut wrong = Vec::new();
+    for (first, change, read, before) in [
+        ("", both, own, ("src/_data/title.json", "\"x\"")),
+        ("", both, own, ("src/src.json", "{ \"title\": [\"x\"] }")),
+        (
+            hidden,
+            "o.hid.x = v;",
+            "(d.title.hid || {}).x",
+            ("src/_data/title.json", "\"x\""),
+        ),
+    ] {
+        let data = format!(
+            "const o = {{ a: 1 }}; {first} module.exports = {{ get: () => o, set(v) {{ {change} return \"\"; }} }};"
+        );
+        let page = format!(
+            "const h = require(\"./_data/h.js\");\nmodule.exports = class {{\n  data() {{ return {{ title: h.get() }}; }}\n  render(d) {{ h.set(\"a\"); return \"[\" + {read} + \"|\" + d.title.a + \"]\"; }}\n}};\n"
+        );
+        let (o, t) = same_every_run(
+            &[
+                (
+                    "brrrty.config.rhai",
+                    "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+                ),
+                ("eleventy.config.js", "module.exports = () => {};"),
+                ("src/_data/h.js", &data),
+                before,
+                ("src/a.11ty.js", &page),
+            ],
+            2,
+        );
+        let out = text(&o);
+        if o.status.code() != Some(1) || !out.contains("js-data-impure") {
+            wrong.push(format!(
+                "{:?}\n{data}\n{page}\n{out}",
+                written(&t, "a/index.html")
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
 #[test]
 fn every_kind_of_change_to_a_data_files_value_is_refused() {
     if !has_node() {
