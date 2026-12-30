@@ -4016,6 +4016,9 @@ function backToOrder(list, lent, render) {
   order.forEach((x, i) => (list[i] = x));
   lent.now = order;
   lent.version++;
+  // Something other than this render changed it, so the site keeps it. Nothing else may tell: the list
+  // is as it was again, and one that then goes to a loop is followed no more (`crossedLists`).
+  lent.kept = true;
 }
 
 // By render, the lists it has copies of, or that are known to be kept. Weakly: once nothing of the
