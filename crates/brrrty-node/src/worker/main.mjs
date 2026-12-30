@@ -10526,6 +10526,7 @@ async function handle(req) {
       const helpers = withBundleShortcodes(filterFunctions(onOpenPage(() => page, (self) => self === scope)));
       if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
+      // injected (the `webc:for` item, in `under`).
       const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
       const setup = setupRun === undefined ? {} : setupRun.declared;
       const readsBefore = setupRun === undefined ? 0 : setupRun.readCount;
