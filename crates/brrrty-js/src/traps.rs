@@ -687,11 +687,6 @@ pub fn is_item_data(o: &IndexMap<String, Value>) -> bool {
     matches!(o.get("collections"), Some(Value::Undefined))
 }
 
-/// Whether `v` is a page's item in a collection, or may be that item's `data`.
-pub fn is_of_item(v: &Value) -> bool {
-    matches!(v, Value::Object(o) if is_item(o) || is_item_data(o))
-}
-
 /// A read of `key` from `o`, or of all it holds, when `o` may be a collection item's `data`.
 fn note_item_data(o: &IndexMap<String, Value>, key: Option<&str>) {
     if KEYS_BUILD.load(Ordering::Relaxed) != 0 && is_item_data(o) {

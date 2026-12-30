@@ -1654,7 +1654,7 @@ impl Caller for JsCalls {
         if traps::is_discarded() {
             return Err("this render lacks a collection and is made again".to_string());
         }
-        if brrrty_js::functions::would_give_changed(args) {
+        if brrrty_js::functions::would_give_changed(this, args) {
             return Err(
                 "the page is refused already, and this call would be given data as it was before"
                     .to_string(),

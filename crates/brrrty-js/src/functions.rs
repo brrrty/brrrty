@@ -350,25 +350,27 @@ impl Drop for OnlyShown {
     }
 }
 
-/// Whether a later call of a render that goes on, handed `args`, may be given something as it was
-/// before a refused call changed it. Its function could keep that, and show it on other pages. A
-/// page's item in a collection may be: which of its keys was written is known, but not here.
-pub fn would_give_changed(args: &[Value]) -> bool {
+/// Whether a later call of a render that goes on may be given something as it was before a refused
+/// call changed it. Its function could keep that, and show it on other pages.
+pub fn would_give_changed(this: This<'_>, args: &[Value]) -> bool {
     if !GOING_ON.get() {
         return false;
     }
-    if CHANGED_READ.get() {
-        return true;
-    }
-    let changed: HashSet<usize> = CHANGED.with_borrow(|c| {
-        let own = c.iter().filter(|v| !crate::traps::is_of_item(v));
-        own.filter_map(address).collect()
-    });
+    let changed: HashSet<usize> = CHANGED.with_borrow(|c| c.iter().filter_map(address).collect());
     if changed.is_empty() {
         return false;
     }
+    // A function that may read the variables is called with them only after it asked, before it runs.
+    if CHANGED_READ.get() || matches!(this, This::Nunjucks(n) if n.vars.sent().is_some()) {
+        return true;
+    }
+    let of_this = match this {
+        This::Value(v) | This::Guarded(v, _) => Some(v),
+        This::Nunjucks(n) => Some(n.base),
+        This::JavascriptFunctions | This::Opaque(_) => None,
+    };
     let mut seen = HashSet::new();
-    let mut todo: Vec<&Value> = args.iter().collect();
+    let mut todo: Vec<&Value> = args.iter().chain(of_this).collect();
     while let Some(v) = todo.pop() {
         let Some(at) = address(v) else { continue };
         if changed.contains(&at) || seen.len() > LOOKED_AT {
