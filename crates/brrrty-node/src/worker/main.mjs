@@ -10148,6 +10148,49 @@ function compareGiven(given) {
   return changed;
 }
 
+// --- What computed functions returned, to see it change later. ---
+//
+// 11ty holds the object a computed function returned, and renders after all of them have run. Brrrty
+// has what it held when the call ended. So the worker keeps what that was, and compares once the
+// build's calls and renders are over (`returnedChanged`).
+
+// Weakly: what nothing else holds can't be changed.
+let returned = new WeakMap();
+let returnedRefs = [];
+
+function noteReturned(fn, value) {
+  const todo = [value];
+  while (todo.length > 0) {
+    const o = todo.pop();
+    if (!mayBeKept(o) || returned.has(o)) continue;
+    const { kind, held } = look(o);
+    returned.set(o, { kind, held, fn });
+    returnedRefs.push(new WeakRef(o));
+    for (const x of held) todo.push(x);
+  }
+}
+
+// The computed function whose value changed since it returned it, if any did.
+function returnedChanged() {
+  let changed = null;
+  for (const ref of returnedRefs) {
+    const o = ref.deref();
+    if (o === undefined) continue;
+    const { kind, held, fn } = returned.get(o);
+    if (!stillHolds({ o, kind }, held)) {
+      changed = fn;
+      break;
+    }
+  }
+  returned = new WeakMap();
+  returnedRefs = [];
+  if (changed === null) return { okText: "null" };
+  return {
+    refused: `${describeFn(changed)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`,
+    impure: true,
+  };
+}
+
 function changesGivenWhy(who) {
   return `${who} changes a list or object that this page was given before, which the config keeps: in 11ty what the page has of it changes too, which Brrrty can't follow, so return a new value instead (to add, sort or reorder, do it on a copy: \`[...arr]\`)`;
 }
@@ -10369,6 +10412,8 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
     setOnPage(p, req.set, r.value);
   }
+  // (A replay runs what the build ran and didn't refuse.)
+  if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(fn, r.value);
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }
@@ -10898,6 +10943,8 @@ async function handle(req) {
       return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
+    case "returnedChanged":
+      return returnedChanged();
     case "keptListsChange":
       return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
     case "pageSet":

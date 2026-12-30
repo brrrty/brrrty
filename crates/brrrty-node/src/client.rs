@@ -3674,6 +3674,12 @@ impl Worker {
             Ok(m) => m,
             Err(f) => return JsResult::Failed(f),
         };
+        // Not `request`, which has the replays make it too.
+        match self.returned_changed() {
+            Ok(None) => {}
+            Ok(Some(why)) => return JsResult::Refused(Refusal { why, impure: true }),
+            Err(f) => return JsResult::Failed(f),
+        }
         match self.kept_lists_change() {
             Ok(false) => {}
             Ok(true) => {
@@ -3912,6 +3918,16 @@ impl Worker {
         f.again = true;
         self.failed = Some(f.clone());
         f
+    }
+
+    /// Why the build is refused, where what a computed function returned changed after its call.
+    fn returned_changed(&mut self) -> Result<Option<String>, RuntimeFailure> {
+        let frame = self.exchange(
+            &op_text("returnedChanged", |_| {}),
+            None,
+            "what the computed functions returned",
+        )?;
+        Ok(frame.head["refused"].as_str().map(str::to_string))
     }
 
     /// Whether a list that a filter of the config keeps between pages changed. Only the order check
