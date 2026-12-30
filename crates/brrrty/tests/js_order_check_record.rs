@@ -128,11 +128,16 @@ impl Site {
 
     /// A build that passes; whether it skipped the check.
     fn skips(&self, args: &[&str]) -> bool {
+        self.built(args).contains(SKIPPED)
+    }
+
+    /// What a build that passes prints.
+    fn built(&self, args: &[&str]) -> String {
         let mut all = vec!["build"];
         all.extend(args);
         let (ok, text) = self.run(&mut self.command(&all));
         assert!(ok, "{text}");
-        text.contains(SKIPPED)
+        text
     }
 
     /// The `NODE_OPTIONS` that make Node one without module load hooks, as before 22.15.
@@ -977,7 +982,7 @@ module.exports = (c) => {
 /// The build passes, having checked, and the pages of [`keeps_a_list`] show `want`.
 #[track_caller]
 fn checks_and_shows(s: &Site, want: &[&str]) {
-    let skipped = s.skips(&[]);
+    let text = s.built(&[]);
     let shown: Vec<String> = (0..want.len())
         .map(|i| {
             let page = format!("proj/_site/q{i:02}/index.html");
@@ -988,7 +993,8 @@ fn checks_and_shows(s: &Site, want: &[&str]) {
                 .to_string()
         })
         .collect();
-    assert_eq!(shown, want);
+    assert_eq!(shown, want, "{text}");
+    let skipped = text.contains(SKIPPED);
     assert!(!skipped, "a list that is kept and changes needs the check");
 }
 
@@ -1111,6 +1117,39 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
         checks_and_shows(&s, &want);
         checks_and_shows(&s, &want);
     }
+}
+
+/// One page is given a kept list by a filter, another page sorts the list, and only then does the
+/// first page's next filter take it: it is put back in the order the page left it in. Loops that are
+/// given it after that show that order too, and 11ty's show the sorted one.
+#[test]
+fn a_kept_list_sorted_between_two_filters_of_another_page_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    // In 11ty's order nothing here waits. Side by side, the sort comes while the macro runs, and the
+    // loops after `titles`.
+    let config = "const memo = {};
+const until = async (there) => { for (let i = 0; i < 400 && !there(); i++) await new Promise((r) => setTimeout(r, 5)); };
+module.exports = (c) => {
+  c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('titles', (l) => { memo.shown = true; return l.map((p) => p.data.title).join(); });
+  c.addFilter('later', async (x) => { await until(() => memo.shown); return x; });
+  c.addShortcode('sortKept', async () => { await until(() => memo.x); memo.x.sort((a, b) => b.data.rank - a.data.rank); return 'sorted'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let chain = "{% macro busy() %}{% for i in range(0, 20) %}{% for j in range(0, 1000) %}{% endfor %}{% endfor %}{% endmacro %}{{ collections.post | tagged('x') | titles(busy() | length) }}\n";
+    let after = format!("{{{{ '' | later }}}}{LOOP}");
+    let s = keeps_a_list(&[chain, &after, &after, &after]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    checks_and_shows(
+        &s,
+        &[BY_TITLE, "one,three,two,", "sorted", "two,one,three,"],
+    );
 }
 
 /// A site whose data file `src/_data/d.js` has `code`, with the folder `tools` for what it writes.

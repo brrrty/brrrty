@@ -488,6 +488,10 @@ pub trait JsRuntime: Send {
     fn purity(&mut self, _f: FnHandle, _prove: bool) -> Purity {
         Purity::Unknown
     }
+    /// Whether the functions' calls are run again in another order, to see that they give the same.
+    fn checks_order(&self) -> bool {
+        true
+    }
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was
     /// called in between: then the names it reads as `this.page.name`, all it reads of its `this`.
     /// `None` when unsure.

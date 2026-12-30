@@ -635,3 +635,49 @@ fn a_filter_called_often_with_the_same_arguments_is_proven_after_a_while() {
     let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
     assert_eq!(html, "x!".repeat(20000));
 }
+
+/// Without the order check a proven filter's call is answered at once, with nothing looked at around
+/// it. That saves time on each call, also where no two have the same arguments (#1313), so the proof
+/// is made while most pages are still to come.
+#[test]
+fn a_filter_given_something_else_each_time_is_proven_without_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 40) %}{{ [\"{i}-\", n] | join | mark }}{% endfor %}";
+    let t = site(HELPERS, &many_pages(300, body));
+    let o = command(t.path())
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let at_once: u32 = out
+        .lines()
+        .find_map(|l| {
+            let l = l.strip_suffix(" calls of proven functions were answered at once")?;
+            l.strip_prefix("note: ")?.parse().ok()
+        })
+        .unwrap_or(0);
+    assert!(at_once >= 8000, "{at_once} of 12000 calls\n{out}");
+    let html = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    let all: String = (0..40).map(|n| format!("7-{n}!")).collect();
+    assert_eq!(html, all);
+}
+
+/// A few such calls cost less than the proof.
+#[test]
+fn a_filter_called_a_few_times_is_not_proven_without_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let t = site(HELPERS, &many_pages(20, "{{ \"{i}\" | mark }}"));
+    let o = command(t.path())
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let times = out.matches("note: the debugger was turned on").count();
+    assert_eq!(times, 0, "{out}");
+}
