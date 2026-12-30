@@ -1945,7 +1945,7 @@ function configRecorder() {
     collectionsAdded[name] = fn;
     // Notes what the collection returned, to see a later callback change a list in it.
     const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
-    const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+    const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = [], [lostDates, datesWhy] = [[], ""], [lostTags, tagsWhy] = [[], ""]) {
       // A call made only for what it writes, in a build that is thrown away (see `StoppedCallbacks`
       // in Brrrty): the callback was stopped where it asked for a list Brrrty can't give, and 11ty
       // runs all of it. It is given the list as it stands, so that what it writes is known (see
@@ -1966,17 +1966,34 @@ function configRecorder() {
         const i = undatedPaths.findIndex((p, k) => keep(undatedTags[k]) && keepItem({ inputPath: p }));
         if (i >= 0) refuseOrder(`brrrty-undated:${i}`);
       };
+      // A failed callback changed these pages' `date` or `data.tags`, which 11ty sorts and filters
+      // the live items by; Brrrty has the old ones.
+      const datesMoved = Array.from(lostDates);
+      const byChangedDate = (order) => {
+        if (order.length > 1 && order.some((i) => datesMoved.includes(i))) refuseOrder(datesWhy);
+      };
+      const byChangedTags = (tags) => {
+        if (tags && lostTags.length) refuseOrder(tagsWhy);
+      };
       const pick = (isSorted, keep, keepItem = () => true) => {
         checkUndated(keep, keepItem);
         if (!isSorted && unordered && !trial) refuseOrder(`getAll() gives pages in the order 11ty added them, ${unordered}`);
         const order = isSorted ? sorted : items.map((_, i) => i);
-        return order.filter((i) => keep(tags[i]) && keepItem(items[i])).map((i) => items[i]);
+        const picked = order.filter((i) => keep(tags[i]) && keepItem(items[i]));
+        if (isSorted) byChangedDate(picked);
+        return picked.map((i) => items[i]);
       };
       const api = {
         getAll: () => pick(false, () => true),
         getAllSorted: () => pick(true, () => true),
-        getFilteredByTag: (tag) => pick(true, (have) => !tag || have.includes(tag)),
-        getFilteredByTags: (...want) => pick(true, (have) => want.every((t) => have.includes(t))),
+        getFilteredByTag: (tag) => {
+          byChangedTags(!!tag);
+          return pick(true, (have) => !tag || have.includes(tag));
+        },
+        getFilteredByTags: (...want) => {
+          byChangedTags(want.length > 0);
+          return pick(true, (have) => want.every((t) => have.includes(t)));
+        },
         getFilteredByGlob: (globs) => {
           const list = (Array.isArray(globs) ? globs : [globs]).map((g) => {
             if (typeof g !== "string") throw new Error(`getFilteredByGlob takes a glob or an array of globs, not a ${g === null ? "null" : typeof g}`);
@@ -1992,6 +2009,7 @@ function configRecorder() {
         getSortedByDate: () => {
           checkUndated(() => true);
           if (unordered && tiedDates) refuseOrder(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
+          byChangedDate(byDate);
           return byDate.map((i) => items[i]);
         },
       };
@@ -2074,7 +2092,8 @@ function configRecorder() {
         order.forEach((was, now) => (place[was] = now));
         const moved = (list) => list.map((i) => place[i]);
         const at = (list) => order.map((i) => list[i]);
-        const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), ...rest);
+        const [tiedDates, trial, undatedPaths, undatedTags, [dates, datesWhy], lostTags] = rest;
+        const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), tiedDates, trial, undatedPaths, undatedTags, [moved(Array.from(dates)), datesWhy], lostTags);
         if (sorts === null) return call();
         const { result, settled } = watchSort(sorts, call);
         if (!settled) sorts = null;
