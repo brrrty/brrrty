@@ -1313,7 +1313,6 @@ fn ahead(
     steps: &[Step],
     early: &mut Early,
 ) -> Result<Vec<u64>, Failure> {
-<<<<<<< HEAD
     let Some(mut stdin) = w.take_stdin() else {
         return Err(runtime("the replay check's Node stopped reading requests"));
     };
@@ -1337,6 +1336,8 @@ fn ahead(
         w.answer_on(Some(tx.clone()));
         let mut ids: VecDeque<u64> = VecDeque::new();
         let mut sent = 0;
+        let mut sizes: Vec<usize> = Vec::with_capacity(steps.len());
+        let mut under_way = 0;
         let mut handed = Handed::default();
         // What each kind of call cost this Node, which runs them one after another: the time
         // since the reply before (`BRRRTY_JS_TRACE`).
@@ -1348,7 +1349,13 @@ fn ahead(
         let mut wants: VecDeque<Json> = VecDeque::new();
         let out = 'all: {
             for (done, step) in steps.iter().enumerate() {
-                while sent < steps.len() && sent - done < AHEAD {
+                if done > 0 {
+                    under_way -= sizes[done - 1];
+                }
+                let room = |sent: usize, bytes: usize| {
+                    sent <= done || sent - done < AHEAD && bytes < AHEAD_BYTES
+                };
+                while sent < steps.len() && room(sent, under_way) {
                     let line = match &steps[sent] {
                         &Step::Line(i) => calls.lines[i].text.to_string(),
                         Step::End => break,
@@ -1357,62 +1364,6 @@ fn ahead(
                                 .iter()
                                 .map(|&i| (calls.records[i].text.to_string(), calls.feed(i)));
                             let (id, line) = w.line_for(&together_text(texts), None);
-=======
-    let mut ids: VecDeque<u64> = VecDeque::new();
-    let mut at_once: VecDeque<AtOnce> = VecDeque::new();
-    let mut sent = 0;
-    // The bytes of each step sent so far, and of those not done.
-    let mut sizes: Vec<usize> = Vec::with_capacity(steps.len());
-    let mut under_way = 0;
-    let mut handed = Handed::default();
-    // What each kind of call cost this Node, which runs them one after another: the time
-    // since the reply before (`BRRRTY_JS_TRACE`).
-    let mut costs: HashMap<(&'static str, Option<u32>), (u64, Duration)> = HashMap::new();
-    let mut last = Instant::now();
-    let mut other = Vec::new();
-    let mut moved = HashSet::new();
-    // What the renders sent with a [`Record::left`] should give, in the order they were sent.
-    let mut wants: VecDeque<Json> = VecDeque::new();
-    let out = 'all: {
-        for (done, step) in steps.iter().enumerate() {
-            if cancelled.load(Ordering::SeqCst) {
-                break 'all Err(stopped());
-            }
-            if done > 0 {
-                under_way -= sizes[done - 1];
-            }
-            let room = |sent: usize, bytes: usize| {
-                sent <= done || sent - done < AHEAD && bytes < AHEAD_BYTES
-            };
-            while sent < steps.len() && room(sent, under_way) {
-                let line = match &steps[sent] {
-                    &Step::Line(i) => calls.lines[i].text.to_string(),
-                    Step::End => break,
-                    Step::Together(order) => {
-                        let texts = order.iter().map(|&i| calls.records[i].text.to_string());
-                        let (group, line) = AtOnce::new(w, calls, order, texts);
-                        at_once.push_back(group);
-                        line
-                    }
-                    Step::Unsteady(ask) => {
-                        let (id, line) = w.line_for(ask, None);
-                        ids.push_back(id);
-                        line
-                    }
-                    &Step::Call(i) => {
-                        let r = &calls.records[i];
-                        let own;
-                        let text: &str = if !r.left.is_empty() {
-                            let (t, want) = from_left(r, &mut moved);
-                            wants.push_back(want);
-                            own = t;
-                            &own
-                        } else {
-                            &r.text
-                        };
-                        let (id, line) = w.line_for(text, calls.feed(i));
-                        if !r.one_way {
->>>>>>> 2f47a5a1 (perf(order-check): a replay is sent at most 8 MB of requests ahead (#1329))
                             ids.push_back(id);
                             line
                         }
@@ -1439,6 +1390,8 @@ fn ahead(
                             line
                         }
                     };
+                    sizes.push(line.len());
+                    under_way += line.len();
                     if tx.send(line).is_err() {
                         break 'all Err(runtime(
                             "the replay check's Node stopped reading requests",
@@ -1492,19 +1445,12 @@ fn ahead(
                         Err(f) => break 'all Err(failed(f)),
                     }
                 };
-<<<<<<< HEAD
                 if crate::client::trace() {
                     let now = Instant::now();
                     let e = costs.entry((r.op, r.handle)).or_default();
                     e.0 += 1;
                     e.1 += now - last;
                     last = now;
-=======
-                sizes.push(line.len());
-                under_way += line.len();
-                if let Err(f) = w.write_line(line) {
-                    break 'all Err(Failure::Runtime(f));
->>>>>>> 2f47a5a1 (perf(order-check): a replay is sent at most 8 MB of requests ahead (#1329))
                 }
                 if ids.pop_front() != Some(got.id) {
                     break 'all Err(runtime("the replay check got a reply out of order"));
