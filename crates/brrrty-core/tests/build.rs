@@ -172,6 +172,102 @@ fn passthrough_cannot_escape_output() {
     assert_eq!(r.copied, 0);
 }
 
+// What 11ty 3.1.8 writes for `path.join(__dirname, …)` entries.
+#[test]
+fn passthrough_absolute_paths_inside_the_project_are_copied() {
+    let t = tempfile::tempdir().unwrap();
+    let root = &t.path().canonicalize().unwrap();
+    write(root, "src/a.md", "a\n");
+    write(root, "src/img/i.txt", "i");
+    write(root, "vendor/a.css", "a{}");
+    write(root, "vendor/sub/t.txt", "t");
+    let abs = |rel: &str| root.join(rel).to_str().unwrap().to_string();
+    let entry = |from: String, to: Option<&str>| brrrty_core::PassthroughEntry {
+        from,
+        to: to.map(str::to_string),
+        filter: None,
+    };
+    let mut o = opts(root);
+    o.config.passthrough = vec![
+        entry(abs("vendor/a.css"), Some("css/a.css")),
+        entry(abs("vendor/"), Some("all")),
+        entry(abs("src/../vendor/sub"), Some("sub")),
+        // With no target, 11ty puts the whole path under the output folder.
+        entry(abs("src/img"), None),
+    ];
+    let r = build(&o, &MarkdownIt::new());
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let out = root.join("_site");
+    assert_eq!(read(out.join("css/a.css")), "a{}");
+    assert_eq!(read(out.join("all/a.css")), "a{}");
+    assert_eq!(read(out.join("all/sub/t.txt")), "t");
+    assert_eq!(read(out.join("sub/t.txt")), "t");
+    let nested: PathBuf = root
+        .join("src/img/i.txt")
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    assert_eq!(read(out.join(nested)), "i");
+    assert_eq!(r.copied, 5);
+}
+
+// A glob written as an absolute path copies as the relative one does.
+#[test]
+fn passthrough_absolute_globs_copy_as_relative_ones() {
+    let t = tempfile::tempdir().unwrap();
+    // A folder name a glob would read, which must not turn a file entry into one.
+    let root = &t.path().canonicalize().unwrap().join("site [1]");
+    write(root, "src/a.md", "a\n");
+    write(root, "src/img/i.txt", "i");
+    write(root, "vendor/sub/t.txt", "t");
+    write(root, "vendor/b.css", "b{}");
+    let entry = |from: &str, to: Option<&str>| brrrty_core::PassthroughEntry {
+        from: format!("{}/{from}", root.display()),
+        to: to.map(str::to_string),
+        filter: None,
+    };
+    let mut o = opts(root);
+    o.config.passthrough = vec![
+        entry("vendor/**/*.txt", None),
+        entry("src/img/*.txt", None),
+        entry("vendor/*.css", Some("g")),
+        entry("vendor/b.css", Some("one.css")),
+    ];
+    let r = build(&o, &MarkdownIt::new());
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    let out = root.join("_site");
+    assert_eq!(read(out.join("vendor/sub/t.txt")), "t");
+    assert_eq!(read(out.join("img/i.txt")), "i");
+    assert_eq!(read(out.join("g/b.css")), "b{}");
+    assert_eq!(read(out.join("one.css")), "b{}");
+    assert_eq!(r.copied, 4);
+}
+
+#[test]
+fn passthrough_absolute_paths_outside_the_project_are_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let root = &base.join("site");
+    write(root, "src/a.md", "a\n");
+    write(&base, "other/o.css", "o{}");
+    let mut o = opts(root);
+    o.config.passthrough = ["other/o.css", "site/../other", "other/*.css"]
+        .into_iter()
+        .map(|rel| brrrty_core::PassthroughEntry {
+            from: format!("{}/{rel}", base.display()),
+            to: Some("o".into()),
+            filter: None,
+        })
+        .collect();
+    let r = build(&o, &MarkdownIt::new());
+    let refused = r
+        .problems
+        .iter()
+        .filter(|p| p.code == codes::PASSTHROUGH_ESCAPES)
+        .count();
+    assert_eq!((refused, r.copied), (3, 0), "{:?}", r.problems);
+}
+
 #[test]
 fn passthrough_missing_is_a_warning() {
     let t = tempfile::tempdir().unwrap();

@@ -1833,8 +1833,11 @@ impl Caller for JsCalls {
         } else {
             Purity::Unknown
         };
+        // A page tried in several orders has a limit on the calls of an unproven function, so
+        // whether it is proven mustn't follow from how long calls took: it is asked for at once.
+        let tried = !matches!(traps::trying(), None | Some(Trying::First));
         let (purity, unproven) = match purity {
-            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked),
+            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked, tried),
             known => (known, false),
         };
         let (key, dates) = self.pure_call(f, purity, this, args, settle);
@@ -2237,7 +2240,8 @@ impl JsCalls {
     }
 
     /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
-    /// if that pays by now, and whether this call counts towards that.
+    /// if that pays by now or the call is of a page `tried` in several orders, and whether this
+    /// call counts towards that.
     fn prove_if_it_pays(
         &self,
         f: FnHandle,
@@ -2245,6 +2249,7 @@ impl JsCalls {
         args: &[Value],
         settle: Settle,
         linked: bool,
+        tried: bool,
     ) -> (Purity, bool) {
         // By the widest of what the proof may allow.
         let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
@@ -2262,7 +2267,7 @@ impl JsCalls {
                 let stage = *lock(&self.stage);
                 of_it.trips.pay(later, stage) && pure.trips.pay(takes, stage)
             };
-            if !saves_calls && (checks_order || linked || !saves_trips()) {
+            if !tried && !saves_calls && (checks_order || linked || !saves_trips()) {
                 return (Purity::Unproven, true);
             }
             pure.looked_at_one = true;
