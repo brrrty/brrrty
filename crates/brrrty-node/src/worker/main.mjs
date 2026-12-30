@@ -5535,8 +5535,9 @@ Math.random = function random() {
 //   ("complete": every own key, string or symbol, enumerable or not, each
 //   getter read again, prototypes). A hidden property or a symbol key of a
 //   plain object 11ty copies into its pages is kept apart: its copies have
-//   neither, so a change there counts only where a page has the object
-//   itself, from a function that returned it (see `sameRecord`);
+//   neither, so a change there counts only where a page can have the
+//   object itself: a function returned it, or a template's own data holds
+//   it (see `sameRecord`);
 // - once the global data files have loaded, any of their values changed
 //   since is sent again (`loadsChanged`), as 11ty's pages see it;
 // - at the start of the pages' calls, a value changed since (by a template
@@ -6252,10 +6253,14 @@ function recordSurface(root, file) {
   return false;
 }
 
-// Record `root`, then encode it. Where even its surface is too large to
-// record, every read of it is refused.
-function encodeRoot(root, file, keepBuffers = false) {
-  if (recorded(root, file)) return asData(() => encodeValue(root, register, keepBuffers));
+// Record a template's own data, then encode it. Where even its surface is
+// too large to record, every read of it is refused.
+//
+// Not under `asData`: 11ty copies a plain object in it only where the data
+// before it had nothing or another plain object under that key. In place
+// of a string or a list, the page gets the object itself.
+function encodeTemplateData(root, file) {
+  if (recorded(root, file)) return encodeValue(root, register, true);
   return { $x: TOO_LARGE_TEXT };
 }
 
@@ -6266,7 +6271,7 @@ function recorded(root, file) {
 // What to do once the reply in hand is sent, before anything else runs.
 let afterReply = null;
 
-// The text of a data file's value, recorded as `encodeRoot` does: as plain
+// The text of a data file's value, recorded as `encodeTemplateData` does: as plain
 // JSON where it is nothing else, which costs far less on both sides.
 function rootText(root, file, parts) {
   if (root === null || typeof root !== "object") return JSON.stringify(encodeValue(root, register));
@@ -6281,8 +6286,8 @@ function rootText(root, file, parts) {
   return plain?.text ?? JSON.stringify(asData(() => encodeValue(root, register)));
 }
 
-// Run `encode`, which encodes data files' values: 11ty's pages get copies of the plain objects in
-// them (see `sameRecord`).
+// Run `encode`, which encodes values of global or directory data files: 11ty's pages get copies of
+// the plain objects in them (see `sameRecord`). Not for a template's own data.
 function asData(encode) {
   sentObjects.asData = true;
   try {
@@ -6431,7 +6436,8 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
 
 // Whether two complete records of a value say that no template or function sees a change. What
 // 11ty's copies don't have (`unseen`) counts once the object itself crossed other than as part of
-// a data file's value: a function returned it, and a page can read all of it there.
+// a data file's value: a function returned it, or a template's own data holds it, and a page can
+// read all of it there.
 function sameRecord(a, b) {
   if (!sameList(a, b)) return false;
   if (a.unseen === undefined && b.unseen === undefined) return true;
@@ -8053,7 +8059,7 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const wire = encodeRoot(root, req.path, true);
+    const wire = encodeTemplateData(root, req.path);
     const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
@@ -8068,7 +8074,7 @@ async function loadTemplate(req) {
   }
   const { inst, data, waits } = made;
   const root = Object.assign({}, data);
-  const wire = encodeRoot(root, req.path, true);
+  const wire = encodeTemplateData(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
   if (hasOwnText(inst)) reply.ownText = true;
@@ -10734,7 +10740,7 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // A root too large to record whole is recorded by its surface (see `encodeRoot`).
+      // A root too large to record whole is recorded by its surface (see `encodeTemplateData`).
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;

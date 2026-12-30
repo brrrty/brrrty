@@ -253,7 +253,7 @@ class SentMark extends Given {
   static #others = new WeakMap();
   static #othersReturned = new WeakSet();
   static #othersCrossed = new WeakSet();
-  // While a data file's value is encoded.
+  // While a global or directory data file's value is encoded (not a template's own data).
   static asData = false;
 
   static add(o) {
@@ -269,8 +269,8 @@ class SentMark extends Given {
     if (!SentMark.asData) o.#crossed = true;
   }
 
-  // Whether `o` crossed in anything but a data file's value, where a page has the object itself
-  // and not 11ty's copy of it.
+  // Whether `o` crossed in anything but a global or directory data file's value: from a function,
+  // or in a template's own data. There a page can have the object itself and not 11ty's copy.
   static hasCrossed(o) {
     return #turn in o ? o.#crossed : SentMark.#othersCrossed.has(o);
   }
