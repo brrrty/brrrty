@@ -83,11 +83,21 @@ The wording of messages, `BRRRTY_JS_TRACE` output, what is in the cache folder, 
 
 ## Supported versions
 
-Changing the platforms or the Node floor below fails `crates/brrrty/tests/stability.rs::the_platforms_and_node_floor_are_the_codes` until this page changes with it.
+Changing the platforms or the Node floor below fails `crates/brrrty/tests/stability.rs::the_platforms_and_versions_are_the_codes` until this page changes with it. The same test holds the 11ty version to the one the fixtures are built with.
 
 - **11ty:** 3.1.8. The fixtures' expected files come from it. A few fixtures, for the places where 2.x differs, come from 2.0.1; for 2.x the output promise reaches only what they cover. The corpus builds other versions too, without a promise.
 - **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
 - **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`) and on macOS on Apple silicon (`macos.yml`). A pull request waits for the Linux run; the macOS one runs on `main` after the merge, and daily.
+
+### How support ends
+
+From 1.0:
+
+- A platform or a Node version on this page is dropped only in a minor or major release, never a patch, and the changelog of an earlier release says it is coming.
+- A Node version is dropped no sooner than its own [end of life](https://github.com/nodejs/Release).
+- Brrrty moves to a newer 11ty only in a minor or major release, whose notes name both versions.
+
+Held by `.github/scripts/check-release.mjs` (see [Release notes](#release-notes)).
 
 ## Release notes
 
@@ -95,6 +105,7 @@ A release's section of [the changelog](https://github.com/brrrty/brrrty/blob/mai
 
 - each pull request that changes the pages Brrrty writes is named by a "Changes output" line;
 - an interface, platform or Node version that was listed on this page and is gone is named by a "Removed" line, and from 1.0 an interface goes only in a new major version;
+- a platform or Node version that is going to be dropped is named by a "Will remove" line in an earlier release, as [How support ends](#how-support-ends) says;
 - a release where a test fixture's page is newly refused has a "Newly refused" line.
 
 Held by `.github/scripts/check-release.mjs`, which `ci.yml` runs on the pull request that changes the version and `release.yml` on the tag, before anything is published (tests: `.github/scripts/check-release.test.mjs`). Which pull requests change output is what their `output-change` label says, so one left without the label is missed.
@@ -103,7 +114,6 @@ Held by `.github/scripts/check-release.mjs`, which `ci.yml` runs on the pull req
 
 Nothing checks these, so they aren't promises until something does:
 
-- [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
 - [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
 - [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
 
