@@ -9,18 +9,30 @@
 
 const PLAIN_METHODS = new Set(["replace", "startsWith", "endsWith", "includes"]);
 const UNFOLLOWED = ["?"];
-// `(data) => data.languages[data.lang].dir`: nothing but a look up, by a name that is itself read. That
-// part isn't in the subset and is always come to, so the tree would only say to ask Node. Told by the
-// text, as the parser takes milliseconds to load. An optional `?.` may end before it.
-const LOOKS_UP = /^(?:\(\s*[\w$]+\s*\)|[\w$]+)\s*=>\s*[A-Za-z_$][\w$]*(?:\s*\.\s*[\w$]+|\s*\[\s*(?:\d+|"[^"\\]*"|'[^'\\]*'|[A-Za-z_$][\w$.]*)\s*\])*$/;
+// Functions whose first step isn't in the subset, whatever comes after it: the tree would only say to
+// ask Node. Told by the text, as the parser takes milliseconds to load. Any other goes to the parser.
+//
+// Nothing but a look up, by a name that is itself read: `(data) => data.languages[data.lang].dir`. An
+// optional `?.` may end before it.
+const LOOKS_UP = /^(?:\(\s*[\w$]+\s*\)|[\w$]+)\s*=>\s*(?:\{\s*return[ \t]+)?[A-Za-z_$][\w$]*(?:\s*\.\s*[\w$]+|\s*\[\s*(?:\d+|"[^"\\]*"|'[^'\\]*'|[A-Za-z_$][\w$.]*)\s*\])*\s*;?\s*\}?$/;
 const BY_A_NAME_READ = /\[\s*[A-Za-z_$]/;
+// One that starts with a name from around it: `(data) => helper(data.page.url) || other`. What an
+// expression starts with is worked out first.
+const STARTS_WITH = /^(?:\(\s*([\w$]+)\s*\)|([\w$]+))\s*=>\s*(?:\{\s*return[ \t]+)?([A-Za-z_$][\w$]*)/;
+const FOLLOWED_NAMES = new Set(["undefined", "Boolean", "true", "false", "null"]);
+
+function leavesAtOnce(text) {
+  if (BY_A_NAME_READ.test(text) && LOOKS_UP.test(text)) return true;
+  const start = STARTS_WITH.exec(text);
+  return start !== null && start[3] !== (start[1] ?? start[2]) && !FOLLOWED_NAMES.has(start[3]);
+}
 
 function plainTree(fn) {
   if (typeof fn !== "function" || fn.brrrtyUserFn || isNative(fn)) return null;
   const text = Function.prototype.toString.call(fn);
   // A method, a class or an `async` function isn't followed.
   if (text.length > 4000 || !/^(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(text)) return null;
-  if (BY_A_NAME_READ.test(text) && LOOKS_UP.test(text)) return null;
+  if (leavesAtOnce(text)) return null;
   const acorn = acornParser();
   if (acorn === null) return null;
   let root;
