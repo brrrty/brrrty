@@ -179,6 +179,44 @@ fn plain_functions_take_no_step_in_node() {
     assert!(!err.contains("steps of pages with computed data"), "{err}");
 }
 
+/// Nor do those that read an item of a list by its place: with a site's data under it, one trip
+/// would take all of that along (#1313).
+#[test]
+fn a_function_that_reads_an_item_of_a_list_takes_no_step_in_node() {
+    if !has_node() {
+        return;
+    }
+    let data = "module.exports = { eleventyComputed: {\n\
+        label: (data) => data.stories?.[0]?.summary || '',\n\
+        second: (data) => data.stories?.[1] ? data.stories[1].tags[0] : 'none',\n\
+        } };\n";
+    let page = |stories: &str| format!("---\n{stories}\n---\n[{{{{ label }}}}] {{{{ second }}}}\n");
+    let pages = [
+        page("stories: [{ summary: one }]"),
+        page("stories: [{ title: no summary }, { tags: [t] }]"),
+        page("other: 1"),
+    ];
+    let (said, err) = build_pages(data, &pages.each_ref().map(String::as_str));
+    let want = ["<p>[one] none</p>\n", "<p>[] t</p>\n", "<p>[] none</p>\n"];
+    assert_eq!(said, want);
+    assert!(!err.contains("steps of pages with computed data"), "{err}");
+}
+
+/// A list a function returned stays the site's own in Node, as an object does.
+#[test]
+fn a_small_function_sees_what_changed_in_a_list_another_returned() {
+    if !has_node() {
+        return;
+    }
+    let data = "const l = [1];\nmodule.exports = { eleventyComputed: {\n\
+        a: (d) => l,\n\
+        z: (d) => { l[0]++; return 'z' + d.a[0]; },\n\
+        b: (d) => d.z ? d.a[0] : 'none',\n} };\n";
+    let page = "{{ z }} {{ b }}\n";
+    let (said, _) = build_pages(data, &[page, page]);
+    assert_eq!(said, ["<p>z3 3</p>\n", "<p>z5 5</p>\n"]);
+}
+
 /// The same values whether Brrrty works a function out or Node runs it: `Math` isn't in what
 /// Brrrty follows, so each `slow` twin goes to Node.
 #[test]
@@ -211,6 +249,18 @@ fn a_function_gives_the_same_with_and_without_node() {
         "d.name.html",
         "d.half.html ?? 'none'",
         "d.yes.html?.deeper",
+        "d.list[0]",
+        "d.list[2]",
+        "d.list[2] ?? 'none'",
+        "d.list['1']",
+        "d.stories?.[0]?.title || 'none'",
+        "d.stories[1].title",
+        "d.stories?.[1]?.tags[1]",
+        "d.stories?.[7]?.title",
+        "d.missing?.[0]?.title || 'none'",
+        "d.deep?.[0]",
+        "d.name[0]",
+        "d.zero?.[0]",
     ];
     let keys: Vec<String> = bodies
         .iter()
@@ -231,7 +281,8 @@ fn a_function_gives_the_same_with_and_without_node() {
         .map(|n| format!("{n} [{{{{ fast{n} | json }}}}] = [{{{{ slow{n} | json }}}}]\n"))
         .collect();
     let front = "name: a$b\nnone: null\nzero: 0\nhalf: 0.5\nyes: true\nempty: ''\nlist: [1, 2]\n\
-        day: 2024-01-02\ndeep:\n  name: deep name";
+        day: 2024-01-02\ndeep:\n  name: deep name\n\
+        stories:\n  - title: first\n  - title: second\n    tags: [x, y]";
     let (said, _) = build_pages(
         &data,
         &[&format!("---\n{front}\n---\n{{{{ first }}}}\n{show}")],

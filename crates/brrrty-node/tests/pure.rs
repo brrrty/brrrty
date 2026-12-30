@@ -427,6 +427,56 @@ console.log(JSON.stringify([
     );
 }
 
+/// `list.sort()` is nothing to a text, and a change to a list: a function given one as it is may
+/// not have it, in any form.
+#[test]
+fn only_a_function_that_reads_may_be_given_a_list_as_it_is() {
+    let cases = [
+        (
+            "(s) => ({ x: s.x ? { text: s.x, href: encodeURIComponent(s.x) } : null })",
+            true,
+        ),
+        ("(l) => l.map((x) => x.n).join()", true),
+        ("(l) => [...l].sort()", true),
+        ("(l) => l.slice().reverse()", true),
+        ("(l) => l.filter((x) => x.n > 1).length", true),
+        ("(l) => l.sort()", false),
+        ("(l) => l.reverse()", false),
+        ("(v) => v.list.shift()", false),
+        (
+            "(v) => { const l = v.list; l.push(1); return l.length; }",
+            false,
+        ),
+        (
+            "(v) => { const { list } = v; return list.sort()[0]; }",
+            false,
+        ),
+        (
+            "(l) => { const { sort: s } = l; return [1].map(s, l); }",
+            false,
+        ),
+        ("(l) => { const s = l.sort; return [1].map(s, l); }", false),
+        ("(l) => l.map((x) => x.tags.reverse())", false),
+        ("(l, k) => l[k]", false),
+        ("(l) => { const f = l.sort; return f.call(l); }", false),
+        ("(l) => { l.length = 0; return l; }", false),
+        (
+            "(v) => { const o = { l: v.list }; o.l.length = 0; return o; }",
+            false,
+        ),
+    ];
+    let list: Vec<&str> = cases.iter().map(|(f, _)| *f).collect();
+    let Some(got) = run(&format!(
+        "console.log(JSON.stringify([{}].map((f) => readsArgumentsOnly(f))));",
+        list.join(",\n")
+    )) else {
+        return;
+    };
+    for ((f, want), got) in cases.iter().zip(got.as_array().unwrap()) {
+        assert_eq!(got, want, "{f}");
+    }
+}
+
 #[test]
 fn a_function_of_dates_is_not_pure_once_the_site_changes_dates() {
     for change in [
@@ -481,7 +531,7 @@ fn only_self_contained_functions_are_pure() {
         .map(|(src, _)| serde_json::to_string(src).unwrap())
         .collect();
     let script = format!(
-        "{}\nconst cases = [{}];\nconst out = cases.map((s) => isPureFunction(new Function(\"return (\" + s + \")\")()));\nconsole.log(JSON.stringify(out));\n",
+        "{}\nconst cases = [{}];\nconst out = cases.map((s) => isPureFunction(new Function(\"return (\" + s + \")\")(), true));\nconsole.log(JSON.stringify(out));\n",
         include_str!("../src/worker/pure.mjs"),
         cases.join(",")
     );
