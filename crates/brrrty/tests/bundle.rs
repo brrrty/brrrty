@@ -1557,6 +1557,34 @@ fn a_delayed_bundle_swaps_its_code_in_before_the_plugins_transforms() {
     );
 }
 
+/// A site with bundle 3 (`three`) and a plugin's nested bundle 1.x (`one`), whose config runs `config`.
+fn both_bundles_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let nested_index = format!("{nested}/index.js");
+    let config = format!(
+        "const one = require(\"./{nested}\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ {config} }};\n"
+    );
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+        ),
+        (
+            nested_index.as_str(),
+            "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        ("eleventy.config.js", config.as_str()),
+        ("package.json", "{}"),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
 /// Once bundle 1.x is added (WebC's nested copy, from its plugin function), `getBundle` reads 1.x's
 /// own lists, with 1.x's options. What the config's `addBundle` made is still a bundle 3 manager:
 /// tags are pruned, and what its selector or a later `{% css %}` collects is never printed. A
@@ -1567,7 +1595,6 @@ fn a_page_reads_the_lists_of_the_bundle_plugin_added_last() {
     if !has_node() {
         return;
     }
-    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
     // As WebC adds it: from a plugin function, hoisting css and js.
     let webc =
         "c.addPlugin((c) => c.addPlugin(one, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }));";
@@ -1608,27 +1635,7 @@ fn a_page_reads_the_lists_of_the_bundle_plugin_added_last() {
             "<style>q{}</style>[q{}]\n",
         ),
     ] {
-        let t = site(&[
-            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-            (
-                "node_modules/@11ty/eleventy-plugin-bundle/package.json",
-                "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
-            ),
-            (
-                "node_modules/@11ty/eleventy-plugin-bundle/index.js",
-                "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
-            ),
-            (
-                &format!("{nested}/index.js"),
-                "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
-            ),
-            (
-                "eleventy.config.js",
-                &format!(
-                    "const one = require(\"./{nested}\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ {config} }};\n"
-                ),
-            ),
-            ("package.json", "{}"),
+        let t = both_bundles_site(&config, &[
             (
                 "index.njk",
                 "{% css %}a{}{% endcss %}{% css \"x\" %}b{}{% endcss %}<style>{% getBundle \"css\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\">\n",
@@ -1643,6 +1650,49 @@ fn a_page_reads_the_lists_of_the_bundle_plugin_added_last() {
         let got = (page("index.html"), page("other/index.html"));
         if !o.status.success() || got != (index.to_string(), other.to_string()) {
             wrong.push(format!("{config}\n got {got:?}\n {}", text(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 11ty hands a template's `bundle` export to the bundle 3 manager (`addToPage`), so once `getBundle`
+/// reads bundle 1.x's lists it is never printed, in either form. With bundle 3 added last it is.
+/// Expected pages are real 11ty 3.1.8's (brrrty/corpus `probes/1071-r-*`).
+#[test]
+fn a_bundle_export_goes_to_the_manager_even_when_the_page_reads_bundle_1() {
+    if !has_node() {
+        return;
+    }
+    let webc = "c.addPlugin((c) => c.addPlugin(one)); c.addBundle(\"css\", { toFileDirectory: \"mine\" });";
+    let three_last = "c.addPlugin(one); c.addPlugin(three);";
+    let mut wrong = Vec::new();
+    for (config, expected) in [
+        (webc, "<p>x</p>[]"),
+        (three_last, "<p>x</p><style>e{}</style>[e{}]"),
+    ] {
+        for export in [
+            "{ css: \"e{}\" }",
+            "\"e{}\"",
+            "{ css: { default: \"e{}\" } }",
+        ] {
+            let page = format!(
+                "module.exports = class {{\n  data() {{ return {{ layout: \"l.njk\" }}; }}\n  get bundle() {{ return {export}; }}\n  render() {{ return \"<p>x</p>\"; }}\n}};\n"
+            );
+            let t = both_bundles_site(
+                config,
+                &[
+                    (
+                        "_includes/l.njk",
+                        "{{ content | safe }}<style>{% getBundle \"css\" %}</style>[{% getBundle \"css\" %}]",
+                    ),
+                    ("index.11ty.js", &page),
+                ],
+            );
+            let o = run(t.path(), "build");
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+            if !o.status.success() || got != expected {
+                wrong.push(format!("{config} {export}\n got {got:?}\n {}", text(&o)));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
