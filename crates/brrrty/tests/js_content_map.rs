@@ -1,0 +1,212 @@
+//! Handlers of `eleventy.contentMap` (brrrty#1460). What they are given, and when, is in the fixture
+//! `js-content-map`, built with real 11ty 3.1.8; these are the cases around it.
+
+use std::fs;
+use std::process::Command;
+
+fn has_node() -> bool {
+    let found = Command::new("node").arg("--version").output().is_ok();
+    assert!(found || std::env::var_os("CI").is_none(), "CI needs Node");
+    found
+}
+
+struct Site(tempfile::TempDir);
+
+impl Site {
+    /// A site with `config` in the config function, after `let map;`.
+    fn new(config: &str, files: &[(&str, &str)]) -> Site {
+        let site = Site(tempfile::tempdir().unwrap());
+        site.write("package.json", "{\"type\":\"commonjs\"}");
+        site.write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+        site.write(
+            "eleventy.config.js",
+            &format!(
+                "module.exports = function (c) {{\n  let map;\n  {config}\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+            ),
+        );
+        for (path, text) in files {
+            site.write(path, text);
+        }
+        site
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.0.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Whether the command succeeded, and what it printed.
+    fn run(&self, command: &str) -> (bool, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .arg(command)
+            .current_dir(self.0.path())
+            .output()
+            .unwrap();
+        let out = [o.stdout, o.stderr].map(|b| String::from_utf8_lossy(&b).into_owned());
+        (o.status.success(), out.concat())
+    }
+
+    fn page(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.0.path().join("_site").join(name).join("index.html")).ok()
+    }
+}
+
+const KEEPS: &str = "c.on(\"eleventy.contentMap\", (m) => { map = m; });";
+
+/// Two data files that cover different templates: 11ty's order of these pages isn't known.
+const ANY_ORDER: [(&str, &str); 4] = [
+    ("src/a/a.11tydata.js", "module.exports = { k: 1 };\n"),
+    ("src/b/b.11tydata.js", "module.exports = { k: 2 };\n"),
+    ("src/a/one.njk", "{{ page.url | show }}"),
+    ("src/b/two.njk", "{{ page.url | show }}"),
+];
+
+#[test]
+fn before_11ty_3_a_url_gives_the_input_path_itself() {
+    if !has_node() {
+        return;
+    }
+    let config = format!("{KEEPS}\n  c.addFilter(\"show\", () => JSON.stringify(map));");
+    let site = Site::new(
+        &config,
+        &[
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+            ),
+            (
+                "src/a.njk",
+                "---\ndate: 2024-01-01\npermalink: /a/\n---\n{{ \"\" | show | safe }}",
+            ),
+            (
+                "src/b.njk",
+                "---\ndate: 2024-01-01\npermalink: false\n---\nx",
+            ),
+        ],
+    );
+    let (ok, out) = site.run("build");
+    assert!(ok, "{out}");
+    // What 11ty 2.0.1 writes for these files.
+    assert_eq!(
+        site.page("a").as_deref(),
+        Some(
+            r#"{"inputPathToUrl":{"./src/a.njk":["/a/"],"./src/b.njk":[false]},"urlToInputPath":{"/a/":"./src/a.njk","false":"./src/b.njk"}}"#
+        )
+    );
+}
+
+/// A page's computed function finds no map yet, in whatever order the pages' functions run.
+#[test]
+fn a_computed_function_runs_before_the_event_in_the_order_check_too() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{KEEPS}\n  c.addFilter(\"now\", () => (map ? \"map\" : \"none\"));\n  c.addGlobalData(\"eleventyComputed.early\", () => (data) => (map ? \"map\" : \"none\") + data.page.url);"
+    );
+    let page = "{{ early }} {{ \"\" | now }}";
+    let site = Site::new(&config, &[("src/a.njk", page), ("src/b.njk", page)]);
+    let (ok, out) = site.run("build");
+    assert!(ok, "{out}");
+    assert_eq!(site.page("a").as_deref(), Some("none/a/ map"));
+    assert_eq!(site.page("b").as_deref(), Some("none/b/ map"));
+}
+
+#[test]
+fn what_no_order_of_the_pages_changes_is_written() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{KEEPS}\n  c.addFilter(\"show\", (url) => map.urlToInputPath[url].inputPath + Object.keys(map.urlToInputPath).sort());"
+    );
+    let site = Site::new(&config, &ANY_ORDER);
+    let (ok, out) = site.run("build");
+    assert!(ok, "{out}");
+    assert_eq!(
+        site.page("a/one").as_deref(),
+        Some("./src/a/one.njk/a/one/,/b/two/")
+    );
+}
+
+/// 11ty lists the pages in another order from build to build.
+#[test]
+fn what_follows_an_order_that_is_not_known_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for show in [
+        "() => Object.keys(map.urlToInputPath).join()",
+        "() => Object.keys(map.inputPathToUrl).join()",
+    ] {
+        let config = format!("{KEEPS}\n  c.addFilter(\"show\", {show});");
+        let site = Site::new(&config, &ANY_ORDER);
+        let (ok, out) = site.run("build");
+        assert!(!ok, "{show}: {out}");
+        assert!(out.contains("in another order"), "{show}: {out}");
+        assert_eq!(site.page("a/one"), None, "{show}");
+    }
+}
+
+#[test]
+fn a_handler_that_throws_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new(
+        "c.on(\"eleventy.contentMap\", async () => { throw new TypeError(\"boom\"); });",
+        &[("src/a.njk", "x")],
+    );
+    let (ok, out) = site.run("build");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("eleventy.contentMap handler threw TypeError: boom (eleventy.config.js:3:"),
+        "{out}"
+    );
+    assert_eq!(site.page("a"), None);
+}
+
+/// 11ty would run it; Brrrty has already told what the config needs.
+#[test]
+fn a_handler_added_once_the_config_has_loaded_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for event in [
+        "c.on(\"eleventy.before\", () => { ADD });",
+        "c.addFilter(\"add\", () => { ADD });",
+    ] {
+        let config = event.replace("ADD", KEEPS);
+        let site = Site::new(
+            &config,
+            &[(
+                "src/a.njk",
+                "---\npermalink: \"/{{ 'a' | add }}a/\"\n---\nx",
+            )],
+        );
+        if !event.contains("add\"") {
+            site.write("src/a.njk", "x");
+        }
+        let (ok, out) = site.run("build");
+        assert!(!ok, "{event}: {out}");
+        assert!(
+            out.contains("`eleventy.contentMap` handler added after the config has loaded"),
+            "{event}: {out}"
+        );
+    }
+}
+
+/// Doctor renders the pages, so their filters need the maps.
+#[test]
+fn doctor_runs_the_handler() {
+    if !has_node() {
+        return;
+    }
+    let config =
+        format!("{KEEPS}\n  c.addFilter(\"show\", (url) => map.urlToInputPath[url].inputPath);");
+    let site = Site::new(&config, &[("src/a.njk", "{{ page.url | show }}")]);
+    let (ok, out) = site.run("doctor");
+    assert!(ok, "{out}");
+    assert!(!out.contains("contentMap"), "{out}");
+}
