@@ -2000,6 +2000,9 @@ fn compare(reference: &Path, actual: &Path, full: bool, work: &Path) -> Option<C
 /// How many more times 11ty builds a site whose files differ.
 const REBUILDS: usize = 5;
 
+/// How many times when the only files that differ are pictures.
+const PICTURE_REBUILDS: usize = 10;
+
 /// 11ty's own builds of a site aren't always the same, so Brrrty's output is
 /// compared with a few more of them. `rebuild` builds the reference again.
 fn compare_rebuilds(
@@ -2408,6 +2411,82 @@ mod tests {
         assert!(c.different_paths.is_empty(), "{c:?}");
         assert_eq!(c.varies, ["about.html", "index.html"]);
         assert_eq!(builds, 1);
+    }
+
+    /// A picture of 1,000 bytes, `n` telling one encoding of it from another.
+    fn picture(n: u8) -> Vec<u8> {
+        let mut bytes = vec![0; 1000];
+        bytes[500] = n;
+        bytes
+    }
+
+    /// Brrrty's files against an 11ty that writes `eleventy[0]` first and the
+    /// rest as it builds again, the last of them from then on.
+    fn against_11ty_builds(
+        eleventy: &[&[(&str, Vec<u8>)]],
+        brrrty: &[(&str, Vec<u8>)],
+    ) -> (Compare, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, files: &[(&str, Vec<u8>)]| {
+            let out = dir.path().join(name);
+            let _ = fs::remove_dir_all(&out);
+            fs::create_dir_all(&out).unwrap();
+            for (file, bytes) in files {
+                fs::write(out.join(file), bytes).unwrap();
+            }
+            out
+        };
+        let reference = write("_ref", eleventy[0]);
+        let actual = write("_brrrty", brrrty);
+        let first = compare(&reference, &actual, true, dir.path()).unwrap();
+        let mut builds = 0;
+        let out = compare_rebuilds(first, &reference, &actual, dir.path(), || {
+            builds += 1;
+            Some(write("_ref_again", eleventy[builds.min(eleventy.len() - 1)]))
+        });
+        (out, builds)
+    }
+
+    /// sharp can write an animated GIF a new way each time, so no 11ty build
+    /// need ever give the bytes Brrrty got.
+    #[test]
+    fn a_picture_11ty_writes_in_more_than_one_way_is_not_different() {
+        let build = |n| [("a.gif", picture(n)), ("same.html", b"same".to_vec())];
+        let (c, builds) = against_11ty_builds(&[&build(1), &build(1), &build(2)], &build(3));
+        assert_eq!((c.identical, c.different), (2, 0), "{c:?}");
+        assert!(c.different_paths.is_empty(), "{c:?}");
+        assert_eq!(c.varies, ["a.gif"]);
+        assert_eq!(builds, 2);
+    }
+
+    #[test]
+    fn a_picture_11ty_always_writes_one_way_is_different() {
+        let (c, builds) =
+            against_11ty_builds(&[&[("a.gif", picture(1))]], &[("a.gif", picture(2))]);
+        assert_eq!((c.identical, c.different), (0, 1), "{c:?}");
+        assert!(c.varies.is_empty(), "{c:?}");
+        // A picture that seldom varies gets more builds to show it.
+        assert_eq!(builds, PICTURE_REBUILDS);
+    }
+
+    #[test]
+    fn a_picture_that_varies_is_not_counted_beside_a_page_that_differs() {
+        let build = |gif, page: &str| [("a.gif", picture(gif)), ("a.html", page.into())];
+        let (c, builds) =
+            against_11ty_builds(&[&build(1, "page"), &build(2, "page")], &build(3, "wrong"));
+        assert_eq!((c.identical, c.different), (1, 1), "{c:?}");
+        assert_eq!(c.different_paths, ["a.html"]);
+        assert_eq!(c.varies, ["a.gif"]);
+        assert_eq!(builds, REBUILDS);
+    }
+
+    #[test]
+    fn a_picture_far_from_the_size_of_any_11ty_wrote_is_different() {
+        let (c, _) = against_11ty_builds(
+            &[&[("a.gif", picture(1))], &[("a.gif", picture(2))]],
+            &[("a.gif", vec![0; 500])],
+        );
+        assert_eq!((c.identical, c.different), (0, 1), "{c:?}");
     }
 
     #[test]
