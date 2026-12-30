@@ -16,7 +16,9 @@ permissions:
 
 concurrency:
   group: macos-${{ github.ref }}
-  cancel-in-progress: true
+  # `main` is pushed to more often than a run takes. A running one finishes; only
+  # the newest of those waiting behind it is kept.
+  cancel-in-progress: false
 
 jobs:
   test:
