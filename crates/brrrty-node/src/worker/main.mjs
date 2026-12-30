@@ -9792,10 +9792,14 @@ function stillHolds({ o, kind }, held) {
   return now.length === held.length && now.every((x, i) => isStillGotten(x, held[i]));
 }
 
+// Results that are Brrrty's own and hold nothing the site's code has: nothing for a later call to
+// change in what the page was given.
+const ownResults = new WeakSet();
+
 // Notes that the render `unit` was given `value`, with the lists and objects inside it. Whether that
 // is the first there is to note, so that Brrrty says when the render is over.
 function noteGiven(unit, value) {
-  if (!mayBeKept(value)) return false;
+  if (!mayBeKept(value) || ownResults.has(value)) return false;
   let given = givenByRender.get(unit);
   const first = given === undefined;
   if (first) {

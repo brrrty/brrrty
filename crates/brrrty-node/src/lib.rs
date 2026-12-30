@@ -8,6 +8,7 @@
 mod client;
 pub mod decode;
 mod find;
+mod held;
 mod replay;
 mod size;
 mod source_file;
