@@ -6281,13 +6281,18 @@ fn build_once(
         if checked && wrote && needs_check(&root, rerun) {
             return finish(report, strict, start);
         }
-        // 11ty starts every page's function at once, so what one that waits finds afterwards is
-        // what all of them left: the order check starts them so too. Where they wrote, in each order
-        // 11ty may; where they only waited, in two, which its replays take with no more loads.
+        // 11ty starts every page's function at once, so what one that waits finds afterwards, and
+        // what a page's second finds, is what all of them left: the order check starts them so too.
+        // Where they wrote, in each order 11ty may; else in two, which its replays take with no more
+        // loads.
+        let second_key = prepared.iter().any(|p| {
+            let functions = p.deferred.iter().filter(|d| d.is_function());
+            functions.count() > 1
+        });
         if !lost
             && let Some(c) = js_calls
                 .as_ref()
-                .filter(|c| !added.is_empty() || c.computed_waited())
+                .filter(|c| !added.is_empty() || second_key || c.computed_waited())
         {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
