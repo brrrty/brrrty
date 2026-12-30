@@ -797,6 +797,8 @@ pub struct Worker {
     replies: Receiver<Reply>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_thread: Option<JoinHandle<()>>,
+    /// Node has said that only its own end is left (see `drain_stderr`).
+    done: Arc<AtomicBool>,
     root: PathBuf,
     next_id: u64,
     next_page: u64,
@@ -1477,7 +1479,13 @@ impl Worker {
             })?;
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let tail = stderr_tail.clone();
-        let stderr_thread = std::thread::spawn(move || drain_stderr(stderr, tail));
+        let done = Arc::new(AtomicBool::new(false));
+        let says = done.clone();
+        let stderr_thread = std::thread::spawn(move || {
+            if drain_stderr(stderr, tail) {
+                says.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
         // The replay check's Node starts now, while this one loads.
         let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
             node: node.to_path_buf(),
@@ -1500,6 +1508,7 @@ impl Worker {
             replies,
             stderr_tail,
             stderr_thread: Some(stderr_thread),
+            done,
             root: root.to_path_buf(),
             next_id: 0,
             next_page: 0,
@@ -3992,6 +4001,21 @@ impl Worker {
         live(self.pid, false);
     }
 
+    /// Node has said it is done (see `lastWords` in the worker): kill it, and let a thread wait
+    /// until the system has its memory back. Whether there is one.
+    fn leave(&self) -> bool {
+        #[cfg(unix)]
+        kill_group(self.pid);
+        let mux = self.mux.clone();
+        let waits = std::thread::Builder::new()
+            .name("brrrty-node-end".into())
+            .spawn(move || drop(locked(&mux.child).wait()));
+        if waits.is_ok() && std::env::var_os("BRRRTY_JS_TRACE").is_some() {
+            eprintln!("note: Node was done, and wasn't waited for");
+        }
+        waits.is_ok()
+    }
+
     /// Wait briefly for the rest of Node's stderr, then stop waiting: a
     /// process Node started may hold it open for as long as it runs.
     fn finish_stderr(&mut self) {
@@ -5055,12 +5079,15 @@ impl Drop for Worker {
         // Node finishes what a plugin left running (see the worker's `settled`) before it exits.
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
+            if self.done.load(std::sync::atomic::Ordering::Acquire) && self.leave() {
+                break;
+            }
             let mut child = locked(&self.mux.child);
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 Ok(None) if Instant::now() < deadline => {
                     drop(child);
-                    std::thread::sleep(Duration::from_millis(5))
+                    std::thread::sleep(Duration::from_millis(1))
                 }
                 _ => {
                     let _ = child.kill();
@@ -5705,15 +5732,26 @@ fn parse_head(body: &[u8]) -> Result<Json, String> {
 
 /// Pass Node's stderr through to Brrrty's, as it comes, keeping the last
 /// lines for a failure report.
-fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>) {
+/// What the worker says last, on stderr (see `lastWords` there).
+const LAST_WORDS: &[u8] = b"\x1eBRRRTY done\n";
+
+/// Pass on what comes, until the worker says it is done (`true`) or no more comes.
+fn drain_stderr(stderr: impl Read, tail: Arc<Mutex<VecDeque<String>>>) -> bool {
     let mut r = BufReader::new(stderr);
     let mut line = Vec::new();
     let mut err = std::io::stderr();
     loop {
         line.clear();
         match r.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return false,
             Ok(_) => {
+                // The site's own last line may not have ended.
+                let last = line.strip_suffix(LAST_WORDS).map(<[u8]>::len);
+                if let Some(len) = last {
+                    line.truncate(len);
+                    let _ = err.write_all(&line);
+                    return true;
+                }
                 let _ = err.write_all(&line);
                 if let Ok(mut t) = tail.lock() {
                     if t.len() == STDERR_TAIL {

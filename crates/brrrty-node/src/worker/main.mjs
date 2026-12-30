@@ -309,6 +309,54 @@ const countMiss = (map, p, n = 1) => map.set(p, (map.get(p) ?? 0) + n);
 // (`why`). `beside`: something of the site's runs where this can't see what it writes. The build's
 // worker only notes both, so that no replay is begun for nothing.
 const leaving = { on: false, why: null, beside: null };
+// Once the site's code has run to its end, `exit` listeners and all, only Node's own end is left. The
+// system takes tens of milliseconds to take its memory back, which no one needs to wait for. So the
+// last thing the worker does is to say it is done (`due`: Brrrty asked it to end), and Brrrty kills
+// it. Not where something may be left to do that this can't see (`owed`): an addon or a thread of the
+// site's, or what Node was asked for (a profile, a report).
+const lastWords = {
+  due: false,
+  owed:
+    process.platform === "win32" ||
+    REPLAY_ROLE ||
+    process.execArgv.length > 0 ||
+    !/^(\s*--max[\w-]+=\d+)*\s*$/.test(process.env.NODE_OPTIONS ?? "") ||
+    Boolean(process.env.NODE_V8_COVERAGE),
+};
+{
+  const { reallyExit } = process;
+  // Node writes what it compiled as it ends: here, before that.
+  const { flushCompileCache, getCompileCacheDir } = nodeModule;
+  const say = () => {
+    if (!lastWords.due || lastWords.owed) return;
+    try {
+      if (getCompileCacheDir?.() !== undefined) {
+        if (flushCompileCache === undefined) return;
+        flushCompileCache();
+      }
+      const words = Buffer.from("\x1eBRRRTY done\n");
+      for (let sent = 0; sent < words.length; ) {
+        try {
+          sent += writeFd(2, words, sent);
+        } catch (e) {
+          if (e?.code !== "EAGAIN") throw e;
+          Atomics.wait(sleepCell, 0, 0, 1);
+        }
+      }
+    } catch {
+      // Brrrty waits for the end.
+    }
+  };
+  // `process.exit` calls it once the listeners have run. Packages put their own in its place, which
+  // call this one last.
+  const standIn = {
+    reallyExit(...args) {
+      say();
+      return Reflect.apply(reallyExit, this, args);
+    },
+  }.reallyExit;
+  if (typeof reallyExit === "function") process.reallyExit = standIn;
+}
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
@@ -634,6 +682,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   }
   threads.Worker = class Worker extends threads.Worker {
     constructor(...args) {
+      lastWords.owed = true;
       leaving.beside ??= "a worker thread";
       indexes.blind = true;
       changes("a worker thread");
@@ -645,6 +694,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   process.dlopen = function (module, file, ...rest) {
     const out = dlopen.call(this, module, file, ...rest);
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
+      lastWords.owed = true;
       leaving.beside ??= "a native addon";
       indexes.blind = true;
     } else if (typeof module.exports?.pipeline === "function") {
@@ -11064,6 +11114,7 @@ async function handleRequest(req, after) {
     }
     if (req.op === "bye") {
       await settled();
+      lastWords.due = true;
       process.exit(0);
     }
     if (req.op === "def") {
