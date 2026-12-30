@@ -342,10 +342,18 @@ pub fn apply(
                 }
             }
         }
-        bundle.v1 = bundle_options
-            .and_then(|o| get(o, &name))
-            .is_some_and(|o| matches!(get(o, "v1"), Some(Value::Bool(true))));
-        bundle.transform = bundle_transform(v, &name, &shown, config);
+        let flag = |key: &str| {
+            bundle_options
+                .and_then(|o| get(o, &name))
+                .is_some_and(|o| matches!(get(o, key), Some(Value::Bool(true))))
+        };
+        bundle.v1 = flag("v1");
+        bundle.manager_unread = flag("unread");
+        bundle.tag_unread = flag("tagUnread");
+        // Read from bundle 1.x's lists, the manager's `transforms` never run.
+        if !bundle.manager_unread {
+            bundle.transform = bundle_transform(v, &name, &shown, config);
+        }
         config.js_bundles.push(bundle);
     }
     // After the bundles: where a transform runs depends on whether one is `delayed`.

@@ -15,6 +15,10 @@
 //! after the config's own transforms instead ([`Swap::AfterTransforms`]) and ahead of its plugins':
 //! the former see the placeholder, the latter the code. A bundle's own `transforms` run over its code at each `getBundle` and
 //! `getBundleFileUrl`. Not supported (named refusal): `shortcodeName`.
+//!
+//! Bundle 1.x (eleventy-plugin-webc 0.11 adds it) keeps lists of its own, and its `getBundle` and
+//! tags replace those of the config's `addBundle`, which then only turns the pruning on: see
+//! `JsBundle::manager_unread`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -185,7 +189,10 @@ pub enum Swap {
 
 impl Swap {
     fn of(b: &JsBundle) -> Swap {
-        if b.delayed {
+        if b.manager_unread {
+            // What is printed is bundle 1.x's, swapped before the posthtml pass.
+            Swap::Now
+        } else if b.delayed {
             Swap::AfterTransforms
         } else if b.selector.is_some() {
             Swap::AfterPosthtml
@@ -205,6 +212,9 @@ struct Spec {
     swap: Swap,
     /// From eleventy-plugin-bundle 1.x (see `JsBundle::v1`).
     v1: bool,
+    /// See `JsBundle::manager_unread` and `JsBundle::tag_unread`.
+    manager_unread: bool,
+    tag_unread: bool,
     transform: Option<BundleTransform>,
 }
 
@@ -524,6 +534,8 @@ impl Bundles {
                         .unwrap_or_default(),
                     swap: Swap::of(b),
                     v1: b.v1,
+                    manager_unread: b.manager_unread,
+                    tag_unread: b.tag_unread,
                     transform: b.transform.clone(),
                 })
                 .collect(),
@@ -751,6 +763,10 @@ impl Bundles {
         let Value::String(url) = url else {
             return Ok(());
         };
+        // Nothing prints this manager's lists: see `JsBundle::manager_unread`.
+        if self.spec(name).is_some_and(|s| s.manager_unread) {
+            return Ok(());
+        }
         let current = ADDING
             .with(|a| a.borrow().clone())
             .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
@@ -782,6 +798,9 @@ impl Bundles {
     /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim. Blank code
     /// still makes the page's bucket (`addToPage`), so a bundle's file then runs its transforms.
     fn add(&self, url: String, name: &str, bucket: &str, code: String) {
+        if self.spec(name).is_some_and(|s| s.tag_unread) {
+            return;
+        }
         if code.is_empty() {
             return;
         }
@@ -903,7 +922,7 @@ impl Bundles {
                     }
                     PluckOf::Moves => {
                         let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
-                        for c in &e.content {
+                        for c in e.content.iter().filter(|_| !spec.manager_unread) {
                             if let Node::Text(t) = c {
                                 self.add(url.to_string(), &spec.name, &bucket, t.clone());
                             }

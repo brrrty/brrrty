@@ -912,7 +912,7 @@ fn transforms_11ty_cannot_run_are_refused() {
 /// `addBundle`. A later bundle 3 call therefore creates 11ty's `css` and `js` with its
 /// `transforms`: the names 1.x took must not swallow them.
 #[test]
-fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
+fn bundle_3_transforms_run_after_a_nested_bundle_1() {
     if !has_node() {
         return;
     }
@@ -942,11 +942,10 @@ fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
         ),
     ]);
     let o = run(t.path(), "build");
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("addBundle (option `transforms`)"),
-        "{}",
-        text(&o)
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>x</style>"
     );
 }
 
