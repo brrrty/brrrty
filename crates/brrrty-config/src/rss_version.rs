@@ -73,8 +73,16 @@ fn version_of(
         .find_map(|d| package[d][name].as_str().map(str::to_string))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read a package-lock.json.
+    static LOCK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read(root: &Path, name: &str) -> Option<String> {
     use std::io::Read as _;
+    #[cfg(test)]
+    LOCK_READS.with(|n| n.set(n.get() + usize::from(name == "package-lock.json")));
     let path = root.join(name);
     if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
         return None;
@@ -170,6 +178,28 @@ mod tests {
         assert_eq!(major("^2 || ^3"), None);
         assert_eq!(major("latest"), None);
         assert_eq!(major("3beta"), None);
+    }
+
+    /// It may be megabytes long, and every build runs the config before it starts Node.
+    #[test]
+    fn the_lockfile_is_read_once_and_only_for_the_plugin_that_needs_it() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t.path().join("package-lock.json"),
+            format!(
+                "{{\"packages\":{{\"node_modules/{}\":{{\"version\":\"5.0.2\"}}}}}}",
+                crate::highlight::PACKAGE
+            ),
+        )
+        .unwrap();
+        let reads = |src: &str| {
+            LOCK_READS.with(|n| n.set(0));
+            let config = crate::evaluate(src, crate::Clock::System, t.path()).unwrap();
+            let plugin = config.syntax_highlight.is_some();
+            (plugin, LOCK_READS.with(std::cell::Cell::get))
+        };
+        assert_eq!(reads("config.set_js_config(\"node\");"), (false, 0));
+        assert_eq!(reads("config.add_plugin(\"syntaxhighlight\");"), (true, 1));
     }
 
     #[test]
