@@ -6232,6 +6232,60 @@ mod skipped_definition {
 }
 
 #[cfg(test)]
+mod kept_after_a_refusal {
+    use super::*;
+
+    /// After a refused change, a call that may keep what it is handed costs no more than before:
+    /// the worker keeps the values Brrrty sent, and Brrrty needn't send them again for each call.
+    #[test]
+    fn a_call_that_may_keep_its_argument_forgets_no_value() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("h.js");
+        std::fs::write(
+            &file,
+            "let kept; module.exports = { poke(o) { o.k = 2; return ''; }, keep(l) { kept = l; return String(l.length); }, read() { return String(kept.length); } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        assert!(matches!(w.load(&file, true), JsResult::Ok(_)));
+        w.exchange(r#"{"op":"callsBegin"}"#, None, "the calls' start")
+            .expect("begins");
+        let call = |w: &mut Worker, handle: u32, arg: &str| {
+            w.exchange(
+                &format!(
+                    r#"{{"op":"call","handle":{handle},"await":false,"safeString":"refuse","this":{{"$u":1}},"args":[{arg}]}}"#
+                ),
+                None,
+                "a call",
+            )
+            .expect("answers")
+        };
+        w.write_line(r#"{"op":"def","id":50,"v":{"k":1},"n":1}"#)
+            .unwrap();
+        let poked = call(&mut w, 0, r#"{"$R":50}"#);
+        assert!(poked.head.get("dropShared").is_some(), "{}", poked.body);
+        w.write_line(r#"{"op":"def","id":60,"v":[{"a":1},{"a":2}],"n":3}"#)
+            .unwrap();
+        for _ in 0..3 {
+            let kept = call(&mut w, 1, r#"{"$R":60}"#);
+            assert_eq!(kept.head.get("stale"), None, "sent again: {}", kept.body);
+            assert_eq!(kept.head.get("dropShared"), None, "{}", kept.body);
+            assert!(kept.body.contains(r#""ok":"2""#), "{}", kept.body);
+        }
+        let read = call(&mut w, 2, "1");
+        assert!(read.head.get("refused").is_some(), "{}", read.body);
+    }
+}
+
+#[cfg(test)]
 mod guard_once {
     use super::*;
     use brrrty_js::TemplateVars;

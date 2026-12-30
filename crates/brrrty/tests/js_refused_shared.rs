@@ -1618,6 +1618,179 @@ fn a_list_a_function_kept_after_the_refused_change() {
     }
 }
 
+const READS: &str = r#"module.exports = function (c) {
+  let kept = [];
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
+  c.addFilter("keep", (l) => { kept = l; return ""; });
+  c.addFilter("keepRet", (l) => { kept = l; return l; });
+  c.addFilter("keepAsync", async (l) => { await 1; kept = l; return ""; });
+  c.addFilter("keepWrap", (l) => { kept = { l }; return ""; });
+  c.addFilter("keepRead", (l) => { kept = l; return l.length; });
+  c.addShortcode("keepS", (l) => { kept = l; return ""; });
+  c.addShortcode("keepCtx", function () { kept = this.ctx.nums.list; return ""; });
+  c.addFilter("read", (how) => String(new Function("kept", `return ${how}`)(kept)));
+  c.addFilter("items", (l) => l.map((o) => o));
+  c.addFilter("as", (l) => l.map((o) => o.a).join());
+  c.addFilter("same", (l) => String(l === kept));
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// `a` changes a value, `b` keeps it, `c` reads what was kept, in every way a value can be read.
+/// The expected text is 11ty 3.1.8's.
+#[test]
+fn a_kept_value_is_read_in_any_way() {
+    if !has_node() {
+        return;
+    }
+    let push = "{{ nums.list | push9 }}";
+    let keep = "{{ nums.list | keep }}";
+    let (none, keep_none) = ("{{ nums.none | push9 }}", "{{ nums.none | keep }}");
+    let (set_k, keep_k) = ("{{ nums.rows[0] | setK }}", "{{ nums.rows[0] | keep }}");
+    let (year, keep_date) = ("{{ dt.when | setYear }}", "{{ dt.when | keep }}");
+    let rows: [(&str, &str, &[(&str, &str)]); 14] = [
+        (
+            push,
+            keep,
+            &[
+                ("kept.join()", "3,1,2,9"),
+                ("kept.length", "4"),
+                ("[...kept].length", "4"),
+                ("JSON.stringify(kept)", "[3,1,2,9]"),
+                ("structuredClone(kept).length", "4"),
+                ("3 in kept", "true"),
+            ],
+        ),
+        (
+            push,
+            "{{ nums.list | keepWrap }}",
+            &[("kept.l.length", "4")],
+        ),
+        (push, "{{ nums | keep }}", &[("kept.list.length", "4")]),
+        (push, "{{ nums.list | keepRet }}", &[("kept.length", "4")]),
+        (push, "{{ nums.list | keepRead }}", &[("kept.length", "4")]),
+        (push, "{{ nums.list | keepAsync }}", &[("kept.length", "4")]),
+        (push, "{% keepS nums.list %}", &[("kept.length", "4")]),
+        (push, "{% keepCtx %}", &[("kept.length", "4")]),
+        (
+            none,
+            keep_none,
+            &[
+                ("kept.join()", "9"),
+                ("kept.length ? 'full' : 'empty'", "full"),
+            ],
+        ),
+        (
+            set_k,
+            keep_k,
+            &[
+                ("kept.k", "x"),
+                ("Object.keys(kept).join()", "a,k"),
+                ("'k' in kept", "true"),
+                ("Object.hasOwn(kept, 'k')", "true"),
+            ],
+        ),
+        (set_k, "{{ nums.rows | keep }}", &[("kept[0].k", "x")]),
+        (
+            year,
+            keep_date,
+            &[
+                ("kept.getUTCFullYear()", "1999"),
+                ("+kept", "915494400000"),
+                ("JSON.stringify(kept)", "\"1999-01-05T00:00:00.000Z\""),
+            ],
+        ),
+        (
+            year,
+            keep_date,
+            &[("new Date(kept).getUTCFullYear()", "1999")],
+        ),
+        (
+            year,
+            "{{ dt | keep }}",
+            &[("kept.when.getUTCFullYear()", "1999")],
+        ),
+    ];
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let parts: Vec<_> = rows
+            .chunks(rows.len().div_ceil(3))
+            .map(|rows| s.spawn(move || rows.iter().filter_map(read_kept).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is wrong with the pages of one row of `a_kept_value_is_read_in_any_way`.
+fn read_kept(&(a, b, reads): &(&str, &str, &[(&str, &str)])) -> Option<String> {
+    let mut files: Vec<(String, String)> = [
+        ("eleventy.config.js", READS),
+        (
+            "src/_data/nums.json",
+            r#"{"list":[3,1,2],"none":[],"rows":[{"a":1},{"a":2}]}"#,
+        ),
+        (
+            "src/_data/dt.js",
+            "module.exports = { when: new Date(Date.UTC(2020, 0, 5)) };",
+        ),
+        ("src/a.njk", a),
+        ("src/b.njk", b),
+        // Values handed to the call that reads them, by itself or by the call before it.
+        ("src/d.njk", "{{ own | as }}|{{ own | items | as }}"),
+        ("src/d.11tydata.json", r#"{"own":[{"a":5},{"a":6}]}"#),
+    ]
+    .map(|(name, text)| (name.to_string(), text.to_string()))
+    .into();
+    let mut pages = vec!["d".to_string()];
+    for (i, (how, _)) in reads.iter().enumerate() {
+        files.push((
+            format!("src/c{i}.njk"),
+            format!("{{{{ \"{how}\" | read | safe }}}}"),
+        ));
+        pages.push(format!("c{i}"));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let pages: Vec<&str> = pages.iter().map(|p| &**p).collect();
+    let (w, err) = build(&files, &pages);
+    let mut wrong: Vec<String> = reads
+        .iter()
+        .zip(&w[1..])
+        .filter(|((_, want), got)| got.as_ref().is_some_and(|got| got != want))
+        .map(|((how, want), got)| format!("{a} {b} {how}: 11ty has {want}, got {got:?}"))
+        .collect();
+    if w[0].as_deref() != Some("5,6|5,6") {
+        wrong.push(format!("{a} {b}: a page that kept nothing: {:?}", w[0]));
+    }
+    (!wrong.is_empty()).then(|| format!("{}\n{err}", wrong.join("\n")))
+}
+
+/// What a function keeps is still the very object a later call is handed.
+#[test]
+fn a_kept_list_is_the_one_a_later_call_is_handed() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = build(
+        &[
+            ("eleventy.config.js", READS),
+            (
+                "src/_data/nums.json",
+                r#"{"list":[3,1,2],"rows":[{"a":1}]}"#,
+            ),
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "{{ nums.rows | keep }}"),
+            ("src/c.njk", "{{ nums.rows | same }}"),
+        ],
+        &["c"],
+    );
+    assert_eq!(w[0].as_deref(), Some("true"), "{err}");
+}
+
 const TWO_LISTS: (&str, &str) = (
     "src/_data/nums.json",
     r#"{"list":[3,1,2],"rows":[7,5,6],"free":[9,8]}"#,
