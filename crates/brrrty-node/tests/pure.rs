@@ -718,6 +718,104 @@ fn a_collection_callback_only_lists_when_its_text_proves_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Collection callbacks, and whether they may write onto the pages they are given.
+const WRITE_CASES: &[(&str, bool)] = &[
+    ("(api) => api.getAll()", false),
+    (
+        "(api) => api.getFilteredByTag('post').filter((p) => !p.data.draft).sort((a, b) => b.date - a.date).slice(0, 5)",
+        false,
+    ),
+    (
+        "function (api) { const out = [...api.getFilteredByGlob(['a/*.md', `b/*.md`])].reverse(); return out; }",
+        false,
+    ),
+    (
+        "(api) => { let n = 0; for (const p of api.getAll()) { if (p.data.a) n += 1; n++; } return [n]; }",
+        false,
+    ),
+    (
+        "(api) => { const { a, b } = api.getAll()[0].data; return [a, b]; }",
+        false,
+    ),
+    // assignments
+    ("(api) => { api.getAll()[0].k = 1; }", true),
+    ("(api) => { api.getAll()[0].data['k'] ??= 1; }", true),
+    ("(api) => { for (const p of api.getAll()) p.n++; }", true),
+    ("(api) => { const p = api.getAll()[0]; ++p.n; }", true),
+    (
+        "(api) => { let a = 1, p = api.getAll()[0]; a\n++p.n; }",
+        true,
+    ),
+    ("(api) => { const p = api.getAll()[0]; [p.k] = [1]; }", true),
+    (
+        "(api) => { const p = api.getAll()[0]; ({ a: p.k } = p); }",
+        true,
+    ),
+    (
+        "(api) => { const p = api.getAll()[0]; for (p.k of [1]); }",
+        true,
+    ),
+    ("(api) => { delete api.getAll()[0].k; }", true),
+    // a page's own list, changed where it is
+    ("(api) => api.getAll().map((p) => p.data.list.sort())", true),
+    (
+        "(api) => api.getAll().map((p) => (p.data.list).sort())",
+        true,
+    ),
+    (
+        "(api) => api.getAll().map((p) => p.data['list'].reverse())",
+        true,
+    ),
+    (
+        "(api) => api.getAll().map((p) => p.data.list.push(1))",
+        true,
+    ),
+    (
+        "(api) => api.getAll().find((p) => p.data.list).data.list.reverse()",
+        true,
+    ),
+    // the site's own code gets the pages
+    ("(api) => posts(api)", true),
+    ("(api) => api.getAll().map(mark)", true),
+    ("(api) => api.getAll().forEach(site.mark)", true),
+    ("(api) => api.getAll().map((mark))", true),
+    ("(api) => api.getAll().map((p) => site.mark(p))", true),
+    ("(api) => api.getAll().map((p) => mark?.(p))", true),
+    ("(api) => api.getAll().map((p) => (0, mark)(p))", true),
+    ("(api) => api.getAll().map((p) => mark`${p}`)", true),
+    ("(api) => api.getAll().map((p) => new Mark(p))", true),
+    ("(api) => Object.assign(api.getAll()[0], { k: 1 })", true),
+    ("((api) => api.getAll()).bind(null)", true),
+];
+
+#[test]
+fn a_collection_callback_may_write_unless_its_text_shows_it_cannot() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = WRITE_CASES.iter().map(|(src, _)| *src).collect();
+    let script = format!(
+        "{}\nconst out = {}.map((s) => mayWriteOntoPages((0, eval)(\"(\" + s + \")\")));\nArray.prototype.filter = function () {{ return this; }};\nout.push(mayWriteOntoPages((api) => api.getAll().filter((p) => p.url)));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(got.pop(), Some(true), "a patched `filter`");
+    let wrong: Vec<String> = WRITE_CASES
+        .iter()
+        .zip(got)
+        .filter(|((_, want), got)| got != want)
+        .map(|((src, _), got)| format!("may write = {got}: {src}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Functions, and what their text shows they read of `this`.
 const THIS_CASES: &[(&str, &str)] = &[
     ("(list) => list.length", "[]"),

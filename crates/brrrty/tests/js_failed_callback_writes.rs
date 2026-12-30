@@ -868,3 +868,47 @@ fn what_a_stopped_callback_writes_onto_one_page_is_withheld_from_all() {
     assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
     assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
 }
+
+/// Learning what stopped callbacks write takes two more loads of the config however many there are,
+/// and none when their text shows that they write nothing.
+#[test]
+fn the_config_loads_again_only_for_a_stopped_callback_that_may_write() {
+    if !has_node() {
+        return;
+    }
+    let loads = |a: &str, b: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("loads");
+        let config = format!(
+            "require(\"fs\").appendFileSync({log:?}, \"x\");
+module.exports = (c) => {{
+  c.addCollection(\"a\", (api) => {{ {a} }});
+  c.addCollection(\"b\", (api) => {{ {b} }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        );
+        let (page, out) = built_as(
+            "",
+            &[
+                ("../eleventy.config.js", &config),
+                TIED[0],
+                TIED[1],
+                TIED[2],
+                (
+                    "z.njk",
+                    "{% for p in collections.post %}[{{ p.k }}{{ p.l }}]{% endfor %}",
+                ),
+            ],
+            &["--no-order-check"],
+        );
+        (fs::read_to_string(&log).unwrap().len(), page("z"), out)
+    };
+    let (n, z, out) = loads(
+        "for (const p of api.getSortedByDate()) p.k = 1; return [];",
+        "for (const p of api.getSortedByDate()) p.l = 1; return [];",
+    );
+    assert_eq!((n, z), (3, None), "{out}");
+    let lists = "return api.getSortedByDate().map((p) => p.url);";
+    let (n, z, out) = loads(lists, lists);
+    assert_eq!((n, z.as_deref()), (1, Some("[][]")), "{out}");
+}

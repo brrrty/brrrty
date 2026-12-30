@@ -4280,8 +4280,11 @@ fn build_in_pool(
     let files = RerunFiles(opts.root_dir().ok());
     // Whether this run could begin: a later one starts with the config loaded again.
     let mut begun = Ok(());
+    let stopped = &opts.config.js_stopped;
+    stopped.begin();
     loop {
         let mut again = Vec::new();
+        let mut learns = false;
         // A build the replay check found order-dependent runs again with
         // one render thread, so the pages' calls come in 11ty's order.
         let serial = opts
@@ -4304,6 +4307,7 @@ fn build_in_pool(
                         &found,
                         &mut again,
                         (&rerun, &begun),
+                        &mut learns,
                     )
                 }),
                 Err(_) => build_once(
@@ -4314,6 +4318,7 @@ fn build_in_pool(
                     &found,
                     &mut again,
                     (&rerun, &begun),
+                    &mut learns,
                 ),
             }
         } else {
@@ -4325,8 +4330,18 @@ fn build_in_pool(
                 &found,
                 &mut again,
                 (&rerun, &begun),
+                &mut learns,
             )
         };
+        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`).
+        if learns {
+            crate::trace::note(|| {
+                "the build is made again: a collection callback that Brrrty stops may write onto pages"
+                    .into()
+            });
+            begun = files.again(opts);
+            continue;
+        }
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
             begun = files.again(opts);
@@ -4417,6 +4432,8 @@ fn build_once(
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
     // The runtime's ask for another pass, and whether this pass could begin.
     (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
+    // Set when this pass was only for what the config's collection callbacks write.
+    learns: &mut bool,
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
@@ -5793,6 +5810,11 @@ fn build_once(
                 Ok(items)
             },
         );
+        // The runtime's own ask for another pass comes first: it ended this one.
+        if !rerun.load(std::sync::atomic::Ordering::SeqCst) && opts.config.js_stopped.start_over() {
+            *learns = true;
+            return report;
+        }
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
         }
