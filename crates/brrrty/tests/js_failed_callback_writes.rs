@@ -612,6 +612,67 @@ fn a_change_inside_global_data_is_withheld_from_every_page() {
     assert_eq!(page("title").as_deref(), Some("[T]"), "{out}");
 }
 
+/// brrrty#1447: 11ty has the one object a computed function gave two pages, and both show what was
+/// set inside it. Brrrty gives each page a copy.
+#[test]
+fn a_change_inside_a_value_computed_data_gave_two_pages_is_withheld_from_both() {
+    if !has_node() {
+        return;
+    }
+    const PAGE: &str = "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? GIVEN : null };\n";
+    const MADE: &str = "{ data: { settings: { iso: { slug: \"iso-100\" } }, title: \"T\" } }";
+    for (made, given) in [
+        // Remembered: one object for both.
+        (
+            "const made = {};".to_string(),
+            format!("(made.o ??= {MADE})"),
+        ),
+        // Large, so it isn't sent again for the second page.
+        (
+            format!(
+                "const made = {MADE}; made.data.words = Array.from({{ length: 20000 }}, (_, i) => `w${{i}}`);"
+            ),
+            "made".to_string(),
+        ),
+        // Made once, outside.
+        (format!("const made = {MADE};"), "made".to_string()),
+        // Each page's own, around one they share.
+        (
+            format!("const made = {MADE};"),
+            "({ data: made.data })".to_string(),
+        ),
+    ] {
+        let computed = format!("{made}\n{}", PAGE.replace("GIVEN", &given));
+        let layout = |read: &str| {
+            format!("<{{{{ origin.data.settings.iso.slug }}}}|{{{{ origin.data.{read} }}}}>")
+        };
+        for (read, shown) in [
+            ("settings.iso.number", None),
+            ("title", Some("<iso-100|T>")),
+        ] {
+            let layout = layout(read);
+            let (page, out) = built_with(
+                "const list = api.getFilteredByTag(\"post\");
+    const p = list.find((x) => x.fileSlug === \"one\");
+    p.data.origin.data.settings.iso.number = 3; p.fn = () => 1;
+    return list;",
+                &[
+                    ("_data/eleventyComputed.js", &computed),
+                    ("p/p.json", "{\"layout\":\"post.njk\"}"),
+                    ("_includes/post.njk", &layout),
+                ],
+            );
+            for name in ["p/one", "p/two"] {
+                assert_eq!(page(name).as_deref(), shown, "{given} {name} {read}: {out}");
+            }
+            if shown.is_none() {
+                assert!(out.contains("collection `a` failed"), "{given}: {out}");
+            }
+        }
+    }
+}
+
 /// A function that is given the value can't read the key. It may see its name, as in 11ty.
 #[test]
 fn functions_that_read_what_was_set_inside_a_value_are_refused() {

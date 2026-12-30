@@ -2336,7 +2336,7 @@ function keysThatDiffer(a, b) {
 // For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
 // each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
 // 11ty's may write more there.
-function lostWrites({ items, log, ended = false }, succeeded) {
+function lostWrites({ items, log, ended = false }, succeeded, shared = false) {
   const found = new Map();
   const add = (i, inData, key, inside = null) => {
     const id = `${i} ${inData} ${key}`;
@@ -2408,8 +2408,78 @@ function lostWrites({ items, log, ended = false }, succeeded) {
         }
       }
     });
+    if (shared) lostFromShared(raws, within, holdsOne, ended, add);
   }
   return [...found.values()];
+}
+
+// What each page's computed functions returned, by the key each sets. Two pages given one object
+// have one in 11ty, and Brrrty gives each its own copy: a write to one copy is found through this.
+const computedGave = new Map();
+const computedPage = (inputPath, url) => JSON.stringify([inputPath, url]);
+
+function noteGave(data, set, value) {
+  const page = unwrapProxy(ownDescriptor(data, "page")?.value);
+  if (!isObject(page)) return;
+  const name = computedPage(ownDescriptor(page, "inputPath")?.value, ownDescriptor(page, "url")?.value);
+  let gave = computedGave.get(name);
+  if (gave === undefined) computedGave.set(name, (gave = new Map()));
+  // A large one is often built anew for each page: holding them all may be more than fits in
+  // memory. One that pages share, the site holds.
+  const v = unwrapProxy(value);
+  gave.set(set, givenValues.has(v) ? new WeakRef(v) : v);
+}
+
+// What is under `key` of a plain object or list, without running any of the site's code.
+function plainAt(v, key) {
+  if (!isObject(v) || utilTypes.isProxy(v)) return undefined;
+  const d = reflectOwnDescriptor(v, key);
+  return d !== undefined && "value" in d ? unwrapProxy(d.value) : undefined;
+}
+
+// Adds to `lostWrites` what other pages hold of the objects written to inside a computed value:
+// `within` has the items' copies, which are matched with what the functions returned.
+function lostFromShared(raws, within, holdsCopy, ended, add) {
+  const gaveTo = ([item]) =>
+    [...(computedGave.get(computedPage(item.inputPath, item.url)) ?? [])].map(([set, v]) => [set, v instanceof WeakRef ? v.deref() : v]);
+  const originals = new Map();
+  const seen = new Set();
+  const match = (copy, original) => {
+    if (!isObject(copy) || !isObject(original) || seen.has(copy) || !holdsCopy(copy)) return;
+    seen.add(copy);
+    if (within.has(copy)) {
+      const keys = within.get(copy);
+      const had = originals.has(original) ? originals.get(original) : new Set();
+      originals.set(original, keys === null || had === null ? null : new Set([...had, ...keys]));
+    }
+    for (const k of Reflect.ownKeys(copy)) match(plainAt(copy, k), plainAt(original, k));
+  };
+  for (const raw of raws) {
+    for (const [set, value] of gaveTo(raw)) {
+      match(set.split(".").reduce(plainAt, raw[1]), value);
+    }
+  }
+  if (originals.size === 0) return;
+  const held = new Map();
+  const holds = (v) => {
+    v = unwrapProxy(v);
+    if (!isObject(v) || utilTypes.isProxy(v)) return false;
+    if (originals.has(v)) return true;
+    let found = held.get(v);
+    if (found !== undefined) return found;
+    held.set(v, false);
+    found = Reflect.ownKeys(v).some((k) => holds(plainAt(v, k)));
+    held.set(v, found);
+    return found;
+  };
+  raws.forEach((raw, i) => {
+    for (const [set, value] of gaveTo(raw)) {
+      if (!holds(value)) continue;
+      const [top, ...under] = set.split(".");
+      const paths = ended ? pathsWritten(value, originals, holds, true) : null;
+      add(i, true, top, paths && paths.map((path) => [...under, ...path]));
+    }
+  });
 }
 
 // The same where that can't be worked out: every key that was written, on each item, all of its data,
@@ -2430,7 +2500,7 @@ function anyWrites(items, log) {
 function tellWrites(reply, lost, onto) {
   try {
     const wrote = !REPLAY_ROLE && onto !== null && onto.log.length ? wroteOnto(onto) : null;
-    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply)) : null;
+    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true) : null;
     if (wrote !== null) reply.wroteOnto = wrote;
     if (lose !== null) reply.lost = lose;
     return reply;
@@ -2453,7 +2523,8 @@ const MAX_PATHS = 64;
 // The path from `value` of each key written inside it, in the order its object lists them, where all
 // that leads to them is plain objects. `null`: they can't all be told that way, or one is gone.
 // `within`: the keys written, by object.
-function pathsWritten(value, within, holdsOne) {
+// `copied`: `value` is one the writes weren't made to, so it lacks the new keys they set.
+function pathsWritten(value, within, holdsOne, copied = false) {
   const paths = [];
   const path = [];
   const above = new Set();
@@ -2463,8 +2534,9 @@ function pathsWritten(value, within, holdsOne) {
     if (proto === undefined || (proto !== null && Object.getPrototypeOf(proto) !== null) || above.has(v)) return false;
     if (within.has(v)) {
       const keys = within.get(v);
-      if (keys === null || ![...keys].every((k) => reflectOwnDescriptor(v, k)?.enumerable)) return false;
-      for (const k of Reflect.ownKeys(v).filter((k) => keys.has(k))) paths.push([...path, k].map(toWellFormed));
+      if (keys === null || ![...keys].every((k) => reflectOwnDescriptor(v, k)?.enumerable ?? copied)) return false;
+      const listed = copied ? [...keys] : Reflect.ownKeys(v).filter((k) => keys.has(k));
+      for (const k of listed) paths.push([...path, k].map(toWellFormed));
     }
     if (paths.length > MAX_PATHS) return false;
     above.add(v);
@@ -10385,6 +10457,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     if (isObject(r.value) && held !== undefined && "value" in held && unwrapProxy(held.value) === r.value) kept = true;
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
     setOnPage(p, req.set, r.value);
+    if (isObject(r.value)) noteGave(p.data, req.set, r.value);
   }
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
