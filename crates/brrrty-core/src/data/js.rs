@@ -572,6 +572,8 @@ struct PureMemo {
     known: HashMap<FnHandle, Purity>,
     /// The calls of those that are [`Purity::Unproven`].
     unproven: HashMap<FnHandle, Unproven>,
+    /// One of those has been looked at, so the debugger has been on.
+    looked_at_one: bool,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<PureCall, Decoded>,
@@ -655,13 +657,15 @@ impl Unproven {
 }
 
 /// About what a proof that needs a function's file takes: V8's debugger goes over every script Node
-/// has loaded. `BRRRTY_JS_PROOF_MS` is for the tests.
-fn proof_takes() -> Duration {
+/// has loaded. It does that for the first one only (`later`): the rest is parsing the file, if it is
+/// another. `BRRRTY_JS_PROOF_MS` is for the tests.
+fn proof_takes(later: bool) -> Duration {
     static TAKES: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *TAKES.get_or_init(|| {
+    let first = *TAKES.get_or_init(|| {
         let ms = std::env::var("BRRRTY_JS_PROOF_MS").ok();
         Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(40))
-    })
+    });
+    if later { first / 8 } else { first }
 }
 
 /// A call as a key: another with an equal one gets the very same values.
@@ -2103,9 +2107,13 @@ impl JsCalls {
         let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
             return (Purity::Unproven, false);
         };
-        let pays = (lock(&self.pure).unproven.entry(f).or_default()).pays(&call, proof_takes());
-        if !pays {
-            return (Purity::Unproven, true);
+        {
+            let mut pure = lock(&self.pure);
+            let takes = proof_takes(pure.looked_at_one);
+            if !(pure.unproven.entry(f).or_default()).pays(&call, takes) {
+                return (Purity::Unproven, true);
+            }
+            pure.looked_at_one = true;
         }
         let purity = lock(&self.runtime)
             .as_mut()
