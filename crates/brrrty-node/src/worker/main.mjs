@@ -166,13 +166,15 @@ function armHeld() {
   }, 50);
 }
 
-function out(text, hold = false) {
+// `body`: bytes that follow `text`.
+function out(text, hold = false, body = null) {
   // Not for long: Brrrty takes a slow reply for a stuck worker. A timer
   // sends what is held when the request after it waits on something (a
   // fetch): the next reply may be a while.
   if (hold && (held.length === 0 || realNow() - heldSince < 50)) {
     if (held.length === 0) heldSince = realNow();
     held.push(text);
+    if (body !== null) held.push(body);
     if (!quick) armHeld();
     return;
   }
@@ -180,11 +182,26 @@ function out(text, hold = false) {
     realClearTimeout(heldTimer);
     heldTimer = null;
   }
-  if (held.length) {
-    text = held.join("") + text;
+  if (held.length === 0) {
+    writeOut(Buffer.from(text, "utf8"));
+  } else {
+    let texts = "";
+    for (const part of held) {
+      if (typeof part === "string") {
+        texts += part;
+        continue;
+      }
+      writeOut(Buffer.from(texts, "utf8"));
+      texts = "";
+      writeOut(part);
+    }
     held = [];
+    writeOut(Buffer.from(texts + text, "utf8"));
   }
-  const bytes = Buffer.from(text, "utf8");
+  if (body !== null) writeOut(body);
+}
+
+function writeOut(bytes) {
   let done = 0;
   while (done < bytes.length) {
     try {
@@ -226,19 +243,22 @@ function frame(kind, id, obj, clock, slot) {
   // A large reply is kept, and named (`=slot`) where it comes again: a computed function that
   // describes the whole site (a graph, a file tree) gives the same on every page.
   let size = null;
-  if (slot !== undefined && json.length >= LARGE_REPLY) {
-    if (lastLarge.get(slot) === json) {
-      json = "";
-      size = `=${slot}`;
-    } else {
-      lastLarge.set(slot, json);
-      size = `${Buffer.byteLength(json, "utf8")}+${slot}`;
-    }
+  const large = json.length >= LARGE_REPLY;
+  if (slot !== undefined && large && lastLarge.get(slot) === json) {
+    json = "";
+    size = `=${slot}`;
+  }
+  // The length in bytes takes as long to find as the bytes do to make: those are made once.
+  const body = large && size === null ? Buffer.from(json, "utf8") : null;
+  if (slot !== undefined && body !== null) {
+    lastLarge.set(slot, json);
+    size = `${body.length}+${slot}`;
   }
   // A question goes at once: the worker waits for its answer.
   out(
-    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
+    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? body?.length ?? Buffer.byteLength(json, "utf8")}\n${clockText}${body === null ? json : ""}`,
     HOLDS && kind !== "q" && queued > 0,
+    body,
   );
 }
 
