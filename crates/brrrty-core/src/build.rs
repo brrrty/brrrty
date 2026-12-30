@@ -4146,6 +4146,54 @@ fn collect_waiting<T: Send>(
     out
 }
 
+/// Lets as many pages into their layouts at a time as there are render threads, where
+/// [`collect_waiting`] has more on their way for their transforms. A shortcode of a layout that makes
+/// something once and keeps it (a site's icons, say) makes it again for each page that asks before
+/// the first is done.
+struct LayoutGate {
+    free: Mutex<usize>,
+    left: std::sync::Condvar,
+}
+
+/// A page's place in a [`LayoutGate`], until it is dropped.
+struct InLayouts<'a>(&'a LayoutGate);
+
+thread_local! {
+    /// The thread's page has a place in a gate.
+    static IN_LAYOUTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl LayoutGate {
+    fn new(places: usize) -> LayoutGate {
+        LayoutGate {
+            free: Mutex::new(places),
+            left: std::sync::Condvar::new(),
+        }
+    }
+
+    /// Waits for a place. `None` on a thread that has one: a page's own parallel work may have the
+    /// thread take up another page meanwhile, and the first can't go on before that one is done.
+    fn enter(&self) -> Option<InLayouts<'_>> {
+        if IN_LAYOUTS.replace(true) {
+            return None;
+        }
+        let mut free = lock(&self.free);
+        while *free == 0 {
+            free = self.left.wait(free).unwrap_or_else(|e| e.into_inner());
+        }
+        *free -= 1;
+        Some(InLayouts(self))
+    }
+}
+
+impl Drop for InLayouts<'_> {
+    fn drop(&mut self) {
+        IN_LAYOUTS.set(false);
+        *lock(&self.0.free) += 1;
+        self.0.left.notify_one();
+    }
+}
+
 /// Build the site described by `opts`.
 /// The local time zone can't be used: `TZ` names no zone in the bundled
 /// tz data, or `/etc/localtime` can't be read as one.
@@ -7044,7 +7092,8 @@ fn build_once(
         Refused::Page(problem, None)
     };
     // `wait`: the last transforms don't run here.
-    let layouts = |i: usize, wait: bool| -> Ready<'_> {
+    // `place`: the page's in its layouts, which its transforms don't need.
+    let layouts = |i: usize, wait: bool, place: Option<InLayouts<'_>>| -> Ready<'_> {
         let p = &prepared[i];
         crate::data::page_begins();
         let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
@@ -7308,6 +7357,7 @@ fn build_once(
                 let _ = rests[i].set((unit, buffer));
                 return Ok(html);
             }
+            drop(place);
             last_transforms(
                 &opts.config,
                 bundles.as_deref(),
@@ -7322,7 +7372,11 @@ fn build_once(
         Ok((i, dest, html, shown.as_path(), layout_drawn))
     };
     let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
-        let laid = pages.par_iter().map(|&i| layouts(i, wait));
+        // Threads there are for the pages without those that wait.
+        let gate = LayoutGate::new(rayon::current_num_threads());
+        let gated = opts.config.js_posthtml.is_none();
+        let laid =
+            (pages.par_iter()).map(|&i| layouts(i, wait, gated.then(|| gate.enter()).flatten()));
         // A posthtml plugin may wait (eleventy-img's transform does, for its images), and so may
         // the config's transforms, where they run here.
         let transforms = !wait && last_stage(&opts.config).is_some();
