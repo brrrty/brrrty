@@ -1104,18 +1104,23 @@ fn add_filters(
         let (Some(name), Some(Value::Function(h))) = (text(get(f, "name")), get(f, "fn")) else {
             continue;
         };
+        // Whether another function of its name is that engine's (`filterWinners` in `config.mjs`).
+        let lost_in = strings(get(f, "lost"));
+        let lost = |engine: &str| lost_in.iter().any(|e| e == engine);
         let engine = match text(get(f, "engine")).as_deref() {
             Some("all") => FilterEngine::All,
             Some("nunjucks") => FilterEngine::Nunjucks,
             Some("liquid") => FilterEngine::Liquid,
             // `addJavaScriptFilter` and the like: for JavaScript templates only.
             Some("javascript") => {
-                config.js_this.push((name, JsThis::Node(h.0)));
+                if !lost("javascript") {
+                    config.js_this.push((name, JsThis::Node(h.0)));
+                }
                 continue;
             }
             _ => continue,
         };
-        if engine == FilterEngine::All {
+        if engine == FilterEngine::All && !lost("javascript") {
             config.js_this.push((name.clone(), JsThis::Node(h.0)));
         }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
@@ -1214,7 +1219,7 @@ fn add_filters(
                 run(&all, ctx)
             })
         };
-        if engine != FilterEngine::Liquid {
+        if engine != FilterEngine::Liquid && !lost("nunjucks") {
             let run = make(
                 njk,
                 if shortcode.is_some() {
@@ -1245,7 +1250,7 @@ fn add_filters(
                 }),
             }
         }
-        if engine != FilterEngine::Nunjucks {
+        if engine != FilterEngine::Nunjucks && !lost("liquid") {
             let run = make(
                 if shortcode.is_some() {
                     Settle::Await

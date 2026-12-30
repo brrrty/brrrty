@@ -793,6 +793,9 @@ fn js_this_functions(
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
 /// others (`getBundle`, ...) refuse the render.
+///
+/// A plugin's is here also when the JS config replaced it: Node runs what `this` has
+/// (`JsSession::node_filters`), and that may call the plugin's, from `getFilter`.
 fn js_filters(
     options: &crate::ConfigOptions,
     rss: bool,
@@ -801,7 +804,6 @@ fn js_filters(
     bundles: Option<Arc<crate::plugins::bundle::Bundles>>,
 ) -> crate::data::JsFilters {
     let path_prefix = options.path_prefix.as_deref();
-    let replaced = &options.replaced_filters.javascript;
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
     for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
@@ -849,7 +851,6 @@ fn js_filters(
         .chain(
             plugin_filters(rss, options.html_base, path_prefix.unwrap_or("/"))
                 .into_iter()
-                .filter(|(n, _)| !replaced.contains(*n))
                 .map(|(n, f)| (n.to_string(), f)),
         );
     for (name, f) in args_filters {
@@ -5162,7 +5163,9 @@ fn build_once(
             Virtual {
                 content: feed.content(),
                 data: feed.data.clone(),
-                feed: Some(feed.template.clone()),
+                // With a filter of the site's own in it, Nunjucks renders the plugin's template.
+                feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
+                    .then(|| feed.template.clone()),
             },
         );
     }

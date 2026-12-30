@@ -733,6 +733,54 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
 // A render that throws in the site's own code (a filter, a global, the loader, a template error)
 // gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
 // and Brrrty says it is its own gap.
+// The filters 11ty's Nunjucks engine adds as asynchronous, which it does after all the others.
+const nunjucksAsync = new WeakSet();
+
+// Which of `functions` (the config's, with those of the plugins Brrrty runs in their place) each
+// name is, in every engine, by 11ty's rules: the last one added, but in Nunjucks the last
+// asynchronous one if there is any. On a JavaScript template's `this`, shortcodes count too.
+// Everything that looks a filter up goes by this answer: Brrrty's engines, `this` and the feeds
+// through `lost` and `replacedFilters`, the site's own Nunjucks and LiquidJS here.
+function filterWinners(functions) {
+  const won = { nunjucks: new Map(), liquid: new Map(), javascript: new Map() };
+  for (const f of functions) {
+    for (const engine of enginesOf(f)) {
+      const was = won[engine].get(f.name);
+      if (engine === "nunjucks" && was && nunjucksAsync.has(was) && !nunjucksAsync.has(f)) continue;
+      won[engine].set(f.name, f);
+    }
+  }
+  return won;
+}
+// The engines whose filters `f` is one of.
+function enginesOf(f) {
+  const filter = f.kind === "filter" || f.kind === "nativeFilter";
+  if (!filter && f.kind !== "shortcode" && f.kind !== "pairedShortcode") return [];
+  return ["nunjucks", "liquid", "javascript"].filter((engine) => (f.engine === "all" || f.engine === engine) && (filter || engine === "javascript"));
+}
+// Puts on each function the engines where another one of its name won.
+function markLosers(functions, won) {
+  for (const f of functions) {
+    const lost = enginesOf(f).filter((engine) => won[engine].get(f.name) !== f);
+    if (lost.length > 0) f.lost = lost;
+  }
+}
+const lostIn = (f, engine) => f.lost !== undefined && f.lost.includes(engine);
+
+// 11ty 3's own asynchronous filter. Its others come first and aren't, so any of the config's wins.
+const RENDER_TRANSFORMS = { kind: "nativeFilter", name: "renderTransforms", engine: "all" };
+nunjucksAsync.add(RENDER_TRANSFORMS);
+
+// What 11ty's HTML `<base>` plugin and the RSS plugin add (`plugins/rss` in brrrty-core).
+const HTML_BASE_FILTERS = [{ name: "addPathPrefixToFullUrl" }, { name: "htmlBaseUrl" }, { name: "transformWithHtmlBase", async: true }];
+const RSS_FILTERS = [
+  ...["getNewestCollectionItemDate", "dateToRfc3339", "dateToRfc822", "absoluteUrl", "rssLastUpdatedDate", "rssDate"].map((name) => ({ name, engine: "nunjucks" })),
+  { name: "htmlToAbsoluteUrls", engine: "nunjucks", async: true },
+];
+// The RSS plugin's from 3.1. Before that `feedPlugin` adds `eleventyFeedHead` alone.
+const RSS_FEED_FILTERS = [{ name: "eleventyFeedHasUrl" }, { name: "eleventyFeedSortByDate" }, { name: "eleventyFeedHead" }];
+const rssFeedFilters = (version) => !/^(?:2|3\.0)\./.test(version);
+
 function njkRunner(env, functions, values) {
   let ready = false;
   let host = null;
@@ -760,7 +808,8 @@ function njkRunner(env, functions, values) {
       }
     };
   const hostFilter = (name) => {
-    if (host === null) host = filterFunctions(AS_CALLED);
+    // Brrrty's own: a function of the config's for Nunjucks is in the environment.
+    if (host === null) host = filterFunctions(AS_CALLED, true);
     const f = host[name];
     if (typeof f !== "function") {
       throw refuse(`needs the filter \`${name}\`, which is not in the site's Nunjucks environment, and Brrrty has no filter of that name to add (11ty adds its own and its plugins' filters to that environment)`);
@@ -780,7 +829,7 @@ function njkRunner(env, functions, values) {
       if (f.kind === "shortcode" || f.kind === "pairedShortcode") {
         throw new Error(`the ${f.kind === "shortcode" ? "shortcode" : "paired shortcode"} \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
       }
-      if (f.kind !== "filter") continue;
+      if (f.kind !== "filter" || lostIn(f, "nunjucks")) continue;
       if (f.async) throw new Error(`the async filter \`${f.name}\` can't be added to the Nunjucks environment from setLibrary("njk", ...) yet`);
       env.addFilter(f.name, augment(f.fn, f.name));
     }
@@ -1080,7 +1129,10 @@ function configRecorder() {
       // 11ty keeps transforms in an object, and its `delayed` bundle swap is a plugin queued
       // before any of the config's, so a transform first added from the queue on runs after it.
       const late = kind === "transform" && pluginsStarted ? { afterDelayedBundles: true } : {};
-      functions.push({ kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called });
+      const added = { kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called };
+      // Where 11ty puts it: only `addFilter` looks at the function, only `addNunjucksFilter` at the flag.
+      if (asyncFlag || (engine === "all" ? util.types.isAsyncFunction(fn) : engine === "nunjucks" && flag)) nunjucksAsync.add(added);
+      functions.push(added);
     };
   }
   // 11ty 3.1.8 `UserConfig.addPlugin`: a plugin (a function, or `{ configFunction }`) is
@@ -1147,50 +1199,56 @@ function configRecorder() {
   methods.addPlugin = (plugin, options = {}) => {
     const fn = typeof plugin === "function" ? plugin : plugin && plugin.configFunction;
     if (typeof fn !== "function") return notedAt("addPlugin");
+    if (plugin.eleventyPluginOptions?.unique && inQueue((q) => pluginName(q.plugin) === pluginName(plugin))) return;
     // 11ty's own IdAttributePlugin, HtmlBasePlugin, InputPathToUrlTransformPlugin and RenderPlugin, with no options: Brrrty runs them
     // natively, so their `htmlTransformer` calls are not recorded (they would refuse every page).
     const native = nativePlugin(fn);
     // The I18n plugin always has options (`defaultLanguage`): its `page.lang` runs here, its
     // filters (which need 11ty's content map) are Brrrty's own (see `runI18n`).
-    if (native === "i18n") return enqueue({ fn, options, native, namespace: activeNamespace });
+    if (native === "i18n") return enqueue({ plugin, fn, options, native, namespace: activeNamespace });
     // HtmlBasePlugin's options that spell out its defaults (`baseHref: "/"`, `extensions: "html"`)
     // change nothing, so they are the same as none.
     const noOptions = !(options && Object.keys(options).length > 0) || (native === "htmlbase" && htmlBaseDefaults(options));
     if (native && noOptions) {
       // Decided when plugins run, once `pathPrefix` is known.
-      return enqueue({ fn, options, native, namespace: activeNamespace });
+      return enqueue({ plugin, fn, options, native, namespace: activeNamespace });
     }
     if (options && options.immediate) return runPlugin(fn, options);
-    return enqueue({ fn, options, namespace: activeNamespace });
+    return enqueue({ plugin, fn, options, namespace: activeNamespace });
   };
   // The filters of a plugin Brrrty runs itself, recorded among the config's in the order they are
-  // added, so the last of a name wins (`universal`). Only the config reads them: Brrrty has its
-  // own table. 11ty adds a plugin of its own once, so a second time changes nothing.
-  const HTML_BASE_FILTERS = ["addPathPrefixToFullUrl", "htmlBaseUrl", "transformWithHtmlBase"];
-  const nativeFiltersOf = new Set();
-  // Where in `functions` each of Brrrty's own plugin filters was added: a filter of the config's
-  // after that replaces it, in the engines it is added to (`replacedFilters`).
-  const nativeAt = new Map();
-  const noteNative = (names) => {
-    for (const name of names) nativeAt.set(name, functions.length);
-  };
-  const replacedFilters = () => {
-    const out = { nunjucks: new Set(), liquid: new Set(), javascript: new Set() };
-    for (const [name, at] of nativeAt) {
-      for (const f of functions.slice(at)) {
-        if (f.kind !== "filter" || f.name !== name) continue;
-        for (const engine of f.engine === "all" ? Object.keys(out) : [f.engine]) out[engine].add(name);
-      }
+  // added, so that `filterWinners` settles each name by one list. Brrrty has the filters; `fn`, for
+  // the config to call, asks it for them.
+  const pluginFilterNames = new Set();
+  const addNativeFilters = (filters) => {
+    for (const { name, engine = "all", async = false } of filters) {
+      pluginFilterNames.add(name);
+      const f = { kind: "nativeFilter", name: namespaced(name), engine, fn: builtInWrapper(name) };
+      if (async) nunjucksAsync.add(f);
+      functions.push(f);
     }
-    return Object.fromEntries(Object.entries(out).map(([engine, names]) => [engine, [...names]]));
   };
-  // What the RSS plugin adds besides the HTML `<base>` plugin's (`plugins/rss` in brrrty-core).
-  const RSS_FILTERS = ["eleventyFeedHasUrl", "eleventyFeedSortByDate", "eleventyFeedHead", "getNewestCollectionItemDate", "dateToRfc3339", "dateToRfc822", "absoluteUrl", "htmlToAbsoluteUrls", "rssLastUpdatedDate", "rssDate"];
-  const addNativeFilters = (plugin, names) => {
-    if (nativeFiltersOf.has(plugin)) return;
-    nativeFiltersOf.add(plugin);
-    noteNative(names);
-    for (const name of names) functions.push({ kind: "nativeFilter", name: namespaced(name), engine: "all", fn: builtInWrapper(name) });
+  // 11ty 3's `addPlugin` skips a plugin that is `unique` when the queue has it, also further on:
+  // one added while a plugin runs isn't put in the queue, so it runs every time.
+  const uniquePlugins = () => !(writeWrapper.major() < 3);
+  const pluginName = (plugin) => plugin?.eleventyPackage || (typeof plugin === "function" ? plugin.name : typeof plugin?.configFunction === "function" ? plugin.configFunction.name : undefined);
+  const inQueue = (is) => uniquePlugins() && queue.some(is);
+  const addHtmlBaseFilters = () => addNativeFilters(HTML_BASE_FILTERS);
+  // What the RSS package's plugins add. Both add the HTML `<base>` plugin first, and `feedPlugin`
+  // the plugin with the filters.
+  const addRssFilters = ({ kind, version }) => {
+    const nestHtmlBase = () => {
+      if (!inQueue((q) => nativePlugin(q.fn) === "htmlbase")) addHtmlBaseFilters();
+    };
+    const filtersPlugin = () => {
+      nestHtmlBase();
+      addNativeFilters(RSS_FILTERS);
+      if (rssFeedFilters(version)) addNativeFilters(RSS_FEED_FILTERS);
+    };
+    if (kind !== "feed") return filtersPlugin();
+    nestHtmlBase();
+    if (!inQueue((q) => packageOf(q.fn)?.native === "rss" && packageOf(q.fn).kind === "filters")) filtersPlugin();
+    if (!rssFeedFilters(version)) addNativeFilters([{ name: "eleventyFeedHead" }]);
   };
   // Runs one plugin: Brrrty's own version when it has one, else the plugin itself (`top`: from a
   // fresh macrotask, see `fromMacrotask`; a nested one runs in place, as 11ty's does).
@@ -1206,11 +1264,12 @@ function configRecorder() {
     const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
     if (native && !otherBase) {
       if (native === "htmlbase") {
-        addNativeFilters(native, HTML_BASE_FILTERS);
+        addHtmlBaseFilters();
         // 11ty adds the plugin once, so the first call's `baseHref` stands.
         if (emptyHref && !values.nativePlugins?.includes(native)) values.htmlBaseEmptyHref = true;
       }
-      if (native === "render") addNativeFilters(native, ["renderContent"]);
+      // 11ty 2's has no filter.
+      if (native === "render" && uniquePlugins()) addNativeFilters([{ name: "renderContent", async: true }]);
       (values.nativePlugins ||= []).push(native);
       (values.nativeOrder ||= []).push({ name: native, seq: seq++ });
       calls.native(fn, options, activeNamespace);
@@ -1249,11 +1308,7 @@ function configRecorder() {
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
-        // The RSS plugin adds the HTML `<base>` plugin.
-        if (pkg.native === "rss") {
-          addNativeFilters("htmlbase", HTML_BASE_FILTERS);
-          noteNative(RSS_FILTERS);
-        }
+        if (pkg.native === "rss") addRssFilters(pkg);
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
@@ -1280,6 +1335,7 @@ function configRecorder() {
     c.htmlTransformer.addUrlTransform(["html"], (url) => url, { priority: -1, options });
   };
   htmlBaseStandIn.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+  htmlBaseStandIn.eleventyPluginOptions = { unique: true };
   methods.resolvePlugin = (name) => {
     const file = BUNDLED[name];
     if (!file) throw new Error(`Invalid name "${name}" passed to resolvePlugin. Valid options: ${Object.keys(BUNDLED).join(", ")}`);
@@ -2553,7 +2609,7 @@ function configRecorder() {
       links: filters.links === undefined ? "locale_links" : String(filters.links),
       errorMode: given.errorMode === undefined ? "strict" : String(given.errorMode),
     };
-    addNativeFilters("i18n", [values.i18n.url, values.i18n.links, "locale_page"]);
+    addNativeFilters([{ name: values.i18n.url }, { name: values.i18n.links }, { name: "locale_page" }]);
   };
   // 11ty's ConsoleLogger as a config sees it: every method writes to stderr (stdout carries the
   // worker protocol), `logWithOptions` takes a prefix like the real one.
@@ -2651,7 +2707,12 @@ function configRecorder() {
       }
       await linkerReads(Object.values(values.globalData || {}));
       values.ignores = [...ignores];
-      values.replacedFilters = replacedFilters();
+      const won = filterWinners(uniquePlugins() ? [RENDER_TRANSFORMS, ...functions] : functions);
+      markLosers(functions, won);
+      // The plugin filters Brrrty runs that the config's own replaced, by engine.
+      values.replacedFilters = Object.fromEntries(
+        Object.entries(won).map(([engine, names]) => [engine, [...pluginFilterNames].filter((name) => names.has(name) && names.get(name).kind !== "nativeFilter")]),
+      );
       await findWrappedWrite(returned);
       // With nothing to run yet, a page's call may still add an `after` handler: its runner
       // goes apart from the functions the config made.

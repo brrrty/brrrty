@@ -106,6 +106,37 @@ pub fn register_nunjucks_filters(
     }
 }
 
+/// Whether a filter the feed's template calls is the site's own in Nunjucks, by what
+/// [`register_nunjucks_filters`] registers when the site has feeds.
+pub(crate) fn site_has_filter_of(
+    feed: &rss::FeedTemplate,
+    config: &crate::options::ConfigOptions,
+) -> bool {
+    let of_plugin: HashSet<&str> = rss::universal_filters()
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(
+            rss::nunjucks_filters(feed.version)
+                .into_iter()
+                .map(|(name, _)| name),
+        )
+        .filter(|name| !config.replaced_filters.nunjucks.contains(*name))
+        .collect();
+    let js = config
+        .js_filters
+        .iter()
+        .filter(|f| f.engine != FilterEngine::Liquid)
+        .map(|f| f.name.as_str());
+    let own: HashSet<&str> = js
+        .chain(config.filters.iter().map(|f| f.name.as_str()))
+        .filter(|name| !of_plugin.contains(name))
+        .collect();
+    !own.is_empty()
+        && rss::feed::filters_called(&rss::feed::source(feed))
+            .iter()
+            .any(|name| own.contains(name))
+}
+
 /// Registers the JS config's shortcodes as tags in Nunjucks. A later one replaces an earlier
 /// one of the same name.
 pub fn register_nunjucks_shortcodes(engine: &mut Engine, shortcodes: &[JsConfigShortcode]) {
