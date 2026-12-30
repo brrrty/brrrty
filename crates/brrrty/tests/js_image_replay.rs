@@ -27,10 +27,17 @@ process.dlopen = (module, file) => {
 /// Stands in for sharp's addon: "encodes" by copying, and adds a line to `encoded.log`.
 const ADDON: &str = r#"module.exports = {
   concurrency: () => 1, simd: () => true, block: () => {},
-  pipeline(options, done) {
+  pipeline(given, done) {
+    // Read as it is called, as the addon does.
+    const options = { ...given };
     const bytes = options.input.buffer ?? fs.readFileSync(options.input.file);
     if (options.warns) options.debuglog("a warning");
     setTimeout(() => {
+      // The first to ask fails.
+      if (options.fails && !fs.existsSync(options.fails)) {
+        fs.writeFileSync(options.fails, "");
+        return done(new Error("failed"));
+      }
       fs.appendFileSync("encoded.log", options.fileOut + "\n");
       const out = Buffer.concat([Buffer.from(String(options.width)), bytes]);
       fs.writeFileSync(options.fileOut, out);
@@ -101,9 +108,14 @@ module.exports = function (c) {{
 
 /// What the build said, and how many images it encoded, replays and all.
 fn build(dir: &Path) -> (bool, String, usize) {
+    build_with(dir, &[])
+}
+
+fn build_with(dir: &Path, args: &[&str]) -> (bool, String, usize) {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(dir)
         .arg("build")
+        .args(args)
         .env("BRRRTY_JS_TRACE", "1")
         .env("NODE_OPTIONS", "--require ./preload.cjs")
         .env_remove("BRRRTY_NODE")
@@ -204,6 +216,109 @@ fn an_image_that_may_come_out_another_way_is_encoded_again() {
         assert!(ok, "{what}: {all}");
         assert!(encoded > PAGES, "{what}: {encoded} encoded\n{all}");
         assert_eq!(page(t.path(), 1), "made");
+    }
+}
+
+/// 11ty encodes a picture each time a site asks for it, over the file it wrote before. The build does
+/// so once: with the same source, options and file, it would write the same bytes (#1433).
+#[test]
+fn a_picture_made_again_is_encoded_once() {
+    if !has_node() {
+        return;
+    }
+    for (what, body) in [
+        (
+            "one after another",
+            "const all = [await one(), await one()];",
+        ),
+        (
+            "at the same time",
+            "const all = await Promise.all([one(), one(), one()]);",
+        ),
+    ] {
+        let t = site(&format!(
+            "const one = () => sharp('src/i0.png').toFile('_site/img/one.webp');
+            {body}
+            return all.map((i) => `${{i.width}} ${{i.size}}`).join();"
+        ));
+        let (ok, all, encoded) = build(t.path());
+        assert!(ok, "{what}: {all}");
+        assert_eq!(encoded, 1, "{what}: {all}");
+        let times = if body.contains("Promise.all") { 3 } else { 2 };
+        for i in 0..PAGES {
+            assert_eq!(page(t.path(), i), vec!["40 20"; times].join(","), "{what}");
+        }
+    }
+}
+
+/// Built without the order check, whose replays may encode too.
+#[test]
+fn a_picture_that_may_differ_the_second_time_is_encoded_twice() {
+    if !has_node() {
+        return;
+    }
+    for (what, body) in [
+        (
+            "the file was changed",
+            "await sharp(src).toFile(out); fs.appendFileSync(out, 'more'); await sharp(src).toFile(out);",
+        ),
+        (
+            "the file is gone",
+            "await sharp(src).toFile(out); fs.rmSync(out); await sharp(src).toFile(out);",
+        ),
+        (
+            "another picture was written there",
+            "await sharp(src).toFile(out); await sharp('src/i5.png', { width: 7 }).toFile(out); await sharp(src).toFile(out);",
+        ),
+        (
+            "the source was changed",
+            "const own = `_site/${n}.png`; fs.copyFileSync(src, own); await sharp(own).toFile(out);
+            fs.appendFileSync(own, 'more'); await sharp(own).toFile(out);",
+        ),
+        (
+            "sharp warned, and may again",
+            "const w = () => sharp(src, { warns: true }).toFile(out); await Promise.all([w(), w()]);",
+        ),
+    ] {
+        let t = site(&format!(
+            "{body} return String(fs.readFileSync(out).length);"
+        ));
+        let (ok, all, encoded) = build_with(t.path(), &["--no-order-check"]);
+        assert!(ok, "{what}: {all}");
+        let times = if what.starts_with("another") { 3 } else { 2 };
+        assert_eq!(encoded, times * PAGES, "{what}: {all}");
+        let more = if what == "the source was changed" {
+            4
+        } else {
+            0
+        };
+        for i in 0..PAGES {
+            let size = 2 + 8 + 10 * (i + 1) + more;
+            assert_eq!(page(t.path(), i), size.to_string(), "{what}");
+        }
+    }
+}
+
+/// One that waits for another's picture is made as it was asked for, where that one fails: sharp's
+/// options are the caller's, who may have gone on to the next picture.
+#[test]
+fn a_picture_whose_twin_fails_is_encoded_as_it_was_asked_for() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "const addon = require('@img/sharp-test/sharp.node');
+        const ask = (o) => new Promise((yes) => addon.pipeline(o, (e, info) => yes(e ? 'failed' : info.width)));
+        const o = { input: { file: src }, fileOut: out, width: 40, fails: `${n}.failed` };
+        const first = ask({ ...o, input: { ...o.input } }), second = ask(o);
+        o.width = 7;
+        o.fileOut = '_site/img/other.webp';
+        return `${await first} ${await second} ${fs.existsSync(o.fileOut)}`;",
+    );
+    let (ok, all, _) = build_with(t.path(), &["--no-order-check"]);
+    assert!(ok, "{all}");
+    for i in 0..PAGES {
+        assert_eq!(page(t.path(), i), "failed 40 false", "{all}");
     }
 }
 

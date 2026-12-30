@@ -4989,6 +4989,31 @@ impl JsRuntime for Worker {
         }
     }
 
+    fn returned_changed(&mut self) -> JsResult<Vec<(String, String)>> {
+        let text = op_text("returnedChanged", |_| {});
+        // Not `request`, which has the replays make it too.
+        let what = "what the computed functions returned";
+        let frame = match self.exchange(&text, None, what) {
+            Ok(frame) => frame,
+            Err(f) => return JsResult::Failed(f),
+        };
+        let text = |v: &Value| match v {
+            Value::String(s) => Some(s.to_string()),
+            // value-wildcard-ok: the worker sends text here.
+            _ => None,
+        };
+        let pair = |v: &Value| match v {
+            Value::Array(p) => Some((text(p.first()?)?, text(p.get(1)?)?)),
+            // value-wildcard-ok: each entry is a pair.
+            _ => None,
+        };
+        match frame.value() {
+            Some(Value::Array(l)) => JsResult::Ok(l.iter().filter_map(pair).collect()),
+            // value-wildcard-ok: the worker sends a list.
+            _ => JsResult::Ok(Vec::new()),
+        }
+    }
+
     fn contents_done(&mut self) {
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.

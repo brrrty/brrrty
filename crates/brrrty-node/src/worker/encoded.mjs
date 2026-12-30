@@ -9,11 +9,17 @@
 // - the file written is as the addon left it, and nothing else was encoded to its path;
 // - the addon warned of nothing, which the site's code could have listened for.
 // Everything the site's code does before and after still runs, and is compared.
+//
+// The build itself is told so too when the site asks for a picture it has made (11ty encodes a post's
+// photos for the feed and again for the post): writing it again would leave the file as it is. Where
+// the same one is on its way, the second waits for it (`encodeOnce`).
 
 // By key: `[file written, what it was then, what the addon said of it]`.
 const encodedImages = new Map();
 // By file written: the one key encoded to it, or null once there are two.
 const encodedTo = new Map();
+// By key: who waits for the picture that is on its way.
+const encodingNow = new Map();
 // What was set for the whole process: by function of the addon.
 const encoderSet = [];
 // What the addon was asked for and hasn't called back about. It works on Node's thread pool, writes
@@ -143,6 +149,64 @@ function madeImage(key) {
   }
 }
 
+// `run` has the addon make the picture of `key`, and tells `done`. Not where the build has made it
+// already. `again` makes one that waited in vain, from the options as they were.
+function encodeOnce(key, to, options, done, run, again) {
+  const alone = () => encodedTo.get(to) === key;
+  const tell = (info) => {
+    // Until then the process has something to do.
+    encoding.now++;
+    realSetImmediate(() => {
+      encoding.now--;
+      done(null, info);
+    });
+  };
+  const info = alone() ? madeImage(key) : null;
+  if (info !== null) return void tell(info);
+  const waiting = encodingNow.get(key);
+  if (waiting !== undefined && alone()) {
+    const asked = optionsNow(options);
+    encoding.now++;
+    // Its callback runs for the caller that asked, not for the one it waited for.
+    waiting.push(AsyncResource.bind(() => {
+      encoding.now--;
+      const made = alone() ? madeImage(key) : null;
+      if (made !== null) tell(made);
+      else again(asked);
+    }));
+    return undefined;
+  }
+  const mine = [];
+  if (waiting === undefined) encodingNow.set(key, mine);
+  const over = () => {
+    if (encodingNow.get(key) === mine) encodingNow.delete(key);
+    for (const next of mine.splice(0)) next();
+  };
+  try {
+    return run((...got) => {
+      try {
+        return done(...got);
+      } finally {
+        over();
+      }
+    });
+  } catch (e) {
+    over();
+    throw e;
+  }
+}
+// A copy of options that have a key, which the caller can't change any more. The bytes of the source
+// are the caller's own, as they are for the addon, which reads them while it works.
+function optionsNow(o) {
+  const copy = Array.isArray(o) ? [] : {};
+  for (const k of Reflect.ownKeys(o)) {
+    if (k === "length" && Array.isArray(o)) continue;
+    const { value } = reflectOwnDescriptor(o, k);
+    copy[k] = isObject(value) && typeof value !== "function" && !ArrayBuffer.isView(value) ? optionsNow(value) : value;
+  }
+  return copy;
+}
+
 // `addon` is sharp's, from `file`. `changes` is told before it writes a file.
 function watchEncoder(addon, file, changes) {
   for (const name of ["simd", "concurrency", "block"]) {
@@ -185,28 +249,35 @@ function watchEncoder(addon, file, changes) {
       // Later, as the addon does, and in the order asked: the build got them as each was ready.
       if (info !== null) return void realSetImmediate(() => done(null, info));
     }
-    changes("sharp");
-    if (REPLAY_ROLE || typeof options.fileOut !== "string") return pipeline.call(this, options, done, ...more);
+    if (REPLAY_ROLE || typeof options.fileOut !== "string") {
+      changes("sharp");
+      return pipeline.call(this, options, done, ...more);
+    }
     const to = path.resolve(options.fileOut);
     encodedTo.set(to, encodedTo.has(to) && encodedTo.get(to) !== key ? null : key);
-    if (key === null) return pipeline.call(this, options, done, ...more);
-    let warned = false;
-    const { debuglog } = options;
-    // The addon takes the function as it is called.
-    if (typeof debuglog === "function") {
-      options.debuglog = function (...args) {
-        warned = true;
-        return debuglog.apply(this, args);
-      };
-    }
-    try {
-      return pipeline.call(this, options, function (...got) {
-        noteEncoded(key, to, options, file, warned, got);
-        return done.apply(this, got);
-      }, ...more);
-    } finally {
-      if (typeof debuglog === "function") options.debuglog = debuglog;
-    }
+    const encode = (options, done) => {
+      changes("sharp");
+      if (key === null) return pipeline.call(this, options, done, ...more);
+      let warned = false;
+      const { debuglog } = options;
+      // The addon takes the function as it is called.
+      if (typeof debuglog === "function") {
+        options.debuglog = function (...args) {
+          warned = true;
+          return debuglog.apply(this, args);
+        };
+      }
+      try {
+        return pipeline.call(this, options, function (...got) {
+          noteEncoded(key, to, options, file, warned, got);
+          return done.apply(this, got);
+        }, ...more);
+      } finally {
+        if (typeof debuglog === "function") options.debuglog = debuglog;
+      }
+    };
+    if (key === null) return encode(options, done);
+    return encodeOnce(key, to, options, done, (done) => encode(options, done), (asked) => encode(asked, done));
   };
 }
 function noteEncoded(key, to, options, file, warned, got) {

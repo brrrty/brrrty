@@ -412,8 +412,9 @@ module.exports = {
     o.keys = (Object.is(v, -0) ? "-0 " : "") + Object.keys(o).join(" ");
     return o;
   },
-  // One object, changed on every page: what it gave before is not what it gives now.
-  kept: (data) => { const o = at(data) % 2 ? kept : structuredClone(kept); o.n = o.deep.n = at(data); return o; },
+  // A copy of one object that is changed on every page: what it gave before is not what it gives
+  // now. (The object itself is refused: 11ty shows its last value, brrrty#1388.)
+  kept: (data) => { kept.n = kept.deep.n = at(data); return structuredClone(kept); },
   twin: (data) => { const a = [1, 2]; return { pad, a, b: at(data) % 2 ? a : [1, 2] }; },
   holds: (data) => ({ kept: data.kept }),
 };

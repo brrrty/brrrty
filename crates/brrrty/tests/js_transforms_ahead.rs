@@ -230,6 +230,33 @@ fn a_site_that_shows_it_cannot_be_checked_ahead_is_not() {
     }
 }
 
+/// Where a transform is one the check leaves out, none can be told ahead: then no page's transforms
+/// wait for the last layout, which may take long to make its images (#1433).
+#[test]
+fn transforms_that_cannot_be_told_ahead_do_not_wait_for_the_last_layout() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"  eleventyConfig.addAsyncShortcode("mark", async function () {
+    if (this.page.fileSlug !== "p89") return "";
+    await new Promise((done) => setTimeout(done, 3000));
+    process.stderr.write("the last layout is over\n");
+    return "";
+  });
+  eleventyConfig.addTransform("same", (content) => content);
+  eleventyConfig.addTransform("told", (content) => {
+    process.stderr.write("a transform ran\n");
+    kept.set(content, true);
+    return content;
+  });"#,
+    );
+    let all = check(&t, |n| format!("<p>{n}</p>x"));
+    let (before, _) = all.split_once("the last layout is over").expect(&all);
+    let ran = before.matches("a transform ran").count();
+    assert!(ran > 60, "{ran} ran before\n{all}");
+}
+
 /// The clock's values of the build's calls aren't known yet when they are run ahead.
 #[test]
 fn a_transform_that_reads_the_clock_is_checked_afresh() {
