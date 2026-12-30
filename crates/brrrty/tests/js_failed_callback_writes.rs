@@ -1291,6 +1291,9 @@ fn a_later_collection_is_refused_where_a_failed_callback_changed_tags() {
     for body in [
         "p.data.tags = [\"post\", \"neu\"];",
         "p.data.tags.push(\"neu\");",
+        // In data that replaces the item's.
+        "p.data = { ...p.data, tags: [\"post\", \"neu\"] };",
+        "p.data = new Proxy({ ...p.data }, { get: (t, k) => (k === \"tags\" ? [\"post\", \"neu\"] : t[k]) });",
     ] {
         later_collection_refused(body, "getFilteredByTag(\"neu\")");
         later_collection_refused(body, "getFilteredByTags(\"post\", \"neu\")");
