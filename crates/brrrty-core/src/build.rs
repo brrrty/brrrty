@@ -8725,8 +8725,8 @@ fn plugins_for(js: Option<&JsPosthtml>, extension: &str) -> Vec<usize> {
 
 /// The transforms 11ty runs over a page's text, in its order: the config's integer-named
 /// transforms, the bundle plugin's, one posthtml pass (Brrrty's own plugins in Rust, the
-/// config's in Node, then the URL callbacks), then the bundles with a selector, the config's own
-/// transforms, the `delayed` bundles and the plugins' transforms. `on` is the page they are for, `extension` its output
+/// config's in Node, then the URL callbacks), then the config's own transforms, the `delayed`
+/// bundles (those with a selector among them) and the plugins' transforms. `on` is the page they are for, `extension` its output
 /// path's. This is the pass of a string given to `renderTransforms` (a feed's entry, say); a written
 /// page's is the same in two halves, [`first_transforms`] and [`last_transforms`].
 pub(crate) fn run_transforms(
@@ -8999,19 +8999,6 @@ fn first_transforms(
             &tree,
             crate::plugins::rss::posthtml::Closing::Default,
         );
-    }
-    // The bundles' next stage: the code of a bundle with a selector goes in. 11ty has it in
-    // before the config's transforms run (they see code, never a placeholder), unless the
-    // bundle is `delayed`: that one goes in after the config's own transforms and before its
-    // plugins'.
-    if let Some(b) = bundles {
-        html = if entry {
-            b.finish_entry(on.page, html)
-                .map_err(|why| TransformFail::new(codes::FEED_UNSUPPORTED, why))?
-        } else {
-            b.finish(on.page, html)
-                .map_err(|why| TransformFail::new(codes::WRITE_FAILED, why))?
-        };
     }
     if last_stage(config) == Some(TransformStage::Plugin) {
         for t in transforms_at(config, TransformStage::Config) {

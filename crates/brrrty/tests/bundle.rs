@@ -607,31 +607,75 @@ fn a_feed_entry_plucks_into_its_posts_bundle_ahead_of_the_layout() {
     assert!(feed.contains("&lt;p&gt;body&lt;/p&gt;"), "{feed}");
 }
 
-/// A config transform runs after 11ty has swapped in the code of a bundle added with
-/// `bundleHtmlContentFromSelector` (a corpus probe on 11ty 3.1.8 printed the swapped code, not a
-/// placeholder, whether the transform was added before or after `addBundle`), so it sees and
-/// edits that code and the page is written.
+/// A bundle with `bundleHtmlContentFromSelector` is delayed: the config's transforms see its
+/// placeholder, not the code, whether they are added before or after `addBundle`, so an edit they
+/// make to the text never touches that code (real 11ty 3.1.8, probes `1147-edit` and
+/// `1147-edit-first` in brrrty/corpus).
 #[test]
-fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_swapped_in_code() {
+fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_placeholder() {
     if !has_node() {
         return;
     }
-    let cfg = config(
-        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));",
-    );
-    let t = bundle_site(&[
-        ("eleventy.config.js", &cfg),
+    let add = "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });";
+    let edit = "eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));";
+    for cfg in [format!("{add}\n  {edit}"), format!("{edit}\n  {add}")] {
+        let t = bundle_site(&[
+            ("eleventy.config.js", &config(&cfg)),
+            (
+                "index.njk",
+                "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "\n<style>a{color:red}</style>\n<p>y</p>",
+            "{cfg}"
+        );
+    }
+}
+
+/// The code of a selector bundle goes in where a `delayed` one does: after the config's own and
+/// `immediate` plugins' transforms, before its queued plugins' (real 11ty 3.1.8, probes
+/// `1147-order` and `1147-plugin`).
+#[test]
+fn a_selector_bundle_swaps_its_code_in_before_the_plugins_transforms() {
+    if !has_node() {
+        return;
+    }
+    let mark = r#"const mark = (name) => (h) => h.replace("<p>", "<p>" + name + (h.includes("a{}") ? ":in " : ":out "));"#;
+    let bundle = r#"c.addBundle("css", { bundleHtmlContentFromSelector: "style" });"#;
+    let queued = r#"c.addPlugin((c) => { c.addTransform("queued", mark("queued")); });"#;
+    let cases = [
         (
-            "index.njk",
-            "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>",
+            format!("{queued}\n  c.addTransform(\"own\", mark(\"own\"));\n  {bundle}"),
+            "<p>queued:in own:out </p><i>a{}</i>",
         ),
-    ]);
-    let o = run(t.path(), "build");
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "\n<style>a{color:blue}</style>\n<p>y</p>"
-    );
+        (
+            format!(
+                "{bundle}\n  {queued}\n  c.addPlugin((c) => {{ c.addTransform(\"immediate\", mark(\"immediate\")); }}, {{ immediate: true }});"
+            ),
+            "<p>queued:in immediate:out </p><i>a{}</i>",
+        ),
+    ];
+    for (add, want) in cases {
+        let cfg = format!("module.exports = (c) => {{\n  {mark}\n  {add}\n}};\n");
+        let t = bundle_site(&[
+            ("eleventy.config.js", &cfg),
+            (
+                "index.njk",
+                "<style>a{}</style><p></p><i>{% getBundle \"css\" %}</i>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            want,
+            "{add}"
+        );
+    }
 }
 
 /// Builds `page` with the bundle options and a transform that rewrites and echoes its input.
@@ -1555,5 +1599,38 @@ fn a_delayed_bundle_swaps_its_code_in_before_the_plugins_transforms() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "<p>queued:in sharedPlugin:out direct:out immediate:out </p><div><b>x</b></div>\n"
+    );
+}
+
+/// A feed's entry goes through the same order: a config transform sees the placeholder, and the
+/// entry gets the code after it (real 11ty 3.1.8 `renderTransforms`, probe `1147-feed`).
+#[test]
+fn a_config_transform_on_a_feed_entry_sees_a_selector_bundles_placeholder() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addTransform(\"own\", (s) => s.replace(\"<p>\", \"<p>own\" + (s.includes(\".page{}\") ? \":in \" : \":out \")));",
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n",
+        ),
+        ("package.json", "{}"),
+        ("eleventy.config.js", &cfg),
+        (
+            "p.njk",
+            "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\n<style>.page{}</style>\n<p>body</p><i>{% getBundle \"css\" %}</i>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    assert_eq!(page, "\n<p>own:out body</p><i>.page{}</i>");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+    assert!(
+        feed.contains("&lt;p&gt;own:out body&lt;/p&gt;&lt;i&gt;.page{}&lt;/i&gt;"),
+        "{feed}"
     );
 }
