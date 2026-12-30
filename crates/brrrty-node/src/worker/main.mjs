@@ -10154,20 +10154,26 @@ function compareGiven(given) {
 // has what it held when the call ended. So the worker keeps what that was, and compares once the
 // build's calls and renders are over (`returnedChanged`).
 
+// Only the value and what it holds directly are looked at: all of a large value, on every page,
+// nearly doubled the worker's time.
+//
 // Weakly: what nothing else holds can't be changed.
 let returned = new WeakMap();
 let returnedRefs = [];
 
 function noteReturned(fn, value) {
-  const todo = [value];
-  while (todo.length > 0) {
-    const o = todo.pop();
-    if (!mayBeKept(o) || returned.has(o)) continue;
-    const { kind, held } = look(o);
-    returned.set(o, { kind, held, fn });
-    returnedRefs.push(new WeakRef(o));
-    for (const x of held) todo.push(x);
-  }
+  if (!mayBeKept(value)) return;
+  for (const x of noteOneReturned(fn, value)) if (mayBeKept(x)) noteOneReturned(fn, x);
+}
+
+// Notes what `o` holds, unless that is on record, and gives it.
+function noteOneReturned(fn, o) {
+  const known = returned.get(o);
+  if (known !== undefined) return known.held;
+  const { kind, held } = look(o);
+  returned.set(o, { kind, held, fn });
+  returnedRefs.push(new WeakRef(o));
+  return held;
 }
 
 // The computed function whose value changed since it returned it, if any did.
