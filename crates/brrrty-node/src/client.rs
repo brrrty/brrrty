@@ -3492,10 +3492,10 @@ impl Worker {
             let _ = write!(t, ",\"refuser\":{refuser}");
         });
         let frame = self.exchange(&text, None, "a function's place").ok();
-        match frame.as_ref().and_then(Frame::value) {
-            Some(Value::String(s)) => s.to_string(),
-            _ => String::new(),
-        }
+        let Some(Value::String(place)) = frame.as_ref().and_then(Frame::value) else {
+            return String::new();
+        };
+        place.to_string()
     }
 
     /// What to call the function of `handle` in a message about the replay check.
