@@ -393,6 +393,9 @@ pub struct ConfigOptions {
     /// `eleventyConfig.on("eleventy.before" | "eleventy.after", ...)` handlers from the JS config,
     /// run in Node around the build.
     pub js_events: Option<JsEvents>,
+    /// `eleventyConfig.on("eleventy.contentMap", ...)` handlers from the JS config, run in Node once
+    /// every page's data is final.
+    pub js_content_map: Option<JsContentMap>,
     /// Set where the config registered no handler as it loaded (`js_events` is `None`).
     pub js_late_events: Option<JsLateEvents>,
     /// The JS config's collection callbacks that Brrrty stops.
@@ -1014,6 +1017,26 @@ pub type EventsFn = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// The handlers the JS config registered for `eleventy.contentMap`.
+#[derive(Clone)]
+pub struct JsContentMap {
+    pub run: ContentMapFn,
+}
+
+/// `(templates, other)`: call the handlers with the maps of `templates`, in 11ty's order, each
+/// `[input path, [[url, group number], ...]]`. `other`: a second order 11ty may have them in, by
+/// index, where it isn't known, which the order check gives the handlers instead. `Err` is why one
+/// failed: 11ty stops the build there.
+pub type ContentMapFn = std::sync::Arc<
+    dyn Fn(Vec<brrrty_js::Value>, Option<Vec<usize>>) -> Result<(), String> + Send + Sync,
+>;
+
+impl std::fmt::Debug for JsContentMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JsContentMap").finish_non_exhaustive()
+    }
+}
 
 /// The `after` handlers a page's call may add while pages render. 11ty emits those events once
 /// the pages are written, with the handlers it has by then. A `before` event has passed.

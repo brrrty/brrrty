@@ -61,17 +61,17 @@ pub use js::js_truthy;
 pub use options::{
     BuildOptions, BundleReads, BundleTransform, BundleTransformFn, Changed, CollectionError,
     CollectionFailure, CollectionFn, CollectionInput, CollectionOutput, CollectionPage,
-    ConfigCollection, ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest,
-    DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
+    ConfigCollection, ConfigFilter, ConfigOptions, ContentMapFn, CustomExtension, DataFn,
+    DataRequest, DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
     FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
-    JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
-    JsFunctionStats, JsLateEvents, JsLiquid, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode,
-    JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis,
-    JsUnsupported, JsUrlTransforms, LateEventsFn, LateProblems, LiquidFn, ListInOrders, LostOrder,
-    MarkdownFn, MarkdownRules, NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn,
-    Preprocessed, ReplacedFilters, RunMode, SERVE_STAGING_DIR, StartedJs, StoppedCallbacks,
-    TemplateEngines, TemplateLanguage, TransformPage, TransformStage, UndatedPage, UrlTransformFn,
-    VirtualTemplate,
+    JsConfigShortcode, JsConfigTransform, JsContent, JsContentMap, JsData, JsDataSource,
+    JsDateParsing, JsEvents, JsFunctionStats, JsLateEvents, JsLiquid, JsLiquidShortcode,
+    JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin,
+    JsPreprocessors, JsStarter, JsThis, JsUnsupported, JsUrlTransforms, LateEventsFn, LateProblems,
+    LiquidFn, ListInOrders, LostOrder, MarkdownFn, MarkdownRules, NjkFn, NodeMajor,
+    PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, ReplacedFilters, RunMode,
+    SERVE_STAGING_DIR, StartedJs, StoppedCallbacks, TemplateEngines, TemplateLanguage,
+    TransformPage, TransformStage, UndatedPage, UrlTransformFn, VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};

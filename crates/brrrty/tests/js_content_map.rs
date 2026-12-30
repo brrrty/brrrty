@@ -75,6 +75,7 @@ fn before_11ty_3_a_url_gives_the_input_path_itself() {
                 "node_modules/@11ty/eleventy/package.json",
                 r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
             ),
+            ("node_modules/@11ty/eleventy/index.js", ""),
             (
                 "src/a.njk",
                 "---\ndate: 2024-01-01\npermalink: /a/\n---\n{{ \"\" | show | safe }}",

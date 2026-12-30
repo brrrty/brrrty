@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Link, Vars, VarsThis};
+use brrrty_js::functions::{Link, Moment, Vars, VarsThis};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
@@ -304,8 +304,8 @@ pub(crate) struct Record {
     pub link: Link,
     /// It took or gave a list the config keeps (see [`LentLists`]).
     pub lent: bool,
-    /// A config collection made it ([`brrrty_js::functions::CollectionGuard`]).
-    pub collection: bool,
+    /// Where 11ty makes it ([`brrrty_js::functions::MomentGuard`]).
+    pub moment: Moment,
     /// How it left the lists it reordered, where a replay gives them to it so once a render before
     /// it did the same (see [`left_lists`]). Empty for every other call.
     pub left: Vec<Json>,
@@ -2261,7 +2261,7 @@ impl Worker {
                             .iter()
                             .any(|key| f.head.get(key).is_some())
                     }),
-                    collection: brrrty_js::functions::in_collection(),
+                    moment: brrrty_js::functions::moment(),
                     left: Vec::new(),
                 }));
                 unchecked |= dropped;
@@ -5084,7 +5084,7 @@ impl JsRuntime for Worker {
                 images: false,
                 link: req.link,
                 lent: false,
-                collection: false,
+                moment: Moment::Any,
                 left: Vec::new(),
                 // After every call made.
                 at: self.next_id + 1,
