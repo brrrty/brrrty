@@ -1668,6 +1668,12 @@ pub(crate) fn build(
             match (name.run)(&input) {
                 Ok(out) => {
                     poisoned.remove(&key);
+                    // 11ty's lists are in this order whether or not Brrrty takes the writes.
+                    for (earlier, v) in out.sorted {
+                        if let Some(now) = data.get_mut(&earlier) {
+                            *now = v;
+                        }
+                    }
                     let wrote: Vec<_> = out
                         .writes
                         .iter()
@@ -1692,14 +1698,25 @@ pub(crate) fn build(
                     }
                     broken.remove(&key);
                     data.insert(key, out.value);
-                    for (earlier, v) in out.sorted {
-                        if let Some(now) = data.get_mut(&earlier) {
-                            *now = v;
-                        }
-                    }
                 }
-                Err(CollectionError { why, lost }) => {
+                Err(CollectionError {
+                    why,
+                    lost,
+                    changed_lists,
+                }) => {
                     data.shift_remove(&key);
+                    for earlier in changed_lists {
+                        // One with no value has its own reason already.
+                        if data.shift_remove(&earlier).is_none() {
+                            continue;
+                        }
+                        let problem = Problem::error(
+                            codes::CONFIG_ERROR,
+                            format!("collection `{earlier}` isn't known: collection `{key}` changed the order of a list it returned, and then failed"),
+                        )
+                        .with_help("pages that read this collection were not written");
+                        broken.insert(earlier, problem);
+                    }
                     // Why it has no value, for what reads something it wrote.
                     let reason = match why {
                         // What else the function does with those pages isn't known either, so this

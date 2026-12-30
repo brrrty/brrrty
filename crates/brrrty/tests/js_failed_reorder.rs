@@ -59,9 +59,8 @@ fn built(list: &str, body: &str, own: &str) -> (Option<String>, Option<String>, 
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    let read = |page: &str| {
-        fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
-    };
+    let read =
+        |page: &str| fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok();
     (read("r"), read("y"), out)
 }
 
@@ -89,7 +88,10 @@ fn a_list_reordered_by_a_callback_that_then_fails_is_not_shown_in_the_old_order(
         (TAG, "kept.reverse(); return [];"),
     ] {
         let (r, y, out) = built(list, body, "");
-        assert!(r.is_none() || r.as_deref() == Some(NEW), "{body}: {r:?} {out}");
+        assert!(
+            r.is_none() || r.as_deref() == Some(NEW),
+            "{body}: {r:?} {out}"
+        );
         assert!(out.contains("collection `b`"), "{body}: {out}");
         assert_eq!(y.as_deref(), Some(OLD), "{body}: {out}");
     }

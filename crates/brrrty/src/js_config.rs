@@ -1479,7 +1479,9 @@ fn bundle_transform(
 /// of the pages added so far (see `addCollection` in the worker's config).
 fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_core::CollectionFn {
     use brrrty_core::{CollectionError, CollectionFailure, codes};
-    use brrrty_js::functions::{Settle, This, note_lost_writes, take_lost_writes};
+    use brrrty_js::functions::{
+        Settle, This, note_lost_writes, take_changed_lists, take_lost_writes,
+    };
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     #[allow(clippy::result_large_err)]
     let call = move |input: &brrrty_core::CollectionInput, orders: Option<Vec<Vec<usize>>>| {
@@ -1671,18 +1673,24 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         let _collection = brrrty_js::functions::CollectionGuard::enter();
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
+        take_changed_lists();
         let result = attempt(input);
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let lost = take_lost_writes();
+        // A result that is taken carries the new order of each list itself.
+        let changed_lists = take_changed_lists();
         result.map_err(|why| CollectionError {
             why: match why {
                 // A call that lost writes did more than list pages.
-                CollectionFailure::OnlyTheList(p, _) if !lost.is_empty() => {
+                CollectionFailure::OnlyTheList(p, _)
+                    if !lost.is_empty() || !changed_lists.is_empty() =>
+                {
                     CollectionFailure::Failed(p)
                 }
                 why => why,
             },
             lost,
+            changed_lists,
         })
     };
     std::sync::Arc::new(run)
