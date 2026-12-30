@@ -4725,7 +4725,8 @@ function takeWrote() {
   const targets = new Set();
   for (const st of S() === baseState ? [baseState] : [S(), baseState]) {
     for (const [d, t] of st.touchedDates) {
-      if (OriginalDate.prototype.getTime.call(d) === t || Number.isNaN(t)) continue;
+      // `Object.is`: an Invalid Date's time is `NaN`, which is the same when unchanged.
+      if (Object.is(OriginalDate.prototype.getTime.call(d), t)) continue;
       out = true;
       noteLost(d);
       dateBefore.set(d, t);
@@ -7132,10 +7133,10 @@ function fromMarker(w, tag, def) {
     case "$n":
       return Number(w.$n);
     case "$d":
-      // Handed to a function like any other, in `this.page` too, which `watch` never sees.
-      return noteDate(new Date(w.$d));
     case "$D":
-      return new Date(NaN);
+      // Handed to a function like any other, in `this.page` too, which `watch` never sees. `$D` is
+      // an Invalid Date.
+      return noteDate(new Date(tag === "$d" ? w.$d : NaN));
     case "$m": {
       // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
       // entry is read first: each takes its ids.
