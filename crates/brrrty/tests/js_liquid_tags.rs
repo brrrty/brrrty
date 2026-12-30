@@ -1355,3 +1355,25 @@ fn the_sites_own_liquid_takes_what_javascript_takes_as_true_from_eleventy_4() {
         assert_eq!(s.page("b/index.html"), page, "{version}");
     }
 }
+
+/// The site's own LiquidJS has the filters Brrrty's Liquid has: of a name that a plugin and the
+/// config both add, the one added last.
+#[test]
+fn the_sites_liquidjs_gets_the_filters_that_won() {
+    let Some(m) = packages() else { return };
+    let config = r#"
+        const base = c.resolvePlugin("@11ty/eleventy/html-base-plugin");
+        const tag = () => ({ parse() {}, render: async () => "tag" });
+        c.addLiquidTag("t", tag);
+        c.addFilter("htmlBaseUrl", (s) => `body:${s}`);
+        c.addFilter("addPathPrefixToFullUrl", (s) => `body:${s}`);
+        c.addPlugin(base);
+        c.addPlugin((c) => { c.addFilter("htmlBaseUrl", (s) => `later:${s}`); });
+"#;
+    let page =
+        "{% t %} {{ \"/a/\" | htmlBaseUrl }} {{ \"https://x.org/\" | addPathPrefixToFullUrl }}";
+    let s = Site::new(config, "", &[("l.liquid", page)]);
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("l/index.html"), "tag later:/a/ https://x.org/");
+}
