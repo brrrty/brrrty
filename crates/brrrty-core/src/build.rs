@@ -2957,6 +2957,19 @@ impl Place<'_, '_> {
             out.extend(page);
         }
         self.check_undefined(&undefined)?;
+        if let (Some(plan), Some(under)) = (self.plan, &fallback)
+            && let Some(key) = plan
+                .shared_between_pages(under, out.iter().map(|p| (&p.data, p.deferred.as_slice())))
+        {
+            return Err(Problem::error(
+                codes::COMPUTED_UNSUPPORTED,
+                format!(
+                    "computed key `{key}` is inside data every page of this pagination shares on 11ty 2.x, so 11ty shows one page's value on all of them"
+                ),
+            )
+            .with_path(&self.source.shown)
+            .with_help("Compute a key the template's data doesn't have already, or upgrade the site to 11ty 3, which gives each page its own."));
+        }
         // 11ty keeps one write flag for all of a template's pages
         // (`Template.behavior`, which pagination's clones share): a page
         // whose permalink function gives `false` (or `{ build: false }`)
@@ -3792,7 +3805,8 @@ fn unread_data_problem(
     let through_items: Vec<(String, Withheld)> = undefined
         .iter()
         .filter_map(|n| n.strip_prefix(traps::WITHHELD_PREFIX))
-        .filter(|k| !undefined.contains(*k))
+        // One the page lacks too is told of below. A name it only has no value for isn't.
+        .filter(|k| !(undefined.contains(*k) && withheld.iter().any(|(w, _)| w == k)))
         .map(|k| {
             let why = withheld
                 .iter()
@@ -7980,11 +7994,17 @@ fn build_once(
     if let Some(e) = events {
         if !report.has_errors() {
             let results = event_results(&report.pages, &out, &root, &shared.output_shown);
-            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
-                report.problems.push(
+            match (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
+                Ok(None) => {}
+                Ok(Some(unsure)) => report.problems.push(
+                    Problem::warning(codes::CONFIG_ERROR, unsure).with_help(
+                        "If the handler writes this to a file, the file's order may not be 11ty's. A sorted copy (`[...list].sort()`) is the same in any order and doesn't give this warning.",
+                    ),
+                ),
+                Err(why) => report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
                         .with_help("The pages were written before the handler failed."),
-                );
+                ),
             }
             // The handlers may read what the pages' tags wrote, and got it as it was before.
             for (i, keys) in &inside_writes {

@@ -995,10 +995,14 @@ pub struct JsEvents {
     pub run: EventsFn,
 }
 
-/// `(events, results, started) -> ()`. With `started` (before the data runtime takes the
+/// `(events, results, started) -> warning`, if there is one. With `started` (before the data runtime takes the
 /// config's Node over) the handlers run in that runtime; without it, through the installed one.
 pub type EventsFn = std::sync::Arc<
-    dyn Fn(&[&str], Option<Vec<brrrty_js::Value>>, Option<&StartedJs>) -> Result<(), String>
+    dyn Fn(
+            &[&str],
+            Option<Vec<brrrty_js::Value>>,
+            Option<&StartedJs>,
+        ) -> Result<Option<String>, String>
         + Send
         + Sync,
 >;

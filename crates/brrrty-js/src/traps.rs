@@ -64,14 +64,27 @@ pub const UNPREPROCESSED: &str = "$unpreprocessed";
 pub const FRONT_MATTER: &str = "$frontMatter";
 
 /// How many keys `o` shows: its length, without the hidden keys a collection item carries for
-/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]). A withholding object may show more than it
+/// has, so counting it is a trap, whoever counts.
 pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
     note_item_listed(o);
+    list_withheld(o);
     o.len()
         - [UNPREPROCESSED, FRONT_MATTER]
             .iter()
             .filter(|k| o.contains_key(**k))
             .count()
+}
+
+/// Whether `o` has no keys. One that looks empty may lack a withheld key, so that is counted as
+/// [`visible_len`] does; one with a key isn't empty whatever else it lacks.
+pub fn is_empty(o: &IndexMap<String, Value>) -> bool {
+    o.is_empty() && visible_len(o) == 0
+}
+
+/// The property `key` of `o`, read as [`read`] does.
+pub fn get(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
+    read(o, key, o.get(key).cloned())
 }
 
 /// The properties that hold a collection item's rendered content.
@@ -1926,11 +1939,19 @@ pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> 
     link.or(found)
 }
 
+/// The property `key` of `data`, read as [`read_top`] does.
+pub fn get_top(data: &Value, key: &str) -> Option<Value> {
+    let Value::Object(o) = data else {
+        return None;
+    };
+    read_top(data, key, o.get(key).cloned())
+}
+
 /// A top-level lookup of `key` in `item`, the data of a sub-evaluation,
 /// that gave `undefined`.
 pub fn read_item(item: &Value, key: &str) {
     if let Value::Object(o) = item {
-        read(o, key, o.get(key).cloned());
+        get(o, key);
     }
 }
 

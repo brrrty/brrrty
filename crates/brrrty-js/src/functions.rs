@@ -251,6 +251,9 @@ pub struct LostWrite {
     /// A key of the item's `data`, not of the item.
     pub in_data: bool,
     pub key: String,
+    /// The path, from the key's value, of each key inside it that was written, in the order their
+    /// object lists them, when the rest of the value is as it was. Empty: the value isn't known.
+    pub inside: Vec<Vec<String>>,
 }
 
 thread_local! {

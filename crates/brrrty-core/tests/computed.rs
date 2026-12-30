@@ -569,3 +569,67 @@ fn computed_values_over_existing_data_follow_the_11ty_version() {
         check("z/index.html", "T p".into());
     }
 }
+
+/// 11ty 2.x writes a nested computed key into the object the template's data has, which every
+/// page of a pagination shares, so each page shows the last one's value. Brrrty refuses the
+/// template where that would change the output. Probed on 2.0.1 and 3.0.0; brrrty#1305.
+#[test]
+fn nested_computed_keys_11ty_2_shares_between_pages_are_refused() {
+    let front = |data: &str, computed: &str| {
+        format!(
+            "---\npagination:\n  data: list\n  size: 1\n  alias: it\n{data}eleventyComputed:\n{computed}permalink: /{{{{ it }}}}/\n---\n[{{{{ obj.a }}}}{{{{ obj[0] }}}}]\n"
+        )
+    };
+    let site = |version: &str, list: &str, page: &str| {
+        let t = tempfile::tempdir().unwrap();
+        write(
+            t.path(),
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        write(t.path(), "src/_data/list.json", list);
+        write(t.path(), "src/page.njk", page);
+        let r = run(t.path());
+        (t, r)
+    };
+    let pq = r#"["p","q"]"#;
+    let object = "obj:\n  a: base\n";
+    let per_page = "  obj:\n    a: O {{ it }}\n";
+
+    for (data, computed, key) in [
+        (object, per_page, "`obj.a`"),
+        (
+            "obj: [x, y]\n",
+            "  obj:\n    \"0\": A {{ it }}\n",
+            "`obj.0`",
+        ),
+        ("obj:\n  b: keep\n", per_page, "`obj.a`"),
+        // Made only once the collections are.
+        (
+            object,
+            "  obj:\n    a: '{{ it }} {{ collections.all.length }}'\n",
+            "`obj.a`",
+        ),
+    ] {
+        let (t, r) = site("2.0.1", pq, &front(data, computed));
+        let e = only_error(&r);
+        assert_eq!(e.code, codes::COMPUTED_UNSUPPORTED);
+        assert!(e.message.contains(key), "{}", e.message);
+        assert!(!exists(t.path(), "p/index.html"));
+    }
+
+    for (version, list, data, computed, p) in [
+        // 3.0 gives each page its own.
+        ("3.0.0", pq, object, per_page, "[O p]\n"),
+        // One page shares with no other.
+        ("2.0.1", r#"["p"]"#, object, per_page, "[O p]\n"),
+        // Every page writes the same.
+        ("2.0.1", pq, object, "  obj:\n    a: same\n", "[same]\n"),
+        // The data doesn't have `obj`: each page gets its own.
+        ("2.0.1", pq, "", per_page, "[O p]\n"),
+    ] {
+        let (t, r) = site(version, list, &front(data, computed));
+        assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+        assert_eq!(read(t.path(), "p/index.html"), p);
+    }
+}

@@ -1832,6 +1832,8 @@ function configRecorder() {
       }
       const check = (value) => {
         if (orderAsked) failed(orderAsked);
+        // As 11ty's did, so what is noted is all it wrote.
+        if (!trial && S().refusedInCall === null) S().lost.ended = true;
         itemWrites = null;
         let writes;
         try {
@@ -1942,7 +1944,7 @@ function configRecorder() {
       return result;
     };
     const run = (orders, ...input) => {
-      S().lost = { items: input[0], log: [] };
+      S().lost = { items: input[0], log: [], ended: false };
       return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
@@ -2371,6 +2373,7 @@ function configRecorder() {
       if (event === "beforeBuild" || event === "eleventy.before") hasBeforeWork(`the config's \`${event}\` handler`);
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
+      if (event === "afterBuild" || event === "eleventy.after") afterHandlers.push({ event, fn });
       if (surveySafe && event === "eleventy.before") {
         if (!handlers.has("beforeSurvey")) handlers.set("beforeSurvey", []);
         handlers.get("beforeSurvey").push(fn);
@@ -2484,7 +2487,7 @@ function configRecorder() {
         return { failed: { event: name === "beforeSurvey" ? "eleventy.before" : name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
       }
     }
-    return {};
+    return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
   };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
     methods[method] = (dir) => {

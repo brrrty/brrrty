@@ -152,6 +152,57 @@ pub(crate) struct Calls {
     pub starts: Option<Arc<Vec<Vec<usize>>>>,
     /// The last of `records` aren't made yet.
     pub planned: Option<Arc<Planned>>,
+    /// What to compare once every call is made.
+    pub noted: Option<Arc<Noted>>,
+}
+
+/// What the config's `eleventy.after` handlers read that the renders changed, as the build's worker
+/// has it (see the worker's `noted.mjs`). A replay of all the calls has the same, unless it follows
+/// their order, or that the build made some twice, or it is the process's own (a pid, a timing).
+/// Nothing tells these apart, so the handler runs with a warning.
+pub(crate) struct Noted {
+    /// The handler's number, the name it reads and a hash of what that holds.
+    pub names: Vec<(u64, String, String)>,
+    /// Those a replay has otherwise, by their places in `names`.
+    unlike: Mutex<BTreeSet<usize>>,
+}
+
+impl Noted {
+    /// `reply`: the worker's to `noted`.
+    pub fn new(reply: &str) -> Noted {
+        let text = |j: &Json| j.as_str().map(str::to_string);
+        let names = (parse(reply)["ok"].as_array().into_iter().flatten())
+            .filter_map(|n| Some((n[0].as_u64()?, text(&n[1])?, text(&n[2])?)))
+            .collect();
+        Noted {
+            names,
+            unlike: Mutex::default(),
+        }
+    }
+
+    /// Ask a replay that has made every call for its own.
+    fn compare(&self, w: &mut Worker) -> Result<(), Failure> {
+        let of: Vec<_> = self.names.iter().map(|(i, name, _)| (i, name)).collect();
+        let got = send(w, &json!({"op": "noted", "of": of}).to_string(), None)?;
+        let its = Noted::new(&got.body);
+        let mut unlike = self.unlike.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, noted) in self.names.iter().enumerate() {
+            if !its.names.contains(noted) {
+                if crate::client::trace() {
+                    eprintln!("note: `{}` is not the same in a replay", noted.1);
+                }
+                unlike.insert(i);
+            }
+        }
+        Ok(())
+    }
+
+    /// Those that a replay has otherwise: the handler's number and the name.
+    pub fn unlike(&self) -> Vec<(u64, String)> {
+        let unlike = self.unlike.lock().unwrap_or_else(|e| e.into_inner());
+        let of = |&i: &usize| (self.names[i].0, self.names[i].1.clone());
+        unlike.iter().map(of).collect()
+    }
 }
 
 /// Calls that are replayed while the build makes them.
@@ -519,6 +570,7 @@ fn finish_writes(w: &mut Worker) {
                 return;
             }
         } else if frame.id == id {
+            w.note_stamps(&frame);
             return;
         }
     }
@@ -594,6 +646,9 @@ fn work_with(
                 let done = hide(w, &calls.missed, &calls.encoded)
                     .and_then(|()| replay(w, &calls, orders, &mut Vec::new(), cancelled));
                 if !calls.more || orders.only_start {
+                    if let (Some(noted), Ok(_), false) = (&calls.noted, &done, orders.only_start) {
+                        noted.compare(w)?;
+                    }
                     return done;
                 }
                 // The renders to compare from the order they left are the layouts': none so far.

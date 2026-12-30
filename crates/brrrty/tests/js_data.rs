@@ -4846,6 +4846,86 @@ fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
     assert!(parses <= 5, "{parses} parses: {out}");
 }
 
+/// A file that makes a function from text as it loads makes the build walk, and its text says
+/// where to look: the other files aren't parsed to learn it (#1315). `uglify-js` does this, and
+/// `html-minifier`, which is strict, loads it.
+#[test]
+fn a_function_made_from_text_is_found_without_parsing_every_file() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            (
+                format!("node_modules/maker/m{i}.js"),
+                format!(
+                    "var made = {{}};\nmade.f{i} = function (s) {{ return s; }};\nmodule.exports = made;\n"
+                ),
+            )
+        })
+        .collect();
+    let loads: String = (0..40).map(|i| format!("require('./m{i}');\n")).collect();
+    files.push((
+        "node_modules/maker/index.js".into(),
+        format!("var fs = require('fs');\n{loads}new Function('exports', 'exports.f = function (v) {{ return v + 1; }};')(exports);\n"),
+    ));
+    files.push((
+        "lib/strict.js".into(),
+        "'use strict';\nvar maker = require('maker');\nexports.mark = function (v) { return maker.f(v); };\n".into(),
+    ));
+    files.push((
+        ".eleventy.js".into(),
+        "const { mark } = require('./lib/strict.js');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n".into(),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | mark }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(
+        out.contains("makes a function from text (`new Function`)"),
+        "{out}"
+    );
+    let parses = parses(&out);
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
+/// Only a function made as the file loads, from text the worker can't vouch for, settles it
+/// ahead: one in a function or a branch may never be made, and `Function("return this")` writes
+/// nothing.
+#[test]
+fn a_function_that_may_not_be_made_from_text_leaves_the_data_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "lib/maker.js",
+            "var root = Function('return this')();\nvar never = function () { return new Function('a', 'return a'); };\nif (!root) { new Function('a', 'return a'); }\nexports.other = root && typeof never;\nexports.mark = function (v) { return v + 1; };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const { mark } = require('./lib/maker.js');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 1 | mark }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(out.contains(FROZEN), "{out}");
+}
+
 /// How many files the worker parsed before it loaded the config.
 fn parses(out: &str) -> usize {
     out.split_once("looked ahead of the config in ")

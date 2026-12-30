@@ -248,6 +248,7 @@ impl FsLoader {
                     tried,
                 ));
             }
+            brrrty_js::order_check::reads(&real);
             let bytes = fs::read(&real).map_err(|e| fail(e, tried.clone()))?;
             let text = String::from_utf8(bytes).map_err(|_| {
                 fail(

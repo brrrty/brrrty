@@ -66,6 +66,10 @@ function imageText(file, written, text) {
   imageFiles.get(dir).set(file.slice(dir.length).split(path.sep).join("/"), hash);
 }
 
+// By function of Brrrty's that only the build's worker puts in a package: the package's own, which a
+// replay has there.
+const standsFor = new WeakMap();
+
 // By output path: the source that was first to write it, and whether it has been warned about.
 const imageOutputs = new Map();
 
@@ -77,11 +81,13 @@ function watchImageOutputs(Image) {
   Image.prototype.resize = function (input) {
     const result = resize.call(this, input);
     const { src, options } = this;
+    result.then((stats) => imagesWrote.set(this, writtenFiles(stats))).catch(() => {});
     // Attached to the promise handed back, so the caller waits no longer for it.
     // Version 7 is called with nothing and reads its source itself, as `rawInput`.
     if (!options.dryRun) result.then(async (stats) => noteImageOutputs(src, input || (await this.rawInput), stats)).catch(() => {});
     return result;
   };
+  standsFor.set(Image.prototype.resize, resize);
 }
 function noteImageOutputs(src, input, stats) {
   try {
@@ -159,7 +165,8 @@ function knowImagePackage(m, dir) {
     defineProperty(cache, name, {
       value(...args) {
         if (clockPhase === "calls" && !S().imagePass) breakImages("the site's own code uses eleventy-img");
-        return own.apply(this, args);
+        const found = own.apply(this, args);
+        return found || cache !== memCache ? found : imageAgain(args[0], (key) => own.call(this, key, args[1]));
       },
       writable: true,
       configurable: true,
@@ -169,6 +176,46 @@ function knowImagePackage(m, dir) {
   }
   imagePlugins.set(m.exports.eleventyImageTransformPlugin, { image: m.exports, Util: m.exports.Util, uses });
 }
+
+// The package keeps what it made by a text of all its options, and writes the `src` of the image that
+// ended last into those (`imgAttributes`). So it finds a picture again only by chance, and else makes
+// the same files anew: a site's logo once for every page. In a pass that is known to be the package's
+// own, one from the same file with the same options is the same picture, and is given again.
+//
+// By source and options, without that `src`: the key the package has it by.
+const imageKeys = new Map();
+// By the package's `Image`: the files it wrote as it left them, once it has.
+const imagesWrote = new WeakMap();
+
+// The package has nothing by `key`, and is about to make it, unless this finds it (with `get`).
+function imageAgain(key, get) {
+  // With two transforms, one's options could write what the other's did.
+  if (imagesBroken !== null || !imagesBegun || !S().imagePass || imageTransforms.size !== 1) return false;
+  try {
+    const same = sameImageKey(key);
+    if (same === null) return false;
+    const image = imageKeys.has(same) && get(imageKeys.get(same));
+    if (image && stillWritten(imagesWrote.get(image))) return image;
+    imageKeys.set(same, key);
+  } catch {
+    // Made again, then.
+  }
+  return false;
+}
+function sameImageKey(key) {
+  const options = JSON.parse(key);
+  // Not one from the network: another try may give something else.
+  if (typeof options.__originalSrc !== "string" || options.sourceUrl !== undefined) return null;
+  const is = imageFrom(options.__originalSrc);
+  if (is === null) return null;
+  delete options.htmlOptions?.imgAttributes?.src;
+  return JSON.stringify([is, options]);
+}
+function writtenFiles(stats) {
+  return Object.values(stats).flat().map(({ outputPath }) => [outputPath, encodedIs(outputPath)]);
+}
+// `files` is undefined while they are being written.
+const stillWritten = (files) => files === undefined || files.every(([file, is]) => is !== null && encodedIs(file) === is);
 
 // Add what `v` (a module's exports, a class, an object of functions) is made of to `out`.
 function recordShape(v, out, seen = new Set()) {

@@ -471,6 +471,70 @@ fn a_filter_that_reads_an_outer_name_that_can_change_is_called_every_time() {
     }
 }
 
+/// A helper function of the file that nothing assigns again, and a table that the file only looks
+/// things up in, are the same in every call.
+#[test]
+fn a_filter_that_calls_a_helper_or_reads_a_table_is_called_once_per_argument() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"
+const TABLE = { a: "A!" };
+const MONTHS = ["jan", "feb"];
+function up(s) { return s.toUpperCase(); }
+module.exports = (c) => {
+  c.addFilter("table", (k) => TABLE[k] || k);
+  c.addFilter("helper", (s) => up(s) + "!");
+  c.addFilter("month", (s) => { const [, m] = s.split("-").map(Number); return up(MONTHS[m - 1].slice(0, 2)); });
+};
+"#;
+    let page_text = "{% for n in range(0, 400) %}{{ \"a\" | table }} {{ \"b\" | table }} {{ \"c\" | helper }} {{ \"2026-02\" | month }} {% endfor %}";
+    let (calls, html) = calls_of(config, page_text);
+    assert!(calls <= 10, "{calls} calls");
+    assert_eq!(html, "A! b C! FE ".repeat(400));
+}
+
+/// A table something may change, and a helper that is set again or keeps something, count each call.
+#[test]
+fn a_filter_whose_helper_or_table_can_change_is_called_every_time() {
+    if !has_node() {
+        return;
+    }
+    for (outer, body) in [
+        // A table something writes to.
+        (
+            "const T = { x: 0 }; const step = () => { T.x += 1; };",
+            "u + T[u]",
+        ),
+        // One that other code has: here, and in whatever loads the file.
+        (
+            "const T = { x: 0 }; const bump = (o) => { o.x += 1; }; const step = () => bump(T);",
+            "u + T[u]",
+        ),
+        (
+            "const T = { x: 0 }; module.exports.T = T; const own = module.exports; const step = () => { own.T.x += 1; };",
+            "u + T[u]",
+        ),
+        // A helper that is assigned again, and one that keeps something.
+        (
+            "let n = 0; function h() { return 0; } const step = () => { n += 1; const m = n; h = () => m; };",
+            "u + h()",
+        ),
+        (
+            "let n = 0; function h() { return n; } const step = () => { n += 1; };",
+            "u + h()",
+        ),
+    ] {
+        let config = format!(
+            "{outer}\nmodule.exports = (c) => {{\n  c.addFilter(\"next\", () => {{ step(); return \"\"; }});\n  c.addFilter(\"show\", (u) => {body});\n}};\n"
+        );
+        let page_text =
+            "{% for i in range(0, 3) %}{{ \"x\" | show }}{{ \"\" | next }} {% endfor %}";
+        let (_, html) = calls_of(&config, page_text);
+        assert_eq!(html, "x0 x1 x2 ", "{outer}");
+    }
+}
+
 #[test]
 fn a_filter_that_takes_its_argument_apart_is_called_once_per_argument() {
     if !has_node() {

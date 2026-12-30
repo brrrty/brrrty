@@ -235,3 +235,470 @@ fn what_a_callback_writes_onto_pages_in_an_unknown_order_is_withheld() {
         assert!(out.contains("collection `a` failed"), "{callback}: {out}");
     }
 }
+
+/// Posts whose `origin` a computed function gives.
+const WITH_ORIGIN: [(&str, &str); 3] = [
+    (
+        "_data/eleventyComputed.js",
+        "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { settings: { iso: { slug: \"iso-100\", readable: \"100\" } }, list: [{ a: 1 }], title: \"T\" } })
+  : null };\n",
+    ),
+    (
+        "p/p.json",
+        "{\"layout\":\"post.njk\"}",
+    ),
+    (
+        "_includes/post.njk",
+        "{% set s = origin.data.settings %}<{{ s.iso.slug }}|{{ origin.data.title }}>",
+    ),
+];
+
+/// Builds `WITH_ORIGIN` with collection `a` doing `body` to the first post, and `files`.
+fn built_origin(
+    body: &str,
+    files: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let all: Vec<_> = WITH_ORIGIN.iter().chain(files).copied().collect();
+    built_with(
+        &format!(
+            "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    {body}
+    p.fn = () => 1;
+    return list;"
+        ),
+        &all,
+    )
+}
+
+/// brrrty#1386: only the key written is unknown, not all of the value it is inside.
+#[test]
+fn a_page_that_reads_beside_what_a_failed_callback_set_inside_a_value_is_written() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_origin(
+        "p.data.origin.data.settings.iso.number = 3;",
+        &[(
+            "z.njk",
+            "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.readable }}]{% endfor %}",
+        )],
+    );
+    // Its own page, and one that reads it through the items.
+    assert_eq!(page("p/one").as_deref(), Some("<iso-100|T>"), "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("<iso-100|T>"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("[100][100]"), "{out}");
+}
+
+/// Every way to see the key itself, or that it is there, is refused.
+#[test]
+fn a_page_that_reads_what_a_failed_callback_set_inside_a_value_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const SET: &str = "p.data.origin.data.settings.iso.number = 3;";
+    for (name, read) in [
+        ("key.njk", "{{ o.data.settings.iso.number }}"),
+        // A variable of that name the page doesn't have is no excuse.
+        ("both.njk", "{{ number }}{{ o.data.settings.iso.number }}"),
+        (
+            "test.njk",
+            "{% if o.data.settings.iso.number %}y{% endif %}",
+        ),
+        ("dump.njk", "{{ o | dump }}"),
+        ("json.liquid", "{{ o | json }}"),
+        (
+            "each.njk",
+            "{% for k, v in o.data.settings.iso %}{{ k }}{% endfor %}",
+        ),
+        ("size.njk", "{{ o.data.settings.iso | length }}"),
+        ("liquid.liquid", "{{ o.data.settings.iso.number }}"),
+        (
+            "print.liquid",
+            "{% for x in o.data.settings.iso %}{{ x[0] }}{% endfor %}",
+        ),
+    ] {
+        {
+            let liquid = name.ends_with(".liquid");
+            let set = if liquid { "assign" } else { "set" };
+            let text = format!("{{% {set} o = collections.post[0].data.origin %}}{read}");
+            let (page, out) = built_origin(SET, &[(name, &text), URLS]);
+            let stem = name.split('.').next().unwrap();
+            assert_eq!(page(stem), None, "{name}: {out}");
+            assert!(out.contains("collection `a` failed"), "{name}: {out}");
+            assert!(page("y").is_some(), "{name}: {out}");
+        }
+    }
+    // The page's own data, in its layout.
+    let own = "[{{ origin.data.settings.iso.number }}]";
+    let (page, out) = built_origin(SET, &[("_includes/post.njk", own), URLS]);
+    assert_eq!(page("p/one"), None, "{out}");
+    assert!(page("p/two").is_some(), "{out}");
+    assert!(page("y").is_some(), "{out}");
+}
+
+/// 11ty counts the key, so a Liquid page that shows or tests the count is refused (it wrote 2 for 3).
+#[test]
+fn a_liquid_size_of_what_a_failed_callback_added_to_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const SET: &str = "p.data.origin.data.settings.iso.number = 3;";
+    const ASSIGN: &str = "{% assign i = collections.post[0].data.origin.data.settings.iso %}";
+    let printed = format!("{ASSIGN}[{{{{ i.size }}}}]");
+    let tested = format!("{ASSIGN}{{% if i.size > 2 %}}y{{% else %}}n{{% endif %}}");
+    // Nothing was added to the other post's, nor to what is beside it.
+    let other = "[{{ collections.post[1].data.origin.data.settings.iso.size }}]";
+    let beside = "[{{ collections.post[0].data.origin.data.settings.size }}]";
+    let (page, out) = built_origin(
+        SET,
+        &[
+            ("printed.liquid", &printed),
+            ("tested.liquid", &tested),
+            ("other.liquid", other),
+            ("beside.liquid", beside),
+        ],
+    );
+    assert_eq!((page("printed"), page("tested")), (None, None), "{out}");
+    assert!(
+        out.contains("printed.liquid") && out.contains("tested.liquid"),
+        "{out}"
+    );
+    assert!(out.contains("collection `a` failed"), "{out}");
+    assert_eq!(page("other").as_deref(), Some("[2]"), "{out}");
+    assert_eq!(page("beside").as_deref(), Some("[1]"), "{out}");
+    // The page's own data, in its layout.
+    let (page, out) = built_origin(
+        SET,
+        &[
+            ("p/p.json", "{\"layout\":\"own.liquid\"}"),
+            (
+                "_includes/own.liquid",
+                "[{{ origin.data.settings.iso.size }}]",
+            ),
+        ],
+    );
+    assert_eq!(page("p/one"), None, "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("[2]"), "{out}");
+}
+
+/// The same for a key added to an item's `data`.
+#[test]
+fn a_liquid_size_of_an_items_data_a_failed_callback_added_to_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "p.data.k = 1; p.fn = () => 1;",
+        &[("z.liquid", "[{{ collections.post[0].data.size }}]"), URLS],
+    );
+    assert_eq!(page("z"), None, "{out}");
+    assert!(page("y").is_some(), "{out}");
+}
+
+/// An object that was `{}` before the callback added its key isn't empty in 11ty, so a Liquid page
+/// that asks is refused (it took the branch for an empty one).
+#[test]
+fn a_liquid_page_that_asks_if_what_a_failed_callback_added_to_is_empty_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const BAGS: (&str, &str) = (
+        "p/p.json",
+        "{\"layout\":\"own.liquid\",\"bag\":{},\"full\":{\"a\":1}}",
+    );
+    const OWN: (&str, &str) = (
+        "_includes/own.liquid",
+        "{% if bag == empty %}E{% else %}N{% endif %}",
+    );
+    let asks = [
+        ("is.liquid", "{% if o == empty %}E{% else %}N{% endif %}"),
+        ("not.liquid", "{% if o != empty %}N{% else %}E{% endif %}"),
+        ("blank.liquid", "{% if o == blank %}E{% else %}N{% endif %}"),
+        ("unless.liquid", "{% unless o == empty %}N{% endunless %}"),
+        (
+            "case.liquid",
+            "{% case o %}{% when empty %}E{% else %}N{% endcase %}",
+        ),
+    ]
+    .map(|(name, ask)| {
+        (
+            name,
+            format!("{{% assign o = collections.post[0].data.bag %}}{ask}"),
+        )
+    });
+    let mut files = vec![
+        BAGS,
+        OWN,
+        // Nothing was added to the other post's. An object with a key already isn't empty anyway.
+        (
+            "other.liquid",
+            "{% assign o = collections.post[1].data.bag %}{% if o == empty %}E{% else %}N{% endif %}",
+        ),
+        (
+            "full.liquid",
+            "{% assign o = collections.post[0].data.full %}{% if o == empty %}E{% else %}N{% endif %}",
+        ),
+    ];
+    files.extend(asks.iter().map(|(name, text)| (*name, text.as_str())));
+    let (page, out) = built_with(
+        "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    p.data.bag.k = 3; p.data.full.k = 3; p.fn = () => 1; return list;",
+        &files,
+    );
+    let wrote: Vec<_> = ["is", "not", "blank", "unless", "case", "p/one"]
+        .into_iter()
+        .filter_map(|name| Some((name, page(name)?)))
+        .collect();
+    assert_eq!(wrote, [], "{out}");
+    assert!(out.contains("collection `a` failed"), "{out}");
+    assert_eq!(page("p/two").as_deref(), Some("E"), "{out}");
+    assert_eq!(page("other").as_deref(), Some("E"), "{out}");
+    assert_eq!(page("full").as_deref(), Some("N"), "{out}");
+}
+
+/// Liquid's `size`, `first` and `last` filters read an object's `length`, and `default` reads the
+/// `0` and `1` of an argument, so a page that uses them where one was added is refused.
+#[test]
+fn a_liquid_filter_that_reads_the_key_a_failed_callback_added_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const ASSIGN: &str = "{% assign o = collections.post[0].data.bag %}";
+    let filtered = [
+        ("size.liquid", "[{{ o | size }}]"),
+        ("first.liquid", "[{{ o | first }}]"),
+        ("last.liquid", "[{{ o | last }}]"),
+        ("default.liquid", "[{{ false | default: 'd', o }}]"),
+    ]
+    .map(|(name, text)| (name, format!("{ASSIGN}{text}")));
+    for set in [
+        "p.data.bag.length = 3;",
+        "p.data.bag[0] = \"allow_false\"; p.data.bag[1] = true;",
+    ] {
+        let mut files = vec![("p/p.json", "{\"bag\":{}}"), URLS];
+        files.extend(filtered.iter().map(|(name, text)| (*name, text.as_str())));
+        let (page, out) = built_with(
+            &format!(
+                "const list = api.getFilteredByTag(\"post\"); const p = list[0];
+    {set} p.fn = () => 1; return list;"
+            ),
+            &files,
+        );
+        let names: &[&str] = if set.contains("length") {
+            &["size", "first", "last"]
+        } else {
+            &["default"]
+        };
+        let wrote: Vec<_> = names
+            .iter()
+            .filter_map(|name| Some((*name, page(name)?)))
+            .collect();
+        assert_eq!(wrote, [], "{set}: {out}");
+        assert!(page("y").is_some(), "{set}: {out}");
+    }
+}
+
+/// What else the callback may do inside the value. The page that shows it is refused.
+#[test]
+fn other_changes_inside_a_value_are_withheld_too() {
+    if !has_node() {
+        return;
+    }
+    for (body, read) in [
+        (
+            "p.data.origin.data.settings.iso.slug = 'x';",
+            "o.data.settings.iso.slug",
+        ),
+        ("delete p.data.origin.data.title;", "o.data.title"),
+        (
+            "p.data.origin.data.list.push({ a: 2 });",
+            "o.data.list | length",
+        ),
+        ("p.data.origin.data.list[0].a = 2;", "o.data.list[0].a"),
+        (
+            "p.data.origin.data.sub = { a: 1 }; p.data.origin.data.sub.b = 2;",
+            "o.data.sub.b",
+        ),
+        (
+            "const i = p.data.origin.data.settings.iso; p.data.origin.data.now = i; i.slug = 'x';",
+            "o.data.now.slug",
+        ),
+        (
+            "const i = p.data.origin.data.settings.iso; p.data.origin.data.now = i; i.slug = 'x';",
+            "o.data.settings.iso.slug",
+        ),
+        (
+            "Object.assign(p.data.origin.data, { title: 'U' });",
+            "o.data.title",
+        ),
+        (
+            "Object.defineProperty(p.data.origin.data, 'title', { value: 'U' });",
+            "o.data.title",
+        ),
+        (
+            "p.data.origin.data.title = 'U'; p.data.origin = { data: { title: 'V' } };",
+            "o.data.title",
+        ),
+        (
+            "p.data.origin = { data: { title: 'V' } }; p.data.origin.data.title = 'W';",
+            "o.data.title",
+        ),
+    ] {
+        let text = format!("{{% set o = collections.post[0].data.origin %}}[{{{{ {read} }}}}]");
+        let (page, out) = built_origin(body, &[("z.njk", &text), URLS]);
+        assert_eq!(page("z"), None, "{body} {read}: {out}");
+        assert!(out.contains("collection `a` failed"), "{body}: {out}");
+        assert!(page("y").is_some(), "{body}: {out}");
+    }
+}
+
+/// All pages have the one object of a global data file.
+#[test]
+fn a_change_inside_global_data_is_withheld_from_every_page() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with(
+        "const list = api.getFilteredByTag(\"post\");
+    list[0].data.site.meta.n = 3; list[0].fn = () => 1;
+    return list;",
+        &[
+            (
+                "_data/site.js",
+                "module.exports = { meta: { title: \"T\" } };",
+            ),
+            ("n.njk", "[{{ site.meta.n }}]"),
+            ("title.njk", "[{{ site.meta.title }}]"),
+            ("item.njk", "[{{ collections.post[1].data.site.meta.n }}]"),
+        ],
+    );
+    assert_eq!(page("n"), None, "{out}");
+    assert_eq!(page("item"), None, "{out}");
+    assert_eq!(page("title").as_deref(), Some("[T]"), "{out}");
+}
+
+/// A function that is given the value can't read the key. It may see its name, as in 11ty.
+#[test]
+fn functions_that_read_what_was_set_inside_a_value_are_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = |read: &str| {
+        format!(
+            "c.addFilter(\"see\", function (o) {{ return String({read}); }});
+  c.addCollection(\"a\", (api) => {{
+    const l = api.getFilteredByTag(\"post\"); l[0].data.origin.data.settings.iso.number = 3; l[0].fn = () => 1; return l; }});"
+        )
+    };
+    const PAGE: &str = "{{ collections.post[0].data.origin | see }}";
+    for (read, seen) in [
+        ("o.data.settings.iso.number", None),
+        ("JSON.stringify(o)", None),
+        (
+            "Object.keys(o.data.settings.iso)",
+            Some("slug,readable,number"),
+        ),
+        ("'number' in o.data.settings.iso", Some("true")),
+        ("o.data.settings.iso.slug", Some("iso-100")),
+        (
+            "this.ctx.collections.post[0].data.origin.data.settings.iso.number",
+            None,
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{ {} return {{ dir: {{ input: \"src\" }} }}; }};",
+            config(read)
+        );
+        let files: Vec<_> = WITH_ORIGIN
+            .iter()
+            .copied()
+            .chain([("z.njk", PAGE), ("../eleventy.config.js", &*config)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("z").as_deref(), seen, "{read}: {out}");
+        // The layout of the page itself calls it too.
+        let own = "{{ origin | see }}";
+        let files: Vec<_> = files
+            .into_iter()
+            .chain([("_includes/post.njk", own)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("p/one").as_deref(), seen, "{read}: {out}");
+    }
+}
+
+/// What a function can see without reading the key: its name, and its place among the others.
+#[test]
+fn a_key_that_was_there_already_is_withheld_with_its_value() {
+    if !has_node() {
+        return;
+    }
+    let names = "{% set o = collections.post[0].data.origin %}{{ o.data.settings.iso | names }}";
+    for body in [
+        "p.data.origin.data.settings.iso.slug = 'x';",
+        "delete p.data.origin.data.settings.iso.slug;",
+        "const i = p.data.origin.data.settings.iso; i.a = 1; delete i.a;",
+        "Object.defineProperty(p.data.origin.data.settings.iso, 'a', { value: 1 });",
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{
+  c.addFilter(\"names\", (o) => Object.keys(o).join());
+  c.addCollection(\"a\", (api) => {{
+    const l = api.getFilteredByTag(\"post\"); const p = l[0]; {body} p.fn = () => 1; return l; }});
+  return {{ dir: {{ input: \"src\" }} }}; }};"
+        );
+        let files: Vec<_> = WITH_ORIGIN
+            .iter()
+            .copied()
+            .chain([("z.njk", names), ("../eleventy.config.js", &*config)])
+            .collect();
+        let (page, out) = built_with("", &files);
+        assert_eq!(page("z"), None, "{body}: {out}");
+    }
+}
+
+/// 11ty's callback goes on where Brrrty's is stopped, and may write more inside the value.
+#[test]
+fn a_callback_that_is_stopped_may_have_written_more_inside_a_value() {
+    if !has_node() {
+        return;
+    }
+    let more = "[{{ collections.post[0].data.origin.data.more }}]";
+    for stop in [
+        "p.templateContent;",
+        "try { p.templateContent; } catch { return list; }",
+    ] {
+        let body = format!(
+            "p.data.origin.data.settings.iso.number = 3; {stop} p.data.origin.data.more = 1;"
+        );
+        let (page, out) = built_origin(&body, &[("z.njk", more), URLS]);
+        assert_eq!(page("z"), None, "{stop}: {out}");
+        assert!(page("y").is_some(), "{stop}: {out}");
+    }
+}
+
+/// Each of two callbacks that fail is known for what it wrote inside one value.
+#[test]
+fn what_two_failed_callbacks_set_inside_a_value_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  for (const n of [1, 2]) c.addCollection(`a${n}`, (api) => {
+    const l = api.getFilteredByTag(\"post\");
+    l[0].data.origin.data.settings.iso[`n${n}`] = 3; l[0].fn = () => 1; return l; });
+  return { dir: { input: \"src\" } }; };";
+    let read =
+        |k: &str| format!("[{{{{ collections.post[0].data.origin.data.settings.iso.{k} }}}}]");
+    let (n1, n2, slug) = (read("n1"), read("n2"), read("slug"));
+    let files: Vec<_> = WITH_ORIGIN
+        .iter()
+        .copied()
+        .chain([("n1.njk", &*n1), ("n2.njk", &n2), ("slug.njk", &slug)])
+        .chain([("../eleventy.config.js", config)])
+        .collect();
+    let (page, out) = built_with("", &files);
+    assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
+    assert_eq!(page("slug").as_deref(), Some("[iso-100]"), "{out}");
+}
