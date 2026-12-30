@@ -4306,8 +4306,7 @@ fn build_in_pool(
                         mode,
                         &found,
                         &mut again,
-                        (&rerun, &begun),
-                        &mut learns,
+                        (&rerun, &begun, &mut learns),
                     )
                 }),
                 Err(_) => build_once(
@@ -4317,8 +4316,7 @@ fn build_in_pool(
                     mode,
                     &found,
                     &mut again,
-                    (&rerun, &begun),
-                    &mut learns,
+                    (&rerun, &begun, &mut learns),
                 ),
             }
         } else {
@@ -4329,8 +4327,7 @@ fn build_in_pool(
                 mode,
                 &found,
                 &mut again,
-                (&rerun, &begun),
-                &mut learns,
+                (&rerun, &begun, &mut learns),
             )
         };
         // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`).
@@ -4430,10 +4427,13 @@ fn build_once(
     mode: Mode,
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
-    // The runtime's ask for another pass, and whether this pass could begin.
-    (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
-    // Set when this pass was only for what the config's collection callbacks write.
-    learns: &mut bool,
+    // The runtime's ask for another pass, whether this pass could begin, and what is set when it was
+    // only for what the config's collection callbacks write.
+    (rerun, begun, learns): (
+        &Arc<std::sync::atomic::AtomicBool>,
+        &Result<(), String>,
+        &mut bool,
+    ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
