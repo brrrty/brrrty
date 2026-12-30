@@ -697,13 +697,12 @@ fn work_with(
     }
 }
 
-/// How many calls [`starts_again`] may make beyond one order's: it takes as many of the orders as
-/// that allows, and one however large the site is.
-const MOST_AGAIN: usize = 10_000;
-
-/// Make the calls that 11ty starts at once in each of [`Calls::starts_again`], in a Node that has
-/// made them already. Gives the first order (as [`Orders::start`] counts them) that doesn't give
-/// what the build got.
+/// Make calls that 11ty starts at once in each of [`Calls::starts_again`], in a Node that has made
+/// them already. Gives the first order (as [`Orders::start`] counts them) that doesn't give what the
+/// build got.
+///
+/// A call may take long, so the orders share the pages out ([`share`]): together they make each
+/// page's calls about once more, however many they are.
 fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option<usize> {
     let (starts, again) = (calls.starts.as_deref()?, calls.starts_again.as_deref()?);
     if !calls.plain() {
@@ -712,14 +711,13 @@ fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option
     let all: Vec<usize> = (0..calls.records.len()).collect();
     let units = calls.units(&all, false);
     let order = order_of(calls, &units, false);
-    for n in 0..again.len().min(MOST_STARTS) {
+    let again = &again[..again.len().min(MOST_STARTS)];
+    for (n, pages) in again.iter().enumerate() {
+        let some = share(pages, n, again.len());
         let Together {
             before,
             calls: at_once,
-        } = Together::of(calls, &units, &order, starts.len() + n);
-        if n > 0 && (n + 1) * at_once.len() > MOST_AGAIN {
-            break;
-        }
+        } = Together::of(calls, &units, &order, starts.len() + n, Some(&some));
         let mut steps: Vec<Step> = before.into_iter().map(Step::Call).collect();
         steps.push(Step::Together(at_once));
         if ahead(w, calls, &steps, &mut Vec::new(), cancelled).is_err() {
@@ -727,6 +725,21 @@ fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option
         }
     }
     None
+}
+
+/// The pages of the order `pages` that the `n`th of `many` orders starts: its last, whose variable
+/// the others find, and its part of the rest, at least one. All of them when it is the only order.
+fn share(pages: &[usize], n: usize, many: usize) -> HashSet<usize> {
+    let Some((&last, rest)) = pages.split_last() else {
+        return HashSet::new();
+    };
+    // By number, which is the same in every order, so that no page is in two parts.
+    let mut some: HashSet<usize> = rest.iter().copied().filter(|p| p % many == n).collect();
+    if some.is_empty() {
+        some.extend(rest.first());
+    }
+    some.insert(last);
+    some
 }
 
 /// A replay as far as the calls of [`Together`], in a Node of its own.
@@ -974,8 +987,15 @@ struct Together {
 }
 
 impl Together {
-    /// Those of `units`, which run in `order`, when one of them wrote or waited.
-    fn of(calls: &Calls, units: &[Unit], order: &[usize], start: usize) -> Together {
+    /// Those of `units`, which run in `order`, when one of them wrote or waited: of the pages `some`,
+    /// or of all.
+    fn of(
+        calls: &Calls,
+        units: &[Unit],
+        order: &[usize],
+        start: usize,
+        some: Option<&HashSet<usize>>,
+    ) -> Together {
         let mut out = Together {
             before: Vec::new(),
             calls: Vec::new(),
@@ -990,21 +1010,29 @@ impl Together {
         };
         let place: HashMap<usize, usize> = pages.iter().enumerate().map(|(n, &p)| (p, n)).collect();
         for &u in order {
-            let records = &units[u].records;
-            let Some(last) = records.iter().rposition(|&i| calls.adds(i).is_some()) else {
+            // Those of other pages than `some` aren't made.
+            let mut records: Vec<(usize, bool)> = Vec::with_capacity(units[u].records.len());
+            for &i in &units[u].records {
+                let page = calls.adds(i);
+                if page.is_none_or(|page| some.is_none_or(|some| some.contains(&page))) {
+                    records.push((i, page.is_some()));
+                }
+            }
+            let Some(last) = records.iter().rposition(|&(_, adds)| adds) else {
                 continue;
             };
-            let (adds, before): (Vec<usize>, _) = records[..=last]
-                .iter()
-                .partition(|&&i| calls.adds(i).is_some());
+            records.truncate(last + 1);
+            let (at_once, before): (Vec<_>, Vec<_>) =
+                records.into_iter().partition(|&(_, adds)| adds);
             // Where the pages share a unit, one closes before the next opens: they all stay open
             // until the calls are made.
             (out.before).extend(
                 before
                     .into_iter()
+                    .map(|(i, _)| i)
                     .filter(|&i| calls.records[i].op != "pageClose"),
             );
-            out.calls.extend(adds);
+            out.calls.extend(at_once.into_iter().map(|(i, _)| i));
         }
         let place = |&i: &usize| calls.adds(i).and_then(|page| place.get(&page));
         out.calls.sort_by_key(|i| (place(i), *i));
@@ -1598,7 +1626,7 @@ fn replay(
             steps.extend(phase.lines.iter().map(|&i| Step::Line(i)));
             let units = calls.units(&phase.records, false);
             let order = order_of(calls, &units, interleave);
-            let together = Together::of(calls, &units, &order, orders.start);
+            let together = Together::of(calls, &units, &order, orders.start, None);
             steps.extend(together.steps(sequence(&units, &order, interleave)));
             steps.extend(calls.unsteady(&phase.records).map(Step::Unsteady));
         }
@@ -1996,7 +2024,7 @@ fn stepped(
     let Together {
         before,
         calls: at_once,
-    } = Together::of(calls, units, order, orders.start);
+    } = Together::of(calls, units, order, orders.start, None);
     let mine: HashSet<usize> = before.iter().chain(&at_once).copied().collect();
     let mut started = false;
     // Gives whether that was all.
