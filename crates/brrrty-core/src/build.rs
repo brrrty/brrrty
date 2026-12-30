@@ -687,7 +687,8 @@ fn liquid_host(
     let later = config.filters.iter().map(|f| f.name.clone()).chain(
         plugin_filters(rss, config.html_base, prefix.unwrap_or("/"))
             .into_iter()
-            .map(|(n, _)| n.to_string()),
+            .map(|(n, _)| n.to_string())
+            .filter(|n| !config.replaced_filters.liquid.contains(n)),
     );
     let render_plugin: &[&str] = if config.render_plugin {
         &["renderTemplate", "renderFile"]
@@ -792,15 +793,17 @@ fn js_this_functions(
 /// 11ty's own, the config's, then the RSS plugin's, a later one replacing
 /// an earlier one of the same name, as in the template engines. 11ty's
 /// others (`getBundle`, ...) refuse the render.
+///
+/// A plugin's is here also when the JS config replaced it: Node runs what `this` has
+/// (`JsSession::node_filters`), and that may call the plugin's, from `getFilter`.
 fn js_filters(
-    config: &[crate::options::ConfigFilter],
+    options: &crate::ConfigOptions,
     rss: bool,
-    html_base: Option<crate::plugins::rss::HtmlBase>,
-    path_prefix: Option<&str>,
     input_path_to_url: brrrty_liquid::ArgsFilterFn,
     plugin_own: Vec<(String, brrrty_liquid::ArgsFilterFn)>,
     bundles: Option<Arc<crate::plugins::bundle::Bundles>>,
 ) -> crate::data::JsFilters {
+    let path_prefix = options.path_prefix.as_deref();
     type Run = Arc<dyn Fn(&Value, &[Value]) -> Result<Value, String> + Send + Sync>;
     let mut table: HashMap<String, Run> = HashMap::new();
     for (name, f) in brrrty_js::eleventy_filters_with(path_prefix) {
@@ -839,9 +842,14 @@ fn js_filters(
     }
     let args_filters = plugin_own
         .into_iter()
-        .chain(config.iter().map(|f| (f.name.clone(), f.run.clone())))
         .chain(
-            plugin_filters(rss, html_base, path_prefix.unwrap_or("/"))
+            options
+                .filters
+                .iter()
+                .map(|f| (f.name.clone(), f.run.clone())),
+        )
+        .chain(
+            plugin_filters(rss, options.html_base, path_prefix.unwrap_or("/"))
                 .into_iter()
                 .map(|(n, f)| (n.to_string(), f)),
         );
@@ -4705,7 +4713,9 @@ fn build_once(
     let rss = opts.config.rss_filters || !opts.config.feeds.is_empty();
     if rss {
         for (name, f) in crate::plugins::rss::universal_filters() {
-            engine.register_args_filter(name, f);
+            if !opts.config.replaced_filters.liquid.contains(name) {
+                engine.register_args_filter(name, f);
+            }
         }
     }
     if let Some(plugin) = opts.config.html_base.filter(|_| !rss) {
@@ -4713,7 +4723,9 @@ fn build_once(
             plugin,
             opts.config.path_prefix.as_deref().unwrap_or("/"),
         ) {
-            engine.register_args_filter(name, f);
+            if !opts.config.replaced_filters.liquid.contains(name) {
+                engine.register_args_filter(name, f);
+            }
         }
     }
     // 11ty gives Nunjucks the same filters, and the RSS plugin's
@@ -4761,6 +4773,7 @@ fn build_once(
         rss.then_some(opts.config.rss_version),
         opts.config.html_base,
         opts.config.path_prefix.as_deref(),
+        &opts.config.replaced_filters.nunjucks,
     );
     if let Some(b) = &bundles {
         b.register(&mut nunjucks);
@@ -4931,10 +4944,8 @@ fn build_once(
             .map(|p| (name.clone(), highlight_js_function(p))),
     });
     let js_filter_fns = js_filters(
-        &opts.config.filters,
+        &opts.config,
         rss,
-        opts.config.html_base,
-        opts.config.path_prefix.as_deref(),
         crate::plugins::input_path_to_url::filter(shared_map.clone()),
         i18n_own
             .into_iter()
@@ -4959,6 +4970,7 @@ fn build_once(
     )
     .into_iter()
     .map(|(n, _)| n)
+    .filter(|n| !opts.config.replaced_filters.javascript.contains(*n))
     .collect();
     js.node_filters = js_this
         .iter()
@@ -5157,7 +5169,9 @@ fn build_once(
             Virtual {
                 content: feed.content(),
                 data: feed.data.clone(),
-                feed: Some(feed.template.clone()),
+                // With a filter of the site's own in it, Nunjucks renders the plugin's template.
+                feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
+                    .then(|| feed.template.clone()),
             },
         );
     }

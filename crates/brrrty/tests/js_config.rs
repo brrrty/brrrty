@@ -15681,6 +15681,7 @@ fn plugin_filters_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDi
 eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
 function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
 HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+for (const p of [eleventyI18nPlugin, HtmlBasePlugin]) p.eleventyPluginOptions = { unique: true };
 module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
 "#;
     let cfg = format!(
@@ -17464,4 +17465,87 @@ fn doctor_makes_no_folder_for_passthrough_targets() {
     let o = run(t.path(), "doctor", &[]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(!t.path().join("_site").exists());
+}
+
+/// 11ty keeps the last `addFilter` of a name: a plugin's that comes after HtmlBasePlugin or the
+/// I18n plugin replaces theirs, in Nunjucks, Liquid and on a JavaScript template's `this`.
+#[test]
+fn a_later_plugins_filter_replaces_a_built_in_plugins() {
+    if !has_node() {
+        return;
+    }
+    let pkg = r#"function eleventyHtmlBasePlugin(c){ c.addFilter("addPathPrefixToFullUrl", (u) => u); c.htmlTransformer.addUrlTransform(); }
+eleventyHtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+function eleventyI18nPlugin(c){ c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ }
+eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
+module.exports = { HtmlBasePlugin: eleventyHtmlBasePlugin, EleventyI18nPlugin: eleventyI18nPlugin };"#;
+    let both = "{{ \"/a/\" | htmlBaseUrl }} {{ \"/a/\" | locale_url }}";
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        (
+            "eleventy.config.js",
+            "const { HtmlBasePlugin, EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => {\n  c.addPlugin(HtmlBasePlugin);\n  c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en' });\n  c.addPlugin((c) => { c.addFilter('htmlBaseUrl', (s) => `later:${s}`); c.addFilter('locale_url', (s) => `later:${s}`); });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        ("src/en/l.liquid", both),
+        ("src/en/n.njk", both),
+        (
+            "src/en/j.11ty.js",
+            "module.exports = function () { return `${this.htmlBaseUrl('/a/')} ${this.locale_url('/a/')}`; };\n",
+        ),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for page in ["l", "n", "j"] {
+        let out = fs::read_to_string(t.path().join(format!("_site/en/{page}/index.html"))).unwrap();
+        assert_eq!(out, "later:/a/ later:/a/", "{page}");
+    }
+}
+
+/// The same for the RSS plugin's filters, in the engines the later one is added to: an
+/// `addNunjucksFilter` leaves Liquid and JavaScript with the plugin's.
+#[test]
+fn a_later_plugins_filter_replaces_the_rss_plugins() {
+    if !has_node() {
+        return;
+    }
+    let mut files = rss_stub(
+        "3.1.0",
+        "export default () => { throw new Error('the package ran as JS'); };\n",
+    );
+    files.push((
+        "eleventy.config.mjs".into(),
+        "import rss from \"@11ty/eleventy-plugin-rss\";\nexport default (c) => {\n  c.addPlugin(rss);\n  c.addPlugin((c) => {\n    c.addNunjucksFilter(\"dateToRfc822\", () => \"MINE\");\n    c.addNunjucksFilter(\"htmlBaseUrl\", (s) => `njk:${s}`);\n    c.addFilter(\"eleventyFeedHead\", () => \"HEAD\");\n  });\n};\n".into(),
+    ));
+    files.push((
+        "n.njk".into(),
+        "{{ page.date | dateToRfc822 }} {{ \"/a/\" | htmlBaseUrl }} {{ 1 | eleventyFeedHead }}"
+            .into(),
+    ));
+    files.push((
+        "l.liquid".into(),
+        "{{ \"/a/\" | htmlBaseUrl }} {{ 1 | eleventyFeedHead }}".into(),
+    ));
+    files.push((
+        "j.11ty.js".into(),
+        "export default function () { return `${this.htmlBaseUrl('/a/')} ${this.eleventyFeedHead(1)}`; }\n".into(),
+    ));
+    let (t, o) = build_in_zone(&files, "UTC");
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, want) in [
+        ("n", "MINE njk:/a/ HEAD"),
+        ("l", "/a/ HEAD"),
+        ("j", "/a/ HEAD"),
+    ] {
+        let out = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+        assert_eq!(out, want, "{page}");
+    }
 }
