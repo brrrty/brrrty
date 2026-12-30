@@ -551,7 +551,9 @@ pub fn collection_item_filter(map: Map, modifier: i64) -> brrrty_liquid::ArgsFil
         if matches!(neighbour, Value::Undefined) {
             return Ok(Value::Undefined);
         }
-        let local = map.locale_page(&neighbour.get("data").get("page"), Some(&lang));
+        // Noted where the item lacks its `data`.
+        let data = super::rss::feed::member(&neighbour, "data");
+        let local = map.locale_page(&data.get("page"), Some(&lang));
         let Value::Object(o) = &local else {
             return Ok(neighbour);
         };

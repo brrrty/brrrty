@@ -68,6 +68,20 @@ The functions of the `config` object in `brrrty.config.rhai`, with the arguments
 
 `config.add_passthrough_copy`, `config.add_filter`, `config.add_random_filter`, `config.add_nondeterministic_filter`, `config.add_collection`, `config.add_global_data`, `config.add_layout_alias`, `config.add_plugin`, `config.add_template_formats`, `config.set_template_formats`, `config.set_front_matter_excerpt`, `config.set_use_gitignore`, `config.set_js_data`, `config.set_js_config`, `config.set_order_check`, `config.amend_library`, `config.ignores.add`, `config.ignores.delete`.
 
+### Rhai helpers
+
+The functions, methods and token fields Brrrty adds to Rhai, described in [Configuration](/docs/configuration/). `crates/brrrty/tests/stability.rs::every_form_of_the_listed_helpers_runs` calls each form, and `crates/brrrty/tests/stability.rs::every_registered_helper_is_listed` checks that none is left out. Rhai's own functions aren't Brrrty's to promise.
+
+- Dates: `now`, `date`, `year`, `get_time`, `date_to_utc_string`, `to_locale_date_string`, `to_iso_string`, `get_full_year`, `get_month`, `get_date`, `get_day`, `get_hours`, `get_minutes`, `get_seconds`, `get_milliseconds`, `get_timezone_offset`, `luxon_format`
+- JavaScript's behaviour: `to_fixed`, `to_locale_string`, `locale_compare`, `js_string`, `json_stringify`, `js_concat`, `js_div`, `js_round`, `truthy`, `js_sort`, `js_sort_by`, `random`, `null_value`
+- Text: `regex_replace`, `regex_split`, `regex_test`, `url_hostname`, `markdown`, `markdown_inline`
+- Files: `read_text`, `read_json`, `read_dir`, `file_exists`, `parse_csv`, `git_head`
+- Arrays: `sort`, `reverse`, `slice`, `map`, `filter`, `reduce`, `to_array`
+- Objects: `object`, `keys`, `values`, `entries`, `len`, `is_empty`, `contains`, `remove`
+- Collection API: `get_all`, `get_all_sorted`, `get_filtered_by_tag`, `get_filtered_by_tags`, `get_filtered_by_glob`
+- Markdown rules: `markdown_it`, `render`, `render_token`, `render_attrs`, `escape_html`, `attr_get`, `attr_set`, `attr_join`, `attr_index`, `attr_push`
+- Tokens: `tokens.len`, `tokens.length`, `token.type`, `token.tag`, `token.content`, `token.markup`, `token.info`, `token.nesting`, `token.level`, `token.block`, `token.hidden`, `token.attrs`, `token.children`, `token.map`, `token.meta`
+
 ### JSON output
 
 The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs::doctor_json_has_the_listed_fields`. `schema` is 1, and is raised when a field changes meaning.
@@ -76,6 +90,16 @@ The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs:
 - `pages`: `total`, `building`, `exact`
 - `group`: `cause`, `blocker`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks`, `locations`
 - `location`: `path`, `line`, `column`, `message`
+- `jsData`: `mode`, `source`, `node`, `files`
+- `node`: `path`, `version`, `tz`
+- `file`: `path`, `state`, `differsAt`
+- `jsConfig`: `mode`, `file`, `functions`, `unsupported`, `error`
+- `function`: `kind`, `name`, `calls`, `ms`
+- `unsupported`: `method`, `file`, `line`
+- `verify`: `eleventy`, `files`, `identical`, `different`, `random`, `missing`, `extra`, `eleventy_seconds`, `brrrty_seconds`, `byte_compatible`, `compared_identical`, `verdict`, `differences`, `error`
+- `difference`: `path`, `outcome`, `diff`
+
+`jsData.node` needs Node, `file.differsAt` is only on a port that differs, and `jsConfig.error` and `verify.error` only when the config or 11ty failed.
 
 ### Not covered
 
@@ -90,14 +114,22 @@ Changing the platforms or the Node floor below fails `crates/brrrty/tests/stabil
 - **Rust,** only needed for `cargo install brrrty`: Rust 1.89 or later. The `oldest-rust` job of `ci.yml` runs `cargo check` with it; the tests don't run on it.
 - **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`) and on macOS on Apple silicon (`macos.yml`). A pull request waits for the Linux run; the macOS one runs on `main` after the merge, and daily.
 
+## Release notes
+
+A release's section of [the changelog](https://github.com/brrrty/brrrty/blob/main/CHANGELOG.md), which is also its release notes, says what it changes:
+
+- each pull request that changes the pages Brrrty writes is named by a "Changes output" line;
+- an interface, platform or Node version that was listed on this page and is gone is named by a "Removed" line, and from 1.0 an interface goes only in a new major version;
+- a release where a test fixture's page is newly refused has a "Newly refused" line.
+
+Held by `.github/scripts/check-release.mjs`, which `ci.yml` runs on the pull request that changes the version and `release.yml` on the tag, before anything is published (tests: `.github/scripts/check-release.test.mjs`). Which pull requests change output is what their `output-change` label says, so one left without the label is missed.
+
 ## Not promised yet
 
 Nothing checks these, so they aren't promises until something does:
 
-- that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
 - [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
-- [the whole test suite](https://github.com/brrrty/brrrty/issues/1538) passing on the oldest Node, and the tests running on the oldest Rust;
-- [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
+- [the whole test suite](https://github.com/brrrty/brrrty/issues/1538) passing on the oldest Node, and the tests running on the oldest Rust.
 
 ## Speed
 

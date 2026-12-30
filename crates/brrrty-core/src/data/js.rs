@@ -1116,6 +1116,13 @@ impl JsCalls {
             .is_some_and(|rt| rt.computed_waited())
     }
 
+    /// See [`JsRuntime::starts_again`].
+    pub fn starts_again(&self, orders: Vec<Vec<usize>>) {
+        if let Some(rt) = lock(&self.runtime).as_mut() {
+            rt.starts_again(orders);
+        }
+    }
+
     /// See [`JsRuntime::starts`].
     pub fn starts(&self, orders: Vec<Vec<usize>>) {
         if let Some(rt) = lock(&self.runtime).as_mut() {

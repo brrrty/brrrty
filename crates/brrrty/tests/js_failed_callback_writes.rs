@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 fn has_node() -> bool {
     let found = Command::new("node").arg("--version").output().is_ok();
@@ -37,6 +38,24 @@ fn built_as(
     files: &[(&str, &str)],
     flags: &[&str],
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let config = format!(
+        "module.exports = (c) => {{
+  c.addCollection(\"a\", (api) => {{
+    {callback}
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    built_from(&config, files, flags)
+}
+
+/// The same, with `config` as the whole of `eleventy.config.js`. Gives up on a build that hasn't
+/// ended in 90 s.
+fn built_from(
+    config: &str,
+    files: &[(&str, &str)],
+    flags: &[&str],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -45,17 +64,7 @@ fn built_as(
     };
     write("package.json", "{\"type\":\"commonjs\"}");
     write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
-    write(
-        "eleventy.config.js",
-        &format!(
-            "module.exports = (c) => {{
-  c.addCollection(\"a\", (api) => {{
-    {callback}
-  }});
-  return {{ dir: {{ input: \"src\" }} }};
-}};\n"
-        ),
-    );
+    write("eleventy.config.js", config);
     for name in ["one", "two"] {
         write(
             &format!("src/p/{name}.md"),
@@ -65,18 +74,33 @@ fn built_as(
     for (path, text) in files {
         write(&format!("src/{path}"), text);
     }
-    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+    let said = t.path().join("said.log");
+    let log = fs::File::create(&said).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
         .args(flags)
         .current_dir(t.path())
-        .output()
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
         .unwrap();
-    assert!(!o.status.success(), "the callback fails");
-    let out = format!(
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(90) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!(
+                "the build never ended:\n{}",
+                fs::read_to_string(&said).unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let out = fs::read_to_string(&said).unwrap();
+    assert!(!status.success(), "nothing failed: {out}");
     let read = move |page: &str| {
         fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
     };
@@ -913,6 +937,307 @@ module.exports = (c) => {{
     assert_eq!((n, z.as_deref()), (1, Some("[][]")), "{out}");
 }
 
+/// Each post's `data` replaced by another object (brrrty#1365): a page that reads a key that
+/// differs through another way to the item is refused, and one that reads the others is written.
+#[test]
+fn what_differs_in_the_data_a_refused_callback_replaced_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    // Added.
+    refused("p.data = { ...p.data, dk: 1 };", "p.data.dk");
+    // Changed.
+    refused(
+        "p.data = Object.assign({}, p.data, { words: [\"new\"] });",
+        "p.data.words",
+    );
+    // Gone.
+    refused(
+        "const d = { ...p.data }; delete d.words; p.data = d;",
+        "p.data.words",
+    );
+    refused("p.data = {};", "p.data.meta.n");
+    // Written onto the new object, or onto the old one before it was copied.
+    refused("p.data = { ...p.data }; p.data.dk = 1;", "p.data.dk");
+    refused("p.data.dk = 1; p.data = { ...p.data };", "p.data.dk");
+    refused(
+        "const old = p.data; p.data = { ...old }; old.dk = 1;",
+        "p.data.dk",
+    );
+    refused(
+        "Object.defineProperty(p, \"data\", { value: { ...p.data, dk: 1 } });",
+        "p.data.dk",
+    );
+
+    // A copy is no change.
+    let (page, out) = built(
+        "p.data = { ...p.data, dk: 1 };",
+        &[(
+            "same.njk",
+            "{% for p in collections.post %}[{{ p.data.words | join(\",\") }}|{{ p.data.meta.n }}|{{ p.data.tags | join(\",\") }}]{% endfor %}",
+        )],
+    );
+    assert_eq!(
+        page("same").as_deref(),
+        Some("[a,b|0|post][a,b|0|post]"),
+        "{out}"
+    );
+}
+
+/// A filter in a computed text does it: the build ends, and the page with that text is refused with
+/// the filter named.
+#[test]
+fn a_filter_in_a_computed_text_that_replaces_the_data_of_items_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let each = "for (const p of [].concat(l)) p.data = { ...p.data, dk: 1 };";
+    for (page, posts, body) in [
+        ("comp.njk", "collections.post", format!("{each} return 1;")),
+        (
+            "comp.liquid",
+            "collections.post",
+            format!("{each} return 1;"),
+        ),
+        (
+            "comp.njk",
+            "collections.post[0]",
+            format!("{each} return 1;"),
+        ),
+        (
+            "comp.njk",
+            "collections.post",
+            format!("{each} throw new Error(\"no\");"),
+        ),
+    ] {
+        let config = format!(
+            "module.exports = (c) => {{
+  c.addFilter(\"put\", (l) => {{ {body} }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        );
+        let comp =
+            format!("---\neleventyComputed:\n  t: \"{{{{ {posts} | put }}}}\"\n---\n<{{{{ t }}}}>");
+        let (read, out) = built_from(&config, &[(page, &comp), URLS], &[]);
+        assert_eq!(read("comp"), None, "{page} {posts} {body}: {out}");
+        assert!(out.contains(page), "{page} {posts} {body}: {out}");
+        assert!(out.contains("`put`"), "{page} {posts} {body}: {out}");
+        assert_eq!(
+            read("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{page} {posts} {body}: {out}"
+        );
+    }
+}
+
+/// Computed code replaces the items' `data` (brrrty#1517): another page that reads a key that
+/// differs is refused, and one that doesn't is written.
+#[test]
+fn what_differs_in_the_data_that_computed_code_replaced_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let each = "for (const p of l) p.data = { ...p.data, dk: 1 };";
+    let dk = (
+        "dk.njk",
+        "{% for p in collections.post %}[{{ p.data.dk }}]{% endfor %}",
+    );
+    let same = (
+        "same.njk",
+        "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}",
+    );
+    let filter = format!(
+        "module.exports = (c) => {{
+  c.addFilter(\"put\", (l) => {{ {each} return \"x\"; }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    let text = "---\neleventyComputed:\n  t: \"{{ collections.post | put }}\"\n---\n<{{ t }}>";
+    let plain = "module.exports = () => ({ dir: { input: \"src\" } });\n";
+    let function = format!(
+        "module.exports = {{ eleventyComputed: {{ t: (d) => {{ const l = d.collections.post; {each} return \"x\"; }} }} }};\n"
+    );
+    for (config, files) in [
+        (filter.as_str(), vec![("comp.njk", text)]),
+        (
+            plain,
+            vec![("comp.njk", "<{{ t }}>"), ("comp.11tydata.js", &function)],
+        ),
+    ] {
+        let files = [files, vec![dk, same, URLS]].concat();
+        let (page, out) = built_from(config, &files, &[]);
+        assert_eq!(page("comp"), None, "{out}");
+        assert_eq!(page("dk"), None, "{out}");
+        assert!(out.contains("this page reads `dk`"), "{out}");
+        assert_eq!(page("same").as_deref(), Some("[0][0]"), "{out}");
+        assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
+    }
+}
+
+/// Three sites whose code runs `each` for every post `p` of a list: a collection callback, a filter
+/// in a computed text and a computed function. The config, and the files beside it.
+fn from_each_place(each: &str) -> [(String, Vec<(&'static str, String)>); 3] {
+    let run = |list: &str| format!("const l = {list}; for (const p of l) {{ {each} }}");
+    let config = |adds: String| {
+        format!(
+            "module.exports = (c) => {{
+  {adds}
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        )
+    };
+    let text = "---\neleventyComputed:\n  t: \"{{ collections.post | put }}\"\n---\n<{{ t }}>";
+    [
+        (
+            config(format!(
+                "c.addCollection(\"a\", (api) => {{ {} return l; }});",
+                run("api.getFilteredByTag(\"post\")")
+            )),
+            vec![],
+        ),
+        (
+            config(format!(
+                "c.addFilter(\"put\", (all) => {{ {} return \"x\"; }});",
+                run("all")
+            )),
+            vec![("comp.njk", text.to_string())],
+        ),
+        (
+            config(String::new()),
+            vec![
+                ("comp.njk", "<{{ t }}>".to_string()),
+                (
+                    "comp.11tydata.js",
+                    format!(
+                        "module.exports = {{ eleventyComputed: {{ t: (d) => {{ {} return \"x\"; }} }} }};\n",
+                        run("d.collections.post")
+                    ),
+                ),
+            ],
+        ),
+    ]
+}
+
+/// `each` leaves the posts with data Brrrty can't tell: a page that reads any of it, by any engine,
+/// and the posts' own pages, are refused, and a page that reads only URLs is written.
+#[track_caller]
+fn all_data_unknown(each: &str) {
+    let readers = [
+        (
+            "dk.njk",
+            "{% for p in collections.post %}[{{ p.data.dk }}]{% endfor %}",
+        ),
+        (
+            "n.liquid",
+            "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}",
+        ),
+        (
+            "js.11ty.js",
+            "module.exports = (d) => d.collections.post.map((p) => `[${p.data.dk}]`).join(\"\");\n",
+        ),
+        (
+            "content.njk",
+            "{% for p in collections.post %}{{ p.templateContent }}{% endfor %}",
+        ),
+    ];
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let files: Vec<_> = files.chain(readers).chain([URLS]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        for unwritten in ["dk", "n", "js", "content", "comp", "p/one", "p/two"] {
+            assert_eq!(page(unwritten), None, "{unwritten}: {config}: {out}");
+        }
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{config}: {out}"
+        );
+    }
+}
+
+/// A trap of the site's own that throws doesn't stop the build from ending.
+#[test]
+fn data_replaced_by_a_proxy_whose_traps_throw_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown(
+        "p.data = new Proxy({ ...p.data }, { ownKeys() { throw new Error(\"no list\"); } });",
+    );
+    all_data_unknown(
+        "const no = () => { throw new Error(\"no\"); }; p.data = new Proxy({ ...p.data }, { getOwnPropertyDescriptor: no, getPrototypeOf: no, has: no });",
+    );
+}
+
+/// What it gives isn't what its target has.
+#[test]
+fn data_replaced_by_a_proxy_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown(
+        "p.data = new Proxy({ ...p.data }, { get: (t, k) => (k === \"dk\" ? 1 : t[k]) });",
+    );
+}
+
+/// Keys that aren't the new object's own.
+#[test]
+fn data_replaced_by_an_object_with_a_prototype_or_a_getter_is_unknown() {
+    if !has_node() {
+        return;
+    }
+    all_data_unknown("p.data = Object.assign(Object.create({ dk: 1 }), p.data);");
+    all_data_unknown(
+        "const now = { ...p.data, dk: 1 }; Object.defineProperty(p, \"data\", { get: () => now });",
+    );
+}
+
+/// The worker runs out of stack on its way through the items. The build ends with the call refused,
+/// and as what it wrote is unknown, no page that reads the items is written.
+#[test]
+fn a_call_whose_writes_cant_be_worked_out_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let each = "let deep = {}; for (let i = 0; i < 100000; i++) deep = { deep }; const box = {}; p.data.box = box; box.deep = deep; p.data.meta.n = 1; p.k = 1;";
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let k = "{% for p in collections.post %}[{{ p.k }}]{% endfor %}";
+        let n = "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}";
+        let files: Vec<_> = files.chain([("k.njk", k), ("n.njk", n)]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        for unwritten in ["k", "n", "comp"] {
+            assert_eq!(page(unwritten), None, "{unwritten}: {config}: {out}");
+        }
+        assert!(
+            out.contains("eleventy.config.js") || out.contains("comp.njk"),
+            "{config}: {out}"
+        );
+    }
+}
+
+/// The same with the value written: it is noted, though Brrrty can't look through it.
+#[test]
+fn a_value_nested_too_deep_to_follow_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let each =
+        "let deep = {}; for (let i = 0; i < 100000; i++) deep = { deep }; p.data.deep = deep;";
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let deep = "{% for p in collections.post %}[{% if p.data.deep %}1{% endif %}]{% endfor %}";
+        let files: Vec<_> = files.chain([("deep.njk", deep), URLS]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        assert_eq!(page("deep"), None, "{config}: {out}");
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{config}: {out}"
+        );
+    }
+}
+
 /// Collection `a` does `body` to each post and fails; `b` then asks Brrrty for `call`, which 11ty
 /// answers by the date and tags as they are by then (brrrty#1366). The page that shows `b` is
 /// refused, naming `a`.
@@ -966,6 +1291,9 @@ fn a_later_collection_is_refused_where_a_failed_callback_changed_tags() {
     for body in [
         "p.data.tags = [\"post\", \"neu\"];",
         "p.data.tags.push(\"neu\");",
+        // In data that replaces the item's.
+        "p.data = { ...p.data, tags: [\"post\", \"neu\"] };",
+        "p.data = new Proxy({ ...p.data }, { get: (t, k) => (k === \"tags\" ? [\"post\", \"neu\"] : t[k]) });",
     ] {
         later_collection_refused(body, "getFilteredByTag(\"neu\")");
         later_collection_refused(body, "getFilteredByTags(\"post\", \"neu\")");

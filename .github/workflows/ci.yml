@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read # check-release reads labels
 
 jobs:
   # Linux only. macOS runs in macos.yml (nightly, on main and on demand), so a GitHub
@@ -32,8 +33,13 @@ jobs:
         run: cargo xtask check-doc-displaced --base origin/${{ github.base_ref }}
       - if: github.event_name == 'pull_request'
         run: cargo xtask check-fixtures-kept --base origin/${{ github.base_ref }}
+      # Does nothing unless the pull request changes the version.
+      - if: github.event_name == 'pull_request'
+        run: node .github/scripts/check-release.mjs --base origin/${{ github.base_ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: cargo test --workspace
-      - run: node --test npm/test/launcher.test.mjs .github/scripts/release-retry.test.mjs
+      - run: node --test npm/test/launcher.test.mjs .github/scripts/release-retry.test.mjs .github/scripts/check-release.test.mjs
 
   # The oldest Node and Rust that Brrrty says it supports (site/docs/stability.md);
   # stability.rs holds both versions to the code. Neither runs the whole suite.

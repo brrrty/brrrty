@@ -870,6 +870,10 @@ pub trait JsRuntime: Send {
     /// these: the check does too, in each. None, or more than
     /// [`MOST_STARTS`]: the orders can't be told, or tried, and the check fails.
     fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
+    /// Further orders for [`JsRuntime::starts`], tried where none wrote onto other pages' data and
+    /// without loading the data again: one in which the calls give something else is then tried as
+    /// those of `starts` are.
+    fn starts_again(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
     /// run the same calls again, in fresh runtimes, in other orders, and
     /// compare every result. `Refused` (marked impure) names the first
