@@ -471,7 +471,7 @@ struct ItemLooks {
 static ITEM_LOOKS: LazyLock<RwLock<ItemLooks>> = LazyLock::new(Default::default);
 
 /// Whether `o` is a collection item, as the worker tells one (`isItem`).
-fn is_item(o: &IndexMap<String, Value>) -> bool {
+pub fn is_item(o: &IndexMap<String, Value>) -> bool {
     ["inputPath", "url", "page"]
         .iter()
         .all(|k| o.contains_key(*k))

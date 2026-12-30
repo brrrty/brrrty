@@ -164,38 +164,6 @@ pub enum TagKind {
     },
 }
 
-impl TagKind {
-    /// Whether what renders after it may use what it makes, besides its output.
-    pub fn sets(&self) -> bool {
-        match self {
-            TagKind::Assign { .. }
-            | TagKind::Capture { .. }
-            | TagKind::Increment { .. }
-            | TagKind::Decrement { .. }
-            | TagKind::Cycle { .. }
-            | TagKind::Break
-            | TagKind::Continue => true,
-            TagKind::If { .. }
-            | TagKind::Unless { .. }
-            | TagKind::Case { .. }
-            | TagKind::For(_)
-            | TagKind::Tablerow(_)
-            | TagKind::Include(_)
-            | TagKind::Render(_)
-            | TagKind::Layout(_)
-            | TagKind::Block { .. }
-            | TagKind::Raw { .. }
-            | TagKind::Comment
-            | TagKind::InlineComment
-            | TagKind::Echo { .. }
-            | TagKind::Liquid { .. }
-            | TagKind::RawBlock { .. }
-            | TagKind::RawShortcode { .. }
-            | TagKind::Shortcode { .. } => false,
-        }
-    }
-}
-
 /// One `if`, `elsif` or `unless` branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {

@@ -8,8 +8,8 @@
 //! trap, as a read of a withheld key does, and the build refuses the page:
 //! 11ty's output there would be JavaScript's own text for the function.
 
-use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -239,7 +239,7 @@ pub fn times_each_function() -> bool {
 }
 
 thread_local! {
-    static SAFE_RESULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SAFE_RESULT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A key of a collection item that a config collection's callback wrote. When the callback fails,
@@ -294,8 +294,12 @@ pub fn take_wrote_onto() -> Vec<WroteOnto> {
 }
 
 thread_local! {
-    static CALL_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static GOING_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CALL_REFUSED: Cell<bool> = const { Cell::new(false) };
+    static GOING_ON: Cell<bool> = const { Cell::new(false) };
+    /// What the refused calls of the render changed: 11ty has the change, Brrrty the values before.
+    static CHANGED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    /// Whether the render that goes on read one of [`CHANGED`].
+    static CHANGED_READ: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether the render on this thread goes on after a refused call ([`GoneOn`]). No page shows what
@@ -304,15 +308,84 @@ pub fn going_on() -> bool {
     GOING_ON.get()
 }
 
-/// The call that just ended is refused, but 11ty goes on after it. So does the render, for what its
-/// later calls change ([`GoneOn`]): that shows on other pages.
-pub fn note_refused_call() {
+/// The call that just ended is refused, but its function ran to its end, as in 11ty, and `changed`
+/// is all it changed of the data. 11ty goes on after it, and so may the render ([`GoneOn`]).
+pub fn note_whole_refusal(changed: Vec<Value>) {
     CALL_REFUSED.set(true);
+    CHANGED.with_borrow_mut(|c| c.extend(changed));
 }
 
-/// Whether [`note_refused_call`] was told of a call since this was last asked.
-fn take_refused_call() -> bool {
-    CALL_REFUSED.take()
+/// The render can't go on after the call that just ended.
+pub fn forget_refused_call() {
+    CALL_REFUSED.set(false);
+}
+
+/// The most values [`would_give_changed`] looks at.
+const LOOKED_AT: usize = 20_000;
+
+/// The render read `v`. What it makes of a value that a refused call changed isn't what 11ty makes
+/// of it, so no later call may be made.
+pub fn note_value_read(v: &Value) {
+    if GOING_ON.get()
+        && let Some(at) = address(v)
+        && CHANGED.with_borrow(|c| c.iter().any(|c| address(c) == Some(at)))
+    {
+        CHANGED_READ.set(true);
+    }
+}
+
+/// While it lives, what the render reads goes to its output alone, which no page shows.
+pub struct OnlyShown(bool);
+
+impl OnlyShown {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> OnlyShown {
+        OnlyShown(CHANGED_READ.get())
+    }
+}
+
+impl Drop for OnlyShown {
+    fn drop(&mut self) {
+        CHANGED_READ.set(self.0);
+    }
+}
+
+/// Whether a later call of a render that goes on, handed `args`, may be given something as it was
+/// before a refused call changed it. Its function could keep that, and show it on other pages. A
+/// page's item in a collection may be: which of its keys was written is known, but not here.
+pub fn would_give_changed(args: &[Value]) -> bool {
+    if !GOING_ON.get() {
+        return false;
+    }
+    if CHANGED_READ.get() {
+        return true;
+    }
+    let of_item = |v: &Value| matches!(v, Value::Object(o) if crate::traps::is_item(o) || crate::traps::is_item_data(o));
+    let changed: HashSet<usize> = CHANGED.with_borrow(|c| {
+        let own = c.iter().filter(|v| !of_item(v));
+        own.filter_map(address).collect()
+    });
+    if changed.is_empty() {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    let mut todo: Vec<&Value> = args.iter().collect();
+    while let Some(v) = todo.pop() {
+        let Some(at) = address(v) else { continue };
+        if changed.contains(&at) || seen.len() > LOOKED_AT {
+            return true;
+        }
+        if !seen.insert(at) {
+            continue;
+        }
+        match v {
+            Value::Array(l) => todo.extend(l.iter()),
+            Value::Object(o) => todo.extend(o.values()),
+            // value-wildcard-ok: `address` gives none for the others.
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A render that goes on after a call that is refused. It gives nothing in the end but that error.
@@ -338,7 +411,11 @@ struct Refused<E> {
 impl<E> Default for GoneOn<E> {
     fn default() -> Self {
         // One from an earlier render on this thread says nothing of this one.
-        take_refused_call();
+        forget_refused_call();
+        if !GOING_ON.get() {
+            CHANGED.take();
+            CHANGED_READ.set(false);
+        }
         GoneOn {
             first: None,
             held: false,
@@ -347,16 +424,17 @@ impl<E> Default for GoneOn<E> {
 }
 
 impl<E> GoneOn<E> {
-    /// Keeps `error`, which a statement ended with, where the render can go on with the next one.
-    /// `gives`: a later statement may use what this one makes.
+    /// Keeps `error`, which a statement ended with, where the render can go on with the next one:
+    /// a call that is known whole was refused, and `only_call` says that the statement does nothing
+    /// that a later one could notice but make that call.
     pub fn after(
         &mut self,
         error: E,
-        gives: bool,
+        only_call: impl FnOnce() -> bool,
         undefined: impl FnOnce() -> BTreeSet<String>,
     ) -> Result<(), E> {
-        // One that is held is for the statement that holds it.
-        if self.held && !gives || !take_refused_call() || gives {
+        // Whatever holds this statement ends too: the call isn't its only one.
+        if !CALL_REFUSED.take() || self.held || !only_call() {
             return Err(error);
         }
         if self.first.is_none() {
@@ -370,6 +448,11 @@ impl<E> GoneOn<E> {
             });
         }
         Ok(())
+    }
+
+    /// Whether the render goes on and what runs now is only for the output, which no page shows.
+    pub fn unseen(&self) -> bool {
+        self.first.is_some() && !self.held
     }
 
     /// The error of the first refused call the render went on after, with what had been read by
@@ -614,7 +697,7 @@ impl Drop for OwnPageGuard {
 static NEXT_UNIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 thread_local! {
-    static COLLECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COLLECTION: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Marks the calls on this thread, until it drops, as a config collection's: 11ty runs each before
@@ -886,7 +969,7 @@ pub fn call(f: FnHandle, this: This<'_>, args: &[Value], settle: Settle) -> Valu
         Ok(v) => v,
         Err(why) => {
             // No statement fails for it.
-            take_refused_call();
+            forget_refused_call();
             crate::traps::record(format!("{FUNCTION_PREFIX}{why}"));
             Value::Undefined
         }
@@ -907,7 +990,7 @@ pub fn check_filter_args<'a>(name: &str, values: impl IntoIterator<Item = &'a Va
 #[cfg(test)]
 thread_local! {
     /// How many values [`holds_map`] looked at.
-    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VISITS: Cell<usize> = const { Cell::new(0) };
 }
 
 thread_local! {

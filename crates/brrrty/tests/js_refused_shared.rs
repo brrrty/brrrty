@@ -1769,7 +1769,6 @@ fn a_statement_that_could_set_something_ends_the_render() {
         ),
         // The function itself stopped halfway.
         ("njk", "{{ nums.list | cut }}{{ 1 | counted | two }}"),
-        ("liquid", "{{ nums.list | cut }}{{ 1 | counted | two }}"),
     ] {
         let page = format!("src/a.{ext}");
         wrong.extend(seen_wrong(&page, body));

@@ -1632,7 +1632,9 @@ fn note_change(name: &str, why: &str, values: Vec<Value>, dates: Vec<f64>, other
     let Some(unit) = brrrty_js::functions::unit() else {
         return;
     };
-    brrrty_js::functions::note_refused_call();
+    if dates.is_empty() && !other {
+        brrrty_js::functions::note_whole_refusal(values.clone());
+    }
     brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
         by: unit.writer(),
         why: why.to_string(),

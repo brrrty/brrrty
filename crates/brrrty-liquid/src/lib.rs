@@ -9,6 +9,7 @@
 
 pub mod ast;
 mod context;
+mod effects;
 mod engine;
 mod error;
 mod filters;

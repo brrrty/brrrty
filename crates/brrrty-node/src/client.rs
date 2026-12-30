@@ -2178,6 +2178,7 @@ impl Worker {
                 }));
             }
             let wrote = frame.head.get("wrote").cloned();
+            let ended = frame.head.get("ended").and_then(Json::as_bool) == Some(true);
             let render = (req.op == "render").then(|| {
                 (
                     frame.head.get("names").cloned(),
@@ -2235,6 +2236,15 @@ impl Worker {
                             r = JsResult::Failed(self.fail("a new order for a list never sent"));
                         }
                     }
+                }
+            }
+            if ended && matches!(r, JsResult::Refused(_)) {
+                let (values, dates, other) = match &wrote {
+                    Some(wrote) => self.wrote_to(wrote),
+                    None => Default::default(),
+                };
+                if dates.is_empty() && !other {
+                    brrrty_js::functions::note_whole_refusal(values);
                 }
             }
             // The call changed data 11ty shares, and was refused: the pages that could show the

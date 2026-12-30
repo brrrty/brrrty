@@ -8840,7 +8840,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
               ? computedText(fn, result)
               : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
     } catch (e) {
-      if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
+      if (e && e.brrrtyRefusal) return { ended: moved === null, refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
     } finally {
       lending = false;
@@ -8905,7 +8905,8 @@ function safeStringText(v) {
   return undefined;
 }
 
-// Why a call that just ran can't be used, if it can't.
+// Why a call that just ran can't be used, if it can't. `ended`: the function ran to its end, as it
+// does in 11ty, so all it changes is changed.
 function callRefusal(fn) {
   const wrote = takeWrote();
   if (S().refusedInCall !== null) return { refused: `${describeFn(fn)} ${S().refusedInCall}`, wrote: wrote ?? undefined };
@@ -8914,6 +8915,7 @@ function callRefusal(fn) {
     dropPersistent();
     return {
       wrote,
+      ended: true,
       refused: `${describeFn(fn)} changes the data it is given, which 11ty keeps for later pages and templates; Brrrty can't follow that, so return a new value instead (to sort or reorder, do it on a copy: \`[...arr].sort(...)\`)`,
       dropShared: true,
     };
@@ -9726,7 +9728,7 @@ function renderOver(req) {
 function callReply(r) {
   const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
   const lists = { took, resorted, outdated, mixed, changedGiven, noted };
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ended: r.ended, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 

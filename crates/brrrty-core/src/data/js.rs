@@ -1654,6 +1654,12 @@ impl Caller for JsCalls {
         if traps::is_discarded() {
             return Err("this render lacks a collection and is made again".to_string());
         }
+        if brrrty_js::functions::would_give_changed(args) {
+            return Err(
+                "the page is refused already, and this call would be given data as it was before"
+                    .to_string(),
+            );
+        }
         // A pure function called with plain arguments gives the same result every time.
         // Not when it hands a `SafeString` over: the request carries that. In a chain (`x | a | b`)
         // a list or an object is handed on as the very one the filter before made, so those calls
@@ -2113,11 +2119,11 @@ impl JsCalls {
                     self.note_refusal(&r);
                 }
                 // A render that is only tried is given up at the first refusal.
-                if !r.impure
-                    && !r.why.contains(brrrty_js::functions::NEEDS_CTX)
-                    && matches!(traps::trying(), None | Some(Trying::Kept))
+                if r.impure
+                    || r.why.contains(brrrty_js::functions::NEEDS_CTX)
+                    || !matches!(traps::trying(), None | Some(Trying::Kept))
                 {
-                    brrrty_js::functions::note_refused_call();
+                    brrrty_js::functions::forget_refused_call();
                 }
                 Err(r.why)
             }

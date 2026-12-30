@@ -164,13 +164,20 @@ impl<'a> Renderer<'a> {
     /// `break` or `continue`, leaving the flag for the enclosing loop.
     pub fn render_nodes(&mut self, nodes: &[Node], out: &mut String) -> R<()> {
         for node in nodes {
+            let shown = self.gone_on.unseen()
+                && matches!(node, Node::Output(_))
+                && crate::effects::calls(node, self.engine) == Some(0);
+            let _reads = shown.then(brrrty_js::functions::OnlyShown::new);
             let scopes = self.ctx.scopes.len();
             if let Err(e) = grow(|| self.render_node(node, out)) {
                 let e = e.locate(node.span(), &self.template);
-                let gives = matches!(node, Node::Tag(t) if t.kind.sets());
                 let undefined = &self.ctx.undefined;
-                self.gone_on
-                    .after(e, gives, || undefined.borrow().iter().cloned().collect())?;
+                let engine = self.engine;
+                self.gone_on.after(
+                    e,
+                    || crate::effects::calls(node, engine) == Some(1),
+                    || undefined.borrow().iter().cloned().collect(),
+                )?;
                 self.ctx.scopes.truncate(scopes);
             }
             if self.ctx.interrupted() {
@@ -471,8 +478,15 @@ impl<'a> Renderer<'a> {
                         None => (Val::undefined(), &props[..]),
                     },
                 };
+                let note = |v: &Val| {
+                    if let Val::V(v) = v {
+                        brrrty_js::functions::note_value_read(v);
+                    }
+                };
+                note(&v);
                 for p in rest {
                     v = ops::read_property(&v, p);
+                    note(&v);
                 }
                 v
             }

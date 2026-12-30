@@ -448,26 +448,20 @@ impl<'a> Renderer<'a> {
 
     pub fn exec(&mut self, stmts: &[Stmt], scope: &Rc<Scope>, out: &mut String) -> R<()> {
         for s in stmts {
+            let shown = self.gone_on.unseen()
+                && matches!(s, Stmt::Output { .. })
+                && crate::effects::calls(s, self.engine) == Some(0);
+            let _reads = shown.then(brrrty_js::functions::OnlyShown::new);
             let open = (self.templates, self.calls, self.interleaved);
             if let Err(e) = grow(|| self.stmt(s, scope, out)) {
                 let e = e.locate(stmt_span(s), &scope.tpl.program.name);
-                let gives = match s {
-                    Stmt::Text(_)
-                    | Stmt::Output { .. }
-                    | Stmt::If { .. }
-                    | Stmt::For(_)
-                    | Stmt::Switch { .. }
-                    | Stmt::Block { .. }
-                    | Stmt::Include { .. } => false,
-                    Stmt::Set { .. }
-                    | Stmt::SetAsync { .. }
-                    | Stmt::Extends { .. }
-                    | Stmt::Macro { .. }
-                    | Stmt::Import { .. }
-                    | Stmt::FromImport { .. } => true,
-                };
                 let undefined = &self.undefined;
-                self.gone_on.after(e, gives, || undefined.clone())?;
+                let engine = self.engine;
+                self.gone_on.after(
+                    e,
+                    || crate::effects::calls(s, engine) == Some(1),
+                    || undefined.clone(),
+                )?;
                 (self.templates, self.calls, self.interleaved) = open;
                 // A loop's result isn't what it gives.
                 self.other();
@@ -711,7 +705,11 @@ impl<'a> Renderer<'a> {
     // ---- expressions ----
 
     pub fn eval(&mut self, e: &E, scope: &Rc<Scope>) -> R<Val> {
-        grow(|| self.eval_inner(e, scope))
+        let v = grow(|| self.eval_inner(e, scope))?;
+        if let Val::V(v) = &v {
+            brrrty_js::functions::note_value_read(v);
+        }
+        Ok(v)
     }
 
     fn eval_inner(&mut self, e: &E, scope: &Rc<Scope>) -> R<Val> {

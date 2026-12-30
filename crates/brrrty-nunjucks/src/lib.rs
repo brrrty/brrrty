@@ -13,6 +13,7 @@
 pub mod ast;
 mod compile;
 mod context;
+mod effects;
 mod engine;
 mod error;
 mod filters;
