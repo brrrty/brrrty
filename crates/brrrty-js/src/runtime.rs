@@ -204,6 +204,8 @@ pub struct LoadedTemplate {
     pub data: Decoded,
     /// The instance turns into text its own way (`toString`, ...), not as `[object Object]`.
     pub own_text: bool,
+    /// Loading the file waits for more than the file itself: a module it imports, or a promise.
+    pub waits: bool,
 }
 
 /// What `render_string` renders: a string or, for a permalink call on a page with no permalink,

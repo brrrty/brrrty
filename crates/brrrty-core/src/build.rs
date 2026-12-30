@@ -29,7 +29,7 @@ use crate::data::{
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
 use crate::item_links::{OldItem, Remade};
-use crate::layout::{ChainError, LayoutFile, Layouts};
+use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
@@ -1061,7 +1061,11 @@ fn load_js_templates(
                             js_template_data(&t.data, &shown).map(|own| {
                                 let mut data = front;
                                 data.extend(own);
-                                (t.id, data)
+                                JsLayout {
+                                    id: t.id,
+                                    data,
+                                    waits: t.waits,
+                                }
                             })
                         }
                         Ok(Some((JsTemplateLoad::Failed(p), _))) | Err(p) => Err(p),
@@ -1070,14 +1074,18 @@ fn load_js_templates(
                 }
                 None => match js.load_template(&full, &shown, true) {
                     JsTemplateLoad::Loaded(t) => {
-                        js_template_data(&t.data, &shown).map(|d| (t.id, d))
+                        js_template_data(&t.data, &shown).map(|data| JsLayout {
+                            id: t.id,
+                            data,
+                            waits: t.waits,
+                        })
                     }
                     JsTemplateLoad::Failed(p) => Err(p),
                     JsTemplateLoad::Unavailable => return None,
                 },
             };
-            if let Ok((_, d)) = &r {
-                names.extend(layout_name(d));
+            if let Ok(l) = &r {
+                names.extend(layout_name(&l.data));
             }
             let real = full.canonicalize().unwrap_or_else(|_| full.clone());
             found.insert(real, r);
@@ -1110,7 +1118,7 @@ fn names_md_layout(
         }
         let real = file.canonicalize().unwrap_or_else(|_| file.clone());
         names.extend(match js.get(&real) {
-            Some(Ok((_, data))) => layout_name(data),
+            Some(Ok(l)) => layout_name(&l.data),
             Some(Err(_)) => None,
             None => layouts.parent_of(&file),
         });
@@ -2478,6 +2486,7 @@ fn load_page_inner(
                 ),
                 engine: engine_of(shared, &layout.shown),
                 parent: parent.clone(),
+                may_take_longer: layout.waits,
             },
         ));
         name = parent;
@@ -5518,6 +5527,15 @@ fn build_once(
                 .or_insert_with(|| layout.clone());
         }
     }
+    let eleventy_major = brrrty_js::eleventy_version(&root).major();
+    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
+    unplace_js_layouts(
+        &mut templates,
+        &order_layouts,
+        &slash_path(&input_rel),
+        eleventy_major,
+        node_major,
+    );
     let order_inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
     let js_data_unrun = templates.iter().filter(|t| t.js_data_unrun).count();
     // 11ty adds a template whose data waits on `import()` (a JavaScript
@@ -5527,12 +5545,11 @@ fn build_once(
     // don't depend on it, and refuses the reads that do.
     let order_unknown = OrderUnknown::of(&templates);
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
-    let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
     let placed = crate::order::entry_order_on_node(
         &order_inputs,
         &order_layouts,
         &slash_path(&input_rel),
-        brrrty_js::eleventy_version(&root).major(),
+        eleventy_major,
         node_major,
     );
     if crate::trace::enabled() {
@@ -5548,7 +5565,7 @@ fn build_once(
             &dir_data,
             order_layouts,
             slash_path(&input_rel),
-            Timing::on_node(brrrty_js::eleventy_version(&root).major(), node_major),
+            Timing::on_node(eleventy_major, node_major),
         )
     });
     let config_names: HashSet<String> = opts
@@ -8352,6 +8369,38 @@ fn rel_has_extension(rel: &Path, ext: &str) -> bool {
 
 /// How a refusal names a JavaScript template 11ty adds when it has loaded.
 const JS_TEMPLATE: &str = "a JavaScript template (.11ty.js)";
+
+/// How a refusal names a page whose JavaScript layout [`unplace_js_layouts`] can't time.
+const JS_LAYOUT: &str = "a page whose JavaScript layout waits for something as it loads (a module it imports, or a promise)";
+
+/// Marks the pages whose place in 11ty's order follows how long a JavaScript layout takes to load,
+/// where that isn't known and another time would change the order.
+fn unplace_js_layouts(
+    templates: &mut [Templ],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    eleventy_major: u64,
+    node_major: impl FnOnce() -> Option<u32>,
+) {
+    if !layouts.values().any(|l| l.may_take_longer) {
+        return;
+    }
+    // Beside pages whose own place isn't known there is no one order to compare with.
+    if OrderUnknown::of(templates).pages.is_none() {
+        let inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
+        let timing = Timing::on_node(eleventy_major, node_major);
+        if crate::order::one_order_whatever_layouts_take(&inputs, layouts, input_dir, timing) {
+            return;
+        }
+    }
+    for t in templates {
+        if t.order.unplaced.is_none() && t.order_layouts.iter().any(|(_, l)| l.may_take_longer) {
+            t.order.unplaced = Some(JS_LAYOUT.to_string());
+            // Goes with the pages that wait.
+            t.order.date = DateSource::Git;
+        }
+    }
+}
 
 /// The engine 11ty loads for the template or layout file at `path`.
 fn engine_of(shared: &Shared<'_>, path: &Path) -> OrderEngine {

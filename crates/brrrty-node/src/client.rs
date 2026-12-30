@@ -870,7 +870,7 @@ pub struct Worker {
     /// replay check's workers only).
     pub(crate) deadline: Option<Duration>,
     /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
-    last_template: Option<(u64, bool)>,
+    last_template: Option<(u64, bool, bool)>,
     next_ticket: u64,
     sent_vars: SentVars,
     lent: LentLists,
@@ -1991,7 +1991,11 @@ impl Worker {
             if req.op == "templateLoad" {
                 self.last_template = frame.as_ref().and_then(|f| {
                     let id = f.head.get("template").and_then(Json::as_u64)?;
-                    Some((id, f.head.get("ownText").is_some()))
+                    Some((
+                        id,
+                        f.head.get("ownText").is_some(),
+                        f.head.get("waits").is_some(),
+                    ))
                 });
             }
             if req.op == "load" {
@@ -4056,10 +4060,11 @@ impl Worker {
         );
         match r {
             JsResult::Ok(data) => match self.last_template {
-                Some((id, own_text)) => JsResult::Ok(LoadedTemplate {
+                Some((id, own_text, waits)) => JsResult::Ok(LoadedTemplate {
                     id: TemplateId(id),
                     data,
                     own_text,
+                    waits,
                 }),
                 None => JsResult::Failed(self.fail("templateLoad gave no template id")),
             },

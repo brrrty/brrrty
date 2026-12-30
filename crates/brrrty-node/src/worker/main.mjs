@@ -7468,12 +7468,13 @@ async function loadTemplate(req) {
   } else {
     made = await makeTemplate(req.path);
   }
-  const { inst, data } = made;
+  const { inst, data, waits } = made;
   const root = Object.assign({}, data);
   const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
   if (hasOwnText(inst)) reply.ownText = true;
+  if (req.layout === true && (waits || importWaits(req.path))) reply.waits = true;
   return reply;
 }
 
@@ -7779,13 +7780,49 @@ async function makeTemplate(filePath) {
     throw invalidTemplate(`No JavaScript template returned from ${shown}. Did you assign module.exports (CommonJS) or export (ESM)?`);
   }
   let data;
+  let waits = false;
   if (inst && "data" in inst) {
-    data = await (typeof inst.data === "function" ? inst.data() : inst.data);
+    data = typeof inst.data === "function" ? inst.data() : inst.data;
+    waits = typeof data?.then === "function";
+    data = await data;
     if (typeof data !== "object") {
       throw invalidTemplate(`Invalid data format returned from ${shown}: typeof ${typeof data}`);
     }
   }
-  return { inst, data };
+  return { inst, data, waits };
+}
+
+// Whether a module's tree has an `await` outside its functions.
+function awaitsAtTop(node) {
+  if (node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(awaitsAtTop);
+  if (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)) return true;
+  if (/Function/.test(node.type)) return false;
+  return Object.values(node).some(awaitsAtTop);
+}
+
+// Whether importing the script `file` waits for more than the file itself: a module it imports, or
+// a top-level `await`. `require()` and `import()` in a function don't count. Yes when that can't
+// be told.
+function importWaits(file) {
+  const acorn = acornParser();
+  if (acorn === null) return true;
+  let source;
+  try {
+    source = fs.readFileSync(file, "utf8");
+    // What parses as a script has neither.
+    acorn.parse(source, SCRIPT);
+    return false;
+  } catch {
+    if (source === undefined) return true;
+  }
+  try {
+    const tree = acorn.parse(source, { ...SCRIPT, sourceType: "module" });
+    // `import` and `export ... from` are at the top level, and only they have a `source` there.
+    return tree.body.some((node) => node.source) || awaitsAtTop(tree);
+  } catch {
+    return true;
+  }
 }
 
 // One line from Brrrty's answers pipe, waiting for it.

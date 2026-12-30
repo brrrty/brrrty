@@ -39,6 +39,10 @@
 //!    disk, so those pages come after all the others, in the order they
 //!    asked. A date in the file or folder name needs no disk.
 //!
+//! A JavaScript layout loads with `import()`, but Node reads the file without waiting for the
+//! disk, so that takes a fixed number of microtasks too ([`Timing::js_front_matter`]). What the
+//! layout itself waits for as it loads adds to them ([`OrderLayout::may_take_longer`]).
+//!
 //! Using a shared promise through one async wrapper resumes 2 microtasks
 //! after it settles, or 3 after the call if it has already settled. The
 //! other step counts were measured on 11ty itself: the simulation gives
@@ -58,6 +62,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
 
 use crate::options::CustomExtension;
 
@@ -121,9 +127,8 @@ impl OrderEngine {
             OrderEngine::Html => Load::Hops(timing.html),
             OrderEngine::Nunjucks => Load::Hops(timing.nunjucks),
             OrderEngine::Markdown => Load::Hops(timing.markdown),
-            // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
-            // layout of one is given Markdown's step.
-            OrderEngine::JavaScript => Load::Hops(timing.markdown),
+            // Measured for a layout: a page of one is never placed (`OrderTemplate::unplaced`).
+            OrderEngine::JavaScript => Load::Hops(timing.javascript),
             // An unmeasured one is never placed, so its step doesn't count.
             OrderEngine::Extension(_) | OrderEngine::Unmeasured(_) => Load::CustomClass,
         }
@@ -147,6 +152,9 @@ pub(crate) struct Timing {
     html: usize,
     nunjucks: usize,
     markdown: usize,
+    javascript: usize,
+    /// [`FRONT_MATTER`] of a JavaScript layout: its `import()`, then its data.
+    js_front_matter: usize,
     /// How much sooner an engine loads when a layout is the first to ask.
     late_saving: usize,
     /// `import("./Custom.js")` (`TemplateEngineManager._CustomEngine`).
@@ -175,6 +183,8 @@ const ELEVENTY_3: Timing = Timing {
     html: 17,
     nunjucks: 17,
     markdown: 25,
+    javascript: 21,
+    js_front_matter: 29,
     late_saving: 0,
     custom_class: 15,
     no_layouts_saving: 0,
@@ -192,6 +202,8 @@ const ELEVENTY_3_NODE_22: Timing = Timing {
     html: 27,
     nunjucks: 24,
     markdown: 44,
+    javascript: 33,
+    js_front_matter: 32,
     custom_class: 25,
     ..ELEVENTY_3
 };
@@ -204,6 +216,8 @@ const ELEVENTY_4: Timing = Timing {
     html: 23,
     nunjucks: 27,
     markdown: 27,
+    javascript: 25,
+    js_front_matter: 29,
     late_saving: 2,
     custom_class: 21,
     no_layouts_saving: 1,
@@ -237,7 +251,8 @@ impl Timing {
 
 /// `TemplateContent.#getFrontMatterData` of a layout file: from resuming
 /// after the layout's engine to its front matter promise settling (reading
-/// and parsing the file). The same in 3.x and 4.x.
+/// and parsing the file). The same in 3.x and 4.x. A JavaScript layout's:
+/// [`Timing::js_front_matter`].
 const FRONT_MATTER: usize = 10;
 
 /// Where 11ty finds a page's date (`Template.getMappedDate`).
@@ -302,6 +317,9 @@ pub(crate) struct OrderLayout {
     pub engine: OrderEngine,
     /// The `layout` its front matter names, as written.
     pub parent: Option<String>,
+    /// A JavaScript layout that waits for more than its own file as it loads: a module it imports,
+    /// or a promise. That takes at least the measured steps, and how many more isn't known.
+    pub may_take_longer: bool,
 }
 
 /// The glob's order: shallowest first, then by path.
@@ -345,6 +363,59 @@ pub(crate) fn entry_order(
     every.sort_by(|&a, &b| templates[a].barrier_key().cmp(&templates[b].barrier_key()));
     let run = add_batches(templates, layouts, input_dir, timing, &[every], false);
     run.added
+}
+
+/// Whether the templates are added in one order however long the layouts that
+/// [may take longer](OrderLayout::may_take_longer) do. With several of them it isn't worked out:
+/// each may take its own time, so the answer is no.
+pub(crate) fn one_order_whatever_layouts_take(
+    templates: &[OrderTemplate],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    timing: &'static Timing,
+) -> bool {
+    match layouts.values().filter(|l| l.may_take_longer).count() {
+        0 => return true,
+        1 => {}
+        _ => return false,
+    }
+    let mut every: Vec<&OrderTemplate> = templates.iter().collect();
+    every.sort_by_key(|t| t.barrier_key());
+    // Templates that wait for the same things are added in the order they start, so if another
+    // comes between two of them it does between the first and the last.
+    let mut ends: Vec<(&OrderTemplate, Option<&OrderTemplate>)> = Vec::new();
+    for t in every {
+        let same = |o: &OrderTemplate| {
+            (&o.layout, &o.engine, o.no_layouts, o.date)
+                == (&t.layout, &t.engine, t.no_layouts, t.date)
+        };
+        match ends.iter_mut().find(|(first, _)| same(first)) {
+            Some((_, last)) => *last = Some(t),
+            None => ends.push((t, None)),
+        }
+    }
+    let ends: Vec<OrderTemplate> = ends
+        .into_iter()
+        .flat_map(|(first, last)| std::iter::once(first).chain(last))
+        .cloned()
+        .collect();
+    let mut started: Vec<usize> = (0..ends.len()).collect();
+    started.sort_by_key(|&t| ends[t].barrier_key());
+    let run = |longer: usize| {
+        let mut sim = Sim::new(&ends, layouts, input_dir, timing);
+        sim.longer = longer;
+        sim.start(&started, false);
+        let (first, last): (Vec<usize>, Vec<usize>) =
+            sim.done.iter().partition(|t| !ends[**t].waits(timing));
+        ([first, last], sim.now)
+    };
+    let (order, rounds) = run(0);
+    // Past the end of all else the order stays the same. All else may end later than it did here
+    // when it has to load an engine itself that the layout asked for first.
+    let engines = timing.markdown + timing.html + timing.nunjucks + timing.custom_class;
+    (1..=rounds + engines)
+        .into_par_iter()
+        .all(|longer| run(longer).0 == order)
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -511,15 +582,21 @@ struct Sim<'a> {
     /// Past the templates' first calls: an engine asked for now is one only a
     /// layout needs.
     running: bool,
-    queue: VecDeque<Job>,
+    /// With the round each runs in.
+    queue: VecDeque<(usize, Job)>,
+    /// The round it is: how many microtasks one after another led here.
+    now: usize,
+    /// How many more microtasks the layouts that may take longer do.
+    longer: usize,
     procs: Vec<Proc>,
     promises: Vec<Promise>,
     shared: HashMap<Shared, usize>,
     engines: Vec<OrderEngine>,
     /// `LayoutCache`: key to layout instance.
     cache: HashMap<String, usize>,
-    /// Layout instances: their engine and the parent name.
-    instances: Vec<(usize, Option<String>)>,
+    /// Layout instances: their engine, the microtasks from it to their front matter, and the
+    /// parent name.
+    instances: Vec<(usize, usize, Option<String>)>,
     /// The name each was asked for by.
     names: Vec<String>,
     /// Templates, in the order their data settles.
@@ -540,6 +617,8 @@ impl<'a> Sim<'a> {
             timing,
             running: false,
             queue: VecDeque::new(),
+            now: 0,
+            longer: 0,
             procs: Vec::new(),
             promises: Vec::new(),
             shared: HashMap::new(),
@@ -592,7 +671,14 @@ impl<'a> Sim<'a> {
         let info = self.layouts.get(name)?.clone();
         let engine = self.engine_id(&info.engine);
         let i = self.instances.len();
-        self.instances.push((engine, info.parent));
+        let front_matter = match info.engine {
+            OrderEngine::JavaScript if info.may_take_longer => {
+                self.timing.js_front_matter + self.longer
+            }
+            OrderEngine::JavaScript => self.timing.js_front_matter,
+            _ => FRONT_MATTER,
+        };
+        self.instances.push((engine, front_matter, info.parent));
         self.names.push(name.to_string());
         self.cache.insert(full, i);
         self.cache.insert(info.normalized, i);
@@ -680,7 +766,7 @@ impl<'a> Sim<'a> {
             },
             Kind::FrontMatter(i) => match step {
                 0 => Next::Use(Shared::Engine(self.instances[i].0)),
-                1 => Next::Hop(FRONT_MATTER),
+                1 => Next::Hop(self.instances[i].1),
                 _ => Next::Done,
             },
             Kind::Map(i) => {
@@ -693,7 +779,7 @@ impl<'a> Sim<'a> {
                     // `getTemplateLayoutMapEntry` settles.
                     Next::Hop(1)
                 } else {
-                    match self.instances[i].1.clone().and_then(|n| self.layout(&n)) {
+                    match self.instances[i].2.clone().and_then(|n| self.layout(&n)) {
                         Some(parent) => {
                             self.procs[p].kind = Kind::Map(parent);
                             Next::Use(Shared::FrontMatter(parent))
@@ -732,11 +818,12 @@ impl<'a> Sim<'a> {
     }
 
     fn push(&mut self, job: Job) {
-        self.queue.push_back(job);
+        self.queue.push_back((self.now + 1, job));
     }
 
     fn run(&mut self) {
-        while let Some(job) = self.queue.pop_front() {
+        while let Some((round, job)) = self.queue.pop_front() {
+            self.now = round;
             match job {
                 Job::Delay(1, p) => self.advance(p),
                 Job::Delay(n, p) => self.push(Job::Delay(n - 1, p)),
@@ -777,6 +864,7 @@ mod tests {
                 normalized: file.to_string(),
                 engine: OrderEngine::of(file, &[]),
                 parent: parent.map(str::to_string),
+                may_take_longer: false,
             };
             m.insert(file.to_string(), info.clone());
             let stem = file.split('.').next().unwrap_or(file);

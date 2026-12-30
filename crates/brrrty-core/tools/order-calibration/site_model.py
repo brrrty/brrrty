@@ -6,6 +6,9 @@ import json, os, re
 
 def front(path):
     text = open(path).read()
+    if re.search(r"\.11ty\.[cm]?js$", path):
+        m = re.search(r'layout: "([^"]+)"', text)
+        return {"layout": m[1]} if m else {}
     m = re.match(r"---\n(.*?)\n---", text, re.S)
     out = {}
     if m:
@@ -20,6 +23,10 @@ def engine(site, name):
     """The extension whose engine 11ty uses for a file, as its
     `EleventyExtensionMap.getExtensionEntry` finds it: the first that ends the
     name, built-in ones first, then the config's in the order it added them."""
+    if re.search(r"\.11ty\.[cm]?js$", name):
+        # `js+import`: its module imports another.
+        path = os.path.join(site, "_includes", name)
+        return "js+import" if re.search(r"^import ", open(path).read(), re.M) else "js"
     config = os.path.join(site, "eleventy.config.js")
     added = re.findall(r'addExtension\("([^"]+)"', open(config).read()) if os.path.exists(config) else []
     for ext in ["md", "html", "njk", "liquid"] + added:

@@ -1,6 +1,6 @@
 """Calibrate src/order.rs against real 11ty.
 
-usage: ELEVENTY_DIR=/path/to/node_modules/@11ty/eleventy python3 calibrate.py [SITES] [SEED] [njk]
+usage: ELEVENTY_DIR=/path/to/node_modules/@11ty/eleventy python3 calibrate.py [SITES] [SEED] [flags]
 
 Generates SITES random sites (default 80) weighted toward data files, layout
 chains, directory-data layouts and `name`/`name.ext` layout spellings
@@ -39,8 +39,9 @@ def files_under(root):
     return out
 
 
-def compare_outputs(site, work):
-    """Build with 11ty and Brrrty; return a list of differences."""
+def compare_outputs(site, work, may_refuse=False):
+    """Build with 11ty and Brrrty; return a list of differences, or "refused" when Brrrty wrote
+    none of the pages that show the order and `may_refuse`."""
     a, b = os.path.join(work, "_11"), os.path.join(work, "_b")
     cli = os.path.join(os.environ["ELEVENTY_DIR"], "cmd.cjs")
     r = subprocess.run(["node", cli, "--input=.", f"--output={a}"], cwd=site, capture_output=True, text=True)
@@ -50,9 +51,13 @@ def compare_outputs(site, work):
     pkg = os.path.join(site, "node_modules", "@11ty", "eleventy")
     os.makedirs(pkg, exist_ok=True)
     shutil.copy(os.path.join(os.environ["ELEVENTY_DIR"], "package.json"), pkg)
-    subprocess.run([os.environ["BRRRTY"], "--input", ".", "--output", b], cwd=site, capture_output=True, text=True)
+    ran = subprocess.run([os.environ["BRRRTY"], "--input", ".", "--output", b], cwd=site, capture_output=True, text=True)
     want, got = files_under(a), files_under(b)
     diffs = []
+    # Only a refusal of the order counts: a build that failed for anything else doesn't.
+    if may_refuse and "keys.txt" not in got and "order 11ty decides by file-read timing" in ran.stdout + ran.stderr:
+        diffs = [f for f in sorted(want & got) if not filecmp.cmp(os.path.join(a, f), os.path.join(b, f), shallow=False)]
+        return diffs or "refused"
     if "keys.txt" not in got:
         diffs.append("Brrrty did not write keys.txt")
     for f in sorted(want & got):
@@ -68,7 +73,7 @@ def main():
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     extra = sys.argv[3:]
     work = tempfile.mkdtemp(prefix="order-calibration-")
-    checked = skipped = bad = 0
+    checked = skipped = bad = refused = 0
     try:
         for i in range(sites):
             out = os.path.join(work, f"s{i}")
@@ -105,13 +110,18 @@ def main():
                 bad += 1
                 print(f"s{i}: order differs\n  11ty {want}\n  sim  {got}")
             if os.environ.get("BRRRTY"):
-                diffs = compare_outputs(site, out)
-                if diffs:
+                # A layout whose module imports others takes a time Brrrty doesn't know.
+                imports = any(ext == "js+import" for _, ext, _ in layouts.values())
+                diffs = compare_outputs(site, out, imports)
+                if diffs == "refused":
+                    refused += 1
+                elif diffs:
                     bad += 1
                     print(f"s{i}: output differs\n  " + "\n  ".join(diffs))
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"{bad} mismatches over {checked} sites ({skipped} skipped: 11ty refused them)")
+    note = f"; {refused} where Brrrty refused to show the order" if refused else ""
+    print(f"{bad} mismatches over {checked} sites ({skipped} skipped: 11ty refused them{note})")
     sys.exit(1 if bad else 0)
 
 

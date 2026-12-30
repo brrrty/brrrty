@@ -37,13 +37,16 @@ NODE_22 = major() == 3 and node_major() == 22
 # waits for the disk, so the page comes last). Same as `Timing` in src/order.rs.
 if major() >= 4:
     # Node 24; on Node 26 every engine takes 10.
-    E = {"liquid": 12, "html": 23, "njk": 27, "md": 27}
+    E = {"liquid": 12, "html": 23, "njk": 27, "md": 27, "js": 25}
+    JS_FM_AFTER, JS_IMPORT = 29, 2
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 2, 13, 27, 14, 2
 elif NODE_22:
-    E = {"liquid": 11, "html": 27, "njk": 24, "md": 44}
+    E = {"liquid": 11, "html": 27, "njk": 24, "md": 44, "js": 33}
+    JS_FM_AFTER, JS_IMPORT = 32, 8
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 else:
-    E = {"liquid": 10, "html": 17, "njk": 17, "md": 25}
+    E = {"liquid": 10, "html": 17, "njk": 17, "md": 25, "js": 21}
+    JS_FM_AFTER, JS_IMPORT = 29, 2
     LATE_SAVING, T_LAYOUT, T_PLAIN, T_AFTER, FILE_DATE = 0, 13, 19, 6, None
 # `import("./Custom.js")`, which the engines of all config extensions share
 # (`gen_site.py ext`), and how much sooner a page of an extension with
@@ -52,6 +55,8 @@ EXT_COST = int(os.environ.get("EXT_COST", "21" if major() >= 4 else "25" if NODE
 NO_LAYOUTS = 1 if major() >= 4 else 0
 # A layout file's engine -> its front matter: FRONT_MATTER in src/order.rs.
 FM_AFTER = 10
+# The same for a JavaScript layout (JS_FM_AFTER, `js_front_matter` there), and what a module it
+# imports adds (JS_IMPORT). Brrrty doesn't count on the latter: it depends on what that imports.
 
 
 class Promise:
@@ -161,8 +166,10 @@ def simulate(templates, layouts, input_dir="."):
         yield ("hop", EXT_COST - (LATE_SAVING if sim.now > 0 else 0))
 
     def fm_proc(i):
-        yield ("use", shared(eng, insts[i][0], eng_proc))
-        yield ("hop", FM_AFTER)
+        ext = insts[i][0]
+        js = ext.startswith("js")
+        yield ("use", shared(eng, "js" if js else ext, eng_proc))
+        yield ("hop", (JS_FM_AFTER if js else FM_AFTER) + (JS_IMPORT if ext == "js+import" else 0))
 
     def map_proc(i):
         while True:

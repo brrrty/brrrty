@@ -420,6 +420,7 @@ pub(crate) mod tests {
                         normalized: file.to_string(),
                         engine: OrderEngine::of(file, &[]),
                         parent: some(parent),
+                        may_take_longer: false,
                     };
                     (file.to_string(), layout)
                 })
@@ -742,6 +743,7 @@ pub(crate) mod tests {
                 normalized: "l.njk".to_string(),
                 engine: OrderEngine::Nunjucks,
                 parent: None,
+                may_take_longer: false,
             };
             site.layouts.insert("l.njk".to_string(), layout);
             site
