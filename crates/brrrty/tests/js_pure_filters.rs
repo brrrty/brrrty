@@ -178,9 +178,9 @@ fn a_filter_that_keeps_state_on_itself_runs_once_per_call() {
     }
 }
 
-/// Nothing in this filter's text can be proven (it calls a helper outside itself, and takes a
-/// `Date`): `brrrtyPure` is the site's word that only its arguments count (#533).
-const NICE_DATE: &str = r#"const format = (d) => d.toISOString().slice(0, 10);
+/// This filter can't be proven to use only its arguments (it calls a helper that a `let` holds, which
+/// could be set again): `brrrtyPure` is the site's word that only its arguments count (#533).
+const NICE_DATE: &str = r#"let format = (d) => d.toISOString().slice(0, 10);
 export default function (eleventyConfig) {
   eleventyConfig.addFilter("niceDate", (d) => format(d) OPT);
   return { dir: { input: "src" } };
