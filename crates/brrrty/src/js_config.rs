@@ -731,27 +731,26 @@ pub fn apply(
             let mut custom: Option<usize> = None;
             let lang = match e {
                 Value::Bool(false) => None,
-                Value::String(n) => match brrrty_core::TemplateLanguage::from_name(n) {
-                    Some(l) => Some(l),
-                    // An engine the config added with `addExtension` runs the page's source.
-                    None if let Some(i) = config
-                        .custom_extensions
-                        .iter()
-                        .position(|c| c.name.eq_ignore_ascii_case(n)) =>
-                    {
-                        custom = Some(i);
-                        None
+                Value::String(n) => {
+                    let language = brrrty_core::TemplateLanguage::from_name(n);
+                    if language.is_none() {
+                        // An engine the config added with `addExtension` runs the page's source.
+                        custom = config
+                            .custom_extensions
+                            .iter()
+                            .position(|c| c.name.eq_ignore_ascii_case(n));
+                        if custom.is_none() {
+                            return Err(vec![problem(
+                                format!(
+                                    "`{key}` is `{n}`, which Brrrty doesn't run there (use \"liquid\", \"njk\", \"webc\" or false)"
+                                ),
+                                Some(&shown),
+                                None,
+                            )]);
+                        }
                     }
-                    None => {
-                        return Err(vec![problem(
-                            format!(
-                                "`{key}` is `{n}`, which Brrrty doesn't run there (use \"liquid\", \"njk\", \"webc\" or false)"
-                            ),
-                            Some(&shown),
-                            None,
-                        )]);
-                    }
-                },
+                    language
+                }
                 _ => {
                     return Err(vec![problem(
                         format!("`{key}` should be a template language, like \"njk\", or false"),
