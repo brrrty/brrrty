@@ -714,25 +714,6 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
   return run;
 }
 
-// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
-// 11ty adds its filters and globals to that environment, then renders each template as
-// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
-// resolve through the environment's own loader. Shortcodes and async filters would need the
-// same wiring: they are refused rather than left out.
-//
-// 11ty's own `url`, `slug` and `slugify` and the collection item filters run in Node too (JavaScript
-// twins that never cross the bridge). The filters Brrrty has only natively (a filter from
-// brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
-// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`): the
-// call goes to Brrrty and back during the one render, so each template renders once and the site's
-// own filters and globals run once per call, as in 11ty, and no filter Brrrty knows is left out.
-//
-// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
-// `eleventy` of the template being rendered.
-//
-// A render that throws in the site's own code (a filter, a global, the loader, a template error)
-// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
-// and Brrrty says it is its own gap.
 // The filters 11ty's Nunjucks engine adds as asynchronous, which it does after all the others.
 const nunjucksAsync = new WeakSet();
 
@@ -781,6 +762,26 @@ const RSS_FILTERS = [
 const RSS_FEED_FILTERS = [{ name: "eleventyFeedHasUrl" }, { name: "eleventyFeedSortByDate" }, { name: "eleventyFeedHead" }];
 const rssFeedFilters = (version) => !/^(?:2|3\.0)\./.test(version);
 
+// 11ty's Nunjucks engine for a config that gave its own environment (`setLibrary("njk", env)`):
+// 11ty adds its filters and globals to that environment, then renders each template as
+// `new Template(source, env, inputPath).render(data)`, so `{% include %}` and `{% extends %}`
+// resolve through the environment's own loader. Shortcodes and async filters would need the
+// same wiring: they are refused rather than left out.
+//
+// 11ty's own `url`, `slug` and `slugify` and the collection item filters run in Node too (JavaScript
+// twins that never cross the bridge). The filters Brrrty has only natively (a filter from
+// brrrty.config.rhai, the RSS plugin's) are not in Node. A filter the environment
+// lacks is answered by the same table a JavaScript template's `this` has (`filterFunctions`), without
+// the config's functions: the call goes to Brrrty and back during the one render, so each template
+// renders once and the site's own filters and globals run once per call, as in 11ty, and no filter
+// Brrrty knows is left out.
+//
+// A config filter or a global function gets 11ty's `this` (`augmentFunction`): `ctx`, `page` and
+// `eleventy` of the template being rendered.
+//
+// A render that throws in the site's own code (a filter, a global, the loader, a template error)
+// gives `{ brrrtyThrew }`: 11ty stops the build there too. A refusal of Brrrty's own is thrown,
+// and Brrrty says it is its own gap.
 function njkRunner(env, functions, values) {
   let ready = false;
   let host = null;
