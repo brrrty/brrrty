@@ -1029,3 +1029,47 @@ fn a_filter_in_a_computed_text_that_replaces_the_data_of_items_is_refused() {
         );
     }
 }
+
+/// Computed code replaces the items' `data` (brrrty#1517): another page that reads a key that
+/// differs is refused, and one that doesn't is written.
+#[test]
+fn what_differs_in_the_data_that_computed_code_replaced_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let each = "for (const p of l) p.data = { ...p.data, dk: 1 };";
+    let dk = (
+        "dk.njk",
+        "{% for p in collections.post %}[{{ p.data.dk }}]{% endfor %}",
+    );
+    let same = (
+        "same.njk",
+        "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}",
+    );
+    let filter = format!(
+        "module.exports = (c) => {{
+  c.addFilter(\"put\", (l) => {{ {each} return \"x\"; }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    let text = "---\neleventyComputed:\n  t: \"{{ collections.post | put }}\"\n---\n<{{ t }}>";
+    let plain = "module.exports = () => ({ dir: { input: \"src\" } });\n";
+    let function = format!(
+        "module.exports = {{ eleventyComputed: {{ t: (d) => {{ const l = d.collections.post; {each} return \"x\"; }} }} }};\n"
+    );
+    for (config, files) in [
+        (filter.as_str(), vec![("comp.njk", text)]),
+        (
+            plain,
+            vec![("comp.njk", "<{{ t }}>"), ("comp.11tydata.js", &function)],
+        ),
+    ] {
+        let files = [files, vec![dk, same, URLS]].concat();
+        let (page, out) = built_from(config, &files, &[]);
+        assert_eq!(page("comp"), None, "{out}");
+        assert_eq!(page("dk"), None, "{out}");
+        assert!(out.contains("this page reads `dk`"), "{out}");
+        assert_eq!(page("same").as_deref(), Some("[0][0]"), "{out}");
+        assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
+    }
+}
