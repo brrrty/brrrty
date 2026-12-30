@@ -1633,6 +1633,8 @@ const READS: &str = r#"module.exports = function (c) {
   // Before anything is kept, which 11ty's order never has, it gives what no page can show.
   c.addFilter("read", (how) => (kept === undefined ? Symbol("nothing kept") : String(new Function("kept", `return ${how}`)(kept))));
   c.addFilter("items", (l) => l.map((o) => o));
+  c.addFilter("first1", (l) => l.filter((o) => o.a === 5));
+  c.addFilter("sorted", (l) => l.sort((a, b) => a.a - b.a));
   c.addFilter("as", (l) => l.map((o) => o.a).join());
   return { dir: { input: "src" } };
 };
@@ -1748,7 +1750,10 @@ fn read_kept(&(a, b, reads): &Kept) -> Option<String> {
         ("src/a.njk", a),
         ("src/b.njk", b),
         // Values handed to the call that reads them, by itself or by the call before it.
-        ("src/d.njk", "{{ own | as }}|{{ own | items | as }}"),
+        (
+            "src/d.njk",
+            "{{ own | as }}|{{ own | items | as }}|{{ own | first1 | sorted | as }}",
+        ),
         ("src/d.11tydata.json", r#"{"own":[{"a":5},{"a":6}]}"#),
     ]
     .map(|(name, text)| (name.to_string(), text.to_string()))
@@ -1770,7 +1775,7 @@ fn read_kept(&(a, b, reads): &Kept) -> Option<String> {
         .filter(|((_, want), got)| got.as_ref().is_some_and(|got| got != want))
         .map(|((how, want), got)| format!("{a} {b} {how}: 11ty has {want}, got {got:?}"))
         .collect();
-    if w[0].as_deref() != Some("5,6|5,6") {
+    if w[0].as_deref() != Some("5,6|5,6|5") {
         wrong.push(format!("{a} {b}: a page that kept nothing: {:?}", w[0]));
     }
     (!wrong.is_empty()).then(|| format!("{}\n{err}", wrong.join("\n")))

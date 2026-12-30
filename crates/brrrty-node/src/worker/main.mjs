@@ -5172,6 +5172,23 @@ function handOut(v) {
   return v;
 }
 
+// What the call before it in an expression made is handed with all it holds: a call may give that on
+// without a look at it (`sort` doesn't read a list of one).
+function handMade(made) {
+  if (!sentMayBeOld) return;
+  const seen = new Set();
+  const todo = [made];
+  while (todo.length !== 0) {
+    const o = unwrapProxy(todo.pop());
+    if (!isObject(o) || seen.has(o)) continue;
+    seen.add(o);
+    handOut(o);
+    // What Brrrty sent goes by its id, and a read inside it hands out what that gives.
+    if (mayBeOld.has(o) || utilTypes.isProxy(o) || !(Array.isArray(o) || isPlainObject11ty(o))) continue;
+    for (const k of Object.keys(o)) todo.push(ownDescriptor(o, k)?.value);
+  }
+}
+
 // The page in a call's `this` isn't wrapped, so its date is read there without a trap.
 function handThis(self) {
   if (!sentMayBeOld || !isObject(self)) return;
@@ -9554,6 +9571,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
   startReach(page !== null ? dataKeyOf(page.data) : (own?.key ?? null));
   handThis(thisArg);
+  if (ownedObj !== null) handMade(ownedObj);
   let given;
   try {
     // A frozen value needs no watching, and a stack trace names the call
