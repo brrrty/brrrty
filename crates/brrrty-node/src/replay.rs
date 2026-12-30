@@ -1301,9 +1301,6 @@ fn sequence(units: &[Unit], order: &[usize], interleave: bool) -> Vec<usize> {
 /// How many requests may be on their way before their replies are read.
 const AHEAD: usize = 512;
 
-/// And how many bytes of them, as each is a copy: a transform's request has the page's whole text.
-const AHEAD_BYTES: usize = 8 << 20;
-
 /// Send the first run's requests again, and the lines between them, in the
 /// order of `steps`, ahead of their replies, and compare each reply as it comes. The result is as
 /// [`Handle::finish`]'s, and `early` is [`replay`]'s.
