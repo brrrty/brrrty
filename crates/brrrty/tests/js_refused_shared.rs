@@ -1688,3 +1688,66 @@ fn a_data_files_list_a_computed_text_changes() {
         assert_eq!(w[1].as_deref(), Some("7,5,6"), "{what}");
     }
 }
+
+/// Build the repro of a data file's list that the config has from the file itself, with `require`:
+/// `a` changes it, and `b` shows it through a filter that reads nothing of the page's data.
+fn a_required_list(data: (&str, &str), read: &str) -> (Vec<Option<String>>, String) {
+    let config = format!(
+        r#"{read}
+module.exports = function (c) {{
+  c.addFilter("push9", (l) => {{ l.push(9); return ""; }});
+  c.addFilter("shown", () => list().join());
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    build(
+        &[
+            ("eleventy.config.js", config.as_str()),
+            data,
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "{{ 1 | shown }}"),
+        ],
+        &["b"],
+    )
+}
+
+const NUMS_JS: (&str, &str) = ("src/_data/nums.js", r#"module.exports = {"list":[3,1,2]};"#);
+
+#[test]
+fn a_data_files_list_the_config_requires() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS_JS,
+        r#"const nums = require("./src/_data/nums.js");
+const list = () => nums.list;"#,
+    );
+    refused_or(&w, &["3,1,2,9"], &err);
+}
+
+#[test]
+fn a_data_files_list_a_filter_requires_as_it_runs() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS_JS,
+        r#"const list = () => require("./src/_data/nums.js").list;"#,
+    );
+    refused_or(&w, &["3,1,2,9"], &err);
+}
+
+#[test]
+fn a_json_files_list_the_config_requires_is_another() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS,
+        r#"const nums = require("./src/_data/nums.json");
+const list = () => nums.list;"#,
+    );
+    assert_eq!(w, [Some("3,1,2".to_string())], "{err}");
+}
