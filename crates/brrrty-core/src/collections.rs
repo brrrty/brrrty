@@ -876,23 +876,24 @@ impl AddOrders {
         before.all(|b| b == first).then_some(first)
     }
 
-    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page. None
-    /// when that can't be told.
-    pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
-        let visits = self.found().map_or(&[][..], |f| &f.visits);
+    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page.
+    /// `None`: that can't be told, which isn't the same as one known order.
+    pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Option<Vec<Vec<usize>>> {
+        let visits = &self.found()?.visits;
         let mut seen = HashSet::new();
         let orders = visits.iter().map(|v| {
             let mut pages = pages.to_vec();
             pages.sort_by_key(|&p| (v.places[of[p]], p));
             pages
         });
-        orders.filter(|o| seen.insert(o.clone())).collect()
+        Some(orders.filter(|o| seen.insert(o.clone())).collect())
     }
 
     /// Those of [`AddOrders::page_orders`] to start the pages' computed functions in: all there are, or
-    /// of orders made up to cover them, no more than that takes.
+    /// of orders made up to cover them, no more than that takes. Empty when they can't be told: the
+    /// check fails.
     pub fn start_orders(&self, pages: &[usize], of: &[usize]) -> Vec<Vec<usize>> {
-        let orders = self.page_orders(pages, of);
+        let orders = self.page_orders(pages, of).unwrap_or_default();
         let every = self.found().is_none_or(|f| f.every);
         // With more than the check tries, it fails.
         if every || orders.len() > brrrty_js::runtime::MOST_STARTS {
@@ -901,14 +902,17 @@ impl AddOrders {
         crate::start_orders::telling(orders)
     }
 
-    /// Two of [`AddOrders::page_orders`], the ones most unlike each other that have the first: as
-    /// many as the order check's two replays take, however many there are. `pages` when they can't be
-    /// told.
-    pub fn two_page_orders(&self, pages: Vec<usize>, of: &[usize]) -> Vec<Vec<usize>> {
-        let mut orders = self.page_orders(&pages, of).into_iter();
-        let Some(first) = orders.next() else {
-            return vec![pages];
+    /// The one of [`AddOrders::page_orders`] most unlike `pages`, which are in the build's order: with
+    /// that, as many as the order check's two replays take, however many there are. Where they can't
+    /// be told it is the reverse, which 11ty may not have, but which differs from the build's as
+    /// theirs may. None: 11ty has only the build's.
+    pub fn other_page_order(&self, pages: &[usize], of: &[usize]) -> Option<Vec<usize>> {
+        let Some(orders) = self.page_orders(pages, of) else {
+            let reverse = pages.iter().rev().copied().collect();
+            return (pages.len() > 1).then_some(reverse);
         };
+        let mut orders = orders.into_iter();
+        let first = orders.next()?;
         let place: HashMap<usize, usize> = first.iter().enumerate().map(|(n, &p)| (p, n)).collect();
         // How far the pages are from where the first has them. The last page is the one whose
         // variable the others find, so an order that ends with another one goes before the rest.
@@ -920,8 +924,7 @@ impl AddOrders {
                 .sum();
             (o.last() != first.last(), far)
         };
-        let other = orders.max_by_key(unlike);
-        std::iter::once(first).chain(other).collect()
+        orders.max_by_key(unlike)
     }
 
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one

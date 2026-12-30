@@ -865,9 +865,9 @@ pub trait JsRuntime: Send {
         false
     }
     /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data, one of the
-    /// computed functions waited ([`JsRuntime::computed_waited`]), or a page has two.
-    /// 11ty starts them all at once, in
-    /// an order of the pages like these: the check does too, in each. None, or more than
+    /// computed functions waited ([`JsRuntime::computed_waited`]), a page has two, or the order 11ty
+    /// adds the pages in isn't known. 11ty starts them all at once, in an order of the pages like
+    /// these: the check does too, in each. None, or more than
     /// [`MOST_STARTS`]: the orders can't be told, or tried, and the check fails.
     fn starts(&mut self, _orders: Vec<Vec<usize>>) {}
     /// Check that no call's result depended on the calls made before it:
