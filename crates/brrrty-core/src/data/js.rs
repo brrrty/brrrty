@@ -724,7 +724,7 @@ fn proof_takes(later: bool) -> Duration {
         let ms = std::env::var("BRRRTY_JS_PROOF_MS").ok();
         Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(40))
     });
-    if later { first / 8 } else { first }
+    if later { first / 20 } else { first }
 }
 
 /// A call as a key: another with an equal one gets the very same values.
