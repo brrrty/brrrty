@@ -617,8 +617,7 @@ fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_placeholder() {
         return;
     }
     let add = "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });";
-    let edit =
-        "eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));";
+    let edit = "eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));";
     for cfg in [format!("{add}\n  {edit}"), format!("{edit}\n  {add}")] {
         let t = bundle_site(&[
             ("eleventy.config.js", &config(&cfg)),
