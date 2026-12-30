@@ -5,6 +5,7 @@
 //! Plugins run against the recorder after the config function returns (11ty's order).
 
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 
 use brrrty_config::DirOptions;
 use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, TransformStage, codes};
@@ -72,19 +73,96 @@ impl Drop for ConfigFiles<'_> {
     }
 }
 
-/// Start Node, load the 11ty config in `root` and apply it to `config` and `dir`. `order_check`:
+/// The config 11ty reads: the build script's `--config`, else the first default name.
+fn config_file(root: &Path) -> Option<PathBuf> {
+    let named = brrrty_config::eleventy_cli::current_config(root)?;
+    Some(root.join(named)).filter(|f| f.is_file())
+}
+
+type Started = Result<brrrty_node::Waiting, brrrty_node::WorkerError>;
+
+/// The Node that is to load the 11ty config, asked what it is and perhaps started already (see
+/// [`Starting::now`]).
+pub struct Starting {
+    node: Option<brrrty_node::AskedNode>,
+    worker: Option<JoinHandle<Option<(PathBuf, Started)>>>,
+}
+
+impl Starting {
+    /// [`apply`] starts the worker.
+    pub fn later() -> Starting {
+        let node = brrrty_node::ask_node(std::env::var_os("BRRRTY_NODE").as_deref());
+        Starting {
+            node: Some(node),
+            worker: None,
+        }
+    }
+
+    /// The worker starts now, beside what is still to be found out for the build. That may end in
+    /// no use for it: it runs none of the site's code before [`apply`].
+    pub fn now(root: &Path, run_mode: brrrty_node::RunMode) -> Starting {
+        brrrty_core::trace::phase("Node being started");
+        let mut starting = Starting::later();
+        let program = starting.program();
+        let root = root.to_path_buf();
+        starting.worker = std::thread::Builder::new()
+            .name("brrrty-node-start".into())
+            .spawn(move || {
+                let file = config_file(&root)?;
+                let worker =
+                    brrrty_node::Worker::start_for_config(&program, &root, run_mode, &file);
+                Some((file, worker))
+            })
+            .ok();
+        starting
+    }
+
+    fn program(&self) -> PathBuf {
+        self.node
+            .as_ref()
+            .map(|n| n.path().to_path_buf())
+            .unwrap_or_default()
+    }
+
+    /// The worker that was started early, if it is to load `file`.
+    fn worker(&mut self, file: &Path) -> Option<Started> {
+        let (of, worker) = self.worker.take()?.join().ok()??;
+        if of == file {
+            return Some(worker);
+        }
+        discard(worker);
+        None
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some((_, worker)) = self.worker.take().and_then(|w| w.join().ok()?) {
+            discard(worker);
+        }
+    }
+}
+
+/// None of the site's code has run in it.
+fn discard(started: Started) {
+    if let Ok(worker) = started {
+        worker.discard();
+    }
+}
+
+/// Load the 11ty config in `root` in Node and apply it to `config` and `dir`. `order_check`:
 /// whether the build runs the check, unless `watch` had it left out.
 pub fn apply(
     root: &Path,
-    node: brrrty_node::AskedNode,
+    mut starting: Starting,
     config: &mut ConfigOptions,
     dir: &mut DirOptions,
     run_mode: brrrty_node::RunMode,
     (order_check, watch): (bool, Option<&crate::order_record::Watch>),
     cli_dirs: (Option<String>, Option<String>),
 ) -> Result<(), Vec<Problem>> {
-    let program = node.path().to_path_buf();
-    let mut asked = Some(node);
+    let program = starting.program();
+    let mut asked = starting.node.take();
     // Whether that is a Node the config can run in: known before any of the site's code runs.
     let mut is_node = || match asked.take().map(brrrty_node::AskedNode::answer) {
         Some(Err(missing)) => Err(vec![Problem::error(
@@ -94,13 +172,7 @@ pub fn apply(
         Some(Ok(info)) => Ok(Some(info)),
         None => Ok(None),
     };
-    // The config 11ty reads: the build script's `--config`, else the first default name.
-    let named = brrrty_config::eleventy_cli::current_config(root);
-    let Some(file) = named
-        .as_deref()
-        .map(|n| root.join(n))
-        .filter(|f| f.is_file())
-    else {
+    let Some(file) = config_file(root) else {
         is_node()?;
         config.unported = Some(
             Problem::error(
@@ -119,16 +191,11 @@ pub fn apply(
     brrrty_js::rerun::begin(root);
     let _files = ConfigFiles(root);
     let (mut worker, loaded) = loop {
-        let check = order_check && !brrrty_js::order_check::skipped(root);
-        brrrty_core::trace::phase("Node being started");
-        let started = brrrty_node::Worker::start_for_config(&program, root, run_mode, check, &file);
+        let started = starting.worker(&file).unwrap_or_else(|| {
+            brrrty_core::trace::phase("Node being started");
+            brrrty_node::Worker::start_for_config(&program, root, run_mode, &file)
+        });
         brrrty_core::trace::phase("Node started");
-        // None of the site's code has run.
-        let discard = |started: Result<brrrty_node::Worker, _>| {
-            if let Ok(worker) = started {
-                worker.discard();
-            }
-        };
         match is_node() {
             Err(problems) => {
                 discard(started);
@@ -141,7 +208,8 @@ pub fn apply(
             Ok(_) => {}
         }
         brrrty_core::trace::phase("Node's version known");
-        let mut worker = started.map_err(|e| {
+        let check = order_check && !brrrty_js::order_check::skipped(root);
+        let worker = started.map_err(|e| {
             vec![problem(
                 format!(
                     "Brrrty could not start Node to load {}: {e}",
@@ -151,6 +219,7 @@ pub fn apply(
                 None,
             )]
         })?;
+        let mut worker = worker.build(check);
         worker.set_cli_dirs(cli_dirs.0.clone(), cli_dirs.1.clone());
         let loaded = match worker.load_config(&file) {
             JsResult::Ok(d) => d,
