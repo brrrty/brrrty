@@ -404,3 +404,70 @@ fn a_late_call_brrrty_does_not_know_is_refused() {
         );
     }
 }
+
+/// What only sets up 11ty's watcher, its server or its checks builds the same pages whenever it is
+/// called.
+#[test]
+fn a_harmless_method_called_late_does_not_stop_the_build() {
+    if !has_node() {
+        return;
+    }
+    let names: Vec<&str> = brrrty_node::harmless_methods()
+        .iter()
+        .copied()
+        .filter(|m| ["add", "set", "amend"].iter().any(|p| m.starts_with(p)))
+        .collect();
+    assert!(names.contains(&"setWatchThrottleWaitTime"), "{names:?}");
+    let refused_in = |event: &str| {
+        let mut refused = Vec::new();
+        for name in &names {
+            let (t, o) = late(
+                event,
+                "",
+                &format!("c.{name}({{}});"),
+                &[("index.njk", "w")],
+            );
+            if !o.status.success() || page(&t, "index.html") != "w" {
+                refused.push(format!("{name} in {event}"));
+            }
+        }
+        refused
+    };
+    let refused = std::thread::scope(|s| {
+        let init = s.spawn(|| refused_in("eleventy.config"));
+        let mut all = refused_in("eleventy.before");
+        all.extend(init.join().unwrap());
+        all
+    });
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// `eleventyConfig` gives back what a handler set on it; 11ty's own config, which pages, events
+/// and custom formats get, was made before.
+#[test]
+fn a_property_a_handler_sets_is_read_back_but_not_built_with() {
+    if !has_node() {
+        return;
+    }
+    let early = r#"let built, seen;
+c.setTemplateFormats(["njk", "foo"]);
+c.addExtension("foo", { compile() { const { pathPrefix, dir } = this.config; return () => `${pathPrefix} ${dir.output}`; } });
+c.on("eleventy.config", (t) => { built = t; });
+c.on("eleventy.before", ({ dir }) => { seen = dir.output; });
+c.addFilter("said", () => [c.pathPrefix, built.getPathPrefix(), c.dir.output, seen].join(" "));"#;
+    let set = r#"c.pathPrefix = "/sub/"; c.dir = { input: "x", output: "y" };"#;
+    for event in ["eleventy.config", "eleventy.before"] {
+        let (t, o) = late(
+            event,
+            early,
+            set,
+            &[
+                ("index.njk", "{{ 1 | said }} {{ '/a/' | url }}"),
+                ("f.foo", "x"),
+            ],
+        );
+        assert!(o.status.success(), "{event}: {}", text(&o));
+        assert_eq!(page(&t, "index.html"), "/sub/ / y _site /a/", "{event}");
+        assert_eq!(page(&t, "f/index.html"), "/ _site", "{event}");
+    }
+}

@@ -5681,7 +5681,8 @@ mod source {
     use std::process::{Command, Stdio};
 
     /// What 11ty does with a call made after its config is made is written down for every method of
-    /// the recorder that registers something (`AFTER_MERGE` in `config.mjs`), never assumed.
+    /// the recorder that registers something (`AFTER_MERGE` in `config.mjs`, or the list of
+    /// harmless ones), never assumed, and in one place.
     #[test]
     fn every_registering_method_says_what_a_late_call_does() {
         if Command::new("node").arg("--version").output().is_err() {
@@ -5689,7 +5690,7 @@ mod source {
             return;
         }
         let ask = "\nconst names = configRecorder().registering();\n\
-                 fs.writeSync(1, JSON.stringify([names.length > 50, names.filter((n) => !Object.hasOwn(AFTER_MERGE, n))]));\n\
+                 fs.writeSync(1, JSON.stringify([names.length > 50, names.filter((n) => !Object.hasOwn(AFTER_MERGE, n) && !HARMLESS.has(n)), Object.keys(AFTER_MERGE).filter((n) => HARMLESS.has(n))]));\n\
                  process.exit(0);\n";
         let t = tempfile::tempdir().unwrap();
         let file = t.path().join("ask.mjs");
@@ -5704,8 +5705,8 @@ mod source {
         let said = String::from_utf8_lossy(&out.stdout);
         assert_eq!(
             said,
-            "[true,[]]",
-            "methods with no entry in AFTER_MERGE\n{}",
+            "[true,[],[]]",
+            "methods in neither AFTER_MERGE nor HARMLESS, then methods in both\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
