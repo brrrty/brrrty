@@ -2367,6 +2367,10 @@ impl Worker {
                 if safe_string != "keep" {
                     let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 }
+                // A transform's page. Nothing compares the reply where the calls aren't run again.
+                if !self.order_check && matches!(this, This::Value(_)) {
+                    text.push_str(",\"raw\":true");
+                }
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -2599,7 +2603,11 @@ impl Worker {
                     }
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
-                text.push_str("]}");
+                text.push(']');
+                if !self.order_check {
+                    text.push_str(",\"raw\":true");
+                }
+                text.push('}');
                 let req = Request {
                     added,
                     ..Request::new("chain", text)
@@ -2970,7 +2978,7 @@ impl Worker {
         let mux = self.mux.clone();
         let got = mux.next(&self.replies, what, wait, self.deadline);
         if let Ok(f) = &got {
-            self.largest_reply = self.largest_reply.max(f.body.len());
+            self.largest_reply = self.largest_reply.max(f.body.len()).max(f.crossed);
         }
         got.map_err(|why| self.fail(&why))
     }
@@ -5219,18 +5227,35 @@ enum BodyAt {
     Here(usize, Option<u32>),
     /// The one kept in the slot, again.
     Again(u32),
+    /// The reply without its value, so many bytes long, then the value: text, as it is.
+    Text(usize, usize),
 }
 
 impl BodyAt {
-    /// `12`, `5000+3` (kept in slot 3) or `=3` (what slot 3 has).
+    /// `12`, `5000+3` (kept in slot 3), `=3` (what slot 3 has) or `2&5000` (text after it).
     fn parse(s: &str) -> Option<BodyAt> {
         if let Some(slot) = s.strip_prefix('=') {
             return Some(BodyAt::Again(slot.parse().ok()?));
+        }
+        if let Some((rest, text)) = s.split_once('&') {
+            return Some(BodyAt::Text(rest.parse().ok()?, text.parse().ok()?));
         }
         Some(match s.split_once('+') {
             Some((len, slot)) => BodyAt::Here(len.parse().ok()?, Some(slot.parse().ok()?)),
             None => BodyAt::Here(s.parse().ok()?, None),
         })
+    }
+}
+
+/// A value that is text and nothing else.
+fn plain_text(text: String) -> Decoded {
+    Decoded {
+        value: Value::String(text.into()),
+        functions: Vec::new(),
+        refused: Vec::new(),
+        safe: false,
+        buffer: false,
+        kept: false,
     }
 }
 
@@ -5291,6 +5316,7 @@ fn note_early(early: Result<usize, &'static str>, rendered: &str) {
 }
 
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`
+/// (see [`BodyAt`] for the body's length)
 /// frames until Node closes its output. Anything else is a protocol error,
 /// sent once.
 fn read_frames(
@@ -5355,9 +5381,15 @@ fn read_frames_to(
                 .map_err(|e| format!("a cut-off reply: {e}"))?;
             String::from_utf8(bytes).map_err(|_| "a reply that isn't UTF-8".to_string())
         };
+        let mut plain = None;
         let parts = read(clock_len).and_then(|c| {
             let body: Arc<str> = match body_at {
                 BodyAt::Here(len, _) => read(len)?.into(),
+                BodyAt::Text(rest, text) => {
+                    let rest = read(rest)?.into();
+                    plain = Some(read(text)?);
+                    rest
+                }
                 BodyAt::Again(slot) => match large.get(&slot) {
                     Some(l) => l.body.clone(),
                     None => return Err("a reply that repeats one never sent".to_string()),
@@ -5389,7 +5421,7 @@ fn read_frames_to(
         // A copy of what the same text gave before, where that is the same as reading it again.
         let again = match body_at {
             BodyAt::Again(slot) => large.get(&slot).and_then(Large::copy),
-            BodyAt::Here(..) => None,
+            BodyAt::Here(..) | BodyAt::Text(..) => None,
         };
         let read = match again {
             Some((head, ok)) => Ok((head, decode_ok.then_some(Ok(ok)))),
@@ -5399,9 +5431,12 @@ fn read_frames_to(
             }
             None => parse_reply(body.as_bytes()).map(|mut head| {
                 let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-                let ok = value.as_ref().map(|v| {
-                    decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
-                });
+                let ok = match plain.take() {
+                    Some(text) => Some(Ok(plain_text(text))),
+                    None => value.as_ref().map(|v| {
+                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                    }),
+                };
                 (head, ok)
             }),
         };
@@ -5428,6 +5463,7 @@ fn read_frames_to(
                 + match body_at {
                     BodyAt::Here(len, _) => len,
                     BodyAt::Again(_) => 0,
+                    BodyAt::Text(rest, text) => rest + text,
                 },
             clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
             made: kind == "f",
