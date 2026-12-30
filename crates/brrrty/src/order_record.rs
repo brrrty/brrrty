@@ -872,3 +872,26 @@ fn changed_since(file: &Path, then: SystemTime) -> bool {
             m.modified().map_or(true, |t| t >= then) || moved.is_some_and(|t| t >= then)
         })
 }
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_package_is_looked_for_once_for_all_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path().join("node_modules/@some/package");
+        std::fs::create_dir_all(&package).unwrap();
+        let json = package.join("package.json");
+        std::fs::write(&json, "{}").unwrap();
+        let mut packages = HashMap::new();
+        let mut of = |f: &str| match place(dir.path(), &package.join(f), &mut packages) {
+            Place::Package(json) => Some(json),
+            Place::Project(_) | Place::Elsewhere(_) => None,
+        };
+        assert_eq!(of("one.js"), Some(json.clone()));
+        // Gone, so a second look would find no package.
+        std::fs::remove_file(&json).unwrap();
+        assert_eq!(of("lib/two.js"), Some(json));
+    }
+}
