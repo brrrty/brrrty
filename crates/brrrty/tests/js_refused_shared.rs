@@ -1574,3 +1574,82 @@ fn the_computed_value_of_a_refused_page_on_its_item() {
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
     }
 }
+
+/// Data files for what a page's later calls change.
+const ROWS: (&str, &str) = ("src/_data/nums.json", r#"{"list":[3,1,2],"rows":[7,5,6]}"#);
+
+/// 11ty doesn't stop a page at the call Brrrty refuses: what its later calls are handed may change
+/// too.
+#[test]
+fn what_a_refused_page_hands_its_later_calls() {
+    if !has_node() {
+        return;
+    }
+    let parts = [
+        ("src/_includes/part.njk", "{{ nums.rows | push9 }}"),
+        (
+            "src/_includes/base.njk",
+            "{% block c %}{{ nums.list | push9 }}{{ nums.rows | push9 }}{% endblock %}",
+        ),
+    ];
+    for a in [
+        "{{ nums.list | push9 }}{{ nums.rows | push9 }}",
+        "{{ (nums.list | push9) ~ (nums.rows | push9) }}",
+        "{% if nums.list | push9 %}{% else %}{{ nums.rows | push9 }}{% endif %}",
+        "{% for x in nums.list | push9 %}{% else %}{{ nums.rows | push9 }}{% endfor %}",
+        "{% extends 'base.njk' %}{% block c %}{{ super() }}{% endblock %}",
+        "{{ nums.list | push9 }}{% include 'part.njk' %}",
+        "{{ nums.list | push9 }}{% macro m() %}{{ nums.rows | push9 }}{% endmacro %}{{ m() }}",
+        "{{ nums.list | push9 }}{% set x %}{{ nums.rows | push9 }}{% endset %}",
+        "{{ nums.list | push9 }}{{ nums.rows.push(9) }}",
+    ] {
+        let mut files = vec![ROWS, ("src/a.njk", a), ("src/b.njk", "{{ nums.rows }}")];
+        files.extend(parts);
+        let (w, err) = posts(&files, &["b"]);
+        assert!(!err.is_empty(), "{a}");
+        assert!(
+            matches!(w[0].as_deref(), None | Some("7,5,6,9")),
+            "{a}: {w:?} {err}"
+        );
+    }
+    let (w, err) = posts(
+        &[
+            ROWS,
+            (
+                "src/a.liquid",
+                "{{ nums.list | push9 }}{{ nums.rows | push9 }}",
+            ),
+            ("src/b.liquid", "{{ nums.rows }}"),
+        ],
+        &["b"],
+    );
+    assert!(
+        matches!(w[0].as_deref(), None | Some("7569")),
+        "{w:?} {err}"
+    );
+}
+
+/// Only what a later call of the site's own is handed, and no collection.
+#[test]
+fn pages_a_later_call_cannot_change_are_written() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            ROWS,
+            (
+                "src/a.njk",
+                "{{ nums.list | push9 }}{{ collections.all | quote }}{{ nums.rows | join }}",
+            ),
+            ("src/b.njk", "{{ nums.rows }}"),
+            ("src/c.njk", "{{ collections.post | titles }}"),
+        ],
+        &["b", "c"],
+    );
+    assert_eq!(
+        w,
+        [Some("7,5,6".to_string()), Some("two,one,three".to_string())],
+        "{err}"
+    );
+}
