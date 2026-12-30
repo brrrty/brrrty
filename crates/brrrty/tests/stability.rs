@@ -242,36 +242,286 @@ fn no_fixture_is_marked_as_written_by_hand() {
     );
 }
 
+/// Every form of every helper the page lists. The script's top level calls what
+/// runs there; the rest needs a collection, a renderer rule or a random filter.
+const HELPERS: &str = r##"
+let d = now();
+get_time(d); year(d); date_to_utc_string(d); to_locale_date_string(d);
+d.to_iso_string();
+d.get_full_year(); d.get_month(); d.get_date(); d.get_day(); d.get_hours();
+d.get_minutes(); d.get_seconds(); d.get_milliseconds(); d.get_timezone_offset();
+date(0); date(0.5); date(()); date(null_value()); date(d);
+date(2020, 1); date(2020, 1, 2); date(2020, 1, 2, 3); date(2020, 1, 2, 3, 4);
+date(2020, 1, 2, 3, 4, 5); date(2020, 1, 2, 3, 4, 5, 6);
+luxon_format(d, "yyyy", "utc"); luxon_format(d, "yyyy", "utc", "en-US");
+
+to_fixed(1.5); to_fixed(1.5, 1);
+to_locale_string(1.5); to_locale_string(1.5, "en-US");
+locale_compare("a", "b"); locale_compare("a", "b", "en-US");
+js_string(1); json_stringify([1]); js_concat("a", 1); js_div(7, 2); js_round(1.5);
+truthy("");
+
+regex_replace("a", "a", "b"); regex_replace("aa", "a", "b", "g");
+regex_split("a,b", ","); regex_split("aXb", "x", "i");
+regex_test("a", "a"); regex_test("A", "a", "i");
+url_hostname("https://example.com/");
+
+markdown("*a*"); markdown("*a*", #{ linkify: true }); markdown_inline("*a*");
+
+read_text("data/a.csv"); read_json("data/a.json");
+read_dir("data"); read_dir("data", #{ recursive: true });
+file_exists("data/a.csv");
+parse_csv("a\n1\n"); parse_csv("a\n1\n", #{ columns: true });
+git_head();
+
+js_sort([2, 1]); js_sort_by([2, 1], |a, b| a - b);
+let a = [2, 1, 3];
+a.sort(); a.sort(|a, b| a - b); a.reverse(); a.slice(1); a.slice(0, 1);
+a.map(|x| x); a.filter(|x| true); a.reduce(|s, x| x); a.reduce(|s, x| s + x, 0);
+
+let o = object(#{ a: 1 });
+object(); o.keys(); o.values(); o.entries(); o.len(); o.is_empty();
+o.contains("a"); o.remove("a");
+
+fn rule(tokens, idx, options, env, renderer) {
+    let token = tokens[idx];
+    tokens.len(); tokens.len; tokens.length;
+    token.type = token.type; token.tag = token.tag; token.content = token.content;
+    token.markup = token.markup; token.info = token.info;
+    token.nesting = token.nesting; token.level = token.level;
+    token.block = token.block; token.hidden = token.hidden;
+    token.attrs = token.attrs;
+    token.children; token.map; token.meta;
+    token.attr_push(["title", "t"]); token.attr_set("rel", "a");
+    token.attr_join("rel", "b"); token.attr_get("rel"); token.attr_index("rel");
+    escape_html("<"); renderer.render_attrs(token);
+    renderer.render_token(tokens, idx, options)
+}
+let md = markdown_it(#{ linkify: true });
+md.renderer.rules.link_open = Fn("rule");
+md.render("[a](b)");
+markdown_it().render("a");
+
+config.add_random_filter("r", |x| random());
+config.add_collection("c", |api| {
+    api.get_all(); api.get_all_sorted();
+    api.get_filtered_by_tag("t"); api.get_filtered_by_tag(());
+    api.get_filtered_by_tags(); api.get_filtered_by_tags("t");
+    api.get_filtered_by_tags("t", "u"); api.get_filtered_by_tags("t", "u", "v");
+    api.get_filtered_by_tags("t", "u", "v", "w");
+    api.get_filtered_by_glob("./*.md");
+    let tags = api.get_filtered_by_tag("t")[0].data.tags;
+    tags.to_array(); tags.len(); tags.is_empty(); tags.contains("t");
+    []
+});
+"##;
+
+/// The names `HELPERS` calls, and the token fields it reads.
+fn used_helpers() -> BTreeSet<String> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut used = BTreeSet::new();
+    for (i, _) in HELPERS.match_indices('(') {
+        let before = &HELPERS[..i];
+        let name = &before[before.trim_end_matches(is_name).len()..];
+        let rest = &before[..before.len() - name.len()];
+        if !name.is_empty()
+            && name != "rule"
+            && !rest.ends_with("fn ")
+            && !rest.ends_with("config.")
+        {
+            used.insert(name.to_string());
+        }
+    }
+    for part in HELPERS.split("token.").skip(1) {
+        let field: String = part.chars().take_while(|c| is_name(*c)).collect();
+        if !part[field.len()..].starts_with('(') {
+            used.insert(format!("token.{field}"));
+        }
+    }
+    used.remove("Fn");
+    used.insert("tokens.length".to_string());
+    used
+}
+
+#[test]
+fn every_form_of_the_listed_helpers_runs() {
+    assert!(HELPERS.contains("tokens.length;"));
+    let section = section("Rhai helpers");
+    let listed: BTreeSet<String> = code_spans(&section)
+        .filter(|s| !s.contains("::") && !s.contains(".rhai"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(listed, used_helpers());
+
+    let site = tempfile::tempdir().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = site.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("brrrty.config.rhai", HELPERS);
+    write("data/a.csv", "a\n1\n");
+    write("data/a.json", "{}");
+    write(".git/HEAD", "0123456789012345678901234567890123456789\n");
+    write(
+        "index.md",
+        "---\ntags: t\n---\n{{ 1 | r }} {{ collections.c.size }}\n",
+    );
+    let out = brrrty(site.path(), &["build"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+}
+
+/// A helper registered under a new name, or renamed, has to be listed. What
+/// isn't a helper to call by name is named here.
+#[test]
+fn every_registered_helper_is_listed() {
+    const NOT_HELPERS: [&str; 7] = [
+        // Printing, and operators on Brrrty's values.
+        "to_string",
+        "to_debug",
+        "+",
+        "==",
+        "!=",
+        // Only an error that points to `now()`, and a debug build's test hook.
+        "timestamp",
+        "__brrrty_test_panic",
+    ];
+    let used = used_helpers();
+    let mut checked = 0;
+    for file in std::fs::read_dir(root().join("crates/brrrty-config/src")).expect("src") {
+        let text = std::fs::read_to_string(file.expect("a file").path()).expect("source");
+        for registered in text.split("register_fn(").skip(1) {
+            let Some(name) = registered.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let (name, rest) = name.split_once('"').expect("a name");
+            let params = rest.split('|').nth(1).unwrap_or("");
+            // `config`'s own functions are held by the tests above.
+            if params.contains("&mut Config") || params.contains("&mut Ignores") {
+                continue;
+            }
+            if !NOT_HELPERS.contains(&name) {
+                assert!(used.contains(name), "`{name}` isn't listed or in HELPERS");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 60, "{checked}");
+}
+
+/// A site whose `doctor --verify --json` report has every object: a filter and
+/// an unsupported call in its JavaScript config, a data file that ran and one
+/// whose port differs, a blocker, and a stand-in for 11ty.
+fn reported_site() -> tempfile::TempDir {
+    let site = tempfile::tempdir().expect("tempdir");
+    let write = |path: &str, text: &str| {
+        let path = site.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "eleventy.config.js",
+        "module.exports = c => { c.addFilter('d', x => x); c.addExtension('foo', {}); };\n",
+    );
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("_data/ran.js", "module.exports = 1;\n");
+    write("_data/port.js", "module.exports = 1;\n");
+    write("_data/port.rhai", "2\n");
+    write("index.md", "{{ 1 | d }} {{ port }}\n");
+    write("bad.md", "{{ 1 | nope }}\n");
+    write(
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{"version":"3.1.8"}"#,
+    );
+    write(
+        "node_modules/@11ty/eleventy/cmd.cjs",
+        "const fs = require('fs');\n\
+         const out = process.argv.find(a => a.startsWith('--output=')).slice(9);\n\
+         fs.mkdirSync(out, { recursive: true });\n\
+         fs.writeFileSync(out + '/only-11ty.html', '');\n",
+    );
+    site
+}
+
+fn doctor_report(site: &Path, args: &[&str]) -> serde_json::Value {
+    let out = brrrty(site, args);
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
+}
+
 #[test]
 fn doctor_json_has_the_listed_fields() {
-    let site = tempfile::tempdir().expect("tempdir");
-    std::fs::write(site.path().join("index.md"), "{{ 1 | nope }}\n").unwrap();
-    let out = brrrty(site.path(), &["doctor", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("JSON");
-    let group = &report["groups"][0];
+    let site = reported_site();
+    let report = doctor_report(site.path(), &["doctor", "--verify", "--yes", "--json"]);
+    // A config that doesn't load has a report of its own.
+    let broken = tempfile::tempdir().expect("tempdir");
+    std::fs::write(broken.path().join("brrrty.config.rhai"), "nope();\n").unwrap();
+    let failed = doctor_report(broken.path(), &["doctor", "--json"]);
+    // So does a `--verify` whose 11ty fails.
+    std::fs::write(
+        site.path().join("node_modules/@11ty/eleventy/cmd.cjs"),
+        "process.exit(1);\n",
+    )
+    .unwrap();
+    let stopped = doctor_report(site.path(), &["doctor", "--verify", "--yes", "--json"]);
+
     let listed = section("JSON output");
     let mut checked = 0;
     // Bullets: - `pages`: `total`, `building`
     for bullet in listed.lines().filter(|l| l.starts_with("- ")) {
         let mut spans = code_spans(bullet);
-        let object = match spans.next().expect("an object") {
-            "report" => &report,
-            "pages" => &report["pages"],
-            "group" => group,
-            "location" => &group["locations"][0],
+        // Where the object is, as a JSON pointer with `*` for each element.
+        let path = match spans.next().expect("an object") {
+            "report" => "",
+            "pages" => "pages",
+            "group" => "groups/*",
+            "location" => "groups/*/locations/*",
+            "jsData" => "jsData",
+            "node" => "jsData/node",
+            "file" => "jsData/files/*",
+            "jsConfig" => "jsConfig",
+            "function" => "jsConfig/functions/*",
+            "unsupported" => "jsConfig/unsupported/*",
+            "verify" => "verify",
+            "difference" => "verify/differences/*",
             other => panic!("unknown object {other}"),
         };
-        let real: BTreeSet<&str> = object
-            .as_object()
-            .unwrap_or_else(|| panic!("no object for {bullet}"))
-            .keys()
-            .map(String::as_str)
-            .collect();
-        assert_eq!(spans.collect::<BTreeSet<_>>(), real, "{bullet}");
+        let mut real = BTreeSet::new();
+        for report in [&report, &failed, &stopped] {
+            keys_at(report, path.split('/').filter(|p| !p.is_empty()), &mut real);
+        }
+        assert_eq!(spans.collect::<BTreeSet<_>>(), real, "{bullet}\n{report:#}");
         checked += 1;
     }
-    assert_eq!(checked, 4);
+    assert_eq!(checked, 12);
     assert_eq!(report["schema"], 1);
+}
+
+fn keys_at<'a>(
+    value: &'a serde_json::Value,
+    mut path: impl Iterator<Item = &'a str> + Clone,
+    keys: &mut BTreeSet<&'a str>,
+) {
+    match path.next() {
+        None => keys.extend(
+            value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k.as_str()),
+        ),
+        Some("*") => {
+            for element in value.as_array().into_iter().flatten() {
+                keys_at(element, path.clone(), keys);
+            }
+        }
+        Some(key) => {
+            if let Some(value) = value.get(key) {
+                keys_at(value, path, keys);
+            }
+        }
+    }
 }
 
 #[test]
