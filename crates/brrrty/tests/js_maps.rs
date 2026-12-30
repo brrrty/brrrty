@@ -232,3 +232,171 @@ fn a_filter_given_the_map_itself_is_still_refused() {
         assert!(!o.status.success(), "{tpl}: {}", text(&o));
     }
 }
+
+/// Prints what a page would show of a change to the Map.
+const SHOWS: &str = "{{ meta.links.size }}{{ meta.links.x }}";
+
+/// Builds `template` with `config`, which changes the Map in a way the page can show: 11ty writes
+/// the change, so the build must stop, and say it is about what the function was given.
+fn a_lost_change_is_refused(config: &str, template: &str) -> String {
+    let t = site(config, &[("src/index.njk", template)]);
+    let o = build(&t);
+    let out = text(&o);
+    let page = fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+    assert!(!o.status.success(), "{config}\nwrote {page:?}\n{out}");
+    for bad in ["js-worker-failed", "bug in Brrrty", "    at "] {
+        assert!(!out.contains(bad), "{config}: `{bad}` in\n{out}");
+    }
+    out
+}
+
+/// What was handed the Map keeps it, or a list that leads to it, and changes it in a later call.
+/// Real 11ty 3.1.8 prints a size of 2.
+#[test]
+fn a_change_after_the_filters_call_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let keep = "let k; c.addFilter(\"keep\", (l) => { k = l; return \"k\"; });";
+    let keep_map =
+        "let k; c.addFilter(\"keep\", (l) => { k = l[0].data.meta.links; return \"k\"; });";
+    let kept = "{{ collections.post | keep }}";
+    for (config, template) in [
+        (
+            "c.addFilter(\"f\", (l) => ({ go: () => { l[0].data.meta.links.set(\"b\", 2); return \"ok\"; } }));".to_string(),
+            format!("{{% set o = collections.post | f %}}{{{{ o.go() }}}}{SHOWS}"),
+        ),
+        (
+            format!("{keep}\nc.addFilter(\"g\", (s) => {{ k[0].data.meta.links.set(\"b\", 2); return s; }});"),
+            format!("{kept}{{{{ \"g\" | g }}}}{SHOWS}"),
+        ),
+        (
+            format!("{keep}\nc.addShortcode(\"s\", () => {{ k[0].data.meta.links.set(\"b\", 2); return \"g\"; }});"),
+            format!("{kept}{{% s %}}{SHOWS}"),
+        ),
+        (
+            format!("{keep_map}\nc.addShortcode(\"s\", () => {{ k.delete(\"a\"); return \"g\"; }});"),
+            format!("{kept}{{% s %}}{SHOWS}"),
+        ),
+        (
+            format!("{keep_map}\nc.addShortcode(\"s\", () => {{ Map.prototype.set.call(k, \"b\", 2); return \"g\"; }});"),
+            format!("{kept}{{% s %}}{SHOWS}"),
+        ),
+        (
+            format!("{keep_map}\nc.addShortcode(\"s\", () => {{ k.x = 5; return \"g\"; }});"),
+            format!("{kept}{{% s %}}{SHOWS}"),
+        ),
+    ] {
+        a_lost_change_is_refused(&config, &template);
+    }
+}
+
+/// A change that doesn't go through the Map's own methods. Real 11ty 3.1.8 prints `ok15`, or
+/// `ok2` for the call of the prototype's `set`.
+#[test]
+fn a_change_without_the_maps_methods_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for change in [
+        "m.x = 5",
+        "Object.defineProperty(m, \"x\", { value: 5 })",
+        "Map.prototype.set.call(m, \"b\", 2)",
+        "Map.prototype.set.call(m, \"a\", 2)",
+        "Map.prototype.clear.call(m)",
+        "m.get = () => 5",
+        "Object.setPrototypeOf(m, null)",
+    ] {
+        let out = a_lost_change_is_refused(
+            &format!(
+                "c.addFilter(\"f\", (l) => {{ const m = l[0].data.meta.links; {change}; return \"ok\"; }});"
+            ),
+            &format!("{{{{ collections.post | f }}}}{SHOWS}"),
+        );
+        assert!(
+            out.contains("changes the data it is given"),
+            "{change}: {out}"
+        );
+    }
+}
+
+/// Nobody waits for the callback, so an error thrown in it would end Node.
+#[test]
+fn a_use_in_a_timer_is_refused_and_names_the_function() {
+    if !has_node() {
+        return;
+    }
+    for used in ["m.set(\"b\", 2)", "m.get(\"a\")"] {
+        for later in [
+            format!("setTimeout(() => {used}, 0)"),
+            format!("Promise.resolve().then(() => {used})"),
+        ] {
+            let out = a_lost_change_is_refused(
+                &format!(
+                    "c.addFilter(\"f\", function tick(l) {{ const m = l[0].data.meta.links; {later}; return \"ok\"; }});"
+                ),
+                &format!("{{{{ collections.post | f }}}}{SHOWS}"),
+            );
+            assert!(out.contains("`tick`"), "{later}: {out}");
+        }
+        // The call is still waiting.
+        let out = a_lost_change_is_refused(
+            &format!(
+                "c.addAsyncFilter(\"f\", async function tick(l) {{ const m = l[0].data.meta.links; await new Promise((r) => setTimeout(() => {{ {used}; r(); }}, 0)); return \"ok\"; }});"
+            ),
+            &format!("{{{{ collections.post | f }}}}{SHOWS}"),
+        );
+        assert!(out.contains("`tick`"), "{used}: {out}");
+    }
+}
+
+/// A function that comes to the Map by another way than its arguments.
+#[test]
+fn a_change_through_ctx_or_computed_data_is_refused() {
+    if !has_node() {
+        return;
+    }
+    a_lost_change_is_refused(
+        "c.addFilter(\"f\", function (s) { this.ctx.meta.links.set(\"b\", 2); return s; });",
+        &format!("{{{{ \"ok\" | f }}}}{SHOWS}"),
+    );
+    a_lost_change_is_refused(
+        "c.addGlobalData(\"eleventyComputed\", { n: (d) => { d.meta.links.set(\"b\", 2); return \"ok\"; } });",
+        &format!("{{{{ n }}}}{SHOWS}"),
+    );
+}
+
+/// A JavaScript template that changes the Map and prints it itself is right without following it.
+#[test]
+fn a_javascript_template_may_change_the_map_it_prints() {
+    if !has_node() {
+        return;
+    }
+    let page = "module.exports = class { data() { return { permalink: \"/own/\" }; } render(d) { d.meta.links.set(\"b\", 2); return String(d.meta.links.size); } };";
+    let t = site("", &[("src/own.11ty.js", page)]);
+    let o = build(&t);
+    assert!(o.status.success(), "{}", text(&o));
+    let got = fs::read_to_string(t.path().join("_site/own/index.html"))
+        .or_else(|_| fs::read_to_string(t.path().join("_site/own")))
+        .unwrap();
+    assert_eq!(got, "2");
+
+    // With a filter that was handed the Map, whichever comes first, one of the two is refused.
+    let t = site(
+        HEAD,
+        &[
+            ("src/own.11ty.js", page),
+            (
+                "src/head.njk",
+                "{% for p in collections.post | head(1) %}{{ p.url }},{% endfor %}",
+            ),
+        ],
+    );
+    let o = build(&t);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("own.11ty.js") || text(&o).contains("head.njk"),
+        "{}",
+        text(&o)
+    );
+}
