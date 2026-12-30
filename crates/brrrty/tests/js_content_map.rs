@@ -379,6 +379,13 @@ fn a_handler_may_change_what_no_page_shows() {
             "{{ list | join }}{{ 1 | own }}",
             "1/a/",
         ),
+        // A permalink wrote it as text.
+        (
+            "const kept = { n: 1 }; c.addFilter(\"kept\", () => kept);\n  c.addGlobalData(\"permalink\", \"/a/{% if (1 | kept).n == 1 %}{% endif %}\");",
+            "kept.n = 2;",
+            "{{ (1 | kept).n }}",
+            "2",
+        ),
     ] {
         let config = format!("{setup}\n  c.on(\"eleventy.contentMap\", (m) => {{ {change} }});");
         let (ok, out, page) = with_handler(&config, &[], show);

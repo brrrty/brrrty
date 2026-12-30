@@ -9279,6 +9279,7 @@ function fnPlace(fn) {
 }
 
 // What messages call some functions, whole: "this template, or a tag, filter or shortcode it uses,".
+// Or a function that gives it, where that takes a while.
 const described = new WeakMap();
 
 // What messages call `fn`: "the function `money`". `fn` is left out where no place follows.
@@ -9286,7 +9287,7 @@ function fnNamed(fn) {
   // A wrapper the config made names the function the user wrote.
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
   const whole = described.get(fn);
-  if (whole !== undefined) return { name: whole };
+  if (whole !== undefined) return { name: typeof whole === "function" ? whole() : whole };
   return { name: `the function${fn && fn.name ? ` \`${toWellFormed(String(fn.name))}\`` : ""}`, fn };
 }
 
@@ -9497,7 +9498,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             ? JSON.stringify({ $url: href })
             : page !== null
               ? computedText(fn, result)
-              : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
+              : JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none"));
     } catch (e) {
       if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
@@ -9523,7 +9524,7 @@ const sendApart = (id, text) => out(`\x1eBRRRTY p ${id} 0 ${Buffer.byteLength(te
 // often the same on the next page: then it isn't encoded again.
 function computedText(fn, value) {
   let last = lastComputed.get(fn);
-  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart);
+  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart, "all");
   if (last === undefined || wire !== last.wire) {
     const text = JSON.stringify(wire);
     if (text.length < LARGE_REPLY || !standsAlone(text)) return text;
@@ -10227,6 +10228,45 @@ function stillHolds({ o, kind }, held) {
   }
   const now = look(o).held;
   return now.length === held.length && now.every((x, i) => isStillGotten(x, held[i]));
+}
+
+// What each of `values` holds now, to compare after code has run: gives a function that gives those
+// that are other than they were.
+function watchesGiven(values) {
+  const parts = [];
+  for (const o of values) {
+    // A page reads an instance of a class as its text, or in JavaScript, which has the object itself.
+    if (!crossesOpen(o)) parts.push({ o, text: classInstanceText(o) });
+    else if (utilTypes.isDate(o) || utilTypes.isMap(o) || !objectIsFrozen(o)) parts.push({ o, ...look(o) });
+  }
+  const same = (part) => (part.held === undefined ? classInstanceText(part.o) === part.text : stillHolds(part, part.held));
+  return () => new Set(parts.filter((part) => !same(part)).map((part) => part.o));
+}
+
+// Whether `value` is or holds one of `wanted`, by any way but through one of `closed`.
+function reachesAny(value, wanted, closed = new Set()) {
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length) {
+    const v = unwrapProxy(todo.pop());
+    if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
+    if (wanted.has(v)) return true;
+    seen.add(v);
+    if (closed.has(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = ownDescriptor(v, k);
+      if (d && "value" in d) todo.push(d.value);
+    }
+  }
+  return false;
+}
+
+// The computed key whose function returned something that holds one of `wanted`, or undefined.
+function computedHolding(wanted) {
+  for (const [o, gave] of returned) if (reachesAny(o, wanted)) return gave.keys().next().value;
+  return undefined;
 }
 
 // Results that are Brrrty's own and hold nothing the site's code has: nothing for a later call to

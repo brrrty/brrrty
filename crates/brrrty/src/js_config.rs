@@ -2393,6 +2393,9 @@ fn content_map_run(runner: brrrty_js::FnHandle, shown: &Path) -> brrrty_core::Co
                 Settle::Await,
             )
             .map_err(fail)?;
+        if let Some(why) = text(get(&reply, "refused")) {
+            return Err(why);
+        }
         handler_threw(&reply)
     })
 }

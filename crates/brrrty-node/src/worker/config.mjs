@@ -1780,25 +1780,7 @@ function configRecorder() {
     const before = [...returned].filter(([other]) => other !== name);
     return (stale, items) => {
       if (stale === null) return before.map(([other]) => other);
-      const holds = (value) => {
-        const seen = new Set();
-        const todo = [value];
-        while (todo.length) {
-          const v = unwrapProxy(todo.pop());
-          if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
-          if (stale.has(v)) return true;
-          seen.add(v);
-          if (items.has(v)) continue;
-          if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
-          else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
-          for (const k of Reflect.ownKeys(v)) {
-            const d = ownDescriptor(v, k);
-            if (d && "value" in d) todo.push(d.value);
-          }
-        }
-        return false;
-      };
-      return before.filter(([, was]) => holds(was.value)).map(([other]) => other);
+      return before.filter(([, was]) => reachesAny(was.value, stale, items)).map(([other]) => other);
     };
   };
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
@@ -2771,12 +2753,31 @@ function configRecorder() {
       for (const [url, groupNumber] of pages) urlToInputPath[url] = eleventyMajor() < 3 ? inputPath : { inputPath, groupNumber };
     }
     const arg = { inputPathToUrl, urlToInputPath };
+    // Brrrty has what the config gave as it was then, and 11ty's pages show it as the handlers leave it.
+    const changed = heldByPages === null ? null : watchesGiven(heldByPages);
+    heldByPages = null;
     try {
       await Promise.all(contentMapHandlers.map((fn) => fn.call(proxy, arg)));
     } catch (e) {
       return handlerThrew("eleventy.contentMap", e);
     }
+    const stale = changed === null ? new Set() : changed();
+    if (stale.size > 0) {
+      return { refused: `${describeFn(runContentMap)} changes ${whatHolds(stale)}: 11ty's pages show the change, which Brrrty can't follow. Keep what the handler makes in a variable of the config's own, and read it in a filter or shortcode` };
+    }
     return {};
+  };
+  described.set(runContentMap, () => {
+    const places = contentMapHandlers.map((fn) => placeText(fn).slice(2, -1)).filter(Boolean);
+    const at = places.length ? ` (${places.join(", ")})` : "";
+    return contentMapHandlers.length === 1 ? `the \`eleventy.contentMap\` handler${at}` : `one of the \`eleventy.contentMap\` handlers${at}`;
+  });
+  // Where the config gave one of the objects `stale`, for a message.
+  const whatHolds = (stale) => {
+    for (const [name, value] of Object.entries(values.globalData || {})) if (reachesAny(value, stale)) return `the global data \`${name}\``;
+    for (const [name, { value }] of returned) if (reachesAny(value, stale)) return `what the collection \`${name}\` returned`;
+    const key = computedHolding(stale);
+    return key === undefined ? "a list or object that the config gave the pages before" : `what the function of the computed data \`${key}\` returned`;
   };
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
@@ -3027,7 +3028,11 @@ function configRecorder() {
       if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       else lateEvents = runEvents;
       if (urlTransforms.length > 0) functions.push({ kind: "urlTransformRunner", name: "urlTransforms", fn: runUrlTransforms });
-      if (contentMapHandlers.length > 0) functions.push({ kind: "contentMapRunner", name: "contentMap", fn: runContentMap });
+      if (contentMapHandlers.length > 0) {
+        functions.push({ kind: "contentMapRunner", name: "contentMap", fn: runContentMap });
+        // From here on, as the config's own values cross next. A replay makes the same calls.
+        if (!REPLAY_ROLE) heldByPages = new Set();
+      }
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
