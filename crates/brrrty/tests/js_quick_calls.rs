@@ -35,6 +35,8 @@ fn run(dir: &Path, args: &[&str]) -> (Output, String) {
         .args(args)
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
+        // Filters are proven as soon as a call of one is made again.
+        .env("BRRRTY_JS_PROOF_MS", "0")
         .output()
         .expect("run brrrty");
     let all = format!(

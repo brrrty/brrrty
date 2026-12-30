@@ -381,6 +381,9 @@ pub enum Purity {
     /// Its text only looks up the template's variable named by its argument, as
     /// `this.getVariables()[name]`: it follows the arguments and what that variable holds.
     LooksUp,
+    /// It may be proven, but that takes the debugger and a parse of its file: ask with `prove` once
+    /// the calls it would have saved took longer.
+    Unproven,
 }
 
 /// With more orders than this to start the computed functions in, they aren't checked (see
@@ -481,7 +484,8 @@ pub trait JsRuntime: Send {
         None
     }
     /// Whether the same arguments always give `f`'s same result, and how that is known.
-    fn purity(&mut self, _f: FnHandle) -> Purity {
+    /// Without `prove` it is only looked at when that is quick ([`Purity::Unproven`]).
+    fn purity(&mut self, _f: FnHandle, _prove: bool) -> Purity {
         Purity::Unknown
     }
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was

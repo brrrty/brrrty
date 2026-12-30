@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use brrrty_js::by_address::{ByAddress, LARGE, address};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, VarsThis, in_turn};
@@ -466,6 +467,7 @@ impl<'a> JsSession<'a> {
             next_page: Default::default(),
             pure: Default::default(),
             asking: Default::default(),
+            waiting: Default::default(),
         }))
     }
 
@@ -523,6 +525,8 @@ pub(crate) struct JsCalls {
     pure: Mutex<PureMemo>,
     /// The calls being made whose answer goes to [`PureMemo::tried`].
     asking: Asking,
+    /// How many calls are waiting for their answer.
+    waiting: std::sync::atomic::AtomicU32,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -566,6 +570,10 @@ impl Drop for AskingGuard<'_> {
 struct PureMemo {
     /// What is known of each function asked about.
     known: HashMap<FnHandle, Purity>,
+    /// The calls of those that are [`Purity::Unproven`].
+    unproven: HashMap<FnHandle, Unproven>,
+    /// One of those has been looked at, so the debugger has been on.
+    looked_at_one: bool,
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<PureCall, Decoded>,
@@ -612,6 +620,54 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
 /// A call of a pure function as a key: the function, what becomes of its promise, its arguments.
 type PureCall = (FnHandle, Settle, Vec<PlainArg>);
 
+/// The calls so far of a function that is [`Purity::Unproven`].
+#[derive(Default)]
+struct Unproven {
+    /// Hashes of the different ones.
+    seen: HashSet<u64>,
+    /// How many were made before, which the proof would have saved.
+    repeats: u32,
+    /// What the quickest call took.
+    quickest: Option<Duration>,
+}
+
+/// With fewer calls made again the proof waits, however long they took: the first of a build find
+/// Node busy with much else.
+const LEAST_REPEATS: u32 = 16;
+
+impl Unproven {
+    /// Note a call. Whether the proof, which takes `proof`, would have paid by now: the calls it
+    /// would have saved took as long.
+    fn pays(&mut self, call: &PureCall, proof: Duration) -> bool {
+        if self.seen.insert(hash_of(call)) {
+            return false;
+        }
+        self.repeats += 1;
+        proof.is_zero()
+            || self.repeats >= LEAST_REPEATS
+                && self.quickest.is_some_and(|q| q * self.repeats >= proof)
+    }
+
+    /// Note that a call was answered after `waited`, with `at_once` calls on their way. Node runs
+    /// one at a time, so it waited for the others too.
+    fn took(&mut self, waited: Duration, at_once: u32) {
+        let call = waited / at_once.max(1);
+        self.quickest = Some(self.quickest.map_or(call, |q| q.min(call)));
+    }
+}
+
+/// About what a proof that needs a function's file takes: V8's debugger goes over every script Node
+/// has loaded. It does that for the first one only (`later`): the rest is parsing the file, if it is
+/// another. `BRRRTY_JS_PROOF_MS` is for the tests.
+fn proof_takes(later: bool) -> Duration {
+    static TAKES: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    let first = *TAKES.get_or_init(|| {
+        let ms = std::env::var("BRRRTY_JS_PROOF_MS").ok();
+        Duration::from_millis(ms.and_then(|ms| ms.parse().ok()).unwrap_or(40))
+    });
+    if later { first / 8 } else { first }
+}
+
 /// A call as a key: another with an equal one gets the very same values.
 #[derive(Hash, PartialEq, Eq)]
 struct SameCall {
@@ -630,7 +686,7 @@ enum SameValue {
     At(usize),
 }
 
-fn hash_of(key: &SameCall) -> u64 {
+fn hash_of(key: &impl std::hash::Hash) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     BuildHasherDefault::<DefaultHasher>::default().hash_one(key)
 }
@@ -1667,6 +1723,10 @@ impl Caller for JsCalls {
         } else {
             Purity::Unknown
         };
+        let (purity, unproven) = match purity {
+            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle),
+            known => (known, false),
+        };
         let (key, dates) = self.pure_call(f, purity, this, args, settle);
         if let Some(key) = &key
             && let Some(d) = lock(&self.pure).results.get(key)
@@ -1760,12 +1820,21 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_proven(
             pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
         );
+        let sent = Instant::now();
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let before_it = self.waiting.fetch_add(1, relaxed);
         let (mut results, _) = self.send(Op::Call {
             f,
             this,
             args,
             settle,
         });
+        let after_it = self.waiting.fetch_sub(1, relaxed);
+        if unproven {
+            let at_once = after_it.max(before_it + 1);
+            let mut pure = lock(&self.pure);
+            (pure.unproven.entry(f).or_default()).took(sent.elapsed(), at_once);
+        }
         let r = results
             .pop()
             .unwrap_or_else(|| JsResult::Failed(gone("a data function gave no reply")));
@@ -2023,9 +2092,39 @@ impl JsCalls {
         }
         let purity = lock(&self.runtime)
             .as_mut()
-            .map_or(Purity::Unknown, |r| r.purity(f));
-        lock(&self.pure).known.insert(f, purity);
-        purity
+            .map_or(Purity::Unknown, |r| r.purity(f, false));
+        // Another page may have had it proven since.
+        *lock(&self.pure).known.entry(f).or_insert(purity)
+    }
+
+    /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
+    /// if that pays by now, and whether this call counts towards that.
+    fn prove_if_it_pays(
+        &self,
+        f: FnHandle,
+        this: This<'_>,
+        args: &[Value],
+        settle: Settle,
+    ) -> (Purity, bool) {
+        // By the widest of what the proof may allow.
+        let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
+            return (Purity::Unproven, false);
+        };
+        {
+            let mut pure = lock(&self.pure);
+            let takes = proof_takes(pure.looked_at_one);
+            if !(pure.unproven.entry(f).or_default()).pays(&call, takes) {
+                return (Purity::Unproven, true);
+            }
+            pure.looked_at_one = true;
+        }
+        let purity = lock(&self.runtime)
+            .as_mut()
+            .map_or(Purity::Unknown, |r| r.purity(f, true));
+        let mut pure = lock(&self.pure);
+        pure.known.insert(f, purity);
+        pure.unproven.remove(&f);
+        (purity, false)
     }
 
     /// The key of a call of a function of this `purity`, when what it gives may be remembered, and
@@ -2038,7 +2137,7 @@ impl JsCalls {
         args: &[Value],
         settle: Settle,
     ) -> (Option<PureCall>, usize) {
-        if purity == Purity::Unknown {
+        if matches!(purity, Purity::Unknown | Purity::Unproven) {
             return (None, 0);
         }
         // What it looks up is as much an argument as the name it is given.
@@ -2055,7 +2154,7 @@ impl JsCalls {
         let mut pure = lock(&self.pure);
         let found = look_through(args, &mut pure.looks);
         let dates_ok = match purity {
-            Purity::Unknown => false,
+            Purity::Unknown | Purity::Unproven => false,
             Purity::Proven | Purity::LooksUp => found.dates == 0,
             // Two `Date`s of the same time may be one object or two, which the key doesn't say.
             Purity::ProvenDates => found.dates < 2,
@@ -2615,12 +2714,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_proof_is_made_once_the_calls_it_would_have_saved_took_as_long() {
+        let ms = Duration::from_millis;
+        let call = |n: f64| {
+            (
+                FnHandle(1, false),
+                Settle::AsIs,
+                vec![PlainArg::Number(n.to_bits())],
+            )
+        };
+        // How many calls with the same argument are made until it is, when each takes `took`.
+        let until = |took: Duration, at_once: u32| {
+            let mut u = Unproven::default();
+            (0..10_000)
+                .position(|_| {
+                    let pays = u.pays(&call(1.0), ms(40));
+                    u.took(took, at_once);
+                    pays
+                })
+                .unwrap()
+        };
+        assert_eq!(until(ms(1), 1), 40);
+        // Eight at once: each waited for the other seven.
+        assert_eq!(until(ms(8), 8), 40);
+        assert_eq!(until(ms(500), 1), LEAST_REPEATS as usize);
+        // Different calls: nothing would be saved.
+        let mut u = Unproven::default();
+        assert!(!(0..1000).any(|n| {
+            u.took(ms(500), 1);
+            u.pays(&call(f64::from(n)), ms(40))
+        }));
+    }
+
     /// A runtime whose functions have the purity `.0`, count their calls and return the last
     /// argument.
     struct Fake(Purity, Arc<std::sync::atomic::AtomicUsize>);
 
     impl JsRuntime for Fake {
-        fn purity(&mut self, _: FnHandle) -> Purity {
+        fn purity(&mut self, _: FnHandle, _: bool) -> Purity {
             self.0
         }
         fn call(&mut self, _: FnHandle, _: This<'_>, a: &[Value], _: Settle) -> JsResult<Decoded> {
@@ -2739,6 +2871,7 @@ mod tests {
                 next_page: Default::default(),
                 pure: Default::default(),
                 asking: Default::default(),
+                waiting: Default::default(),
             };
             Called { calls, made }
         }

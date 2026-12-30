@@ -243,7 +243,7 @@ fn a_function_is_pure_with_its_helpers_and_tables_only_when_nothing_changes_them
         };
         std::fs::write(dir.path().join(format!("c{i}.{ext}")), text).unwrap();
         script.push_str(&format!(
-            "{load}(\"./c{i}.{ext}\");\ngot.push(isPureFunction(given));\n"
+            "{load}(\"./c{i}.{ext}\");\ngot.push(isPureFunction(given, true));\n"
         ));
         wanted.push((format!("{ext}: {text}"), *want));
     }

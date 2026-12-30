@@ -826,6 +826,9 @@ pub struct Worker {
     ahead: Option<Ahead>,
     /// The renders whose last call the replay check leaves out.
     ends_free: HashSet<u64>,
+    /// The functions proven after calls of theirs were made. Each request to call one says so, for
+    /// the replays, which don't prove any.
+    proven_late: HashSet<FnHandle>,
     /// [`Worker::missed_files`] the replays were sent with the calls so far.
     calls_missed: Vec<Json>,
     /// A call changed a value the worker kept.
@@ -1499,6 +1502,7 @@ impl Worker {
             planning: Ok(Vec::new()),
             ahead: None,
             ends_free: HashSet::new(),
+            proven_late: HashSet::new(),
             calls_missed: Vec::new(),
             dropped: false,
             phase: Phase::Loading,
@@ -2529,8 +2533,11 @@ impl Worker {
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
-                if context.proven {
+                if self.proven_late.contains(&f) {
                     text.push_str(",\"proven\":true");
+                }
+                if context.proven {
+                    text.push_str(",\"atOnce\":true");
                 }
                 // A filter in a computed value's text: the worker says what it wrote onto pages.
                 if brrrty_js::traps::computed_page().is_some() {
@@ -4354,18 +4361,26 @@ impl JsRuntime for Worker {
         matches!(d.value, Value::Array(_)).then_some(d.value)
     }
 
-    fn purity(&mut self, f: FnHandle) -> Purity {
+    fn purity(&mut self, f: FnHandle, prove: bool) -> Purity {
         let text = op_text("isPure", |t| {
-            let _ = write!(t, ",\"handle\":{}", f.0);
+            let _ = write!(t, ",\"handle\":{},\"prove\":{prove}", f.0);
         });
         let JsResult::Ok(d) = self.request(Request::new("isPure", text), "a function's purity")
         else {
             return Purity::Unknown;
         };
+        if prove
+            && (matches!(d.value, Value::Bool(true))
+                || matches!(&d.value, Value::String(s) if &**s == "dates"))
+        {
+            self.proven_late.insert(f);
+        }
         if matches!(d.value, Value::Bool(true)) {
             Purity::Proven
         } else if matches!(&d.value, Value::String(s) if &**s == "declared") {
             Purity::Declared
+        } else if matches!(&d.value, Value::String(s) if &**s == "unproven") {
+            Purity::Unproven
         } else if matches!(&d.value, Value::String(s) if &**s == "dates") {
             Purity::ProvenDates
         } else if matches!(&d.value, Value::String(s) if &**s == "lookup") {
