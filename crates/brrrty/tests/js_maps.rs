@@ -120,6 +120,11 @@ fn filters_that_never_look_at_the_map_give_11tys_output() {
             "{{ (collections.post | getNewestCollectionItemDate).getTime() }}".into(),
             "1577923200000",
         ),
+        (
+            "next",
+            "{% set p = collections.post | getCollectionItemIndex({ inputPath: \"./src/p2.md\", url: \"/p2/\" }) %}{{ p }} {{ (collections.post | getNextCollectionItem({ inputPath: \"./src/p1.md\", url: \"/p1/\" })).url }} {{ (collections.post | getPreviousCollectionItem({ inputPath: \"./src/p2.md\", url: \"/p2/\" })).url }} {{ (collections.post | getCollectionItem({ inputPath: \"./src/p2.md\", url: \"/p2/\" })).url }}".into(),
+            "1 /p2/ /p1/ /p2/",
+        ),
         // The function hands the Map back without using it.
         (
             "given-back",
