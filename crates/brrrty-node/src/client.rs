@@ -2483,6 +2483,9 @@ impl Worker {
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
+                if context.proven {
+                    text.push_str(",\"proven\":true");
+                }
                 // A filter in a computed value's text: the worker says what it wrote onto pages.
                 if brrrty_js::traps::computed_page().is_some() {
                     text.push_str(",\"computed\":true");

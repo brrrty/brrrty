@@ -1757,6 +1757,9 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
         );
+        brrrty_js::functions::set_proven(
+            pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
+        );
         let (mut results, _) = self.send(Op::Call {
             f,
             this,

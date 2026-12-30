@@ -10162,6 +10162,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         if (pageSteps.atOnce + pageSteps.waited > 0) process.stderr.write(`note: ${pageSteps.atOnce} steps of pages with computed data were answered at once, ${pageSteps.waited} waited\n`);
+        if (provenCalls > 0) process.stderr.write(`note: ${provenCalls} calls of proven functions were answered at once\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
@@ -10565,8 +10566,54 @@ function quickly(run) {
   }
 }
 
+// How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
+let provenCalls = 0;
+// Thrown where a proven function gives a function.
+const NOT_PLAIN = new Error("gives a function");
+const refuseFunctions = () => {
+  throw NOT_PLAIN;
+};
+
+// Answers a call of a function proven to use only its arguments (`isPureFunction`), which Brrrty
+// says are plain values. Such a call reads and changes nothing else, so nothing has to be looked at
+// before or after it, which for a small function costs many times what it does itself. False where
+// that isn't all there is to it, or the function throws: it is then called as any other, which for
+// such a function is the same as if this call had not been.
+function provenCall(req) {
+  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.t !== undefined && req.t === staleTicket) return false;
+  // What something left running did is found before the next call.
+  if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0) return false;
+  const fn = handles[req.handle];
+  if (!isPureFunction(fn)) return false;
+  const args = [];
+  let shared = false;
+  for (const a of req.args) {
+    if (a === null || typeof a !== "object") {
+      args.push(a);
+      continue;
+    }
+    // One sent with the call itself is read in place, and couldn't be read again.
+    const v = typeof a.$R === "number" ? objectAt(a.$R) : undefined;
+    if (v === undefined) return false;
+    args.push(v);
+    shared = true;
+  }
+  let text;
+  try {
+    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+  } catch {
+    return false;
+  }
+  provenCalls++;
+  frame(shared ? "r" : "s", req.id, { okText: text }, null);
+  checkTimeZone(() => describeFn(fn));
+  return true;
+}
+
 // Runs the request. What ends it, or nothing when it ends by itself later.
 function startQuick(req) {
+  if (req.proven === true && provenCall(req)) return undefined;
   if (req.t !== undefined && req.t === staleTicket) {
     frame("r", req.id, { stale: true }, null);
     return undefined;
