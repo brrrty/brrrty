@@ -1156,6 +1156,7 @@ let parsedCount = 0;
 function acornParser() {
   if (acornModule !== undefined) return acornModule;
   acornModule = null;
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the parser was loaded\n");
   try {
     const source = rawBinding && rawBinding("natives")["internal/deps/acorn/acorn/dist/acorn"];
     if (typeof source === "string") {
