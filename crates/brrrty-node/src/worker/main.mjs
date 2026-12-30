@@ -7229,7 +7229,8 @@ function untilSentBack(req, run) {
 
 // The handles below this are the config's functions.
 let configHandles = 0;
-// Those of them that calls have run.
+// Those of them that calls have run, whichever way (`callFunction`, `provenCall`, a chain): which way
+// one goes differs from build to build, and the next build looks for those that aren't here.
 const configCalled = new Set();
 
 function noteConfigCall(handle) {
@@ -11623,6 +11624,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
+  noteConfigCall(req.handle);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));

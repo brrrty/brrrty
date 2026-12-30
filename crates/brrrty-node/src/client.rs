@@ -3696,7 +3696,7 @@ impl Worker {
                     brrrty_js::order_check::decided(&self.root);
                 }
                 if lacking {
-                    return JsResult::Failed(self.again_with_check(why));
+                    return JsResult::Failed(self.again_with_check(&why));
                 }
             }
             Err(f) => return JsResult::Failed(f),
@@ -3931,7 +3931,7 @@ impl Worker {
     /// has to: one changed, or one may have where no call can tell. With it, whether that is all
     /// it takes for no later build to leave the check out
     /// ([`brrrty_js::order_check::decided`]): only the check tells whether a page shows a change.
-    fn kept_lists_change(&mut self) -> Result<Option<(&'static str, bool)>, RuntimeFailure> {
+    fn kept_lists_change(&mut self) -> Result<Option<(String, bool)>, RuntimeFailure> {
         // A call that was given none may have changed one, and no reply told. A list that only
         // loops show is followed by no render at all.
         let text = op_text("keptListsChange", |t| {
@@ -3945,13 +3945,14 @@ impl Worker {
         let called = frame.head.get("called").and_then(Json::as_array);
         // Handles are small whole numbers.
         let called = called.into_iter().flatten().filter_map(Json::as_u64);
-        let new = brrrty_js::order_check::new_calls(&self.root, called.collect());
+        let new = brrrty_js::order_check::new_call(&self.root, called.collect());
         Ok(if self.lent.follows_order() || changed {
             let why = "a list that a filter of the config keeps between pages changes";
-            Some((why, true))
-        } else if new && given {
+            Some((why.to_string(), true))
+        } else if let Some(new) = new.filter(|_| given) {
             // It may sort a list that only one page is given, which nothing shows to be kept.
-            let why = "a function of the config is called that the last check didn't see";
+            let name = self.function_name(Some(new));
+            let why = format!("{name} is called, which the last check didn't see");
             Some((why, false))
         } else {
             None

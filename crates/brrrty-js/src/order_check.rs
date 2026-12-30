@@ -24,7 +24,7 @@ struct Build {
     failed: bool,
     /// See [`unsure_after`].
     unsure_after: Vec<(u64, String)>,
-    /// See [`new_calls`]: the config's functions that the build called, by handle.
+    /// See [`new_call`]: the config's functions that the build called, by handle.
     called: BTreeSet<u64>,
     /// Those of the last build that ran the check, where this one leaves it out.
     checked: BTreeSet<u64>,
@@ -187,17 +187,18 @@ pub fn was_decided(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.decided)
 }
 
-/// The build called these of the config's functions. Whether it leaves the check out and one of
-/// them wasn't called by the build that ran it: what that function changes, no check has seen.
-pub fn new_calls(root: &Path, called: BTreeSet<u64>) -> bool {
+/// The build called these of the config's functions. Where it leaves the check out, the first of
+/// them that the build that ran it didn't call: what that function changes, no check has seen.
+pub fn new_call(root: &Path, called: BTreeSet<u64>) -> Option<u64> {
     let mut builds = builds();
     let build = builds.entry(key(root)).or_default();
-    let new = build.skips && !called.is_subset(&build.checked);
+    let new = called.difference(&build.checked).next().copied();
+    let new = new.filter(|_| build.skips);
     build.called = called;
     new
 }
 
-/// What [`new_calls`] was given, or for a build that leaves the check out, what the build that ran
+/// What [`new_call`] was given, or for a build that leaves the check out, what the build that ran
 /// it called: a build that only renders some pages again doesn't call all of them.
 pub fn called(root: &Path) -> BTreeSet<u64> {
     let builds = builds();
@@ -230,8 +231,8 @@ mod tests {
         assert!(!skipped(root) && !needed(root));
         let log = vec![(0, "log".to_string())];
         skip(root, true, log.clone(), BTreeSet::from([1]));
-        assert!(!new_calls(root, BTreeSet::from([1])));
-        assert!(new_calls(root, BTreeSet::from([1, 2])));
+        assert_eq!(new_call(root, BTreeSet::from([1])), None);
+        assert_eq!(new_call(root, BTreeSet::from([1, 2])), Some(2));
         assert_eq!(called(root), BTreeSet::from([1]));
         assert_eq!(unsure_after(root), log);
         assert!(skipped(root));
@@ -241,7 +242,7 @@ mod tests {
         assert!(!needed(root));
         decided(root);
         assert!(was_decided(root));
-        assert!(!new_calls(root, BTreeSet::from([3])));
+        assert_eq!(new_call(root, BTreeSet::from([3])), None);
         assert_eq!(called(root), BTreeSet::from([3]));
         begin(root);
         assert!(!was_decided(root) && !failed(root) && !failed_without(root));
