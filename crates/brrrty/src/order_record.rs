@@ -102,7 +102,8 @@ impl Watch {
     /// Leave the check out of this build if nothing but content changed.
     pub fn skip_check(&self) {
         if let Some(r) = self.kept.as_ref().filter(|_| self.holds) {
-            order_check::skip(&self.root, r.serial, r.unsure_after.clone());
+            let unsure = r.unsure_after.clone();
+            order_check::skip(&self.root, r.serial, unsure, r.called.clone());
         }
     }
 
@@ -235,6 +236,7 @@ impl Watch {
             unsettled,
             needs_check: self.needs_check || order_check::failed_without(&self.root),
             unsure_after: order_check::unsure_after(&self.root),
+            called: order_check::called(&self.root),
             rules,
             files,
             made,
@@ -702,6 +704,8 @@ struct Record {
     needs_check: bool,
     /// See [`order_check::unsure_after`].
     unsure_after: Vec<(u64, String)>,
+    /// See [`order_check::called`].
+    called: BTreeSet<u64>,
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
@@ -785,6 +789,9 @@ impl Record {
             unsure_after: (v.get("unsure_after")?.as_array()?.iter())
                 .map(|n| Some((n.get(0)?.as_u64()?, n.get(1)?.as_str()?.to_string())))
                 .collect::<Option<_>>()?,
+            called: (v.get("called")?.as_array()?.iter())
+                .map(Value::as_u64)
+                .collect::<Option<_>>()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
             made: (v.get("made")?.as_array()?.iter())
@@ -818,6 +825,7 @@ impl Record {
             "unsettled": self.unsettled,
             "needs_check": self.needs_check,
             "unsure_after": self.unsure_after,
+            "called": self.called,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
             "made": self.made,

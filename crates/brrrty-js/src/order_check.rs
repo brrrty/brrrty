@@ -24,6 +24,10 @@ struct Build {
     failed: bool,
     /// See [`unsure_after`].
     unsure_after: Vec<(u64, String)>,
+    /// See [`new_calls`]: the config's functions that the build called, by handle.
+    called: BTreeSet<u64>,
+    /// Those of the last build that ran the check, where this one leaves it out.
+    checked: BTreeSet<u64>,
     /// See [`set_made`].
     made: BTreeSet<PathBuf>,
     /// See [`stamped`].
@@ -117,8 +121,9 @@ pub fn begin(root: &Path) {
 
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `unsure_after`: what it found of the
-/// `eleventy.after` handlers ([`unsure_after`]).
-pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>) {
+/// `eleventy.after` handlers ([`unsure_after`]). `checked`: the config's functions it called
+/// ([`called`]).
+pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked: BTreeSet<u64>) {
     let key = key(root);
     if serial {
         crate::serial::request(root, crate::serial::Why::State);
@@ -128,6 +133,7 @@ pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>) {
         skips: true,
         serial,
         unsure_after,
+        checked,
         ..Build::default()
     };
     builds().insert(key, build);
@@ -181,6 +187,26 @@ pub fn was_decided(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.decided)
 }
 
+/// The build called these of the config's functions. Whether it leaves the check out and one of
+/// them wasn't called by the build that ran it: what that function changes, no check has seen.
+pub fn new_calls(root: &Path, called: BTreeSet<u64>) -> bool {
+    let mut builds = builds();
+    let build = builds.entry(key(root)).or_default();
+    let new = build.skips && !called.is_subset(&build.checked);
+    build.called = called;
+    new
+}
+
+/// What [`new_calls`] was given, or for a build that leaves the check out, what the build that ran
+/// it called: a build that only renders some pages again doesn't call all of them.
+pub fn called(root: &Path) -> BTreeSet<u64> {
+    let builds = builds();
+    let build = builds.get(&key(root));
+    build.map_or_else(BTreeSet::new, |b| {
+        if b.skips { &b.checked } else { &b.called }.clone()
+    })
+}
+
 /// What `eleventy.after` handlers read that the check, in this build or the last that ran it, found
 /// may follow the order of the pages: the handler's number and the name it reads, each.
 pub fn unsure_after(root: &Path) -> Vec<(u64, String)> {
@@ -203,7 +229,10 @@ mod tests {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
         let log = vec![(0, "log".to_string())];
-        skip(root, true, log.clone());
+        skip(root, true, log.clone(), BTreeSet::from([1]));
+        assert!(!new_calls(root, BTreeSet::from([1])));
+        assert!(new_calls(root, BTreeSet::from([1, 2])));
+        assert_eq!(called(root), BTreeSet::from([1]));
         assert_eq!(unsure_after(root), log);
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
@@ -212,10 +241,12 @@ mod tests {
         assert!(!needed(root));
         decided(root);
         assert!(was_decided(root));
+        assert!(!new_calls(root, BTreeSet::from([3])));
+        assert_eq!(called(root), BTreeSet::from([3]));
         begin(root);
         assert!(!was_decided(root) && !failed(root) && !failed_without(root));
         assert!(unsure_after(root).is_empty());
-        skip(root, false, Vec::new());
+        skip(root, false, Vec::new(), BTreeSet::new());
         assert!(failed(root) && !skipped(root) && failed_without(root));
         begin(root);
         assert!(!failed_without(root));

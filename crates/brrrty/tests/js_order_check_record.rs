@@ -979,9 +979,9 @@ module.exports = (c) => {
     s
 }
 
-/// The build passes, having checked, and the pages of [`keeps_a_list`] show `want`.
+/// The build passes and the pages of [`keeps_a_list`] show `want`. What it printed.
 #[track_caller]
-fn checks_and_shows(s: &Site, want: &[&str]) {
+fn shows_pages(s: &Site, want: &[&str]) -> String {
     let text = s.built(&[]);
     let shown: Vec<String> = (0..want.len())
         .map(|i| {
@@ -994,7 +994,13 @@ fn checks_and_shows(s: &Site, want: &[&str]) {
         })
         .collect();
     assert_eq!(shown, want, "{text}");
-    let skipped = text.contains(SKIPPED);
+    text
+}
+
+/// As [`shows_pages`], and the build checked.
+#[track_caller]
+fn checks_and_shows(s: &Site, want: &[&str]) {
+    let skipped = shows_pages(s, want).contains(SKIPPED);
     assert!(!skipped, "a list that is kept and changes needs the check");
 }
 
@@ -1146,9 +1152,11 @@ module.exports = (c) => {
         let mut all = ["plain"; 8];
         all[shown] = want;
         all[edited] = "flipped";
+        checks_and_shows(&s, &all);
+        // The check may now be left out again, with the pages rendered as it found they must be.
         // The order the threads come in differs from one build to the next.
         for _ in 0..3 {
-            checks_and_shows(&s, &all);
+            shows_pages(&s, &all);
         }
     }
 }

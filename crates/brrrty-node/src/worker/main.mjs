@@ -4455,8 +4455,10 @@ function withUnsteadyLists(renders) {
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
+let listsWereGiven = false;
 
 function noteListGiven(list) {
+  listsWereGiven = true;
   const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
   if (order === undefined) {
     listsGivenOnce.set(list, list.slice());
@@ -7101,6 +7103,12 @@ function untilSentBack(req, run) {
 
 // The handles below this are the config's functions.
 let configHandles = 0;
+// Those of them that calls have run.
+const configCalled = new Set();
+
+function noteConfigCall(handle) {
+  if (handle < configHandles) configCalled.add(handle);
+}
 
 function register(fn) {
   let at = handleOf.get(fn);
@@ -9972,6 +9980,7 @@ function siteSafeString() {
 // something to wait for (see `runOnce`).
 function callFunction(req) {
   const fn = getHandle(req.handle);
+  noteConfigCall(req.handle);
   // It crossed before a page's own too large data marked it. The config's
   // own functions aren't data.
   if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
@@ -10788,6 +10797,7 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
+      req.handles.forEach(noteConfigCall);
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
@@ -11056,7 +11066,11 @@ async function handle(req) {
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "keptListsChange":
-      return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
+      return {
+        ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
+        given: listsWereGiven,
+        called: [...configCalled],
+      };
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
