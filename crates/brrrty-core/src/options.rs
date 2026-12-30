@@ -790,6 +790,8 @@ pub struct JsConfigFilter {
     pub run: brrrty_liquid::ArgsFilterFn,
     /// Added as asynchronous: Nunjucks waits for it with a callback.
     pub is_async: bool,
+    /// The function calls that callback itself.
+    pub takes_callback: bool,
 }
 
 impl std::fmt::Debug for JsConfigFilter {

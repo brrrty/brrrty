@@ -21,6 +21,7 @@ use crate::engine::{Engine, FilterFn};
 use crate::error::ErrorKind;
 use crate::jsops;
 use crate::render::{R, RenderErr, Renderer, error};
+use crate::sync_calls::Lexical;
 use crate::value::{Obj, Val};
 
 /// Every filter in Nunjucks 3.2.4's `filters.js`.
@@ -149,8 +150,9 @@ pub(crate) fn run(
         &["first", "list", "join"],
         matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name),
     );
-    if r.interleaved > 0 && matches!(filter, Filter::User(_)) && r.engine.async_calls.contains(name)
-    {
+    let asynchronous = matches!(filter, Filter::User(_)) && r.engine.async_calls.contains(name);
+    // A macro or a `caller` is cut there, so no other item starts inside it.
+    if asynchronous && r.interleaved > 0 && !matches!(r.lexical, Lexical::Macro | Lexical::Caller) {
         let name = name
             .strip_prefix(crate::parser::SHORTCODE_PREFIX)
             .unwrap_or(name);
@@ -160,7 +162,13 @@ pub(crate) fn run(
     }
     match filter {
         Filter::Builtin(n) => builtin::run(r, n, args),
-        Filter::User(f) => run_user(r, f, name, args, scope),
+        Filter::User(f) => {
+            let out = run_user(r, f, name, args, scope)?;
+            if asynchronous {
+                r.asynchronous_call(name)?;
+            }
+            Ok(out)
+        }
     }
 }
 

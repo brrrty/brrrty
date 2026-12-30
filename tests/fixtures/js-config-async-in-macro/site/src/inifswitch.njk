@@ -1,0 +1,5 @@
+---
+permalink: /inifswitch.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% switch 1 %}{% case 2 %}{{ "x" | later }}{% endswitch %}{% endif %}d{% endmacro %}[{{ m() }}]Z

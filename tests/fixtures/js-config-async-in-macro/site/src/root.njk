@@ -1,0 +1,5 @@
+---
+permalink: /root.xml
+eleventyExcludeFromCollections: true
+---
+[a{% include "inc.njk" %}b{% block c %}{{ "y" | later }}{% endblock %}{% wrap %}1{{ "x" | later }}2{% endwrap %}]

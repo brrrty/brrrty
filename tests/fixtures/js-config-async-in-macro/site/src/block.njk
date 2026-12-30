@@ -1,0 +1,5 @@
+---
+permalink: /block.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% block b %}c{{ "x" | later }}d{% endblock %}e{% endmacro %}[{{ m() }}]Z

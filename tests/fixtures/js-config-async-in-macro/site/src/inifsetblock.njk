@@ -1,0 +1,5 @@
+---
+permalink: /inifsetblock.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% set z %}{% asc "x" %}{% endset %}{% endif %}d{% endmacro %}[{{ m() }}]Z

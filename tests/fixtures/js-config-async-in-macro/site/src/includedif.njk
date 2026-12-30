@@ -1,0 +1,5 @@
+---
+permalink: /includedif.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% include "ifinc.njk" %}b{% endmacro %}[{{ m() }}]Z

@@ -1,0 +1,5 @@
+---
+permalink: /wrapbody.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% wrap %}1{{ "x" | later }}2{% endwrap %}b{% endmacro %}[{{ m() }}]Z

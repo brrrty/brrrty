@@ -1211,6 +1211,7 @@ fn add_filters(
             config.js_this.push((name.clone(), JsThis::Node(h.0)));
         }
         let is_async = matches!(get(f, "async"), Some(Value::Bool(true)));
+        let takes_callback = matches!(get(f, "callback"), Some(Value::Bool(true)));
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new(kind, &name));
         config.js_functions.push(stats.clone());
         // `Some(kind)` where `this` may carry the template's variables.
@@ -1334,6 +1335,7 @@ fn add_filters(
                     engine: FilterEngine::Nunjucks,
                     run: as_filter(run),
                     is_async,
+                    takes_callback,
                 }),
             }
         }
@@ -1362,6 +1364,7 @@ fn add_filters(
                     engine: FilterEngine::Liquid,
                     run: as_filter(run),
                     is_async: false,
+                    takes_callback: false,
                 }),
             }
         }

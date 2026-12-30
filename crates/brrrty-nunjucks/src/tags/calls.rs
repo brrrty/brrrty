@@ -9,6 +9,7 @@ use crate::context::{Frame, Scope};
 use crate::error::ErrorKind;
 use crate::jsops::{self, BinOp};
 use crate::render::{MAX_CALLS, R, RenderErr, Renderer, error, too_many};
+use crate::sync_calls::Lexical;
 use crate::value::{Func, Global, Obj, Val};
 
 use brrrty_js::Value;
@@ -239,11 +240,26 @@ impl Renderer<'_> {
         for (name, default) in &def.kwargs {
             let v = match kwargs.get(name) {
                 Some(v) => v,
-                None => self.eval(default, &scope)?,
+                None => {
+                    let outer = std::mem::replace(&mut self.lexical, Lexical::Default);
+                    self.sync += 1;
+                    let v = self.eval(default, &scope);
+                    self.sync -= 1;
+                    self.lexical = outer;
+                    v?
+                }
             };
             tpl.frame().set(name, v, false)?;
         }
-        let out = self.capture(&def.body, &scope)?;
+        // Only a `caller` keeps the frame it is written in.
+        let lexical = if def.keep_frame {
+            Lexical::Caller
+        } else if def.in_set {
+            Lexical::SetBlock
+        } else {
+            Lexical::Macro
+        };
+        let out = self.sync_function(lexical, &scope, |r, out| r.exec(&def.body, &scope, out))?;
         tpl.set_frame(if def.keep_frame {
             tpl.frame().pop()
         } else {
@@ -350,6 +366,17 @@ impl Renderer<'_> {
             })?;
             argv.insert(0, first);
             owned = Some(token);
+            argv
+        } else if let (false, Some(E::Capture(body))) = (
+            name.starts_with(crate::parser::SHORTCODE_PREFIX),
+            args.first(),
+        ) {
+            // `{% filter %}`: its body is a function too.
+            let body = self.sync_function(Lexical::FilterBlock, scope, |r, out| {
+                r.exec(body, scope, out)
+            })?;
+            let mut argv = self.eval_args(&args[1..], kwargs, scope)?;
+            argv.insert(0, Val::str(body));
             argv
         } else {
             self.eval_args(args, kwargs, scope)?

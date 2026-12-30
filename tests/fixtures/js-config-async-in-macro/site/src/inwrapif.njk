@@ -1,0 +1,5 @@
+---
+permalink: /inwrapif.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% wrap %}b{% if true %}q{% include "inc.njk" %}r{% endif %}c{% endwrap %}d{% endmacro %}[{{ m() }}]Z

@@ -1,0 +1,5 @@
+---
+permalink: /include.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% include "inc.njk" %}b{% endmacro %}[{{ m() }}]Z

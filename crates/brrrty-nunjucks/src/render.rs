@@ -14,6 +14,7 @@ use crate::context::{Context, CtxVars, Frame, Scope, TplEnv};
 use crate::engine::Engine;
 use crate::error::{ErrorKind, NunjucksError};
 use crate::jsops::{self, BinOp, Ops};
+use crate::sync_calls::Lexical;
 use crate::value::{Func, Global, Obj, Val};
 
 /// The most items a loop or `range()` may have.
@@ -41,6 +42,8 @@ pub(crate) enum RenderErr {
         help: Option<String>,
     },
     Located(Box<NunjucksError>),
+    /// Not an error: an asynchronous call ends the function it is in (see `sync_calls.rs`).
+    Cut,
 }
 
 impl RenderErr {
@@ -74,7 +77,7 @@ impl RenderErr {
                 help,
                 undefined: None,
             })),
-            located => located,
+            other => other,
         }
     }
 
@@ -82,6 +85,7 @@ impl RenderErr {
         match self.locate(None, template) {
             RenderErr::Located(e) => *e,
             RenderErr::Plain { .. } => unreachable!("located above"),
+            RenderErr::Cut => unreachable!("only raised in a function that catches it"),
         }
     }
 }
@@ -195,6 +199,10 @@ pub(crate) struct Renderer<'a> {
     /// The `asyncAll` loops over more than one item that are running. In Nunjucks, an
     /// asynchronous call inside one lets the next item start before this one ends.
     pub interleaved: usize,
+    /// The functions running that Nunjucks runs synchronously.
+    pub sync: usize,
+    /// The kind of function the statement that runs is written in.
+    pub lexical: Lexical,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -256,6 +264,8 @@ impl<'a> Renderer<'a> {
             trace: None,
             chunk: Chunk::default(),
             interleaved: 0,
+            sync: 0,
+            lexical: Lexical::default(),
         }
     }
 
@@ -405,6 +415,7 @@ impl<'a> Renderer<'a> {
         let mut program = program.clone();
         let mut frame = frame;
         let mut parents = 0;
+        let outer = std::mem::take(&mut self.lexical);
         let result = loop {
             let tpl = Rc::new(TplEnv {
                 program: program.clone(),
@@ -432,6 +443,7 @@ impl<'a> Renderer<'a> {
             }
         };
         self.templates -= parents;
+        self.lexical = outer;
         result
     }
 
@@ -480,11 +492,11 @@ impl<'a> Renderer<'a> {
             } => {
                 for (cond, body) in branches {
                     if self.eval(cond, scope)?.truthy() {
-                        return self.exec(body, scope, out);
+                        return self.arm(body, scope, out);
                     }
                 }
                 match else_ {
-                    Some(body) => self.exec(body, scope, out),
+                    Some(body) => self.arm(body, scope, out),
                     None => Ok(()),
                 }
             }
@@ -492,7 +504,11 @@ impl<'a> Renderer<'a> {
             Stmt::Set { targets, value, .. } => {
                 let v = match value {
                     SetValue::Expr(e) => self.eval(e, scope)?,
-                    SetValue::Capture(body) => Val::str(self.capture(body, scope)?),
+                    SetValue::Capture(body) => {
+                        Val::str(self.sync_function(Lexical::SetBlock, scope, |r, out| {
+                            r.exec(body, scope, out)
+                        })?)
+                    }
                 };
                 for (name, r) in targets {
                     self.note_set(name, scope);
@@ -847,8 +863,10 @@ impl<'a> Renderer<'a> {
             }
             E::Cond { cond, then, else_ } => {
                 if self.eval(cond, scope)?.truthy() {
+                    self.skipped(else_.as_deref())?;
                     self.eval(then, scope)?
                 } else {
+                    self.skipped([&**then])?;
                     match else_ {
                         Some(e) => self.eval(e, scope)?,
                         None => Val::str(""),
@@ -886,6 +904,7 @@ impl<'a> Renderer<'a> {
                 for (i, x) in items.iter().enumerate() {
                     v = self.eval(x, scope)?;
                     if i + 1 < items.len() && !v.truthy() {
+                        self.skipped(&items[i + 1..])?;
                         break;
                     }
                 }
@@ -896,6 +915,7 @@ impl<'a> Renderer<'a> {
                 for (i, x) in items.iter().enumerate() {
                     v = self.eval(x, scope)?;
                     if i + 1 < items.len() && v.truthy() {
+                        self.skipped(&items[i + 1..])?;
                         break;
                     }
                 }
