@@ -1774,7 +1774,7 @@ pub(crate) fn build(
                         }
                         let problem = Problem::error(
                             codes::CONFIG_ERROR,
-                            format!("collection `{earlier}` isn't known: collection `{key}` changed the order of a list it returned, and then failed"),
+                            format!("collection `{earlier}` isn't known: collection `{key}` changed a list or object it returned, and then failed"),
                         )
                         .with_help("pages that read this collection were not written");
                         broken.insert(earlier, problem);
