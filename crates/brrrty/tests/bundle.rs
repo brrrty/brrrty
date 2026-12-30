@@ -607,31 +607,75 @@ fn a_feed_entry_plucks_into_its_posts_bundle_ahead_of_the_layout() {
     assert!(feed.contains("&lt;p&gt;body&lt;/p&gt;"), "{feed}");
 }
 
-/// A config transform runs after 11ty has swapped in the code of a bundle added with
-/// `bundleHtmlContentFromSelector` (a corpus probe on 11ty 3.1.8 printed the swapped code, not a
-/// placeholder, whether the transform was added before or after `addBundle`), so it sees and
-/// edits that code and the page is written.
+/// A bundle with `bundleHtmlContentFromSelector` is delayed: the config's transforms see its
+/// placeholder, not the code, whether they are added before or after `addBundle`, so an edit they
+/// make to the text never touches that code (real 11ty 3.1.8, probes `1147-edit` and
+/// `1147-edit-first` in brrrty/corpus).
 #[test]
-fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_swapped_in_code() {
+fn a_config_transform_on_a_page_with_a_selector_bundle_sees_the_placeholder() {
     if !has_node() {
         return;
     }
-    let cfg = config(
-        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));",
-    );
-    let t = bundle_site(&[
-        ("eleventy.config.js", &cfg),
+    let add = "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });";
+    let edit = "eleventyConfig.addTransform(\"edit\", (s) => s.replace(\"x\", \"y\").replace(\"red\", \"blue\"));";
+    for cfg in [format!("{add}\n  {edit}"), format!("{edit}\n  {add}")] {
+        let t = bundle_site(&[
+            ("eleventy.config.js", &config(&cfg)),
+            (
+                "index.njk",
+                "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            "\n<style>a{color:red}</style>\n<p>y</p>",
+            "{cfg}"
+        );
+    }
+}
+
+/// The code of a selector bundle goes in where a `delayed` one does: after the config's own and
+/// `immediate` plugins' transforms, before its queued plugins' (real 11ty 3.1.8, probes
+/// `1147-order` and `1147-plugin`).
+#[test]
+fn a_selector_bundle_swaps_its_code_in_before_the_plugins_transforms() {
+    if !has_node() {
+        return;
+    }
+    let mark = r#"const mark = (name) => (h) => h.replace("<p>", "<p>" + name + (h.includes("a{}") ? ":in " : ":out "));"#;
+    let bundle = r#"c.addBundle("css", { bundleHtmlContentFromSelector: "style" });"#;
+    let queued = r#"c.addPlugin((c) => { c.addTransform("queued", mark("queued")); });"#;
+    let cases = [
         (
-            "index.njk",
-            "<style>a{color:red}</style>\n<style>{% getBundle \"css\" %}</style>\n<p>x</p>",
+            format!("{queued}\n  c.addTransform(\"own\", mark(\"own\"));\n  {bundle}"),
+            "<p>queued:in own:out </p><i>a{}</i>",
         ),
-    ]);
-    let o = run(t.path(), "build");
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(
-        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
-        "\n<style>a{color:blue}</style>\n<p>y</p>"
-    );
+        (
+            format!(
+                "{bundle}\n  {queued}\n  c.addPlugin((c) => {{ c.addTransform(\"immediate\", mark(\"immediate\")); }}, {{ immediate: true }});"
+            ),
+            "<p>queued:in immediate:out </p><i>a{}</i>",
+        ),
+    ];
+    for (add, want) in cases {
+        let cfg = format!("module.exports = (c) => {{\n  {mark}\n  {add}\n}};\n");
+        let t = bundle_site(&[
+            ("eleventy.config.js", &cfg),
+            (
+                "index.njk",
+                "<style>a{}</style><p></p><i>{% getBundle \"css\" %}</i>",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            want,
+            "{add}"
+        );
+    }
 }
 
 /// Builds `page` with the bundle options and a transform that rewrites and echoes its input.
@@ -912,7 +956,7 @@ fn transforms_11ty_cannot_run_are_refused() {
 /// `addBundle`. A later bundle 3 call therefore creates 11ty's `css` and `js` with its
 /// `transforms`: the names 1.x took must not swallow them.
 #[test]
-fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
+fn bundle_3_transforms_run_after_a_nested_bundle_1() {
     if !has_node() {
         return;
     }
@@ -942,11 +986,10 @@ fn bundle_3_transforms_are_refused_after_a_nested_bundle_1() {
         ),
     ]);
     let o = run(t.path(), "build");
-    assert!(!o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("addBundle (option `transforms`)"),
-        "{}",
-        text(&o)
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+        "<style>x</style>"
     );
 }
 
@@ -1555,5 +1598,179 @@ fn a_delayed_bundle_swaps_its_code_in_before_the_plugins_transforms() {
     assert_eq!(
         fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
         "<p>queued:in sharedPlugin:out direct:out immediate:out </p><div><b>x</b></div>\n"
+    );
+}
+
+/// A site with bundle 3 (`three`) and a plugin's nested bundle 1.x (`one`), whose config runs `config`.
+fn both_bundles_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    let nested_index = format!("{nested}/index.js");
+    let config = format!(
+        "const one = require(\"./{nested}\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ {config} }};\n"
+    );
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+        ),
+        (
+            nested_index.as_str(),
+            "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+        ),
+        ("eleventy.config.js", config.as_str()),
+        ("package.json", "{}"),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// Once bundle 1.x is added (WebC's nested copy, from its plugin function), `getBundle` reads 1.x's
+/// own lists, with 1.x's options. What the config's `addBundle` made is still a bundle 3 manager:
+/// tags are pruned, and what its selector or a later `{% css %}` collects is never printed. A
+/// bundle 3 `addPlugin` after it takes the reading back. Expected pages are real 11ty 3.1.8's
+/// (brrrty/corpus `probes/1071-*`, with eleventy-plugin-webc 0.11.2 and bundle 3.0.7).
+#[test]
+fn a_page_reads_the_lists_of_the_bundle_plugin_added_last() {
+    if !has_node() {
+        return;
+    }
+    // As WebC adds it: from a plugin function, hoisting css and js.
+    let webc =
+        "c.addPlugin((c) => c.addPlugin(one, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }));";
+    let hoisted =
+        "<style>a{}\nb{}</style><link rel=\"stylesheet\" href=\"/bundle/zed0RLOFY-.css\">\n";
+    let apart = "<style>a{}</style><style>b{}</style><style>b{}</style><link rel=\"stylesheet\" href=\"/bundle/X1RutGBrXC.css\">\n";
+    let none = "<style>q{}</style>[]\n";
+    let mut wrong = Vec::new();
+    for (config, index, other) in [
+        (
+            format!("{webc} c.addBundle(\"css\", {{ bundleHtmlContentFromSelector: \"style\" }});"),
+            "<link rel=\"stylesheet\" href=\"/bundle/zed0RLOFY-.css\">\n",
+            "[]\n",
+        ),
+        (
+            format!("{webc} c.addBundle(\"css\", {{ toFileDirectory: \"mine\", hoist: false, transforms: [() => \"t{{}}\"] }});"),
+            hoisted,
+            none,
+        ),
+        (
+            format!("{webc} c.addBundle(\"css\", {{ delayed: true, outputFileExtension: \"txt\" }});"),
+            hoisted,
+            none,
+        ),
+        (
+            format!("{webc} c.addPlugin((c) => c.addBundle(\"css\", {{ toFileDirectory: \"late\" }}));"),
+            "\n",
+            none,
+        ),
+        (
+            "c.addBundle(\"css\", { toFileDirectory: \"mine\" }); c.addPlugin(three); c.addPlugin(one);".to_string(),
+            apart,
+            none,
+        ),
+        (
+            "c.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\", toFileDirectory: \"mine\" }); c.addPlugin(one); c.addPlugin(three);".to_string(),
+            "<style>a{}\nb{}</style><style></style><style></style><link rel=\"stylesheet\" href=\"/mine/zed0RLOFY-.css\">\n",
+            "<style>q{}</style>[q{}]\n",
+        ),
+    ] {
+        let t = both_bundles_site(&config, &[
+            (
+                "index.njk",
+                "{% css %}a{}{% endcss %}{% css \"x\" %}b{}{% endcss %}<style>{% getBundle \"css\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\">\n",
+            ),
+            (
+                "other.njk",
+                "<style>{% getBundle \"css\" %}</style><style>q{}</style>[{% getBundle \"css\" %}]<style></style>\n",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap_or_default();
+        let got = (page("index.html"), page("other/index.html"));
+        if !o.status.success() || got != (index.to_string(), other.to_string()) {
+            wrong.push(format!("{config}\n got {got:?}\n {}", text(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// 11ty hands a template's `bundle` export to the bundle 3 manager (`addToPage`), so once `getBundle`
+/// reads bundle 1.x's lists it is never printed, in either form. With bundle 3 added last it is.
+/// Expected pages are real 11ty 3.1.8's (brrrty/corpus `probes/1071-r-*`).
+#[test]
+fn a_bundle_export_goes_to_the_manager_even_when_the_page_reads_bundle_1() {
+    if !has_node() {
+        return;
+    }
+    let webc = "c.addPlugin((c) => c.addPlugin(one)); c.addBundle(\"css\", { toFileDirectory: \"mine\" });";
+    let three_last = "c.addPlugin(one); c.addPlugin(three);";
+    let mut wrong = Vec::new();
+    for (config, expected) in [
+        (webc, "<p>x</p>[]"),
+        (three_last, "<p>x</p><style>e{}</style>[e{}]"),
+    ] {
+        for export in [
+            "{ css: \"e{}\" }",
+            "\"e{}\"",
+            "{ css: { default: \"e{}\" } }",
+        ] {
+            let page = format!(
+                "module.exports = class {{\n  data() {{ return {{ layout: \"l.njk\" }}; }}\n  get bundle() {{ return {export}; }}\n  render() {{ return \"<p>x</p>\"; }}\n}};\n"
+            );
+            let t = both_bundles_site(
+                config,
+                &[
+                    (
+                        "_includes/l.njk",
+                        "{{ content | safe }}<style>{% getBundle \"css\" %}</style>[{% getBundle \"css\" %}]",
+                    ),
+                    ("index.11ty.js", &page),
+                ],
+            );
+            let o = run(t.path(), "build");
+            let got = fs::read_to_string(t.path().join("_site/index.html")).unwrap_or_default();
+            if !o.status.success() || got != expected {
+                wrong.push(format!("{config} {export}\n got {got:?}\n {}", text(&o)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A feed's entry goes through the same order: a config transform sees the placeholder, and the
+/// entry gets the code after it (real 11ty 3.1.8 `renderTransforms`, probe `1147-feed`).
+#[test]
+fn a_config_transform_on_a_feed_entry_sees_a_selector_bundles_placeholder() {
+    if !has_node() {
+        return;
+    }
+    let cfg = config(
+        "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });\n  eleventyConfig.addTransform(\"own\", (s) => s.replace(\"<p>\", \"<p>own\" + (s.includes(\".page{}\") ? \":in \" : \":out \")));",
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"rss\", #{ type: \"atom\", output_path: \"/feed.xml\", collection: #{ name: \"posts\", limit: 0 }, metadata: #{ title: \"T\", subtitle: \"S\", language: \"en\", base: \"https://example.com/\", author: #{ name: \"A\" } } });\n",
+        ),
+        ("package.json", "{}"),
+        ("eleventy.config.js", &cfg),
+        (
+            "p.njk",
+            "---\ntags: posts\ntitle: Hi\ndate: 2024-01-02\n---\n<style>.page{}</style>\n<p>body</p><i>{% getBundle \"css\" %}</i>",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    assert_eq!(page, "\n<p>own:out body</p><i>.page{}</i>");
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+    assert!(
+        feed.contains("&lt;p&gt;own:out body&lt;/p&gt;&lt;i&gt;.page{}&lt;/i&gt;"),
+        "{feed}"
     );
 }

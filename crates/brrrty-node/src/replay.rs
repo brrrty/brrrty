@@ -265,6 +265,19 @@ enum Msg {
     Run(Arc<Calls>),
 }
 
+/// A replay's Node.
+#[derive(Default)]
+struct Live {
+    /// Its process id while it runs.
+    pid: Option<u32>,
+    /// It has been sent something that runs the site's code, which may be writing a file.
+    site_code: bool,
+}
+
+fn locked(live: &Mutex<Live>) -> std::sync::MutexGuard<'_, Live> {
+    live.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One of the replay check's workers, on a thread of its own.
 pub(crate) struct Handle {
     tx: Sender<Msg>,
@@ -272,9 +285,8 @@ pub(crate) struct Handle {
     /// When it was told to stop.
     stopped: Option<Instant>,
     result: Receiver<Result<Vec<u64>, Failure>>,
-    /// Its Node's process id while it runs, so a build that ends without
-    /// the check stops it at once.
-    live: Arc<Mutex<Option<u32>>>,
+    /// Its Node, so a build that ends without the check stops it.
+    live: Arc<Mutex<Live>>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -302,8 +314,8 @@ impl Drop for Handle {
         while self.thread.as_ref().is_some_and(|t| !t.is_finished()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pid) = *live {
+        let live = locked(&self.live);
+        if let Some(pid) = live.pid {
             crate::client::stop_pid(pid);
         }
     }
@@ -311,9 +323,15 @@ impl Drop for Handle {
 
 impl Handle {
     /// Ask it to stop, without waiting: it makes no more requests of the check's, and learns that
-    /// nothing more is coming.
+    /// nothing more is coming. One that hasn't run any of the site's code has nothing to finish: its
+    /// Node is killed.
     pub fn stop(&mut self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        let live = locked(&self.live);
+        if let Some(pid) = live.pid.filter(|_| !live.site_code) {
+            crate::client::stop_pid(pid);
+        }
+        drop(live);
         self.stopped.get_or_insert_with(Instant::now);
         self.tx = mpsc::channel().0;
     }
@@ -391,12 +409,10 @@ impl Handle {
 
     fn spawn(
         tx: Sender<Msg>,
-        work: impl FnOnce(&Mutex<Option<u32>>, &AtomicBool) -> Result<Vec<u64>, Failure>
-        + Send
-        + 'static,
+        work: impl FnOnce(&Mutex<Live>, &AtomicBool) -> Result<Vec<u64>, Failure> + Send + 'static,
     ) -> Handle {
         let (done, result) = mpsc::channel();
-        let live = Arc::new(Mutex::new(None));
+        let live = Arc::new(Mutex::new(Live::default()));
         let cancelled = Arc::new(AtomicBool::new(false));
         // Requests are parsed again here, and data may nest deep: a roomy
         // stack, as for replies.
@@ -517,7 +533,7 @@ fn work(
     boot: &Boot,
     orders: Orders,
     rx: Receiver<Msg>,
-    live: &Mutex<Option<u32>>,
+    live: &Mutex<Live>,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
@@ -525,15 +541,20 @@ fn work(
     }
     let mut w = Worker::start_as(&boot.node, &boot.root, boot.run_mode, Some(boot))
         .map_err(|e| runtime(format!("the replay check couldn't start Node: {e}")))?;
-    *live.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.pid());
+    *locked(live) = Live {
+        pid: Some(w.pid()),
+        site_code: false,
+    };
     // Node is starting; the first run's loads arrive when it has made them.
     let out = match rx.recv() {
         Ok(Msg::Loads(loads)) => {
-            let out = work_with(&mut w, &loads, orders, rx, cancelled);
+            let out = work_with(&mut w, &loads, orders, rx, live, cancelled);
             // Stopped in the middle of a write, it would leave the file empty, whether the check
             // is done or the build has no more use for it. A Node that can't answer has nothing
             // left to finish.
-            finish_writes(&mut w);
+            if locked(live).site_code {
+                finish_writes(&mut w);
+            }
             out
         }
         // The build ended without the check.
@@ -546,7 +567,7 @@ fn work(
         );
     }
     // Its process id is no longer this worker's once it is dropped.
-    *live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *locked(live) = Live::default();
     // Nothing of it is needed any more: no waiting for Node to wind down.
     w.stop();
     out
@@ -581,6 +602,7 @@ fn work_with(
     loads: &Loads,
     orders: Orders,
     rx: Receiver<Msg>,
+    live: &Mutex<Live>,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u64>, Failure> {
     if cancelled.load(Ordering::SeqCst) {
@@ -601,7 +623,7 @@ fn work_with(
     // (the first last) in the other: a rotation moves every module's
     // place, which the reverse leaves alone for the middle one.
     hide(w, &loads.missed, &loads.encoded)?;
-    let mut early = loads_reordered(w, loads, orders.reverse, cancelled).and_then(|()| {
+    let mut early = loads_reordered(w, loads, orders.reverse, live, cancelled).and_then(|()| {
         let begun = send(
             w,
             if loads.plain {
@@ -720,6 +742,7 @@ fn loads_reordered(
     w: &mut Worker,
     log: &Loads,
     reverse: bool,
+    live: &Mutex<Live>,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
     let feed = |r: &LoadRecord| r.clock.as_deref().unwrap_or("[]").to_string();
@@ -733,6 +756,27 @@ fn loads_reordered(
     };
     // A replay worker, handed no clock of its own: each load brings its own.
     send(w, r#"{"op":"feedClock","values":[]}"#, None)?;
+    // Reading through the config's files, a good part of its load, runs none of them.
+    let config = log
+        .loads
+        .iter()
+        .find(|r| r.text.starts_with(r#"{"op":"configLoad""#))
+        .and_then(|r| parse_reply(r.text.as_bytes()).ok());
+    if let Some(path) = config.as_ref().and_then(|c| c.get("path")) {
+        send(
+            w,
+            &json!({"op": "lookAhead", "path": path}).to_string(),
+            None,
+        )?;
+    }
+    {
+        // From here on it finishes what it writes. `stop` sets `cancelled` before it looks here.
+        let mut live = locked(live);
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(stopped());
+        }
+        live.site_code = true;
+    }
     // The config, its argument and the setup before the first template or data file load run
     // first, in the build's order, as they do before any module code in the build: a loader
     // the config registers (`import "tsx/esm"`) must be in place when a template imports.

@@ -168,13 +168,15 @@ function armHeld() {
   }, 50);
 }
 
-function out(text, hold = false) {
+// `body`: bytes that follow `text`.
+function out(text, hold = false, body = null) {
   // Not for long: Brrrty takes a slow reply for a stuck worker. A timer
   // sends what is held when the request after it waits on something (a
   // fetch): the next reply may be a while.
   if (hold && (held.length === 0 || realNow() - heldSince < 50)) {
     if (held.length === 0) heldSince = realNow();
     held.push(text);
+    if (body !== null) held.push(body);
     if (!quick) armHeld();
     return;
   }
@@ -182,11 +184,26 @@ function out(text, hold = false) {
     realClearTimeout(heldTimer);
     heldTimer = null;
   }
-  if (held.length) {
-    text = held.join("") + text;
+  if (held.length === 0) {
+    writeOut(Buffer.from(text, "utf8"));
+  } else {
+    let texts = "";
+    for (const part of held) {
+      if (typeof part === "string") {
+        texts += part;
+        continue;
+      }
+      writeOut(Buffer.from(texts, "utf8"));
+      texts = "";
+      writeOut(part);
+    }
     held = [];
+    writeOut(Buffer.from(texts + text, "utf8"));
   }
-  const bytes = Buffer.from(text, "utf8");
+  if (body !== null) writeOut(body);
+}
+
+function writeOut(bytes) {
   let done = 0;
   while (done < bytes.length) {
     try {
@@ -206,6 +223,17 @@ const LARGE_REPLY = 4096;
 // The last large reply of each computed function, by its handle.
 const lastLarge = new Map();
 
+// A reply whose `ok` is the text `raw`, which goes after the rest of it as it is (`<rest>&<raw>`
+// bytes): a page's text takes long to write as JSON, and to read again. Only where Brrrty asked for
+// it (`raw`), as no replay compares what isn't JSON.
+let rawReplies = 0;
+function frameRaw(kind, id, rest, clock, raw) {
+  rawReplies++;
+  const body = Buffer.from(raw, "utf8");
+  const clockText = clock && clock.length ? JSON.stringify(clock) : "";
+  out(`\x1eBRRRTY ${kind} ${id} ${Buffer.byteLength(clockText, "utf8")} ${Buffer.byteLength(rest, "utf8")}&${body.length}\n${clockText}${rest}`, HOLDS && queued > 0, body);
+}
+
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
 // function a call made, "s" for a reply of a call that provably neither
 // read nor changed state other calls share (see `touchesNoState`), "i"
@@ -217,6 +245,14 @@ const lastLarge = new Map();
 function frame(kind, id, obj, clock, slot) {
   // A value already encoded as JSON text goes in as it is.
   let json;
+  if (obj.rawText !== undefined) {
+    const { rawText, ...rest } = obj;
+    if (rawText.length >= LARGE_REPLY) {
+      frameRaw(kind, id, JSON.stringify(rest), clock, rawText);
+      return;
+    }
+    obj = { ...rest, okText: JSON.stringify(rawText) };
+  }
   if (obj.okText !== undefined) {
     const { okText, ...rest } = obj;
     const head = JSON.stringify(rest);
@@ -228,19 +264,22 @@ function frame(kind, id, obj, clock, slot) {
   // A large reply is kept, and named (`=slot`) where it comes again: a computed function that
   // describes the whole site (a graph, a file tree) gives the same on every page.
   let size = null;
-  if (slot !== undefined && json.length >= LARGE_REPLY) {
-    if (lastLarge.get(slot) === json) {
-      json = "";
-      size = `=${slot}`;
-    } else {
-      lastLarge.set(slot, json);
-      size = `${Buffer.byteLength(json, "utf8")}+${slot}`;
-    }
+  const large = json.length >= LARGE_REPLY;
+  if (slot !== undefined && large && lastLarge.get(slot) === json) {
+    json = "";
+    size = `=${slot}`;
+  }
+  // The length in bytes takes as long to find as the bytes do to make: those are made once.
+  const body = large && size === null ? Buffer.from(json, "utf8") : null;
+  if (slot !== undefined && body !== null) {
+    lastLarge.set(slot, json);
+    size = `${body.length}+${slot}`;
   }
   // A question goes at once: the worker waits for its answer.
   out(
-    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
+    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? body?.length ?? Buffer.byteLength(json, "utf8")}\n${clockText}${body === null ? json : ""}`,
     HOLDS && kind !== "q" && queued > 0,
+    body,
   );
 }
 
@@ -1552,6 +1591,7 @@ function sloppyRequires(source) {
   return names;
 }
 
+let lookedAhead = false;
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
   const texts = new Map();
@@ -1570,23 +1610,12 @@ function lookAhead(config) {
     if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
     return [];
   };
-  // A file that makes a function from text makes the build walk, and only one whose text has
-  // `Function(` can: those are looked for before any other file is parsed.
-  followLoads(
-    config,
-    textOf,
-    (step, source) => sloppyRequires(source),
-    (step, source) => {
-      if (!MAKES_FUNCTION.test(source) || (source.length > LARGE && PACKAGE_FILE.test(step.file))) return;
-      try {
-        if (sureFunction(treeOf(step.file, source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
-      } catch {
-        // It doesn't parse: what it loads is still looked at.
-      }
-    },
-  );
-  // Then by the text alone, which takes a small part of the time parsing does. Most sites that walk
+  // First by the text alone, which takes a small part of the time parsing does. Most sites that walk
   // have a file whose text shows why, and then nothing the other files hold matters.
+  const makers = [];
+  const noteMaker = (step, source) => {
+    if (MAKES_FUNCTION.test(source) && !(source.length > LARGE && PACKAGE_FILE.test(step.file))) makers.push(step);
+  };
   followLoads(config, textOf, (step, source) => {
     const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
@@ -1595,7 +1624,17 @@ function lookAhead(config) {
     if (strictEdits(ast) === null) return rulesOut(step);
     step.parsed = true;
     return sureLoads(ast);
-  });
+  }, noteMaker);
+  // A file that makes a function from text makes the build walk too, and only one whose text has
+  // `Function(` can: those are parsed before the rest.
+  for (const step of makers) {
+    if (unprovable !== null) break;
+    try {
+      if (sureFunction(treeOf(step.file, step.source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+    } catch {
+      // It doesn't parse.
+    }
+  }
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
       if (tooLarge(source, step.file)) return [];
@@ -1612,14 +1651,25 @@ function lookAhead(config) {
   if (watcher !== null) stopWatcher();
 }
 
+// What `resolveFrom` needs to find the file of an `import`, which may be another than a `require`
+// finds. Undefined on older Nodes, which can't be asked.
+function importConditions() {
+  if (!String(nodeModule._resolveFilename).includes("conditions")) return undefined;
+  return { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+}
+
+// The file that `name` is in `file`. Throws when there is none.
+function resolveFrom(file, name, conditions) {
+  // Asked directly: `require.resolve` drops the conditions once hooks are registered.
+  const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
+  return nodeModule._resolveFilename(name, parent, false, conditions);
+}
+
 // Go through the files the config is sure to load, in the order they load, until one rules out
 // freezing. `sloppy` is asked about each that isn't strict as written: what it loads. `each`, where
 // given, is told of every file first.
 function followLoads(config, textOf, sloppy, each) {
-  // What an `import` finds may be another file than what a `require` does:
-  // older Nodes can't be asked.
-  const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
-  const importing = { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+  const importing = importConditions();
   const seen = new Set();
   // Next to look at is the last one, so files come in the order they load.
   let left;
@@ -1657,17 +1707,15 @@ function followLoads(config, textOf, sloppy, each) {
     } catch {
       continue;
     }
-    // Asked directly: `require.resolve` drops the conditions once hooks are registered.
-    const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
     for (const name of names.reverse()) {
       const builtin = name.startsWith("node:") ? name : `node:${name}`;
       if (UNSEEN_BUILTINS.has(builtin)) {
         left.push({ file: builtin, name, from: step });
         continue;
       }
-      if (nodeModule.isBuiltin(name) || (step.module && !asksConditions && !name.startsWith("."))) continue;
+      if (nodeModule.isBuiltin(name) || (step.module && importing === undefined && !name.startsWith("."))) continue;
       try {
-        left.push({ file: nodeModule._resolveFilename(name, parent, false, step.module ? importing : undefined), name, from: step });
+        left.push({ file: resolveFrom(file, name, step.module ? importing : undefined), name, from: step });
       } catch {
         // Not there: the config's own load says so, if it gets to it.
       }
@@ -6134,6 +6182,8 @@ let callsSince = 0;
 // own, and what it misses is found the same way.
 const COMPARE_SHARE = 0.02;
 let compareMs = 0;
+// The longest of them (`BRRRTY_JS_TRACE`): the last one may go over the limit by as much.
+let longestCompare = 0;
 // The calls since the last walk, and since the prototypes were last compared.
 let unwalked = { calls: [], more: false };
 let uncompared = { calls: [], more: false };
@@ -6205,7 +6255,9 @@ function checkAfterCall(labelOf, key) {
       return;
     }
     uncompared = { calls: [], more: false };
-    compareMs += rawNow() - now;
+    const took = rawNow() - now;
+    compareMs += took;
+    longestCompare = Math.max(longestCompare, took);
   }
   const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
   if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
@@ -6731,7 +6783,31 @@ class Held {
     this.key = key;
     this.ranges = heldRanges;
     this.value = undefined;
+    // Its text is what this worker sent of a data file's value (see `ownText`).
+    this.own = false;
   }
+}
+
+// How many texts `ownText` kept.
+let ownTexts = 0;
+// From how many characters on a data file's value is kept as text.
+const OWN_MIN = 4096;
+
+// Keeps `text`, what Brrrty is sent of a data file's value, so that Brrrty needn't send it back for
+// a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
+// say all there is to the value, or is short.
+function ownText(text) {
+  if (text.length < OWN_MIN || /\{"\$(?![oun]")/.test(text)) return undefined;
+  heldTexts.set(`own ${ownTexts}`, text);
+  return ownTexts++;
+}
+
+// Such a value takes the ids from `req.id` on. It is made when something first reads it.
+function defineOwn(req) {
+  if (defProblem !== null) return;
+  const h = new Held(req.id, req.n, `own ${req.key}`);
+  h.own = true;
+  heldRanges.push(h);
 }
 // The texts, by the key Brrrty gave each.
 const heldTexts = new Map();
@@ -6748,14 +6824,17 @@ function openHeld(h) {
   heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
+  let end;
   nextObject = h.id;
   try {
     h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+    end = nextObject;
   } finally {
     nextObject = at;
   }
   // A value the worker forgot since: what is in it is as forgotten.
   if (!known) forget(h.value);
+  else if (h.own && end - h.id !== h.n) defProblem = `definition ${h.id} holds ${end - h.id} values, not ${h.n}`;
   return h.value;
 }
 
@@ -7038,7 +7117,11 @@ function fromMarker(w, tag, def) {
       const o = {};
       const id = def ? nextObject++ : -1;
       if (def) idOf.set(o, id);
-      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
+      for (const [k, x] of w.$o) {
+        // (`__proto__` is in it already.)
+        if ((x === null || typeof x !== "object") && !(k in o)) o[k] = x;
+        else place(o, k, decodeWire(x, def));
+      }
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -7470,12 +7553,13 @@ async function loadTemplate(req) {
   } else {
     made = await makeTemplate(req.path);
   }
-  const { inst, data } = made;
+  const { inst, data, waits } = made;
   const root = Object.assign({}, data);
   const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
   if (hasOwnText(inst)) reply.ownText = true;
+  if (req.layout === true) reply.load = waits ? "outside" : importTime(req.path);
   return reply;
 }
 
@@ -7497,16 +7581,16 @@ function customThisConfig() {
 // 11ty's resolved config: what Brrrty has of it, and `more`.
 function configStandIn(more, error, name) {
   const keys = {
-    dir: () => customConfig.dir,
+    dir: () => resolvedConfig("dir"),
     ignores: () => customConfig.ignores,
     // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
     javascriptFunctions: () => withBundleShortcodes(filterFunctions(AS_CALLED)),
-    pathPrefix: () => customConfig.pathPrefix,
+    pathPrefix: () => resolvedConfig("pathPrefix"),
     ...more,
   };
   // New in 11ty 3: before it, there is no such key.
   const absent = eleventyMajor() < 3 ? ["directories"] : [];
-  if (absent.length === 0) keys.directories = () => customConfig.directories;
+  if (absent.length === 0) keys.directories = () => resolvedConfig("directories");
   return standInFor(name, "11ty's `config`", keys, error, absent);
 }
 
@@ -7735,7 +7819,7 @@ function templateStandIn(entry, inputPath) {
 // matter and all. An extension with `read: false` has none.
 function templateInputContent(entry, inputPath, error) {
   const file = path.resolve(root, inputPath);
-  const virtual = virtualTemplates.find((t) => path.resolve(root, customConfig.directories.input, t.inputPath) === file);
+  const virtual = virtualTemplates.find((t) => path.resolve(root, resolvedConfig("directories").input, t.inputPath) === file);
   if (virtual) return virtual.content;
   if (entry.useJavaScriptImport || (!("read" in entry) && isJsAlias(entry))) throw error("the `inputContent` of a template 11ty runs as JavaScript");
   if ("read" in entry && !entry.read) return "";
@@ -7780,13 +7864,81 @@ async function makeTemplate(filePath) {
     throw invalidTemplate(`No JavaScript template returned from ${shown}. Did you assign module.exports (CommonJS) or export (ESM)?`);
   }
   let data;
+  let waits = false;
   if (inst && "data" in inst) {
-    data = await (typeof inst.data === "function" ? inst.data() : inst.data);
+    data = typeof inst.data === "function" ? inst.data() : inst.data;
+    waits = typeof data?.then === "function";
+    data = await data;
     if (typeof data !== "object") {
       throw invalidTemplate(`Invalid data format returned from ${shown}: typeof ${typeof data}`);
     }
   }
-  return { inst, data };
+  return { inst, data, waits };
+}
+
+// Whether a module's tree has an `await` outside its functions.
+function awaitsAtTop(node) {
+  if (node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(awaitsAtTop);
+  if (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)) return true;
+  if (node.type === "VariableDeclaration" && node.kind === "await using") return true;
+  if (/Function/.test(node.type)) return false;
+  return Object.values(node).some(awaitsAtTop);
+}
+
+// What the modules imported at the top of the script `file` are named, or null when it has a
+// top-level `await`. Throws when it can't be read or parsed.
+function topImports(file) {
+  const acorn = acornParser();
+  const source = readFileRaw(file, "utf8");
+  // Most files of a package need no parsing.
+  if (!/\b(?:import|from|await)\b/.test(source)) return [];
+  const ext = path.extname(file);
+  // As Node tells the two apart: a `.js` file that no package.json calls a module is one if it
+  // doesn't parse as a script. In a module `await (x)` waits, in a script it's a call.
+  if (ext === ".cjs") return [];
+  if (ext === ".js" && !moduleFolder(path.dirname(file))) {
+    try {
+      acorn.parse(source, SCRIPT);
+      return [];
+    } catch {
+      // Not a script.
+    }
+  }
+  const tree = acorn.parse(source, { ...SCRIPT, sourceType: "module" });
+  if (awaitsAtTop(tree)) return null;
+  // `import` and `export ... from` are at the top level, and only they have a `source` there.
+  return tree.body.filter((node) => node.source).map((node) => node.source.value);
+}
+
+// What importing the script `file` waits for (`LoadTime` in brrrty-js): undefined for the file
+// alone, "longer" for modules it imports, "outside" where one of them may wait for a timer, the
+// disk or the network, or can't be told not to. `require()` and `import()` in a function don't count.
+const MOST_IMPORTED = 200;
+function importTime(file) {
+  const conditions = importConditions();
+  const seen = new Set([file]);
+  let imports = false;
+  try {
+    // Files added on the way are looked at too.
+    for (const at of seen) {
+      if (seen.size > MOST_IMPORTED) return "outside";
+      const ext = path.extname(at);
+      if (ext === ".json") continue;
+      if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") return "outside";
+      const names = topImports(at);
+      if (names === null) return "outside";
+      for (const name of names) {
+        imports = true;
+        if (nodeModule.isBuiltin(name)) continue;
+        if (conditions === undefined && !name.startsWith(".")) return "outside";
+        seen.add(resolveFrom(at, name, conditions));
+      }
+    }
+  } catch {
+    return "outside";
+  }
+  return imports ? "longer" : undefined;
 }
 
 // One line from Brrrty's answers pipe, waiting for it.
@@ -8144,7 +8296,7 @@ function addExportsToBundles(inst, url) {
     const key = managers[name].getBundleExportKey?.();
     if (!key || !inst[key]) continue;
     const value = inst[key];
-    const add = (code, bucket) => askFilter(`bundle:${name}`, [code, bucket, url]);
+    const add = (code, bucket) => managers[name].addToPage(url, code, bucket);
     if (typeof value === "string") {
       add(value, undefined);
     } else if (typeof value === "object") {
@@ -9467,7 +9619,7 @@ function callFunction(req) {
   if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
-  const free = touchesNoState(fn, args);
+  const free = touchesNoState(fn, args, req.proven === true);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -9486,7 +9638,7 @@ function callFunction(req) {
   }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
-  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
+  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);
@@ -9769,6 +9921,8 @@ function callReply(r) {
   const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
   const lists = { took, resorted, outdated, mixed, changedGiven, noted };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
+  // Text, and asked for as it is (`raw`).
+  if (r.okText === undefined) return { rawText: r.value, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
@@ -9807,7 +9961,8 @@ function setOnPage(p, key, value) {
 // The steps of a page with computed data. None waits where the site's function gives nothing to
 // wait for, so that `quickCall` answers them in one turn.
 function pageOpen(req) {
-  const data = fromWire(req.data);
+  // (Where writes to it are followed, what is in it has to be known.)
+  const data = writesFollowed ? fromWire(req.data) : argumentUnopened(req.data);
   const under = setTraps(data, req.traps);
   // The computed names the template's data doesn't have: on a
   // paginated page their values are the values themselves.
@@ -10012,6 +10167,8 @@ async function handle(req) {
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
+      const own = req.keep === true ? ownText(text) : undefined;
+      if (own !== undefined) fixed.own = own;
       return { okText: text, ...fixed };
     }
     case "frontMatter": {
@@ -10188,6 +10345,10 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    // Done before the request ran. The order check asks for it apart from the config's load: until that,
+    // no code of the site has run, and it can be stopped at once.
+    case "lookAhead":
+      return { ok: null };
     case "asWritten": {
       // The replay check of a build that walks: nothing is frozen, so there
       // is nothing a file loaded as strict would help to see, nor anything
@@ -10238,13 +10399,14 @@ async function handle(req) {
         const last = at === fns.length - 1;
         let r;
         try {
-          r = await runOnce(fn, { ...self }, given, "await", null, null, null, "refuse", !last);
+          r = await runOnce(fn, { ...self }, given, "await", null, null, null, "refuse", !last || req.raw === true);
         } catch (e) {
           return { ...failedReply(e), at };
         }
         if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
+        if (last) return { rawText: r.value, at };
         checkAfterCall(() => describeFn(fn), fn);
         given[0] = r.value;
         given.length = Math.min(given.length, 2);
@@ -10365,9 +10527,15 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         if (pageSteps.atOnce + pageSteps.waited > 0) process.stderr.write(`note: ${pageSteps.atOnce} steps of pages with computed data were answered at once, ${pageSteps.waited} waited\n`);
+        if (provenCalls > 0) process.stderr.write(`note: ${provenCalls} calls of proven functions were answered at once\n`);
+        if (rawReplies > 0) process.stderr.write(`note: ${rawReplies} results came back as they are\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
+        if (callsSince > 0) {
+          const us = (ms) => Math.ceil(ms * 1000);
+          process.stderr.write(`note: comparing them took ${us(compareMs)} us, ${us(longestCompare)} us at most at once, of the ${us(rawNow() - callsSince)} us since the first call\n`);
+        }
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
@@ -10433,9 +10601,12 @@ async function handle(req) {
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
-      if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
-      if (req.transform !== true && looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
-      return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
+      // A transform runs once a page: there are no calls to save, and the check runs it again.
+      if (req.transform === true) return { ok: isPureFunction(getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) === true };
+      if (isPureFunction(getHandle(req.handle), req.prove === true) === UNPROVEN) return { ok: UNPROVEN };
+      if (takesDates(getHandle(req.handle))) return { ok: "dates" };
+      if (looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
+      return { ok: isPureFunction(getHandle(req.handle)) };
     case "startsApart":
       return { okText: JSON.stringify(await startsApart(req.handles)) };
     case "describe":
@@ -10602,7 +10773,7 @@ let running = false;
 // The requests of one ticket run one after another, so their replies are in order.
 const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "placeOf", "renderOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
-const LIGHT = new Set(["def", "held", "link", "content"]);
+const LIGHT = new Set(["def", "held", "own", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
@@ -10770,8 +10941,54 @@ function quickly(run) {
   }
 }
 
+// How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
+let provenCalls = 0;
+// Thrown where a proven function gives a function.
+const NOT_PLAIN = new Error("gives a function");
+const refuseFunctions = () => {
+  throw NOT_PLAIN;
+};
+
+// Answers a call of a function proven to use only its arguments (`isPureFunction`), which Brrrty
+// says are plain values. Such a call reads and changes nothing else, so nothing has to be looked at
+// before or after it, which for a small function costs many times what it does itself. False where
+// that isn't all there is to it, or the function throws: it is then called as any other, which for
+// such a function is the same as if this call had not been.
+function provenCall(req) {
+  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.t !== undefined && req.t === staleTicket) return false;
+  // What something left running did is found before the next call.
+  if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0) return false;
+  const fn = handles[req.handle];
+  if (isPureFunction(fn) !== true) return false;
+  const args = [];
+  let shared = false;
+  for (const a of req.args) {
+    if (a === null || typeof a !== "object") {
+      args.push(a);
+      continue;
+    }
+    // One sent with the call itself is read in place, and couldn't be read again.
+    const v = typeof a.$R === "number" ? objectAt(a.$R) : undefined;
+    if (v === undefined || !readsArgumentsOnly(fn)) return false;
+    args.push(v);
+    shared = true;
+  }
+  let text;
+  try {
+    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+  } catch {
+    return false;
+  }
+  provenCalls++;
+  frame(shared ? "r" : "s", req.id, { okText: text }, null);
+  checkTimeZone(() => describeFn(fn));
+  return true;
+}
+
 // Runs the request. What ends it, or nothing when it ends by itself later.
 function startQuick(req) {
+  if (req.atOnce === true && provenCall(req)) return undefined;
   if (req.t !== undefined && req.t === staleTicket) {
     frame("r", req.id, { stale: true }, null);
     return undefined;
@@ -10847,6 +11064,10 @@ async function handleRequest(req, after) {
       heldTexts.set(req.key, req.text);
       return;
     }
+    if (req.op === "own") {
+      defineOwn(req);
+      return;
+    }
     if (req.op === "link") {
       setLinks(req);
       return;
@@ -10878,7 +11099,8 @@ async function handleRequest(req, after) {
     // While the watcher starts.
     // A worker started walking has nothing to look for.
     if (req.op === "configLoad" && process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: Node and the worker were ready in ${Math.round(rawNow())} ms\n`);
-    if (req.op === "configLoad" && !walkOnly) {
+    if ((req.op === "configLoad" || req.op === "lookAhead") && !walkOnly && !lookedAhead) {
+      lookedAhead = true;
       const started = rawNow();
       lookAhead(req.path);
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
@@ -10946,6 +11168,8 @@ function beginRequest(req, overlapped) {
 }
 
 // Sends the reply of a request and looks at what it left.
+const gaveValue = (reply) => reply.okText !== undefined || reply.rawText !== undefined;
+
 function endRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
   if (req.op !== "call" && req.op !== "renderOver") codeRan++;
@@ -10957,7 +11181,7 @@ function endRequest(req, run, reply) {
   s.onto = null;
   if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
   if (lost !== null && lost.log.length) {
-    const succeeded = reply.okText !== undefined;
+    const succeeded = gaveValue(reply);
     reply.lost = lostWrites(lost, succeeded);
     if (!succeeded) {
       // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
@@ -11014,10 +11238,10 @@ function endRequest(req, run, reply) {
   }
   // Only a plain result: what the proof says is about the function's own text, not a throw, a
   // refusal, or a clock, random value or item the call turned out to read.
-  const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
+  const stateFree = s.stateFree && gaveValue(reply) && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
   // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
   // follows the time.
-  const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
+  const imageOnly = s.imageOnly && gaveValue(reply) && reply.itemReads === undefined && reply.itemTraps === undefined;
   const kind = s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r";
   if (s.imageMisses !== null) {
     for (const p of s.imageMisses) countMiss(kind === "i" ? fileMisses.images : fileMisses.counts, p);

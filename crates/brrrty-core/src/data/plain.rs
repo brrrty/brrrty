@@ -444,13 +444,25 @@ impl<'a> Run<'a> {
                     }
                     (o.get(key).cloned(), format!("{path}.{key}"))
                 }
+                // An item by its place. A list Node has its own of may be in another order there.
+                (Value::Array(items), Some(path)) => {
+                    let Some(at) = brrrty_js::array_index(key) else {
+                        return Err(Stop::Unknown);
+                    };
+                    if self.data.set_whole.contains(&path)
+                        || traps::is_held_list(Arc::as_ptr(&items) as usize)
+                    {
+                        return Err(Stop::Unknown);
+                    }
+                    (items.get(at as usize).cloned(), format!("{path}[{key}]"))
+                }
                 (v, _) if optional && nullish(&v) => return Err(Stop::Short),
                 // 11ty's proxy hands a function these as they are: it doesn't see the read.
                 (Value::String(_) | Value::Number(_) | Value::Bool(_), _) if bare => {
                     return Ok((Value::Undefined, None));
                 }
-                // A list has members of its own, and reading one of nothing throws.
-                // value-wildcard-ok: Node reads whatever isn't a plain object
+                // Reading a member of nothing throws.
+                // value-wildcard-ok: Node reads whatever isn't a plain object or a list
                 _ => return Err(Stop::Unknown),
             },
         };

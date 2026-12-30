@@ -237,6 +237,9 @@ pub(crate) struct Table {
     held: HashMap<Arc<str>, u32>,
     /// By key of the pages' data, the last value sent as text, when it was [`plain`].
     last_held: HashMap<String, Held>,
+    /// The values the data files gave that the worker can make again by itself, with the key of
+    /// the text it has of each (see [`Writer::own`]).
+    pub own: ByAddress<u32>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
@@ -812,6 +815,11 @@ impl Writer<'_> {
     /// `name` is its key: on most pages it is the same as on the page before, which is seen without
     /// writing it.
     fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
+        // One the worker has already (a data file's, which the pages share) is referred to by its
+        // id: nothing of it is compared or written.
+        if ptr_of(x).is_some_and(|p| self.table.ids.contains_key(&p)) {
+            return self.value(x, Place::Definition, out);
+        }
         let ids = self.table.flags.len();
         let of = copies::original(x);
         if let Some(last) = self.table.last_held.get_mut(name)
@@ -957,8 +965,41 @@ impl Writer<'_> {
         self.added.dynamic.sort_unstable();
     }
 
+    /// Define `v` (at address `p`), which a data file gave, as what the worker sent then:
+    /// `{"op":"own","id":id,"n":n,"key":key}`. The worker makes the value when something first
+    /// reads it there, and most of a site's data no function reads. `None` where it isn't such a
+    /// value, or something is known of it that the text doesn't say.
+    fn own(&mut self, v: &Value, p: usize) -> Option<u32> {
+        let key = *self.table.own.get(address(v)?)?;
+        let mut parts = Vec::new();
+        if brrrty_js::traps::is_everybodys(p) || !plain(v, &ByObject::read(), &mut parts) {
+            return None;
+        }
+        let id = self.table.flags.len() as u32;
+        let root = self.root.replace(id);
+        let numbered = self.number(&parts);
+        self.root = root;
+        if !numbered {
+            return None;
+        }
+        self.table.holds.push(v.clone());
+        let n = parts.len();
+        let line = Line::new(
+            Arc::from(format!(
+                "{{\"op\":\"own\",\"id\":{id},\"n\":{n},\"key\":{key}}}"
+            )),
+            0,
+        );
+        self.table.lines.push(line.clone());
+        self.added.lines.push(line);
+        Some(id)
+    }
+
     /// Define `v` (at address `p`) in a line of its own.
     fn define(&mut self, v: &Value, p: usize) -> Result<u32, String> {
+        if let Some(id) = self.own(v, p) {
+            return Ok(id);
+        }
         let id = self.table.flags.len() as u32;
         let (root_before, needs_before) = (self.root, std::mem::take(&mut self.needs));
         self.root = Some(id);
@@ -1485,6 +1526,23 @@ mod tests {
                 assert_eq!(out, format!("{{\"$R\":{}}}", 1 + n * 44 + 2 + at));
             }
         }
+    }
+
+    /// Pages that hold one list or object, as they hold what a data file gave: it crosses with the
+    /// first of them, and the others only refer to it, without looking through it (a large one
+    /// times many pages is the build).
+    #[test]
+    fn a_large_value_pages_share_crosses_once_and_is_not_looked_through_again() {
+        const PAGES: usize = 20;
+        let shared = value(graph());
+        let pages: Vec<Value> = (0..PAGES).map(|n| page_with(n, shared.clone())).collect();
+        COMPARED.with(|c| c.set(0));
+        let lines = sent(&mut Table::default(), &Value::Array(Arc::new(pages)));
+        assert_eq!(lines.len(), 2, "its text, then the list");
+        assert_eq!(lines.concat().matches("\"id\":39,").count(), 1);
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), 1);
+        assert_eq!(lines[1].matches("\"graph\":{\"$R\":").count(), PAGES - 1);
+        assert_eq!(COMPARED.with(|c| c.get()), 0);
     }
 
     /// The reader of Node's replies knows which values are copies of one another.

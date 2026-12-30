@@ -204,6 +204,23 @@ pub struct LoadedTemplate {
     pub data: Decoded,
     /// The instance turns into text its own way (`toString`, ...), not as `[object Object]`.
     pub own_text: bool,
+    /// For a layout: what loading it waits for.
+    pub load: LoadTime,
+}
+
+/// What loading a JavaScript layout waits for, which decides where 11ty adds its pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LoadTime {
+    /// Its own file only: a known number of microtasks.
+    #[default]
+    Known,
+    /// Modules it imports too, none of which awaits as it loads: more microtasks, but still no
+    /// wait for the disk or a timer.
+    Longer,
+    /// Maybe a timer, the disk or the network: a promise in its data, or a top-level `await` in it
+    /// or in a module it imports (or in one that can't be read). So it may also be done after what
+    /// waits for the disk.
+    Outside,
 }
 
 /// What `render_string` renders: a string or, for a permalink call on a page with no permalink,
@@ -364,6 +381,9 @@ pub enum Purity {
     /// Its text only looks up the template's variable named by its argument, as
     /// `this.getVariables()[name]`: it follows the arguments and what that variable holds.
     LooksUp,
+    /// It may be proven, but that takes the debugger and a parse of its file: ask with `prove` once
+    /// the calls it would have saved took longer.
+    Unproven,
 }
 
 /// With more orders than this to start the computed functions in, they aren't checked (see
@@ -464,7 +484,8 @@ pub trait JsRuntime: Send {
         None
     }
     /// Whether the same arguments always give `f`'s same result, and how that is known.
-    fn purity(&mut self, _f: FnHandle) -> Purity {
+    /// Without `prove` it is only looked at when that is quick ([`Purity::Unproven`]).
+    fn purity(&mut self, _f: FnHandle, _prove: bool) -> Purity {
         Purity::Unknown
     }
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was

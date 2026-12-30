@@ -17,8 +17,8 @@ use brrrty_js::functions::{Link, Vars, VarsThis};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
-    JsError, JsResult, JsRuntime, LoadedTemplate, Op, PageId, PageStep, PathPart, Pending, Purity,
-    Refusal, RuntimeFailure, Settle, TemplateId, This, Waited,
+    JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep, PathPart,
+    Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, Waited,
 };
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
@@ -35,6 +35,8 @@ const WORKER_SOURCE: &str = concat!(
     include_str!("worker/encode.mjs"),
     "\n",
     include_str!("worker/proxy.mjs"),
+    "\n",
+    include_str!("worker/harmless.mjs"),
     "\n",
     include_str!("worker/config.mjs"),
     "\n",
@@ -68,6 +70,18 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/main.mjs"),
 );
+
+/// The config methods that never change the pages a build writes (`worker/harmless.mjs`, which
+/// the worker reads as well).
+pub fn harmless_methods() -> &'static [&'static str] {
+    static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        include_str!("worker/harmless.mjs")
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect()
+    });
+    &NAMES
+}
 
 /// The file name of the worker's source. Stack frames in it are the
 /// worker's own, not the site's: `[eval` in older Node, this now.
@@ -795,6 +809,8 @@ pub struct Worker {
     /// load's reply said so.
     fixed: HashSet<(bool, PathBuf)>,
     last_fixed: bool,
+    /// The key of the text the worker has kept of what the last load gave.
+    last_own: Option<u32>,
     /// The data files with a function that waited (see [`JsRuntime::waited`]).
     waited: HashSet<PathBuf>,
     /// See [`JsRuntime::made_anew`].
@@ -829,6 +845,9 @@ pub struct Worker {
     ahead: Option<Ahead>,
     /// The renders whose last call the replay check leaves out.
     ends_free: HashSet<u64>,
+    /// The functions proven after calls of theirs were made. Each request to call one says so, for
+    /// the replays, which don't prove any.
+    proven_late: HashSet<FnHandle>,
     /// [`Worker::missed_files`] the replays were sent with the calls so far.
     calls_missed: Vec<Json>,
     /// A call changed a value the worker kept.
@@ -874,8 +893,8 @@ pub struct Worker {
     /// How long a request may take before the worker is given up on (the
     /// replay check's workers only).
     pub(crate) deadline: Option<Duration>,
-    /// The template id of the last `templateLoad` reply, and whether it said `ownText`.
-    last_template: Option<(u64, bool)>,
+    /// The template id of the last `templateLoad` reply, whether it said `ownText`, and its `load`.
+    last_template: Option<(u64, bool, LoadTime)>,
     next_ticket: u64,
     sent_vars: SentVars,
     lent: LentLists,
@@ -1486,6 +1505,7 @@ impl Worker {
             earlier: None,
             fixed: HashSet::new(),
             last_fixed: false,
+            last_own: None,
             waited: HashSet::new(),
             made_anew: HashSet::new(),
             table: Table::with_refs(refs),
@@ -1501,6 +1521,7 @@ impl Worker {
             planning: Ok(Vec::new()),
             ahead: None,
             ends_free: HashSet::new(),
+            proven_late: HashSet::new(),
             calls_missed: Vec::new(),
             dropped: false,
             phase: Phase::Loading,
@@ -1996,13 +2017,25 @@ impl Worker {
             if req.op == "templateLoad" {
                 self.last_template = frame.as_ref().and_then(|f| {
                     let id = f.head.get("template").and_then(Json::as_u64)?;
-                    Some((id, f.head.get("ownText").is_some()))
+                    Some((
+                        id,
+                        f.head.get("ownText").is_some(),
+                        match f.head.get("load").and_then(Json::as_str) {
+                            None => LoadTime::Known,
+                            Some("longer") => LoadTime::Longer,
+                            Some(_) => LoadTime::Outside,
+                        },
+                    ))
                 });
             }
             if req.op == "load" {
                 self.last_fixed = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("fixed").is_some());
+                self.last_own = frame
+                    .as_ref()
+                    .and_then(|f| f.head.get("own").and_then(Json::as_u64))
+                    .and_then(|key| u32::try_from(key).ok());
                 if let (Some(f), Some(path)) = (&frame, &req.path)
                     && f.head.get("waited").is_some()
                 {
@@ -2392,6 +2425,10 @@ impl Worker {
                 if safe_string != "keep" {
                     let _ = write!(text, ",\"safeString\":\"{safe_string}\"");
                 }
+                // A transform's page. Nothing compares the reply where the calls aren't run again.
+                if !self.order_check && matches!(this, This::Value(_)) {
+                    text.push_str(",\"raw\":true");
+                }
                 match this {
                     This::Value(v) => {
                         text.push_str(",\"this\":");
@@ -2515,6 +2552,12 @@ impl Worker {
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
+                if self.proven_late.contains(&f) {
+                    text.push_str(",\"proven\":true");
+                }
+                if context.proven {
+                    text.push_str(",\"atOnce\":true");
+                }
                 // A filter in a computed value's text: the worker says what it wrote onto pages.
                 if brrrty_js::traps::computed_page().is_some() {
                     text.push_str(",\"computed\":true");
@@ -2621,7 +2664,11 @@ impl Worker {
                     }
                     self.table.argument(a, true, &mut text, &mut added)?;
                 }
-                text.push_str("]}");
+                text.push(']');
+                if !self.order_check {
+                    text.push_str(",\"raw\":true");
+                }
+                text.push('}');
                 let req = Request {
                     added,
                     ..Request::new("chain", text)
@@ -2992,7 +3039,7 @@ impl Worker {
         let mux = self.mux.clone();
         let got = mux.next(&self.replies, what, wait, self.deadline);
         if let Ok(f) = &got {
-            self.largest_reply = self.largest_reply.max(f.body.len());
+            self.largest_reply = self.largest_reply.max(f.body.len()).max(f.crossed);
         }
         got.map_err(|why| self.fail(&why))
     }
@@ -4097,10 +4144,11 @@ impl Worker {
         );
         match r {
             JsResult::Ok(data) => match self.last_template {
-                Some((id, own_text)) => JsResult::Ok(LoadedTemplate {
+                Some((id, own_text, load)) => JsResult::Ok(LoadedTemplate {
                     id: TemplateId(id),
                     data,
                     own_text,
+                    load,
                 }),
                 None => JsResult::Failed(self.fail("templateLoad gave no template id")),
             },
@@ -4159,6 +4207,10 @@ impl JsRuntime for Worker {
             t.push_str(",\"path\":");
             crate::wire::string(t, &file.to_string_lossy());
             let _ = write!(t, ",\"call\":{call}");
+            // (The replay check's workers have no such texts.)
+            if !self.order_check {
+                t.push_str(",\"keep\":true");
+            }
         });
         let r = self.request(
             Request {
@@ -4170,6 +4222,9 @@ impl JsRuntime for Worker {
         if let JsResult::Ok(d) = &r {
             if self.last_fixed {
                 self.fixed.insert(key.clone());
+            }
+            if let Some(own) = self.last_own.take() {
+                self.table.own.keep(&d.value, own);
             }
             self.last_loaded.insert(key, d.clone());
         }
@@ -4361,18 +4416,26 @@ impl JsRuntime for Worker {
         matches!(d.value, Value::Array(_)).then_some(d.value)
     }
 
-    fn purity(&mut self, f: FnHandle) -> Purity {
+    fn purity(&mut self, f: FnHandle, prove: bool) -> Purity {
         let text = op_text("isPure", |t| {
-            let _ = write!(t, ",\"handle\":{}", f.0);
+            let _ = write!(t, ",\"handle\":{},\"prove\":{prove}", f.0);
         });
         let JsResult::Ok(d) = self.request(Request::new("isPure", text), "a function's purity")
         else {
             return Purity::Unknown;
         };
+        if prove
+            && (matches!(d.value, Value::Bool(true))
+                || matches!(&d.value, Value::String(s) if &**s == "dates"))
+        {
+            self.proven_late.insert(f);
+        }
         if matches!(d.value, Value::Bool(true)) {
             Purity::Proven
         } else if matches!(&d.value, Value::String(s) if &**s == "declared") {
             Purity::Declared
+        } else if matches!(&d.value, Value::String(s) if &**s == "unproven") {
+            Purity::Unproven
         } else if matches!(&d.value, Value::String(s) if &**s == "dates") {
             Purity::ProvenDates
         } else if matches!(&d.value, Value::String(s) if &**s == "lookup") {
@@ -5278,18 +5341,35 @@ enum BodyAt {
     Here(usize, Option<u32>),
     /// The one kept in the slot, again.
     Again(u32),
+    /// The reply without its value, so many bytes long, then the value: text, as it is.
+    Text(usize, usize),
 }
 
 impl BodyAt {
-    /// `12`, `5000+3` (kept in slot 3) or `=3` (what slot 3 has).
+    /// `12`, `5000+3` (kept in slot 3), `=3` (what slot 3 has) or `2&5000` (text after it).
     fn parse(s: &str) -> Option<BodyAt> {
         if let Some(slot) = s.strip_prefix('=') {
             return Some(BodyAt::Again(slot.parse().ok()?));
+        }
+        if let Some((rest, text)) = s.split_once('&') {
+            return Some(BodyAt::Text(rest.parse().ok()?, text.parse().ok()?));
         }
         Some(match s.split_once('+') {
             Some((len, slot)) => BodyAt::Here(len.parse().ok()?, Some(slot.parse().ok()?)),
             None => BodyAt::Here(s.parse().ok()?, None),
         })
+    }
+}
+
+/// A value that is text and nothing else.
+fn plain_text(text: String) -> Decoded {
+    Decoded {
+        value: Value::String(text.into()),
+        functions: Vec::new(),
+        refused: Vec::new(),
+        safe: false,
+        buffer: false,
+        kept: false,
     }
 }
 
@@ -5350,6 +5430,7 @@ fn note_early(early: Result<usize, &'static str>, rendered: &str) {
 }
 
 /// Read `\x1eBRRRTY <kind> <id> <clock length> <body length>\n<clock><body>`
+/// (see [`BodyAt`] for the body's length)
 /// frames until Node closes its output. Anything else is a protocol error,
 /// sent once.
 fn read_frames(
@@ -5414,9 +5495,15 @@ fn read_frames_to(
                 .map_err(|e| format!("a cut-off reply: {e}"))?;
             String::from_utf8(bytes).map_err(|_| "a reply that isn't UTF-8".to_string())
         };
+        let mut plain = None;
         let parts = read(clock_len).and_then(|c| {
             let body: Arc<str> = match body_at {
                 BodyAt::Here(len, _) => read(len)?.into(),
+                BodyAt::Text(rest, text) => {
+                    let rest = read(rest)?.into();
+                    plain = Some(read(text)?);
+                    rest
+                }
                 BodyAt::Again(slot) => match large.get(&slot) {
                     Some(l) => l.body.clone(),
                     None => return Err("a reply that repeats one never sent".to_string()),
@@ -5448,7 +5535,7 @@ fn read_frames_to(
         // A copy of what the same text gave before, where that is the same as reading it again.
         let again = match body_at {
             BodyAt::Again(slot) => large.get(&slot).and_then(Large::copy),
-            BodyAt::Here(..) => None,
+            BodyAt::Here(..) | BodyAt::Text(..) => None,
         };
         let read = match again {
             Some((head, ok)) => Ok((head, decode_ok.then_some(Ok(ok)))),
@@ -5458,9 +5545,12 @@ fn read_frames_to(
             }
             None => parse_reply(body.as_bytes()).map(|mut head| {
                 let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-                let ok = value.as_ref().map(|v| {
-                    decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
-                });
+                let ok = match plain.take() {
+                    Some(text) => Some(Ok(plain_text(text))),
+                    None => value.as_ref().map(|v| {
+                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                    }),
+                };
                 (head, ok)
             }),
         };
@@ -5487,6 +5577,7 @@ fn read_frames_to(
                 + match body_at {
                     BodyAt::Here(len, _) => len,
                     BodyAt::Again(_) => 0,
+                    BodyAt::Text(rest, text) => rest + text,
                 },
             clock: (!clock.is_empty()).then(|| clock.into_boxed_str()),
             made: kind == "f",
@@ -5696,6 +5787,39 @@ mod encode_refused {
 
 #[cfg(test)]
 mod source {
+    use std::process::{Command, Stdio};
+
+    /// What 11ty does with a call made after its config is made is written down for every method of
+    /// the recorder that registers something (`AFTER_MERGE` in `config.mjs`, or the list of
+    /// harmless ones), never assumed, and in one place.
+    #[test]
+    fn every_registering_method_says_what_a_late_call_does() {
+        if Command::new("node").arg("--version").output().is_err() {
+            assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+            return;
+        }
+        let ask = "\nconst names = configRecorder().registering();\n\
+                 fs.writeSync(1, JSON.stringify([names.length > 50, names.filter((n) => !Object.hasOwn(AFTER_MERGE, n) && !HARMLESS.has(n)), Object.keys(AFTER_MERGE).filter((n) => HARMLESS.has(n))]));\n\
+                 process.exit(0);\n";
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("ask.mjs");
+        std::fs::write(&file, format!("{}{ask}", super::worker_source())).unwrap();
+        let out = Command::new("node")
+            .arg(&file)
+            .current_dir(t.path())
+            .env("ELEVENTY_ROOT", t.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            said,
+            "[true,[],[]]",
+            "methods in neither AFTER_MERGE nor HARMLESS, then methods in both\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// The comments are left out of what Node runs, each leaving its
     /// line behind, so a line number in a stack trace is the file's.
     #[test]
