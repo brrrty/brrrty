@@ -789,6 +789,8 @@ pub struct Worker {
     /// load's reply said so.
     fixed: HashSet<(bool, PathBuf)>,
     last_fixed: bool,
+    /// The key of the text the worker has kept of what the last load gave.
+    last_own: Option<u32>,
     /// The data files with a function that waited (see [`JsRuntime::waited`]).
     waited: HashSet<PathBuf>,
     /// See [`JsRuntime::made_anew`].
@@ -1480,6 +1482,7 @@ impl Worker {
             earlier: None,
             fixed: HashSet::new(),
             last_fixed: false,
+            last_own: None,
             waited: HashSet::new(),
             made_anew: HashSet::new(),
             table: Table::with_refs(refs),
@@ -1971,6 +1974,10 @@ impl Worker {
                 self.last_fixed = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("fixed").is_some());
+                self.last_own = frame
+                    .as_ref()
+                    .and_then(|f| f.head.get("own").and_then(Json::as_u64))
+                    .and_then(|key| u32::try_from(key).ok());
                 if let (Some(f), Some(path)) = (&frame, &req.path)
                     && f.head.get("waited").is_some()
                 {
@@ -4094,6 +4101,10 @@ impl JsRuntime for Worker {
             t.push_str(",\"path\":");
             crate::wire::string(t, &file.to_string_lossy());
             let _ = write!(t, ",\"call\":{call}");
+            // (The replay check's workers have no such texts.)
+            if !self.order_check {
+                t.push_str(",\"keep\":true");
+            }
         });
         let r = self.request(
             Request {
@@ -4105,6 +4116,9 @@ impl JsRuntime for Worker {
         if let JsResult::Ok(d) = &r {
             if self.last_fixed {
                 self.fixed.insert(key.clone());
+            }
+            if let Some(own) = self.last_own.take() {
+                self.table.own.keep(&d.value, own);
             }
             self.last_loaded.insert(key, d.clone());
         }

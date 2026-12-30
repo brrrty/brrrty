@@ -780,7 +780,7 @@ fn what_a_data_file_gave_is_not_sent_back_to_node() {
         .collect();
     assert_eq!(
         said[0],
-        "3000 d1 false 1,2,name,in,text {\"1\":0,\"name\":\"\u{e9} \\\"3\\\"\",\"in\":{\"deep\":[\"d3\",null,null]},\"te"
+        "3000 d1 false 1,2,name,in,text {\"1\":0,\"name\":\"\u{e9} \\\"3\\\"\",\"in\":{\"deep\":[\"d3\",null,null]},\"text"
     );
     assert_eq!(said[0], said[1]);
 }

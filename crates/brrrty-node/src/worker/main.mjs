@@ -6588,7 +6588,31 @@ class Held {
     this.key = key;
     this.ranges = heldRanges;
     this.value = undefined;
+    // Its text is what this worker sent of a data file's value (see `ownText`).
+    this.own = false;
   }
+}
+
+// How many texts `ownText` kept.
+let ownTexts = 0;
+// From how many characters on a data file's value is kept as text.
+const OWN_MIN = 4096;
+
+// Keeps `text`, what Brrrty is sent of a data file's value, so that Brrrty needn't send it back for
+// a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
+// say all there is to the value, or is short.
+function ownText(text) {
+  if (text.length < OWN_MIN || /\{"\$(?![oun]")/.test(text)) return undefined;
+  heldTexts.set(`own ${ownTexts}`, text);
+  return ownTexts++;
+}
+
+// Such a value takes the ids from `req.id` on. It is made when something first reads it.
+function defineOwn(req) {
+  if (defProblem !== null) return;
+  const h = new Held(req.id, req.n, `own ${req.key}`);
+  h.own = true;
+  heldRanges.push(h);
 }
 // The texts, by the key Brrrty gave each.
 const heldTexts = new Map();
@@ -6605,14 +6629,17 @@ function openHeld(h) {
   heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
+  let end;
   nextObject = h.id;
   try {
     h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+    end = nextObject;
   } finally {
     nextObject = at;
   }
   // A value the worker forgot since: what is in it is as forgotten.
   if (!known) forget(h.value);
+  else if (h.own && end - h.id !== h.n) defProblem = `definition ${h.id} holds ${end - h.id} values, not ${h.n}`;
   return h.value;
 }
 
@@ -6895,7 +6922,11 @@ function fromMarker(w, tag, def) {
       const o = {};
       const id = def ? nextObject++ : -1;
       if (def) idOf.set(o, id);
-      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
+      for (const [k, x] of w.$o) {
+        // (`__proto__` is in it already.)
+        if ((x === null || typeof x !== "object") && !(k in o)) o[k] = x;
+        else place(o, k, decodeWire(x, def));
+      }
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -9624,7 +9655,8 @@ function setOnPage(p, key, value) {
 // The steps of a page with computed data. None waits where the site's function gives nothing to
 // wait for, so that `quickCall` answers them in one turn.
 function pageOpen(req) {
-  const data = fromWire(req.data);
+  // (Where writes to it are followed, what is in it has to be known.)
+  const data = writesFollowed ? fromWire(req.data) : argumentUnopened(req.data);
   const under = setTraps(data, req.traps);
   // The computed names the template's data doesn't have: on a
   // paginated page their values are the values themselves.
@@ -9829,6 +9861,8 @@ async function handle(req) {
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
+      const own = req.keep === true ? ownText(text) : undefined;
+      if (own !== undefined) fixed.own = own;
       return { okText: text, ...fixed };
     }
     case "frontMatter": {
@@ -10418,7 +10452,7 @@ let running = false;
 // The requests of one ticket run one after another, so their replies are in order.
 const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "renderOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
-const LIGHT = new Set(["def", "held", "link", "content"]);
+const LIGHT = new Set(["def", "held", "own", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
@@ -10707,6 +10741,10 @@ async function handleRequest(req, after) {
     }
     if (req.op === "held") {
       heldTexts.set(req.key, req.text);
+      return;
+    }
+    if (req.op === "own") {
+      defineOwn(req);
       return;
     }
     if (req.op === "link") {
