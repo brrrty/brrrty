@@ -876,7 +876,16 @@ function isPatched(name) {
   });
 }
 
+// By function, whether it is proven, or `UNPROVEN`.
 const pureCache = new WeakMap();
+
+// It uses names from around it, and nobody has asked for the proof yet. That takes the debugger and a
+// parse of its whole file, tens of milliseconds, so Brrrty asks once enough calls would have been saved.
+const UNPROVEN = "unproven";
+
+// Those proven since. Their calls touch no state only where the request says so (`proven`): a replay,
+// which proves none of these, then takes each call as the build did.
+const provenLate = new WeakSet();
 
 // Whether each of these names is, for this function, a constant around it, given how it uses them: then
 // the helpers among them, which have to be proven too, and null when one isn't. `helpersAround` of
@@ -901,21 +910,25 @@ function isDeclaredPure(fn) {
 // before each call. Not changing state isn't enough (a function that only reads a counter another
 // one moves follows the order of the calls), so this is the proof above, which allows neither, on
 // arguments that can't be changed or shared. Anything not proven is false: the call is replayed.
-function touchesNoState(fn, args) {
+// `proven`: what the request says of a function in `provenLate`.
+function touchesNoState(fn, args, proven) {
   if (args.some((a) => a !== null && (typeof a === "object" || typeof a === "function"))) return false;
   if (typeof fn !== "function") return false;
   // A transform runs in the worker's wrapper, which may hand it a Buffer the call before it left.
-  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn);
-  return isPureFunction(fn);
+  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn) === true;
+  const known = isPureFunction(fn);
+  return known === UNPROVEN || provenLate.has(fn) ? proven : known;
 }
 
 // Only for arguments that are plain values: it lets any method be called on one, which for an object
 // can be the site's own code. For the pages a collection callback gets, see `onlyListsPages`.
-function isPureFunction(fn) {
+//
+// `UNPROVEN` for one that uses names from around it, until it is asked for with `prove`.
+function isPureFunction(fn, prove = false) {
   // A wrapper the config made adds behavior of its own: not followed.
   if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
   let known = pureCache.get(fn);
-  if (known === undefined) {
+  if (known === undefined || (known === UNPROVEN && prove)) {
     try {
       const group = {};
       // The function, then the helpers it calls, and theirs.
@@ -923,13 +936,21 @@ function isPureFunction(fn) {
       known = true;
       for (const one of all) {
         const outer = new Map();
-        const helpers = !one.brrrtyUserFn && analyzePure(one, undefined, undefined, group, outer) ? (outer.size === 0 ? [] : outerHelpers(one, outer, fn)) : null;
+        let helpers = null;
+        if (!one.brrrtyUserFn && analyzePure(one, undefined, undefined, group, outer)) {
+          if (outer.size > 0 && !prove) {
+            pureCache.set(fn, UNPROVEN);
+            return UNPROVEN;
+          }
+          helpers = outer.size === 0 ? [] : outerHelpers(one, outer, fn);
+        }
         if (helpers === null) {
           known = false;
           break;
         }
         for (const helper of helpers) all.add(helper);
       }
+      if (known && prove) provenLate.add(fn);
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
     } catch {
@@ -942,7 +963,7 @@ function isPureFunction(fn) {
 
 // Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.
 function takesDates(fn) {
-  return isPureFunction(fn) && dateSafe.has(fn);
+  return isPureFunction(fn) === true && dateSafe.has(fn);
 }
 
 // What `fn` can tell of the `this` it is called with: the names it reads as `this.page.name`, or null

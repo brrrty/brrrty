@@ -9426,7 +9426,7 @@ function callFunction(req) {
   if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
-  const free = touchesNoState(fn, args);
+  const free = touchesNoState(fn, args, req.proven === true);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -10392,9 +10392,12 @@ async function handle(req) {
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
-      if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
-      if (req.transform !== true && looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
-      return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
+      // A transform runs once a page: there are no calls to save, and the check runs it again.
+      if (req.transform === true) return { ok: isPureFunction(getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) === true };
+      if (isPureFunction(getHandle(req.handle), req.prove === true) === UNPROVEN) return { ok: UNPROVEN };
+      if (takesDates(getHandle(req.handle))) return { ok: "dates" };
+      if (looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
+      return { ok: isPureFunction(getHandle(req.handle)) };
     case "startsApart":
       return { okText: JSON.stringify(await startsApart(req.handles)) };
     case "describe":
