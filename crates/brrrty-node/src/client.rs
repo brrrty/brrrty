@@ -25,6 +25,7 @@ use serde_json::{Value as Json, json};
 
 use crate::decode::{Piece, Pieces, decode_with, own_copy, whole};
 use crate::find::NodeInfo;
+use crate::held::{self, Held};
 use crate::source_file::SourceFile;
 use crate::walk_memo::{self, Walk, WalkMemo};
 use crate::wire::{Added, Copied, Refs, Table};
@@ -275,8 +276,8 @@ pub(crate) struct Record {
     pub handle: Option<u32>,
     /// The request as sent, without its id. It refers to the values the
     /// workers keep by id, which are the same in every worker.
-    pub text: Arc<str>,
-    pub body: Arc<str>,
+    pub text: Held,
+    pub body: Held,
     pub clock: Option<Box<str>>,
     /// The reply mentions a function a call made.
     pub made: bool,
@@ -825,6 +826,8 @@ pub struct Worker {
     global_end: usize,
     /// The requests made since, with their replies.
     call_log: Vec<Arc<Record>>,
+    /// By render, the last long text in it.
+    last_texts: HashMap<u64, held::Last>,
     /// How many of them, and of the table's lines, the replays were sent when the contents had
     /// rendered (see [`JsRuntime::contents_done`]).
     replayed: usize,
@@ -1204,7 +1207,7 @@ fn left_lists(records: &mut [Arc<Record>], units: &[u64]) -> Vec<u64> {
         let mut left: Vec<Json> = Vec::new();
         let mut one = true;
         for r in records.iter().filter(|r| r.unit == unit && !r.unchecked) {
-            let body = parse_reply(r.body.as_bytes()).unwrap_or(Json::Null);
+            let body = parse_reply(r.body.text().as_bytes()).unwrap_or(Json::Null);
             for moved in body
                 .get("moves")
                 .and_then(Json::as_array)
@@ -1509,6 +1512,7 @@ impl Worker {
             load_log: Vec::new(),
             global_end: 0,
             call_log: Vec::new(),
+            last_texts: HashMap::new(),
             replayed: 0,
             lines_sent: 0,
             contents_end: None,
@@ -2154,6 +2158,19 @@ impl Worker {
                 let never = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("never").is_some());
+                let mut last = self.last_texts.remove(&unit);
+                let text = if never {
+                    let text = req.text.replacen('{', "{\"never\":true,", 1);
+                    held::request(text.into(), &mut last)
+                } else if let Some(text) = same_text {
+                    text.into()
+                } else {
+                    held::request(req.text.into(), &mut last)
+                };
+                let body = held::reply(body, &mut last);
+                if let Some(last) = last {
+                    self.last_texts.insert(unit, last);
+                }
                 self.call_log.push(Arc::new(Record {
                     at: req.id,
                     stood: req.stood,
@@ -2162,11 +2179,7 @@ impl Worker {
                     page,
                     op: req.op,
                     handle: req.handle,
-                    text: if never {
-                        req.text.replacen('{', "{\"never\":true,", 1).into()
-                    } else {
-                        same_text.unwrap_or_else(|| req.text.into())
-                    },
+                    text,
                     body,
                     clock,
                     made: frame.as_ref().is_some_and(|f| f.made),
@@ -3391,7 +3404,7 @@ impl Worker {
             };
             for (place, &i) in order.iter().enumerate() {
                 let r = &calls.records[planned.from + i];
-                (ahead.calls).insert(r.unit, (i, r.text.clone(), place));
+                (ahead.calls).insert(r.unit, (i, r.text.whole(), place));
             }
             self.ahead = Some(ahead);
         }
@@ -3628,6 +3641,7 @@ impl Worker {
         // took their replies: the replay check's orders are made from this
         // one, and must differ from it.
         let all = std::mem::take(&mut self.call_log);
+        self.last_texts.clear();
         let dynamic = std::mem::take(&mut self.table.dynamic);
         // The calls the replays haven't run: all of them for replays that begin now (`fresh`).
         let calls_left = |w: &Worker, fresh: bool, missed: Json| {
@@ -4879,8 +4893,8 @@ impl JsRuntime for Worker {
                 page: unit.page,
                 op: req.op,
                 handle: req.handle,
-                text: req.text.into(),
-                body: "".into(),
+                text: Arc::<str>::from(req.text).into(),
+                body: Arc::<str>::from("").into(),
                 clock: None,
                 made: false,
                 dynamic: Vec::new(),

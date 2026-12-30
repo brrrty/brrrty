@@ -310,12 +310,23 @@ fn doctor_calls_each_transform_as_often_as_the_build() {
 /// last transform `t` makes short: 80 MB of text in all.
 #[cfg(target_os = "linux")]
 fn peak(t: &str, args: &[&str]) -> (u64, String) {
-    const PAGES: usize = 400;
+    let command = [&["build"], args].concat();
+    peak_of(
+        &command,
+        r#"eleventyConfig.addShortcode("mark", () => "");"#,
+        t,
+        400,
+    )
+}
+
+/// [`peak`] of `brrrty` with `command`. `config` adds the shortcode `mark`, and the transforms
+/// before the last. It is of `pages` pages.
+#[cfg(target_os = "linux")]
+fn peak_of(command: &[&str], config: &str, t: &str, pages: usize) -> (u64, String) {
     let t = site(&format!(
-        r#"  eleventyConfig.addShortcode("mark", () => "");
-  eleventyConfig.addTransform("short", {t});"#
+        "  {config}\n  eleventyConfig.addTransform(\"short\", {t});"
     ));
-    for n in 0..PAGES {
+    for n in 0..pages {
         let page = format!("---\nlayout: l.njk\nn: {n}\n---\nx");
         fs::write(t.path().join(format!("src/p{n:02}.njk")), page).unwrap();
     }
@@ -325,8 +336,7 @@ fn peak(t: &str, args: &[&str]) -> (u64, String) {
     let log = fs::File::create(t.path().join("log")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .current_dir(t.path())
-        .arg("build")
-        .args(args)
+        .args(command)
         .env_remove("BRRRTY_NODE")
         .env("BRRRTY_JS_TRACE", "1")
         .stdout(log.try_clone().unwrap())
@@ -346,7 +356,7 @@ fn peak(t: &str, args: &[&str]) -> (u64, String) {
     };
     let all = fs::read_to_string(t.path().join("log")).unwrap();
     assert!(status.success(), "{all}");
-    for n in 0..PAGES {
+    for n in (0..pages).filter(|_| command[0] == "build") {
         let page = fs::read_to_string(t.path().join(format!("_site/p{n:02}/index.html"))).unwrap();
         assert_eq!(page, format!("<p>{n}</p>"), "page {n}\n{all}");
     }
@@ -391,4 +401,55 @@ fn the_replays_are_not_sent_every_page_at_once() {
         with < without + 240,
         "{with} MB, {without} MB without the check\n{all}"
     );
+}
+
+/// `brrrty doctor` calls each transform by itself, to time it. Where they give a page's text back as
+/// it was, the order check keeps it once, not once for each call and each reply (#1329). `mark` is
+/// what each page shows of the calls before its own. Gives the trace.
+#[cfg(target_os = "linux")]
+fn kept_once(mark: &str) -> String {
+    let short = "(content) => content.slice(0, content.indexOf(\"</p>\") + 4)";
+    let config = format!(
+        r#"let made = 0;
+  eleventyConfig.addShortcode("mark", () => {{
+    kept.set("mark" + made++, true);
+    return {mark};
+  }});
+  for (const name of ["a", "b", "c", "d"]) {{
+    eleventyConfig.addTransform(name, (content) => {{
+      kept.set(name, content.length);
+      return content;
+    }});
+  }}"#
+    );
+    let (without, _) = peak(short, &["--no-order-check"]);
+    let (with, all) = peak_of(&["doctor"], &config, short, 150);
+    println!("{with} MB, {without} MB without the check");
+    assert!(
+        with < without + 120,
+        "{with} MB, {without} MB without the check\n{all}"
+    );
+    all
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_text_that_transforms_give_back_is_kept_once() {
+    if !has_node() {
+        return;
+    }
+    let all = kept_once("\"\"");
+    assert!(!all.contains("the build is made again"), "{all}");
+}
+
+/// The same where a page shows the order: the build is made again one page at a time, with a log of
+/// its own, while nothing holds the first one's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_made_again_keeps_a_text_once() {
+    if !has_node() {
+        return;
+    }
+    let all = kept_once("`<!-- ${made} -->`");
+    assert!(all.contains("the build is made again"), "{all}");
 }
