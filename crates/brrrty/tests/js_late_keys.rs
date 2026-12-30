@@ -175,7 +175,7 @@ fn a_changed_page_has_the_check_made_again() {
     let done_late = "module.exports = {
   graph: async (data) => {
     const notes = data.collections.note || [];
-    for (let i = 0; i < (data.waits || 0); i++) await null;
+    for (let i = 0; i < (data.waits || 1); i++) await null;
     return data.title + JSON.stringify(notes.map((v) => String(v.data.graph).length));
   },
 };
