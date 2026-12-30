@@ -6486,7 +6486,7 @@ fn build_once(
         if !mode.survey && (has_error(&report) || !report.refused.is_empty()) {
             report.problems.push(Problem::warning(
                 codes::CONFIG_ERROR,
-                "the config's `eleventy.contentMap` handler is given the URLs without those of the pages refused above, so what it makes of them may differ from 11ty's",
+                "the config's `eleventy.contentMap` handler is given the URLs without those of the pages that failed, so what it makes of them may differ from 11ty's",
             ));
         }
         let (templates, other) = content_map_of(

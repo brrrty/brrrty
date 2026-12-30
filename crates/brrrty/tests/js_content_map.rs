@@ -211,3 +211,25 @@ fn doctor_runs_the_handler() {
     assert!(ok, "{out}");
     assert!(!out.contains("contentMap"), "{out}");
 }
+
+/// The build has failed, and the pages it still writes may lack the URL.
+#[test]
+fn the_urls_of_a_page_that_failed_are_said_to_be_missing() {
+    if !has_node() {
+        return;
+    }
+    let config =
+        format!("{KEEPS}\n  c.addFilter(\"show\", () => Object.keys(map.urlToInputPath).join());");
+    let files = [
+        ("src/a.njk", "{{ \"\" | show }}"),
+        ("src/b.njk", "---\npermalink: \"{{ 1 | missing }}\"\n---\n"),
+    ];
+    let site = Site::new(&config, &files);
+    let (ok, out) = site.run("build");
+    assert!(!ok, "{out}");
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("handler is given the URLs without those of the pages that failed"),
+        "{out}"
+    );
+}
