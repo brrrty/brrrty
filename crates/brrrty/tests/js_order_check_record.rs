@@ -1119,6 +1119,40 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
     }
 }
 
+/// A kept list that only one page is given, sorted by a function that no page called when the check
+/// last passed (#1449): nothing shows the worker that it is kept. Real 11ty 3.1.8: corpus probes
+/// `r1445-once`, `r1445-oncefirst` and `r1445-oncemid`.
+#[test]
+fn an_edit_that_sorts_a_list_only_one_page_is_given_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = [{ t: 'a' }, { t: 'b' }, { t: 'c' }];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addShortcode('flip', () => { early.reverse(); return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let shows = "{% for p in [1] | early %}{{ p.t }},{% endfor %}\n";
+    for (edited, shown, want) in [(2, 6, "c,b,a,"), (3, 0, "a,b,c,"), (4, 3, "a,b,c,")] {
+        let mut pages = ["plain\n"; 8];
+        pages[shown] = shows;
+        let s = keeps_a_list(&pages);
+        s.write("proj/eleventy.config.js", config);
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "a kept list that never changes needs none");
+        s.write(&format!("proj/src/q{edited:02}.md"), "{% flip %}\n");
+        let mut all = ["plain"; 8];
+        all[shown] = want;
+        all[edited] = "flipped";
+        // The order the threads come in differs from one build to the next.
+        for _ in 0..3 {
+            checks_and_shows(&s, &all);
+        }
+    }
+}
+
 /// One page is given a kept list by a filter, another page sorts the list, and only then does the
 /// first page's next filter take it: it is put back in the order the page left it in. Loops that are
 /// given it after that show that order too, and 11ty's show the sorted one.
