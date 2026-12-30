@@ -876,8 +876,8 @@ impl AddOrders {
         before.all(|b| b == first).then_some(first)
     }
 
-    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page. None
-    /// when that can't be told.
+    /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page.
+    /// `None`: that can't be told, which isn't the same as one known order.
     pub fn page_orders(&self, pages: &[usize], of: &[usize]) -> Option<Vec<Vec<usize>>> {
         let visits = &self.found()?.visits;
         let mut seen = HashSet::new();
