@@ -130,7 +130,10 @@ impl Watch {
             if !report.has_errors() && !known.is_some_and(|(r, loaded)| r.knows(&self.root, loaded))
             {
                 remove(&self.file);
-            } else if (kept.as_mut()).is_some_and(|r| !report.has_errors() && !r.made.is_empty()) {
+            } else if kept
+                .as_ref()
+                .is_some_and(|r| !report.has_errors() && !r.made.is_empty())
+            {
                 // This build wrote them again, and the next compares with that.
                 let again = |r: &mut Record| r.made_again(&self.root);
                 let holds = kept.as_mut().is_some_and(again);
