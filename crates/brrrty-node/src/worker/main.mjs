@@ -328,7 +328,9 @@ const lastWords = {
   // Node writes what it compiled as it ends: here, before that.
   const { flushCompileCache, getCompileCacheDir } = nodeModule;
   const say = () => {
-    if (!lastWords.due || lastWords.owed) return;
+    // sharp's work may be left even so: `settled` waits only so long, and an `exit` listener may
+    // start some.
+    if (!lastWords.due || lastWords.owed || encoding.now > 0 || encoding.unknown) return;
     try {
       if (getCompileCacheDir?.() !== undefined) {
         if (flushCompileCache === undefined) return;
@@ -11168,8 +11170,8 @@ async function endLater(req, run, reply) {
 
 // 11ty's process lives until what a plugin started (an image written after the transform
 // returned) has finished, so the build's last word waits for the same: no timer, file
-// operation or immediate still pending. Bounded, so a plugin that never stops can't hold
-// the build.
+// operation, immediate or image of sharp's still pending. Bounded, so a plugin that never stops
+// can't hold the build.
 const count = (kind) => process.getActiveResourcesInfo().filter((r) => r === kind).length;
 // The timers the worker keeps for itself.
 let ownTimers = Infinity;
@@ -11179,7 +11181,7 @@ async function settled() {
   // The wait's own timer is still listed while its callback runs.
   for (let own = ownTimers; ; own = ownTimers + 1) {
     const busy =
-      count("Timeout") > own || process.getActiveResourcesInfo().some((r) => pending.has(r));
+      encoding.now > 0 || count("Timeout") > own || process.getActiveResourcesInfo().some((r) => pending.has(r));
     if (!busy || Date.now() > until) return;
     await new Promise((r) => realSetTimeout(r, 10));
   }
