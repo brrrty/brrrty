@@ -1375,6 +1375,38 @@ module.exports = (c) => {
     assert!(text.contains(SKIPPED), "nothing new is called:\n{text}");
 }
 
+/// Where an edit does need the check for a function that is new to it, the build starts again at that
+/// call: it doesn't render the pages to the end first, to render them all once more (#1584).
+#[test]
+fn a_build_that_needs_the_check_for_a_new_call_starts_again_at_once() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = ['a', 'b'];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addShortcode('flip', () => { early.reverse(); return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let kept = "{% for p in [1] | early %}{{ p }}{% endfor %}";
+    let s = keeps_a_list(&[&format!("{kept}\n")]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    s.write("proj/src/q00.md", &format!("{{% flip %}} {kept} {kept}\n"));
+    let (ok, text) = s.run(s.command(&["build"]).env("BRRRTY_JS_TRACE", "1"));
+    assert!(ok, "{text}");
+    let (before, _) = text
+        .split_once(
+            "made again with the order check: the function (eleventy.config.js:4:26) is called",
+        )
+        .unwrap_or_else(|| panic!("it names the function:\n{text}"));
+    let ended = "the pages' calls ended";
+    assert!(!before.contains(ended), "it stops at the call:\n{text}");
+    let page = fs::read_to_string(s.dir.path().join("proj/_site/q00/index.html")).unwrap();
+    assert_eq!(page.trim(), "<p>flipped ba ba</p>");
+}
+
 /// One page is given a kept list by a filter, another page sorts the list, and only then does the
 /// first page's next filter take it: it is put back in the order the page left it in. Loops that are
 /// given it after that show that order too, and 11ty's show the sorted one.
