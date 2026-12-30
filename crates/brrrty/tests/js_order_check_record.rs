@@ -1113,6 +1113,39 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
     }
 }
 
+/// One page is given a kept list by a filter, another page sorts the list, and only then does the
+/// first page's next filter take it: it is put back in the order the page left it in. Loops that are
+/// given it after that show that order too, and 11ty's show the sorted one.
+#[test]
+fn a_kept_list_sorted_between_two_filters_of_another_page_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    // In 11ty's order nothing here waits. Side by side, the sort comes while the macro runs, and the
+    // loops after `titles`.
+    let config = "const memo = {};
+const until = async (there) => { for (let i = 0; i < 400 && !there(); i++) await new Promise((r) => setTimeout(r, 5)); };
+module.exports = (c) => {
+  c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('titles', (l) => { memo.shown = true; return l.map((p) => p.data.title).join(); });
+  c.addFilter('later', async (x) => { await until(() => memo.shown); return x; });
+  c.addShortcode('sortKept', async () => { await until(() => memo.x); memo.x.sort((a, b) => b.data.rank - a.data.rank); return 'sorted'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let chain = "{% macro busy() %}{% for i in range(0, 20) %}{% for j in range(0, 1000) %}{% endfor %}{% endfor %}{% endmacro %}{{ collections.post | tagged('x') | titles(busy() | length) }}\n";
+    let after = format!("{{{{ '' | later }}}}{LOOP}");
+    let s = keeps_a_list(&[chain, &after, &after, &after]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    checks_and_shows(
+        &s,
+        &[BY_TITLE, "one,three,two,", "sorted", "two,one,three,"],
+    );
+}
+
 /// A site whose data file `src/_data/d.js` has `code`, with the folder `tools` for what it writes.
 /// `at()` is another text in every build.
 fn with_index(code: &str) -> Site {
