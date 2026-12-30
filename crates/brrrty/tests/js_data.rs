@@ -5555,3 +5555,51 @@ fn a_function_given_missing_collections_reports_why_they_are_missing() {
         "{out}"
     );
 }
+
+/// A large value a data file gave is one the worker has as text already: a function handed it is
+/// told which, and Brrrty doesn't send it back.
+#[test]
+fn a_large_data_value_is_not_sent_back_to_node() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"commonjs\"}"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => { c.addFilter(\"last\", (l) => l[l.length - 1].t.slice(0, 5)); return { dir: { input: \"src\" } }; };",
+        ),
+        (
+            "src/_data/big.js",
+            "module.exports = () => Array.from({ length: 2000 }, (_, i) => ({ n: i, t: \"word \".repeat(100) }));",
+        ),
+        ("src/a.njk", "{{ big | last }}"),
+    ]);
+    let o = build(
+        t.path(),
+        &[
+            "--js-config",
+            "node",
+            "--js-data",
+            "node",
+            // The order check's workers have no such texts: each value is sent to them.
+            "--no-order-check",
+        ],
+        &[TRACE],
+    );
+    let err = text(&o);
+    assert!(o.status.success(), "{err}");
+    let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(page, "word ");
+    // The value is a megabyte.
+    let sent: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("definitions ("))
+        .collect();
+    assert!(!sent.is_empty(), "{err}");
+    assert!(
+        sent.iter().all(|l| l.contains("definitions (0.0 MB) sent")),
+        "{sent:?}"
+    );
+}
