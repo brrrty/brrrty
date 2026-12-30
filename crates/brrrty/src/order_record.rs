@@ -512,7 +512,7 @@ impl Rules {
             .map(|e| e.from.clone())
             .chain(opts.passthrough.iter().map(|p| p.display().to_string()))
             .collect();
-        let known = Copies::new(copies.iter().map(String::as_str));
+        let known = Copies::new(root, copies.iter().map(String::as_str));
         let templates: Vec<PathBuf> = [config.includes_dir(), config.layouts_dir()]
             .map(|d| normalize(&input.join(d)))
             .into();
@@ -549,7 +549,7 @@ impl Rules {
     /// Those of the project's `files` that aren't content, and the files of the site's folders
     /// that are outside the project.
     fn code(&self, root: &Path, files: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
-        let copies = Copies::new(self.copies.iter().map(String::as_str));
+        let copies = Copies::new(root, self.copies.iter().map(String::as_str));
         let mut outside = BTreeSet::new();
         for dir in self.templates.iter().chain([&self.data, &self.input]) {
             if root.join(dir).strip_prefix(root).is_err() || dir.starts_with("..") {
