@@ -44,6 +44,8 @@ pub(crate) struct ContentPage<'a> {
     /// Its place in each order of the names it is made from, when that
     /// order isn't known.
     pub places: Option<&'a Places>,
+    /// Why its data isn't known, and it is refused with no render.
+    pub unknown: Option<Problem>,
     /// 11ty renders it: false for a `permalink` map without `build`.
     pub renderable: bool,
     /// A custom extension's `compile` renders it, at a known place in 11ty's order.
@@ -259,6 +261,9 @@ impl Run<'_, '_> {
     fn draft<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         crate::data::page_begins();
         let page = &self.pages[i];
+        if let Some(problem) = &page.unknown {
+            return self.ended(i, State::Failed(problem.clone()), scope);
+        }
         let job = Job {
             data: self.turns.and_then(|t| t.data(i)).unwrap_or(page.job.data),
             ..page.job
@@ -445,6 +450,11 @@ impl Run<'_, '_> {
                 },
             },
         };
+        self.ended(i, state, scope);
+    }
+
+    /// Page `i` came to its last `state`: the pages that wait for it go on.
+    fn ended<'s>(&'s self, i: usize, state: State, scope: &rayon::Scope<'s>) {
         let fin = match &state {
             State::Done { content, .. } => Final::Done(content.clone()),
             _ => Final::Refused,

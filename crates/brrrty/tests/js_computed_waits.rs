@@ -169,6 +169,81 @@ fn a_difference_that_only_one_order_shows_is_refused() {
     }
 }
 
+/// With three folders, two orders end with two of them: the third has to be tried as well, which
+/// costs no more loads of the data (brrrty#1371; 11ty 3.1.8 does start the middle folder last,
+/// probe `1350b-three-any`: https://github.com/brrrty/corpus/actions/runs/52426144440).
+#[test]
+fn a_difference_that_only_the_third_folder_shows_is_refused() {
+    for last in ["p00-0", "p01-0", "p02-0"] {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    globalThis.last = s;
+    await null;
+    return globalThis.last === \"{last}\" && s !== globalThis.last ? \"x\" : s;"
+        );
+        if let Some((written, err, loads)) = build_folders(3, 1, true, &body) {
+            assert_eq!(written, [], "{last}: {err}");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+            // What is found so is looked at once more with the data loaded afresh.
+            assert!(loads <= 8, "{last}: loaded {loads} times");
+        }
+    }
+}
+
+/// With more folders the pages share out the further orders, and each folder still comes last in
+/// one.
+#[test]
+fn a_difference_that_only_one_of_five_folders_shows_is_refused() {
+    for last in 0..5 {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    globalThis.last = s;
+    await null;
+    return globalThis.last === \"p{last:02}-0\" && s !== globalThis.last ? \"x\" : s;"
+        );
+        if let Some((written, err, _)) = build_folders(5, 1, true, &body) {
+            assert_eq!(written, [], "{last}: {err}");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+        }
+    }
+}
+
+/// The build and its two replays call the function once for each page. However many folders there
+/// are, the further orders together add no more than once more for each, and one for each order: a
+/// call may take long.
+#[test]
+fn further_orders_call_the_function_about_once_more_for_each_page() {
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("calls");
+    let body = format!(
+        "const s = data.page.fileSlug;
+    require(\"fs\").appendFileSync({:?}, \"x\");
+    await null;
+    return s;",
+        log.to_str().unwrap()
+    );
+    if let Some((written, err, _)) = build_folders(20, 4, true, &body) {
+        assert_eq!(written.len(), 80, "{err}");
+        let calls = fs::read_to_string(&log).unwrap().len();
+        assert!(calls > 3 * 80, "no further order: {calls} calls");
+        assert!(calls <= 4 * 80 + 20, "{calls} calls");
+    }
+}
+
+/// A function that changes what it is given each time it is called gives another result the next
+/// time in the same Node: a fresh one, as 11ty's is, has to say so before the build is refused.
+#[test]
+fn a_function_that_waits_and_changes_its_own_data_is_built() {
+    let body = "data.seen = (data.seen || \"\") + \"!\";
+    const s = data.page.fileSlug + data.seen;
+    await null;
+    return s;";
+    if let Some((written, err, _)) = build_folders(3, 1, true, body) {
+        let shown: Vec<&str> = written.iter().map(|(_, shown)| &**shown).collect();
+        assert_eq!(shown, ["p00-0!", "p01-0!", "p02-0!"], "{err}");
+    }
+}
+
 /// A page's later key reads its earlier one: 11ty starts the pages at once, not a page's keys.
 #[test]
 fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {

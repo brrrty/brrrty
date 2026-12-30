@@ -906,16 +906,23 @@ impl AddOrders {
     /// that, as many as the order check's two replays take, however many there are. Where they can't
     /// be told it is the reverse, which 11ty may not have, but which differs from the build's as
     /// theirs may. None: 11ty has only the build's.
-    pub fn other_page_order(&self, pages: &[usize], of: &[usize]) -> Option<Vec<usize>> {
+    ///
+    /// With it, of the rest, one for each page that neither of those two ends with: the last page is
+    /// the one whose variable the others find.
+    pub fn other_page_order(
+        &self,
+        pages: &[usize],
+        of: &[usize],
+    ) -> Option<(Vec<usize>, Vec<Vec<usize>>)> {
         let Some(orders) = self.page_orders(pages, of) else {
             let reverse = pages.iter().rev().copied().collect();
-            return (pages.len() > 1).then_some(reverse);
+            return (pages.len() > 1).then_some((reverse, Vec::new()));
         };
         let mut orders = orders.into_iter();
         let first = orders.next()?;
         let place: HashMap<usize, usize> = first.iter().enumerate().map(|(n, &p)| (p, n)).collect();
-        // How far the pages are from where the first has them. The last page is the one whose
-        // variable the others find, so an order that ends with another one goes before the rest.
+        // How far the pages are from where the first has them. An order that ends with another page
+        // goes before the rest.
         let unlike = |o: &Vec<usize>| {
             let far: usize = o
                 .iter()
@@ -924,7 +931,13 @@ impl AddOrders {
                 .sum();
             (o.last() != first.last(), far)
         };
-        orders.max_by_key(unlike)
+        let mut rest: Vec<Vec<usize>> = orders.collect();
+        let other = (0..rest.len()).max_by_key(|&n| unlike(&rest[n]))?;
+        let other = rest.remove(other);
+        let ends = [pages.last(), first.last(), other.last()];
+        let mut ends: HashSet<usize> = ends.into_iter().flatten().copied().collect();
+        rest.retain(|o| o.last().is_some_and(|&last| ends.insert(last)));
+        Some((other, rest))
     }
 
     /// Whether 11ty's graph moved one of `entries`, templates in the order `v` visits them, past one
@@ -1109,7 +1122,9 @@ pub(crate) struct Written {
 }
 
 /// Keys a lost write leaves as they were: Brrrty reads these itself to place and render the page.
-const KEPT_ITEM_KEYS: [&str; 3] = ["inputPath", "data", "page"];
+/// `data` isn't one: it is lost where none of the item's data is known, and then the page isn't
+/// rendered.
+const KEPT_ITEM_KEYS: [&str; 2] = ["inputPath", "page"];
 const KEPT_DATA_KEYS: [&str; 6] = [
     "collections",
     "eleventyComputed",
@@ -1355,7 +1370,8 @@ impl LostOrder {
     fn note(&mut self, w: &brrrty_js::functions::LostWrite, why: &str) {
         let (changed, what) = match (w.in_data, w.key.as_str()) {
             (false, "date") => (&mut self.dates, "date"),
-            (true, "tags") => (&mut self.tags, "tags"),
+            // All of its data is unknown, its tags too.
+            (true, "tags") | (false, "data") => (&mut self.tags, "tags"),
             _ => return,
         };
         changed.pages.insert(w.page);
