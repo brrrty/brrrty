@@ -54,6 +54,17 @@ fn every_fixture_matches_reference_output() {
     names.sort();
     assert!(!names.is_empty(), "no fixtures found");
 
+    // `BRRRTY_FIXTURES="a b"` builds only those, for a job that can't run them
+    // all (`ci.yml`'s oldest Node).
+    if let Ok(only) = std::env::var("BRRRTY_FIXTURES") {
+        let only: Vec<&str> = only.split_whitespace().collect();
+        for name in &only {
+            let there = names.iter().any(|p| p.ends_with(name));
+            assert!(there, "no fixture {name}");
+        }
+        names.retain(|p| only.iter().any(|name| p.ends_with(name)));
+    }
+
     for fixture in names {
         let text = fs::read_to_string(fixture.join("fixture.toml")).expect("fixture.toml");
         let cfg: toml::Table = text.parse().expect("valid fixture.toml");

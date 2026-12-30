@@ -609,3 +609,42 @@ fn the_page_lists_macos_and_its_workflow_runs_the_full_suite() {
         assert!(workflow.contains(part), "macos.yml lacks {part}");
     }
 }
+
+/// One job of `ci.yml`: its lines, up to the next job.
+fn ci_job(name: &str) -> String {
+    let ci = read(".github/workflows/ci.yml");
+    let (_, jobs) = ci
+        .split_once(&format!("\n  {name}:\n"))
+        .unwrap_or_else(|| panic!("ci.yml has no job {name}"));
+    jobs.lines()
+        .take_while(|l| l.is_empty() || l.starts_with("    "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The page names the oldest Node and Rust, so jobs have to run those, and
+/// raising a floor in the code has to move its job too.
+#[test]
+fn ci_runs_the_oldest_node_and_rust() {
+    let page = section("Supported versions");
+
+    let (node, _, _) = brrrty_node::MIN_NODE;
+    let job = ci_job("oldest-node");
+    assert!(job.contains(&format!("node-version: {node}\n")), "{job}");
+    assert!(job.contains("BRRRTY_FIXTURES:"), "{job}");
+    assert!(job.contains("--test fixtures"), "{job}");
+    assert!(page.contains("`oldest-node`"), "{page}");
+
+    let manifest = read("Cargo.toml");
+    let rust = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("rust-version = "))
+        .expect("rust-version")
+        .trim_matches('"');
+    let job = ci_job("oldest-rust");
+    assert!(job.contains(&format!("toolchain: \"{rust}\"\n")), "{job}");
+    // `rust-toolchain.toml` overrides the toolchain the action installs.
+    assert!(job.contains(&format!("cargo +{rust} check ")), "{job}");
+    assert!(page.contains(&format!("Rust {rust}")), "{page}");
+    assert!(page.contains("`oldest-rust`"), "{page}");
+}
