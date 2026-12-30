@@ -275,7 +275,7 @@ fn doctor_json_has_the_listed_fields() {
 }
 
 #[test]
-fn the_platforms_and_node_floor_are_the_codes() {
+fn the_platforms_and_versions_are_the_codes() {
     let page = section("Supported versions");
     let launcher = read("npm/brrrty/bin/brrrty");
     let (_, table) = launcher.split_once("const PACKAGES = {").expect("PACKAGES");
@@ -285,6 +285,13 @@ fn the_platforms_and_node_floor_are_the_codes() {
         .filter(|s| s.starts_with("linux-") || s.starts_with("darwin-"))
         .collect();
     assert_eq!(listed, real);
+
+    let xtask = read("xtask/src/fixtures.rs");
+    let (_, eleventy) = xtask
+        .split_once("const ELEVENTY: &str = \"@11ty/eleventy@")
+        .expect("ELEVENTY");
+    let (eleventy, _) = eleventy.split_once('"').expect("end of ELEVENTY");
+    assert!(page.contains(&format!("**11ty:** {eleventy}.")), "{page}");
 
     let (major, _, _) = brrrty_node::MIN_NODE;
     assert!(page.contains(&format!("Node {major} or later")), "{page}");
