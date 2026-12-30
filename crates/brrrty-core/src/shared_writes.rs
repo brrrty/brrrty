@@ -243,7 +243,7 @@ impl ChangedDate {
     }
 }
 
-/// See [`Change::key`].
+/// What [`Change::key`] gives.
 type Key = (bool, bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 
 impl Change {
