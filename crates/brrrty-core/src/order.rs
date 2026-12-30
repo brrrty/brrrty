@@ -39,6 +39,12 @@
 //!    disk, so those pages come after all the others, in the order they
 //!    asked. A date in the file or folder name needs no disk.
 //!
+//! A JavaScript layout loads with `import()`, but Node reads the file without waiting for the
+//! disk, so that takes a fixed number of microtasks too ([`Timing::js_front_matter`]). What the
+//! layout itself waits for as it loads adds to them ([`OrderLayout::load`]). 11ty keeps
+//! the import by its URL, which has the time in it: a layout named in two ways is imported once if
+//! both ask in the same millisecond, as they nearly always do.
+//!
 //! Using a shared promise through one async wrapper resumes 2 microtasks
 //! after it settles, or 3 after the call if it has already settled. The
 //! other step counts were measured on 11ty itself: the simulation gives
@@ -56,8 +62,12 @@
 //! data file loads with `import()`. The first two are 11ty's own
 //! randomness; for the last, `load_orders` has the orders that can come of it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+
+use brrrty_js::runtime::LoadTime;
 
 use crate::options::CustomExtension;
 
@@ -121,9 +131,8 @@ impl OrderEngine {
             OrderEngine::Html => Load::Hops(timing.html),
             OrderEngine::Nunjucks => Load::Hops(timing.nunjucks),
             OrderEngine::Markdown => Load::Hops(timing.markdown),
-            // Not measured: a page of one is never placed (`OrderTemplate::unplaced`), and a
-            // layout of one is given Markdown's step.
-            OrderEngine::JavaScript => Load::Hops(timing.markdown),
+            // Measured for a layout: a page of one is never placed (`OrderTemplate::unplaced`).
+            OrderEngine::JavaScript => Load::Hops(timing.javascript),
             // An unmeasured one is never placed, so its step doesn't count.
             OrderEngine::Extension(_) | OrderEngine::Unmeasured(_) => Load::CustomClass,
         }
@@ -147,6 +156,11 @@ pub(crate) struct Timing {
     html: usize,
     nunjucks: usize,
     markdown: usize,
+    javascript: usize,
+    /// [`FRONT_MATTER`] of a JavaScript layout: its `import()`, then its data.
+    js_front_matter: usize,
+    /// The part of it that is the `import()`.
+    js_import: usize,
     /// How much sooner an engine loads when a layout is the first to ask.
     late_saving: usize,
     /// `import("./Custom.js")` (`TemplateEngineManager._CustomEngine`).
@@ -175,6 +189,9 @@ const ELEVENTY_3: Timing = Timing {
     html: 17,
     nunjucks: 17,
     markdown: 25,
+    javascript: 21,
+    js_front_matter: 29,
+    js_import: 11,
     late_saving: 0,
     custom_class: 15,
     no_layouts_saving: 0,
@@ -192,6 +209,9 @@ const ELEVENTY_3_NODE_22: Timing = Timing {
     html: 27,
     nunjucks: 24,
     markdown: 44,
+    javascript: 33,
+    js_front_matter: 32,
+    js_import: 14,
     custom_class: 25,
     ..ELEVENTY_3
 };
@@ -204,6 +224,9 @@ const ELEVENTY_4: Timing = Timing {
     html: 23,
     nunjucks: 27,
     markdown: 27,
+    javascript: 25,
+    js_front_matter: 29,
+    js_import: 11,
     late_saving: 2,
     custom_class: 21,
     no_layouts_saving: 1,
@@ -237,8 +260,13 @@ impl Timing {
 
 /// `TemplateContent.#getFrontMatterData` of a layout file: from resuming
 /// after the layout's engine to its front matter promise settling (reading
-/// and parsing the file). The same in 3.x and 4.x.
+/// and parsing the file). The same in 3.x and 4.x. A JavaScript layout's:
+/// [`Timing::js_front_matter`].
 const FRONT_MATTER: usize = 10;
+
+/// From resuming after a JavaScript layout's engine to its `import()`. Not pinned down: it only
+/// tells whether a second import of the file finds the first one done.
+const JS_TO_IMPORT: usize = 6;
 
 /// Where 11ty finds a page's date (`Template.getMappedDate`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -302,6 +330,9 @@ pub(crate) struct OrderLayout {
     pub engine: OrderEngine,
     /// The `layout` its front matter names, as written.
     pub parent: Option<String>,
+    /// What loading a JavaScript one waits for. More than its own file takes at least the
+    /// measured steps, and how many more isn't known.
+    pub load: LoadTime,
 }
 
 /// The glob's order: shallowest first, then by path.
@@ -345,6 +376,86 @@ pub(crate) fn entry_order(
     every.sort_by(|&a, &b| templates[a].barrier_key().cmp(&templates[b].barrier_key()));
     let run = add_batches(templates, layouts, input_dir, timing, &[every], false);
     run.added
+}
+
+/// The names of the JavaScript layouts whose load can go in more than one way: those that
+/// wait for more than their own file, and those with two names, which 11ty imports
+/// once or twice by the clock.
+pub(crate) fn unsteady_layouts(layouts: &HashMap<String, OrderLayout>) -> HashSet<String> {
+    let twice = |l: &OrderLayout| {
+        l.engine == OrderEngine::JavaScript
+            && layouts
+                .values()
+                .filter(|o| o.normalized == l.normalized)
+                .count()
+                > 1
+    };
+    layouts
+        .iter()
+        .filter(|(_, l)| l.load != LoadTime::Known || twice(l))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Whether the templates are added in one order however the [`unsteady_layouts`] load. With
+/// several that wait for more than their own file it isn't worked out: each may take its own time,
+/// so the answer is no. The same where one waits for something [outside](LoadTime::Outside) and
+/// a page for the disk: either may be done first.
+pub(crate) fn one_order_however_layouts_load(
+    templates: &[OrderTemplate],
+    layouts: &HashMap<String, OrderLayout>,
+    input_dir: &str,
+    timing: &'static Timing,
+) -> bool {
+    let slow = layouts
+        .values()
+        .filter(|l| l.load != LoadTime::Known)
+        .count();
+    let outside = layouts.values().any(|l| l.load == LoadTime::Outside);
+    if slow > 1 || (outside && templates.iter().any(|t| t.waits(timing))) {
+        return false;
+    }
+    let mut every: Vec<&OrderTemplate> = templates.iter().collect();
+    every.sort_by_key(|t| t.barrier_key());
+    // Templates that wait for the same things are added in the order they start, so if another
+    // comes between two of them it does between the first and the last.
+    let mut ends: Vec<(&OrderTemplate, Option<&OrderTemplate>)> = Vec::new();
+    for t in every {
+        let same = |o: &OrderTemplate| {
+            (&o.layout, &o.engine, o.no_layouts, o.date)
+                == (&t.layout, &t.engine, t.no_layouts, t.date)
+        };
+        match ends.iter_mut().find(|(first, _)| same(first)) {
+            Some((_, last)) => *last = Some(t),
+            None => ends.push((t, None)),
+        }
+    }
+    let ends: Vec<OrderTemplate> = ends
+        .into_iter()
+        .flat_map(|(first, last)| std::iter::once(first).chain(last))
+        .cloned()
+        .collect();
+    let mut started: Vec<usize> = (0..ends.len()).collect();
+    started.sort_by_key(|&t| ends[t].barrier_key());
+    let run = |longer: usize, own_imports: bool| {
+        let mut sim = Sim::new(&ends, layouts, input_dir, timing);
+        sim.longer = longer;
+        sim.own_imports = own_imports;
+        sim.start(&started, false);
+        let (first, last): (Vec<usize>, Vec<usize>) =
+            sim.done.iter().partition(|t| !ends[**t].waits(timing));
+        ([first, last], sim.now)
+    };
+    let (order, rounds) = run(0, false);
+    // Past the end of all else the order stays the same: pages that wait for the disk come after
+    // any number of microtasks, and there are none beside a layout that waits for more. All else
+    // may end later than it did here when it has to load an engine itself that the layout asked
+    // for first.
+    let engines = timing.markdown + timing.html + timing.nunjucks + timing.custom_class;
+    let longest = if slow == 0 { 0 } else { rounds + engines };
+    (0..=longest)
+        .into_par_iter()
+        .all(|longer| [false, true].iter().all(|own| run(longer, *own).0 == order))
 }
 
 /// `BRRRTY_JS_TRACE`: what the order saw. One line per distinct set of
@@ -443,6 +554,7 @@ pub(crate) fn add_batches(
                 Shared::Engine(e) => Loads::Engine(format!("{:?}", sim.engines[*e])),
                 Shared::CustomClass => Loads::Engine(String::new()),
                 Shared::FrontMatter(i) => layout("front matter", i),
+                Shared::Import(i) => layout("import", i),
                 Shared::Map(i) => layout("map", i),
                 Shared::Data(i) => layout("data", i),
             }
@@ -456,6 +568,8 @@ enum Shared {
     Engine(usize),
     CustomClass,
     FrontMatter(usize),
+    /// The `import()` of a JavaScript layout, by the first instance of its file.
+    Import(usize),
     Map(usize),
     Data(usize),
 }
@@ -466,6 +580,7 @@ enum Kind {
     Engine(usize),
     CustomClass,
     FrontMatter(usize),
+    Import(usize),
     /// The layout being read.
     Map(usize),
     Data(usize),
@@ -480,7 +595,8 @@ struct Proc {
 
 struct Promise {
     done: bool,
-    subs: Vec<usize>,
+    /// What to queue when it settles.
+    subs: Vec<Job>,
 }
 
 enum Job {
@@ -499,8 +615,21 @@ enum Job {
 /// What a process does next.
 enum Next {
     Hop(usize),
+    /// Through one async wrapper.
     Use(Shared),
+    /// The promise itself: one microtask after it settles, or from now if it has.
+    Await(Shared),
     Done,
+}
+
+/// A layout instance.
+struct Instance {
+    engine: usize,
+    parent: Option<String>,
+    /// Its path in `_includes`.
+    file: String,
+    /// The microtasks of its `import()`, for a JavaScript one.
+    import: Option<usize>,
 }
 
 struct Sim<'a> {
@@ -511,15 +640,21 @@ struct Sim<'a> {
     /// Past the templates' first calls: an engine asked for now is one only a
     /// layout needs.
     running: bool,
-    queue: VecDeque<Job>,
+    /// With the round each runs in.
+    queue: VecDeque<(usize, Job)>,
+    /// The round it is: how many microtasks one after another led here.
+    now: usize,
+    /// How many more microtasks the layouts take that wait for more than their own file.
+    longer: usize,
+    /// Whether each name of a JavaScript layout imports it anew.
+    own_imports: bool,
     procs: Vec<Proc>,
     promises: Vec<Promise>,
     shared: HashMap<Shared, usize>,
     engines: Vec<OrderEngine>,
     /// `LayoutCache`: key to layout instance.
     cache: HashMap<String, usize>,
-    /// Layout instances: their engine and the parent name.
-    instances: Vec<(usize, Option<String>)>,
+    instances: Vec<Instance>,
     /// The name each was asked for by.
     names: Vec<String>,
     /// Templates, in the order their data settles.
@@ -540,6 +675,9 @@ impl<'a> Sim<'a> {
             timing,
             running: false,
             queue: VecDeque::new(),
+            now: 0,
+            longer: 0,
+            own_imports: false,
             procs: Vec::new(),
             promises: Vec::new(),
             shared: HashMap::new(),
@@ -592,7 +730,17 @@ impl<'a> Sim<'a> {
         let info = self.layouts.get(name)?.clone();
         let engine = self.engine_id(&info.engine);
         let i = self.instances.len();
-        self.instances.push((engine, info.parent));
+        let longer = match info.load {
+            LoadTime::Known => 0,
+            LoadTime::Longer | LoadTime::Outside => self.longer,
+        };
+        self.instances.push(Instance {
+            engine,
+            parent: info.parent,
+            file: info.normalized.clone(),
+            import: (info.engine == OrderEngine::JavaScript)
+                .then_some(self.timing.js_import + longer),
+        });
         self.names.push(name.to_string());
         self.cache.insert(full, i);
         self.cache.insert(info.normalized, i);
@@ -623,6 +771,7 @@ impl<'a> Sim<'a> {
             Shared::Engine(e) => Kind::Engine(e),
             Shared::CustomClass => Kind::CustomClass,
             Shared::FrontMatter(i) => Kind::FrontMatter(i),
+            Shared::Import(i) => Kind::Import(i),
             Shared::Map(i) => Kind::Map(i),
             Shared::Data(i) => Kind::Data(i),
         };
@@ -678,9 +827,26 @@ impl<'a> Sim<'a> {
                 0 => Next::Hop(timing.custom_class),
                 _ => Next::Done,
             },
-            Kind::FrontMatter(i) => match step {
-                0 => Next::Use(Shared::Engine(self.instances[i].0)),
-                1 => Next::Hop(FRONT_MATTER),
+            Kind::FrontMatter(i) => match (step, self.instances[i].import) {
+                (0, _) => Next::Use(Shared::Engine(self.instances[i].engine)),
+                (1, None) => Next::Hop(FRONT_MATTER),
+                (1, Some(_)) => Next::Hop(JS_TO_IMPORT),
+                (2, Some(_)) => {
+                    let file = &self.instances[i].file;
+                    let first = self.instances.iter().position(|o| o.file == *file);
+                    Next::Await(Shared::Import(match first {
+                        Some(first) if !self.own_imports => first,
+                        _ => i,
+                    }))
+                }
+                (3, Some(_)) => {
+                    // One is the await's own.
+                    Next::Hop(timing.js_front_matter - JS_TO_IMPORT - timing.js_import - 1)
+                }
+                _ => Next::Done,
+            },
+            Kind::Import(i) => match (step, self.instances[i].import) {
+                (0, Some(n)) => Next::Hop(n),
                 _ => Next::Done,
             },
             Kind::Map(i) => {
@@ -693,7 +859,11 @@ impl<'a> Sim<'a> {
                     // `getTemplateLayoutMapEntry` settles.
                     Next::Hop(1)
                 } else {
-                    match self.instances[i].1.clone().and_then(|n| self.layout(&n)) {
+                    match self.instances[i]
+                        .parent
+                        .clone()
+                        .and_then(|n| self.layout(&n))
+                    {
                         Some(parent) => {
                             self.procs[p].kind = Kind::Map(parent);
                             Next::Use(Shared::FrontMatter(parent))
@@ -718,6 +888,14 @@ impl<'a> Sim<'a> {
                 let promise = self.shared(s);
                 self.push(Job::Thenable(promise, p));
             }
+            Next::Await(s) => {
+                let promise = self.shared(s);
+                if self.promises[promise].done {
+                    self.push(Job::Delay(1, p));
+                } else {
+                    self.promises[promise].subs.push(Job::Delay(1, p));
+                }
+            }
             Next::Done => self.settle(p),
         }
     }
@@ -725,18 +903,19 @@ impl<'a> Sim<'a> {
     fn settle(&mut self, p: usize) {
         if let Some(promise) = self.procs[p].promise {
             self.promises[promise].done = true;
-            for s in std::mem::take(&mut self.promises[promise].subs) {
-                self.push(Job::Reaction(s));
+            for job in std::mem::take(&mut self.promises[promise].subs) {
+                self.push(job);
             }
         }
     }
 
     fn push(&mut self, job: Job) {
-        self.queue.push_back(job);
+        self.queue.push_back((self.now + 1, job));
     }
 
     fn run(&mut self) {
-        while let Some(job) = self.queue.pop_front() {
+        while let Some((round, job)) = self.queue.pop_front() {
+            self.now = round;
             match job {
                 Job::Delay(1, p) => self.advance(p),
                 Job::Delay(n, p) => self.push(Job::Delay(n - 1, p)),
@@ -744,7 +923,7 @@ impl<'a> Sim<'a> {
                     if self.promises[promise].done {
                         self.push(Job::Delay(2, p));
                     } else {
-                        self.promises[promise].subs.push(p);
+                        self.promises[promise].subs.push(Job::Reaction(p));
                     }
                 }
                 Job::Reaction(p) => self.push(Job::Delay(1, p)),
@@ -777,6 +956,7 @@ mod tests {
                 normalized: file.to_string(),
                 engine: OrderEngine::of(file, &[]),
                 parent: parent.map(str::to_string),
+                load: LoadTime::Known,
             };
             m.insert(file.to_string(), info.clone());
             let stem = file.split('.').next().unwrap_or(file);
@@ -975,5 +1155,140 @@ mod tests {
         let mut ts = [t("a.liquid", 0, None), t("b.md", 0, None)];
         ts[0].date = DateSource::File;
         assert_eq!(order(&ts, &l), ["b.md", "a.liquid"]);
+    }
+
+    /// Measured on 3.1.8 (`probe/1019-js-layouts` in brrrty/corpus): a page with a JavaScript
+    /// layout is added at 90 on Node 24, and at 106 on Node 22, where Markdown pages ask for it last.
+    #[test]
+    fn a_javascript_layout_takes_its_import() {
+        let l = layouts(&[
+            ("j.11ty.js", None),
+            ("l.md", None),
+            ("m.liquid", Some("k.html")),
+            ("k.html", None),
+            ("p.liquid", Some("j.11ty.js")),
+            ("q.md", Some("j.11ty.js")),
+        ]);
+        let rest = [
+            t("b.liquid", 0, Some("l.md")),
+            t("c.liquid", 0, Some("m.liquid")),
+            t("d.md", 0, None),
+        ];
+        let on = |pages: &[OrderTemplate], timing| -> String {
+            let ts = [pages, &rest].concat();
+            let order = entry_order(&ts, &l, ".", timing);
+            let names = order.iter().map(|&i| ts[i].rel.display().to_string());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let j = Some("j.11ty.js");
+        let many = [
+            t("a.liquid", 0, j),
+            t("a2.md", 0, j),
+            t("a3.html", 0, j),
+            t("e/a4.liquid", 0, j),
+        ];
+        assert_eq!(
+            on(&many, &ELEVENTY_3),
+            "d.md b.liquid c.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        assert_eq!(
+            on(&many, &ELEVENTY_3_NODE_22),
+            "d.md c.liquid b.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        assert_eq!(
+            on(&many, &ELEVENTY_4),
+            "d.md b.liquid c.liquid a.liquid e/a4.liquid a3.html a2.md"
+        );
+        let parents = [
+            t("a.liquid", 0, Some("q.md")),
+            t("a1.liquid", 0, Some("p.liquid")),
+            t("a2.liquid", 0, j),
+            t("a3.liquid", 0, Some("q.md")),
+        ];
+        assert_eq!(
+            on(&parents, &ELEVENTY_3),
+            "d.md b.liquid c.liquid a2.liquid a.liquid a3.liquid a1.liquid"
+        );
+        assert_eq!(
+            on(&parents, &ELEVENTY_3_NODE_22),
+            "d.md b.liquid c.liquid a2.liquid a1.liquid a.liquid a3.liquid"
+        );
+    }
+
+    /// The first and last page of each kind say whether another load time changes the order: here
+    /// a page of another kind comes between the two that have the slow layout, or after them.
+    #[test]
+    fn a_longer_load_is_tried_until_it_changes_the_order() {
+        let mut l = layouts(&[
+            ("j.11ty.js", None),
+            ("i.11ty.js", None),
+            ("n.liquid", Some("m.liquid")),
+            ("m.liquid", Some("k.html")),
+            ("k.html", None),
+        ]);
+        let same = |ts: &[OrderTemplate], l: &HashMap<String, OrderLayout>| {
+            one_order_however_layouts_load(ts, l, ".", &ELEVENTY_3)
+        };
+        let slow = Some("j.11ty.js");
+        let early = [
+            t("a.liquid", 0, slow),
+            t("b.md", 0, None),
+            t("c.md", 0, slow),
+        ];
+        let late = [t("a.liquid", 0, slow), t("e.liquid", 0, Some("n.liquid"))];
+        assert!(same(&late, &l), "no layout may take longer");
+        l.retain(|name, _| name.contains('.'));
+        l.get_mut("j.11ty.js").unwrap().load = LoadTime::Longer;
+        assert!(same(&early, &l));
+        assert!(!same(&late, &l));
+        l.get_mut("i.11ty.js").unwrap().load = LoadTime::Longer;
+        assert!(!same(&early, &l), "two may each take their own time");
+    }
+
+    /// A module's imports take microtasks, so a page that waits for the disk is still last. What a
+    /// top-level `await` waits for may take longer than the disk.
+    #[test]
+    fn a_layout_that_waits_for_something_outside_races_with_the_disk() {
+        let mut l = layouts(&[("j.11ty.js", None)]);
+        let mut ts = [t("a.liquid", 0, Some("j.11ty.js")), t("b.md", 0, None)];
+        for (load, date, on_3, on_4) in [
+            (LoadTime::Longer, DateSource::File, true, true),
+            (LoadTime::Longer, DateSource::Git, true, true),
+            (LoadTime::Outside, DateSource::Known, true, true),
+            // 4.x doesn't wait for a file's dates.
+            (LoadTime::Outside, DateSource::File, false, true),
+            (LoadTime::Outside, DateSource::Git, false, false),
+        ] {
+            l.get_mut("j.11ty.js").unwrap().load = load;
+            ts[1].date = date;
+            let same = |timing| one_order_however_layouts_load(&ts, &l, ".", timing);
+            assert_eq!(same(&ELEVENTY_3), on_3, "{load:?} {date:?} on 3.x");
+            assert_eq!(same(&ELEVENTY_3_NODE_22), on_3, "{load:?} {date:?} on 22");
+            assert_eq!(same(&ELEVENTY_4), on_4, "{load:?} {date:?} on 4.x");
+        }
+    }
+
+    /// Measured (seed 1, site 30 of `jslayouts`): the second name of a layout shares the first
+    /// one's import, so its pages come before those of a layout asked for in between. Not when the
+    /// clock ticked, so the order isn't known then.
+    #[test]
+    fn a_javascript_layout_with_two_names_is_imported_once() {
+        let l = layouts(&[("note.11ty.js", None), ("post.11ty.js", None)]);
+        let own_pages = [
+            t("a.liquid", 0, Some("note.11ty.js")),
+            t("b.liquid", 0, Some("post.11ty.js")),
+            t("c.liquid", 0, Some("note")),
+        ];
+        assert_eq!(order(&own_pages, &l), ["a.liquid", "c.liquid", "b.liquid"]);
+        let same = |ts: &[OrderTemplate]| one_order_however_layouts_load(ts, &l, ".", &ELEVENTY_3);
+        assert!(!same(&own_pages));
+        assert!(same(&[
+            own_pages[0].clone(),
+            own_pages[2].clone(),
+            t("d.md", 0, None)
+        ]));
+        let mut names: Vec<String> = unsteady_layouts(&l).into_iter().collect();
+        names.sort();
+        assert_eq!(names, ["note", "note.11ty.js", "post", "post.11ty.js"]);
     }
 }

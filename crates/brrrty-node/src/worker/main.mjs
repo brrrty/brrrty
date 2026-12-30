@@ -1610,14 +1610,25 @@ function lookAhead(config) {
   if (watcher !== null) stopWatcher();
 }
 
+// What `resolveFrom` needs to find the file of an `import`, which may be another than a `require`
+// finds. Undefined on older Nodes, which can't be asked.
+function importConditions() {
+  if (!String(nodeModule._resolveFilename).includes("conditions")) return undefined;
+  return { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+}
+
+// The file that `name` is in `file`. Throws when there is none.
+function resolveFrom(file, name, conditions) {
+  // Asked directly: `require.resolve` drops the conditions once hooks are registered.
+  const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
+  return nodeModule._resolveFilename(name, parent, false, conditions);
+}
+
 // Go through the files the config is sure to load, in the order they load, until one rules out
 // freezing. `sloppy` is asked about each that isn't strict as written: what it loads. `each`, where
 // given, is told of every file first.
 function followLoads(config, textOf, sloppy, each) {
-  // What an `import` finds may be another file than what a `require` does:
-  // older Nodes can't be asked.
-  const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
-  const importing = { conditions: new Set(["node", "import", "module-sync", "node-addons"]) };
+  const importing = importConditions();
   const seen = new Set();
   // Next to look at is the last one, so files come in the order they load.
   let left;
@@ -1655,17 +1666,15 @@ function followLoads(config, textOf, sloppy, each) {
     } catch {
       continue;
     }
-    // Asked directly: `require.resolve` drops the conditions once hooks are registered.
-    const parent = { id: file, filename: file, paths: nodeModule._nodeModulePaths(path.dirname(file)) };
     for (const name of names.reverse()) {
       const builtin = name.startsWith("node:") ? name : `node:${name}`;
       if (UNSEEN_BUILTINS.has(builtin)) {
         left.push({ file: builtin, name, from: step });
         continue;
       }
-      if (nodeModule.isBuiltin(name) || (step.module && !asksConditions && !name.startsWith("."))) continue;
+      if (nodeModule.isBuiltin(name) || (step.module && importing === undefined && !name.startsWith("."))) continue;
       try {
-        left.push({ file: nodeModule._resolveFilename(name, parent, false, step.module ? importing : undefined), name, from: step });
+        left.push({ file: resolveFrom(file, name, step.module ? importing : undefined), name, from: step });
       } catch {
         // Not there: the config's own load says so, if it gets to it.
       }
@@ -7468,12 +7477,13 @@ async function loadTemplate(req) {
   } else {
     made = await makeTemplate(req.path);
   }
-  const { inst, data } = made;
+  const { inst, data, waits } = made;
   const root = Object.assign({}, data);
   const wire = encodeRoot(root, req.path, true);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
   if (hasOwnText(inst)) reply.ownText = true;
+  if (req.layout === true) reply.load = waits ? "outside" : importTime(req.path);
   return reply;
 }
 
@@ -7779,13 +7789,81 @@ async function makeTemplate(filePath) {
     throw invalidTemplate(`No JavaScript template returned from ${shown}. Did you assign module.exports (CommonJS) or export (ESM)?`);
   }
   let data;
+  let waits = false;
   if (inst && "data" in inst) {
-    data = await (typeof inst.data === "function" ? inst.data() : inst.data);
+    data = typeof inst.data === "function" ? inst.data() : inst.data;
+    waits = typeof data?.then === "function";
+    data = await data;
     if (typeof data !== "object") {
       throw invalidTemplate(`Invalid data format returned from ${shown}: typeof ${typeof data}`);
     }
   }
-  return { inst, data };
+  return { inst, data, waits };
+}
+
+// Whether a module's tree has an `await` outside its functions.
+function awaitsAtTop(node) {
+  if (node === null || typeof node !== "object") return false;
+  if (Array.isArray(node)) return node.some(awaitsAtTop);
+  if (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)) return true;
+  if (node.type === "VariableDeclaration" && node.kind === "await using") return true;
+  if (/Function/.test(node.type)) return false;
+  return Object.values(node).some(awaitsAtTop);
+}
+
+// What the modules imported at the top of the script `file` are named, or null when it has a
+// top-level `await`. Throws when it can't be read or parsed.
+function topImports(file) {
+  const acorn = acornParser();
+  const source = readFileRaw(file, "utf8");
+  // Most files of a package need no parsing.
+  if (!/\b(?:import|from|await)\b/.test(source)) return [];
+  const ext = path.extname(file);
+  // As Node tells the two apart: a `.js` file that no package.json calls a module is one if it
+  // doesn't parse as a script. In a module `await (x)` waits, in a script it's a call.
+  if (ext === ".cjs") return [];
+  if (ext === ".js" && !moduleFolder(path.dirname(file))) {
+    try {
+      acorn.parse(source, SCRIPT);
+      return [];
+    } catch {
+      // Not a script.
+    }
+  }
+  const tree = acorn.parse(source, { ...SCRIPT, sourceType: "module" });
+  if (awaitsAtTop(tree)) return null;
+  // `import` and `export ... from` are at the top level, and only they have a `source` there.
+  return tree.body.filter((node) => node.source).map((node) => node.source.value);
+}
+
+// What importing the script `file` waits for (`LoadTime` in brrrty-js): undefined for the file
+// alone, "longer" for modules it imports, "outside" where one of them may wait for a timer, the
+// disk or the network, or can't be told not to. `require()` and `import()` in a function don't count.
+const MOST_IMPORTED = 200;
+function importTime(file) {
+  const conditions = importConditions();
+  const seen = new Set([file]);
+  let imports = false;
+  try {
+    // Files added on the way are looked at too.
+    for (const at of seen) {
+      if (seen.size > MOST_IMPORTED) return "outside";
+      const ext = path.extname(at);
+      if (ext === ".json") continue;
+      if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") return "outside";
+      const names = topImports(at);
+      if (names === null) return "outside";
+      for (const name of names) {
+        imports = true;
+        if (nodeModule.isBuiltin(name)) continue;
+        if (conditions === undefined && !name.startsWith(".")) return "outside";
+        seen.add(resolveFrom(at, name, conditions));
+      }
+    }
+  } catch {
+    return "outside";
+  }
+  return imports ? "longer" : undefined;
 }
 
 // One line from Brrrty's answers pipe, waiting for it.

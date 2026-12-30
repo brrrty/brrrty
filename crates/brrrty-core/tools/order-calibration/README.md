@@ -78,6 +78,17 @@ such sites among 30 (seed 42). Many `imports` sites are skipped because 11ty ref
   check the output. `EXT_COST` overrides the step count of the engine class
   they share.
 
+- `jslayouts` adds JavaScript layouts (`.11ty.js`, `.cjs`, `.mjs`), some with
+  a parent, some importing another module, some waiting for a timer or a
+  file (a top-level `await`, or async data). Node reads the file of an
+  `import()` without waiting for the disk, so those that don't wait have a
+  fixed place too. One that waits comes after all else, among the pages that
+  read their date from the disk (add `undated`) in any order.
+  An imported module adds steps by what it imports in turn, and a layout with
+  two names is imported once only if 11ty asks for both in the same
+  millisecond. Brrrty refuses to show the order where either would change it:
+  the last line counts those sites. Needs `BRRRTY` to check the output.
+
 The step counts depend on Node: `order.rs` and `sim.py` hold the ones for Node
 24 and, on 3.x, Node 22, where only the engine loads differ. On Node 24
 the first config extension's engine takes 18 (Liquid 10), 15 of them the
