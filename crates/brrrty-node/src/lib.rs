@@ -15,7 +15,7 @@ pub mod stack;
 mod walk_memo;
 mod wire;
 
-pub use client::{RunMode, Worker, WorkerError, encode, stop_all};
+pub use client::{RunMode, Worker, WorkerError, encode, harmless_methods, stop_all};
 pub use decode::decode;
 pub use find::{AskedNode, MIN_NODE, NodeInfo, NodeMissing, ask_node, find_node, parse_version};
 pub use size::note_output;
