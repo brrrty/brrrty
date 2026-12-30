@@ -1715,7 +1715,7 @@ fn js_collection(
             let result = call(input, Call::Writes);
             let lost = take_lost_writes();
             let changed_lists = take_changed_lists();
-            s.learned(&of, &lost);
+            s.learned(&of, &lost, &changed_lists);
             return result.map_err(|why| CollectionError {
                 why,
                 lost,
@@ -1727,10 +1727,11 @@ fn js_collection(
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let mut lost = take_lost_writes();
         // A result that is taken carries the new order of each list itself.
-        let changed_lists = take_changed_lists();
+        let mut changed_lists = take_changed_lists();
         // The callback didn't get to all it writes, and 11ty runs all of it.
         if let Some(s) = stopped.as_ref().filter(|_| was_stopped && result.is_err()) {
             lost.extend(s.stopped(&of, input.pages.len()));
+            changed_lists.extend(s.changed_lists(&of));
         }
         result.map_err(|why| CollectionError {
             why: match why {
