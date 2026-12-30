@@ -54,7 +54,7 @@ use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::LoadTime;
-use brrrty_js::traps::{self, FollowWrites, Outcome};
+use brrrty_js::traps::{self, FollowWrites, Outcome, Writer};
 
 /// What a build did.
 #[derive(Debug)]
@@ -7113,10 +7113,11 @@ fn build_once(
                 }
                 let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
                 traps::note_shared_write(traps::SharedWrite {
-                    page: i,
+                    by: Writer::Page(i),
                     why: why.to_string(),
                     function: None,
                     handed: Vec::new(),
+                    collections: Vec::new(),
                     every_collection: false,
                     values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
                     dates: Vec::new(),
@@ -7766,7 +7767,7 @@ fn build_once(
     let mut shared_writes = traps::shared_writes();
     if !shared_writes.is_empty() {
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
-        shared_writes.retain(|w| !rendered.contains(&w.page));
+        shared_writes.retain(|w| w.by.page().is_none_or(|page| !rendered.contains(&page)));
     }
     let content_paths = |i: usize| {
         let source = &prepared[i].source;
@@ -7788,7 +7789,14 @@ fn build_once(
             })
     };
     // Whether page `i` may render after `page`: any may where 11ty's order isn't known.
-    let may_follow = |i: usize, page: usize| i > page || order_unknown.pages.is_some() && i != page;
+    let may_follow = |i: usize, by: Writer| match by {
+        Writer::Data => true,
+        Writer::Page(page) => i > page || order_unknown.pages.is_some() && i != page,
+    };
+    let shown_of = |by: Writer| match by {
+        Writer::Data => "a computed value".to_string(),
+        Writer::Page(page) => prepared[page].source.shown.display().to_string(),
+    };
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
         &crate::shared_writes::Shared {
@@ -7831,9 +7839,9 @@ fn build_once(
             });
             let hit = shared_calls
                 .iter()
-                .filter(|c| c.page != i)
+                .filter(|c| c.by != Writer::Page(i))
                 .find_map(|call| {
-                    let content = may_follow(i, call.page).then_some(&content);
+                    let content = may_follow(i, call.by).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
                     let the_collection = |name: &str| {
                         let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
@@ -7874,7 +7882,7 @@ fn build_once(
                     codes::DATA_UNSUPPORTED,
                     format!(
                         "{what}, and {} {} it with {} ({}), which 11ty then shows to the pages after it: {}",
-                        prepared[call.page].source.shown.display(),
+                        shown_of(call.by),
                         if known { "changed" } else { "may have changed" },
                         call.function.as_deref().unwrap_or("a function"),
                         if known {
@@ -7901,9 +7909,9 @@ fn build_once(
         if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
             continue;
         }
-        let source = &prepared[call.page].source;
+        let source = call.by.page().map(|page| &prepared[page].source);
         // `shared_calls` has the first page's first.
-        if !looked_for.insert((Arc::as_ptr(source), call.key())) {
+        if !looked_for.insert((source.map(Arc::as_ptr), call.key())) {
             continue;
         }
         let mut shows = |i: usize, layouts: bool| {
@@ -7946,12 +7954,12 @@ fn build_once(
                 || call.shown_by(&Rendering {
                     data: &page.data,
                     paths: paths.as_deref(),
-                    same_template: Arc::ptr_eq(source, &page.source),
+                    same_template: source.is_some_and(|s| Arc::ptr_eq(s, &page.source)),
                     item_reads: turns.is_some(),
                 })
         };
         let mut shown_in: Vec<bool> = (0..prepared.len())
-            .map(|i| may_follow(i, call.page) && shows(i, false))
+            .map(|i| may_follow(i, call.by) && shows(i, false))
             .collect();
         mark_readers(&mut shown_in);
         for r in ready.iter_mut() {
@@ -7965,7 +7973,7 @@ fn build_once(
             if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
                 continue;
             }
-            let by = prepared[call.page].source.shown.display();
+            let by = shown_of(call.by);
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
