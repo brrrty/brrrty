@@ -9,6 +9,7 @@
 - Code bundled with `bundleHtmlContentFromSelector` now goes in after the config's transforms, as in 11ty. Before, a transform could silently change it (#1147, #1489).
 - A build after a content edit can now leave out the order check on a site whose data file writes a JSON, YAML, TOML, CSV or text index into the project on every build (#1316, #1472).
 - Faster builds with eleventy-navigation before 1.0.4, with many scripts in `package.json` and with filters in many files. One test site went from about 1.4 to 1.08 times 11ty's build time, without the order check (#1318, #1474).
+- Faster builds where filters get different values on nearly every call, when the order check is left out. One test site went from 1.45 to 1.19 times 11ty's build time (#1313, #1473).
 - With the order check, a build of many long pages with a transform in the config now uses less memory: 66 MB where it was 611 MB, on a test of 3,000 pages (#1329, #1479).
 - `serve` no longer starts a rebuild on Brrrty's own cache writes when the cache folder is inside an input folder, and two builds in one process no longer read each other's notes (#1375, #1478).
 
