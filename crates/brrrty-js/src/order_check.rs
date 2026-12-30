@@ -7,9 +7,10 @@
 //! a build that comes to one of those runs again with the check ([`needed`]), and one that ran it
 //! says so ([`decided`]), so that no later build leaves it out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::SystemTime;
 
 #[derive(Default)]
 struct Build {
@@ -23,6 +24,80 @@ struct Build {
     failed: bool,
     /// See [`unsure_after`].
     unsure_after: Vec<(u64, String)>,
+    /// See [`set_made`].
+    made: BTreeSet<PathBuf>,
+    /// See [`stamped`].
+    stamps: HashSet<(PathBuf, Stamp)>,
+}
+
+/// What tells whether a file was written again: its time, in nanoseconds, and its size.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    pub modified: u128,
+    pub size: u64,
+}
+
+impl Stamp {
+    fn of(file: &Path) -> Option<Stamp> {
+        let m = std::fs::symlink_metadata(file).ok()?;
+        let since = m.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH);
+        Some(Stamp {
+            modified: since.ok()?.as_nanos(),
+            size: m.len(),
+        })
+    }
+}
+
+/// The files the site's code in the build's own Node wrote whole before anything it ran can have
+/// read them, by their whole paths.
+pub fn set_made(root: &Path, files: BTreeSet<PathBuf>) {
+    builds().entry(key(root)).or_default().made = files;
+}
+
+/// How a Node of the build, its own or one of the check's, left files it wrote.
+pub fn stamped(root: &Path, stamps: impl Iterator<Item = (PathBuf, Stamp)>) {
+    let stamps: Vec<_> = stamps.collect();
+    let mut builds = builds();
+    builds.entry(key(root)).or_default().stamps.extend(stamps);
+}
+
+/// The files the build made from the site's others: written in this build before they were read
+/// ([`set_made`]), by nothing outside it since ([`stamped`]), and not read by Brrrty.
+pub fn made(root: &Path) -> BTreeSet<PathBuf> {
+    let builds = builds();
+    let Some(b) = builds.get(&key(root)) else {
+        return BTreeSet::new();
+    };
+    let read = read_here();
+    (b.made.iter())
+        .filter(|f| {
+            // Not by a path through a link.
+            f.canonicalize().is_ok_and(|real| real == **f)
+                && !read.contains(*f)
+                && Stamp::of(f).is_some_and(|now| b.stamps.contains(&((*f).clone(), now)))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Files Brrrty read for a template or a script of its own, in any build of this process.
+fn read_here() -> MutexGuard<'static, HashSet<PathBuf>> {
+    static READ: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
+        std::sync::LazyLock::new(Default::default);
+    READ.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether a file's name is one [`made`] can give: the worker's `INDEX`.
+fn may_be_index(file: &Path) -> bool {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase());
+    ext.is_some_and(|e| matches!(&*e, "json" | "yaml" | "yml" | "toml" | "csv" | "txt"))
+}
+
+/// Brrrty itself reads `file`, maybe before the site's code writes it.
+pub fn reads(file: &Path) {
+    if may_be_index(file) {
+        read_here().insert(key(file));
+    }
 }
 
 fn builds() -> MutexGuard<'static, HashMap<PathBuf, Build>> {

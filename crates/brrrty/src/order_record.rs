@@ -124,11 +124,23 @@ impl Watch {
     /// The build is over: keep what its check held for, if it passed.
     pub fn finish(self, opts: &BuildOptions, report: &BuildReport) {
         if order_check::skipped(&self.root) {
+            let mut kept = self.kept;
             // What the content made the site's code load wasn't there when the check ran.
-            let known = self.kept.as_ref().zip(report.js_loaded.as_ref());
+            let known = kept.as_ref().zip(report.js_loaded.as_ref());
             if !report.has_errors() && !known.is_some_and(|(r, loaded)| r.knows(&self.root, loaded))
             {
                 remove(&self.file);
+            } else if kept
+                .as_ref()
+                .is_some_and(|r| !report.has_errors() && !r.made.is_empty())
+            {
+                // This build wrote them again, and the next compares with that.
+                let again = |r: &mut Record| r.made_again(&self.root);
+                let holds = kept.as_mut().is_some_and(again);
+                let kept = kept.as_ref().filter(|_| holds);
+                if kept.and_then(|r| r.save(&self.file)).is_none() {
+                    remove(&self.file);
+                }
             } else if let Ok(f) = std::fs::File::options().append(true).open(&self.file) {
                 // It is in use (see `prune`).
                 let _ = f.set_modified(SystemTime::now());
@@ -207,10 +219,13 @@ impl Watch {
             }
             hash.is_some() && then.iter().any(|t| t.get(f) == Some(hash))
         };
-        let unsettled = files
-            .iter()
-            .chain(&elsewhere)
-            .find(|(f, hash)| changed_since(&self.root.join(f), self.started) && !same(f, hash));
+        // After the hashes: what something else writes from here on is no longer as it was left.
+        let made: BTreeSet<PathBuf> = (made_in(&self.root).into_iter())
+            .filter(|f| self.before.contains(f) && files.contains_key(f) && rules.may_follow(f))
+            .collect();
+        let unsettled = files.iter().chain(&elsewhere).find(|(f, hash)| {
+            changed_since(&self.root.join(f), self.started) && !same(f, hash) && !made.contains(*f)
+        });
         let unsettled = unsettled.map(|(f, _)| f.display().to_string());
         Some(Record {
             settings: self.settings,
@@ -221,9 +236,20 @@ impl Watch {
             unsure_after: order_check::unsure_after(&self.root),
             rules,
             files,
+            made,
             elsewhere,
         })
     }
+}
+
+/// The files of the project that this build made from its others ([`order_check::made`]).
+fn made_in(root: &Path) -> BTreeSet<PathBuf> {
+    (order_check::made(root).into_iter())
+        .filter_map(|f| match place(root, &f) {
+            Place::Project(rel) => Some(rel),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Forget what is known of `root`: the check was run some other way, and found something.
@@ -535,6 +561,20 @@ impl Rules {
                 && !self.loaded.contains(file)
     }
 
+    /// Whether a file that isn't content can be one that only follows from the others when the site's
+    /// code makes it: not one that Node loads, or that Brrrty reads as a template, data or settings.
+    fn may_follow(&self, file: &Path) -> bool {
+        let name = file.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        !self.loaded.contains(file)
+            && !(self.templates.iter().chain([&self.data])).any(|d| file.starts_with(d))
+            && name.is_some_and(|n| {
+                n != "package.json"
+                    && !n.starts_with(".env")
+                    && !LOCKFILES.contains(&n.as_str())
+                    && !(self.extensions.iter()).any(|e| n.ends_with(&format!(".{e}")))
+            })
+    }
+
     fn is_content(&self, root: &Path, file: &Path, copies: &Copies) -> bool {
         let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
             return false;
@@ -657,6 +697,9 @@ struct Record {
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
+    /// Those of them that each build makes from the others, before anything reads them. They are
+    /// compared with what the last build left, whether it ran the check or not.
+    made: BTreeSet<PathBuf>,
     /// What else the site's code loaded or read.
     elsewhere: Hashes,
 }
@@ -683,6 +726,18 @@ impl Record {
         .iter()
         .find_map(|(now, then)| now.iter().find(|(f, hash)| then.get(*f) != Some(*hash)))
         .map(|(f, _)| format!("{} changed", f.display()))
+    }
+
+    /// A build that skipped the check is over: take what it left in the files it makes. `false` if
+    /// it didn't make one of them, and so may have read what no check saw.
+    fn made_again(&mut self, root: &Path) -> bool {
+        let now = hashes(root, &self.made);
+        let made = made_in(root);
+        if !self.made.is_subset(&made) {
+            return false;
+        }
+        self.files.extend(now);
+        true
     }
 
     /// Whether every file Node loaded is one the record has.
@@ -723,6 +778,9 @@ impl Record {
                 .collect::<Option<_>>()?,
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
+            made: (v.get("made")?.as_array()?.iter())
+                .map(|f| f.as_str().map(PathBuf::from))
+                .collect::<Option<_>>()?,
             elsewhere: hashes("elsewhere")?,
         })
     }
@@ -753,6 +811,7 @@ impl Record {
             "unsure_after": self.unsure_after,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
+            "made": self.made,
             "elsewhere": hashes(&self.elsewhere)?,
         })
         .to_string();

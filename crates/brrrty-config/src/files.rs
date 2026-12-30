@@ -157,6 +157,7 @@ impl Files {
             }
         }
         let wants_dir = given.ends_with('/') || given.ends_with("/.");
+        brrrty_js::order_check::reads(&self.root.join(&rel));
         self.reads.add(rel.clone());
         Ok(Given { rel, wants_dir })
     }
