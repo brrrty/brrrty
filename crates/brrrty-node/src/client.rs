@@ -1316,6 +1316,11 @@ impl Waiting {
     }
 }
 
+/// Why a build that leaves the order check out needs it: a call of the config's function `name`.
+fn unchecked(name: &str) -> String {
+    format!("{name} is called, which the last check didn't see")
+}
+
 impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
@@ -3320,6 +3325,11 @@ impl Worker {
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
         }
+        if let Some(name) = reply.get("unchecked").and_then(Json::as_str) {
+            // Only the first of the threads that hear it starts over.
+            brrrty_js::order_check::needed(&self.root);
+            return JsResult::Failed(self.again_with_check(&unchecked(name)));
+        }
         if reply.get("noted").is_some() {
             brrrty_js::functions::note_given();
         }
@@ -3941,21 +3951,17 @@ impl Worker {
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
         let changed = matches!(frame.value(), Some(Value::Bool(true)));
-        let given = frame.head.get("given") == Some(&Json::Bool(true));
         let called = frame.head.get("called").and_then(Json::as_array);
         // Handles are small whole numbers.
         let called = called.into_iter().flatten().filter_map(Json::as_u64);
-        let new = brrrty_js::order_check::new_call(&self.root, called.collect());
+        brrrty_js::order_check::set_called(&self.root, called.collect());
+        let new = frame.head.get("unchecked").and_then(Json::as_str);
         Ok(if self.lent.follows_order() || changed {
             let why = "a list that a filter of the config keeps between pages changes";
             Some((why.to_string(), true))
-        } else if let Some(new) = new.filter(|_| given) {
-            // It may sort a list that only one page is given, which nothing shows to be kept.
-            let name = self.function_name(Some(new));
-            let why = format!("{name} is called, which the last check didn't see");
-            Some((why, false))
         } else {
-            None
+            // The last call before this one, or one whose reply couldn't say so.
+            new.map(|name| (unchecked(name), false))
         })
     }
 
@@ -3983,6 +3989,9 @@ impl Worker {
 
     /// The build left the order check out and needs it: it has to be made again.
     fn again_with_check(&mut self, why: &str) -> RuntimeFailure {
+        if let Some(f) = self.failed.as_ref().filter(|f| f.again) {
+            return f.clone();
+        }
         debug_assert_eq!(self.phase, Phase::Calls, "{why}");
         if trace() {
             eprintln!("note: the build is made again with the order check: {why}");
@@ -4799,6 +4808,9 @@ impl JsRuntime for Worker {
         // Without the check there are no replays to compare the `eleventy.after` handlers' state with.
         let begin = op_text("callsBegin", |t| {
             let _ = write!(t, ",\"compares\":{}", self.order_check);
+            if let Some(checked) = brrrty_js::order_check::checked(&self.root) {
+                let _ = write!(t, ",\"checked\":{}", json!(checked));
+            }
         });
         let frame = match self.exchange(&begin, None, "the data files") {
             Ok(f) => f,
