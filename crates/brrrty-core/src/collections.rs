@@ -1354,7 +1354,8 @@ impl LostOrder {
     fn note(&mut self, w: &brrrty_js::functions::LostWrite, why: &str) {
         let (changed, what) = match (w.in_data, w.key.as_str()) {
             (false, "date") => (&mut self.dates, "date"),
-            (true, "tags") => (&mut self.tags, "tags"),
+            // All of its data is unknown, its tags too.
+            (true, "tags") | (false, "data") => (&mut self.tags, "tags"),
             _ => return,
         };
         changed.pages.insert(w.page);
