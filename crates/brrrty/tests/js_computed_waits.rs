@@ -465,3 +465,112 @@ fn a_function_that_keeps_nothing_is_built_with_two_data_files() {
         assert_eq!(built, Ok(want.map(String::from)));
     }
 }
+
+/// Builds a site where the orders 11ty may load the folders in are too many to tell: 8 folders with
+/// a data file, a layout of their own and one page each, and `z` with a data file and a page in each
+/// of those layouts. Gives what the pages of the first folder and of `z` show, or what the build
+/// printed when it failed. `None` without Node.
+fn build_many_layouts(function: &str) -> Option<Result<Vec<String>, String>> {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        eprintln!("skipped: no node on PATH");
+        return None;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+    write("package.json", "{\"type\":\"commonjs\"}");
+    write(
+        "eleventy.config.js",
+        &format!(
+            "module.exports = (c) => {{
+  let n = 0;
+  c.addGlobalData(\"eleventyComputed.a\", () => {function});
+  return {{ dir: {{ input: \"src\" }} }};
+}};
+"
+        ),
+    );
+    write("src/z/z.11tydata.js", DATA);
+    let mut posts = vec!["f0/p0".to_string()];
+    for i in 0..8 {
+        write(&format!("src/_includes/l{i}.njk"), "{{ content | safe }}");
+        write(&format!("src/f{i}/f{i}.11tydata.js"), DATA);
+        for (post, day) in [(format!("f{i}/p{i}"), i + 1), (format!("z/z{i}"), i + 11)] {
+            write(
+                &format!("src/{post}.md"),
+                &format!("---\ndate: 2020-01-{day:02}\nlayout: l{i}.njk\n---\n{{{{ a }}}}\n"),
+            );
+        }
+        posts.push(format!("z/z{i}"));
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let words = err.split_whitespace().filter(|w| *w != "│");
+        return Some(Err(words.collect::<Vec<_>>().join(" ")));
+    }
+    Some(Ok(posts
+        .iter()
+        .map(|p| {
+            let page = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap();
+            let shown = page.trim().trim_start_matches("<p>");
+            shown.trim_end_matches("</p>").to_string()
+        })
+        .collect()))
+}
+
+/// Real 11ty 3.1.8 gives `n0` and `n8`, or `n8` and `n0` (probes `1522-many-layouts-z-last` and
+/// `-first`: https://github.com/brrrty/corpus/actions/runs/52753560912).
+#[test]
+fn a_counter_is_refused_where_the_load_orders_cant_be_told() {
+    let function = "(data) => {
+    if (!data.collections.all.length) return \"\";
+    return \"n\" + n++;
+  }";
+    if let Some(built) = build_many_layouts(function) {
+        let err = built.expect_err("the build is refused");
+        assert!(err.contains("run in another order"), "{err}");
+    }
+}
+
+#[test]
+fn a_counter_before_a_wait_is_refused_where_the_load_orders_cant_be_told() {
+    let function = "async (data) => {
+    if (!data.collections.all.length) return \"\";
+    const mine = \"n\" + n++;
+    await null;
+    return mine;
+  }";
+    if let Some(built) = build_many_layouts(function) {
+        let err = built.expect_err("the build is refused");
+        assert!(err.contains("run in another order"), "{err}");
+    }
+}
+
+#[test]
+fn a_function_that_keeps_nothing_is_built_where_the_load_orders_cant_be_told() {
+    for wait in ["", "await null;"] {
+        let function = format!(
+            "{} (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {wait}
+    return data.page.fileSlug + data.collections.post.length;
+  }}",
+            if wait.is_empty() { "" } else { "async" }
+        );
+        if let Some(built) = build_many_layouts(&function) {
+            let want = ["p0", "z0", "z1", "z2", "z3", "z4", "z5", "z6", "z7"];
+            assert_eq!(built, Ok(want.map(|s| format!("{s}16")).to_vec()));
+        }
+    }
+}
