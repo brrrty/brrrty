@@ -247,3 +247,187 @@ fn a_handler_that_reads_what_brrrty_does_not_model_names_its_line() {
     assert!(out.contains("`getKey` is not supported"), "{out}");
     assert!(out.contains("(eleventy.config.js:5:"), "{out}");
 }
+
+/// Builds a page with `show` on a site with `config`, whose last line is the handler's.
+fn with_handler(
+    config: &str,
+    files: &[(&str, &str)],
+    show: &str,
+) -> (bool, String, Option<String>) {
+    let page = format!("---\ndate: 2024-01-01\n---\n{show}");
+    let mut all = vec![("src/a.njk", page.as_str())];
+    all.extend_from_slice(files);
+    let site = Site::new(config, &all);
+    let (ok, out) = site.run("build");
+    // Without the marks of a message's wrapped lines.
+    let words = out
+        .split_whitespace()
+        .filter(|w| *w != "│")
+        .collect::<Vec<_>>()
+        .join(" ");
+    (ok, words, site.page("a"))
+}
+
+/// 11ty's pages hold these values themselves, so they show what a handler does to them. Brrrty has
+/// each as it was.
+#[test]
+fn a_handler_that_changes_what_the_config_gave_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let cases: [(&str, &str, &str, &str); 11] = [
+        (
+            "const other = new Map(); c.addGlobalData(\"other\", () => other);",
+            "for (const u in m.urlToInputPath) other.set(u, 1);",
+            "{{ other.size }}",
+            "global data `other`",
+        ),
+        (
+            "const list = [\"x\"]; c.addGlobalData(\"list\", list);",
+            "list.push(\"y\");",
+            "{{ list | join }}",
+            "global data `list`",
+        ),
+        (
+            "const by = { lang: { list: [] } }; c.addGlobalData(\"by\", by);",
+            "by.lang.list.push(\"y\");",
+            "{{ by.lang.list | join }}",
+            "global data `by`",
+        ),
+        (
+            "const rows = [{ n: { v: 1 } }]; c.addGlobalData(\"rows\", rows);",
+            "rows[0].n.v = 2;",
+            "{{ rows[0].n.v }}",
+            "global data `rows`",
+        ),
+        (
+            "const at = new Date(0); c.addGlobalData(\"at\", at);",
+            "at.setTime(5);",
+            "{{ at.getTime() }}",
+            "global data `at`",
+        ),
+        (
+            "let kept; c.addCollection(\"mine\", (api) => (kept = api.getAll().map((p) => ({ url: p.url, from: \"none\" }))));",
+            "for (const k of kept) k.from = \"y\";",
+            "{% for k in collections.mine %}{{ k.from }}{% endfor %}",
+            "collection `mine`",
+        ),
+        (
+            "const kept = { all: { n: 1 } }; c.addCollection(\"mine\", () => kept);",
+            "kept.all.n = 2;",
+            "{{ collections.mine.all.n }}",
+            "collection `mine`",
+        ),
+        (
+            "const kept = { a: { b: { n: 1 } } }; c.addGlobalData(\"eleventyComputed.deep\", () => () => kept);",
+            "kept.a.b.n = 2;",
+            "{{ deep.a.b.n }}",
+            "computed data `deep`",
+        ),
+        (
+            "const kept = [\"x\"]; c.addPreprocessor(\"p\", \"njk\", (data) => { data.pre = kept; });",
+            "kept.push(\"y\");",
+            "{{ pre | join }}",
+            "",
+        ),
+        // An added key, a removed one, and one a handler changes after a wait.
+        (
+            "const rows = [{ a: 1 }]; c.addGlobalData(\"rows\", rows);",
+            "await null; delete rows[0].a; rows[0].b = 1;",
+            "{{ rows[0].b }}",
+            "global data `rows`",
+        ),
+        // Two names for one list.
+        (
+            "const list = [\"x\"]; c.addGlobalData(\"one\", { list }); c.addCollection(\"mine\", () => list);",
+            "list.length = 0;",
+            "{{ one.list | length }}{{ collections.mine | length }}",
+            "global data `one`",
+        ),
+    ];
+    for (setup, change, show, name) in cases {
+        let config =
+            format!("{setup}\n  c.on(\"eleventy.contentMap\", async (m) => {{ {change} }});");
+        let (ok, out, page) = with_handler(&config, &[], show);
+        assert!(!ok, "{config}: {page:?} {out}");
+        assert_eq!(page, None, "{config}: {out}");
+        assert!(
+            out.contains("the `eleventy.contentMap` handler (eleventy.config.js:4:"),
+            "{config}: {out}"
+        );
+        assert!(out.contains(name), "{config}: {out}");
+    }
+}
+
+/// 11ty's pages have copies of the plain objects in global data, down to the first list, and what
+/// no page was given is the config's own.
+#[test]
+fn a_handler_may_change_what_no_page_shows() {
+    if !has_node() {
+        return;
+    }
+    for (setup, change, show, shown) in [
+        (
+            "const obj = { n: 1, deep: { n: 1 } }; c.addGlobalData(\"obj\", obj);",
+            "obj.n = 2; obj.deep.n = 2; obj.deep.more = [];",
+            "{{ obj.n }}{{ obj.deep.n }}{{ obj.deep.more }}",
+            "11",
+        ),
+        (
+            "const mine = { list: [] }; c.addGlobalData(\"list\", [1]); c.addFilter(\"own\", () => mine.list.join());",
+            "mine.list.push(...Object.keys(m.urlToInputPath));",
+            "{{ list | join }}{{ 1 | own }}",
+            "1/a/",
+        ),
+    ] {
+        let config = format!("{setup}\n  c.on(\"eleventy.contentMap\", (m) => {{ {change} }});");
+        let (ok, out, page) = with_handler(&config, &[], show);
+        assert!(ok, "{config}: {out}");
+        assert_eq!(page.as_deref(), Some(shown), "{config}");
+    }
+}
+
+/// These are refused where the change is made. The message has the config's line, not Brrrty's.
+#[test]
+fn a_handler_that_changes_a_data_file_or_an_item_is_named() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        ("kept.js", "module.exports = { list: [\"x\"] };\n"),
+        (
+            "src/_data/kept.js",
+            "module.exports = require(\"../../kept.js\");\n",
+        ),
+    ];
+    for (setup, change, show) in [
+        (
+            "const kept = require(\"./kept.js\");",
+            "kept.list.push(\"y\");",
+            "{{ kept.list | join }}",
+        ),
+        (
+            "let kept; c.addCollection(\"mine\", (api) => (kept = api.getAll()));",
+            "for (const k of kept) k.data.from = \"y\";",
+            "{% for k in collections.mine %}{{ k.data.from }}{% endfor %}",
+        ),
+    ] {
+        let config = format!("{setup}\n  c.on(\"eleventy.contentMap\", (m) => {{ {change} }});");
+        let (ok, out, page) = with_handler(&config, &files, show);
+        assert!(!ok, "{config}: {page:?} {out}");
+        assert!(!out.contains("brrrty-worker-source"), "{config}: {out}");
+        assert!(
+            out.contains("the `eleventy.contentMap` handler (eleventy.config.js:4:"),
+            "{config}: {out}"
+        );
+    }
+    // Which of several did it isn't known.
+    let config = "const list = []; c.addGlobalData(\"list\", list);\n  c.on(\"eleventy.contentMap\", () => {});\n  c.on(\"eleventy.contentMap\", () => { list.push(1); });";
+    let (ok, out, _) = with_handler(config, &[], "{{ list | length }}");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("one of the `eleventy.contentMap` handlers (eleventy.config.js:4:")
+            && out.contains(", eleventy.config.js:5:"),
+        "{out}"
+    );
+}
