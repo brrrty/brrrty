@@ -71,6 +71,15 @@ impl Site {
 
     /// Builds with the npm `modules`; what it said, and whether it succeeded.
     fn build(&self, modules: Option<&Path>) -> (bool, String) {
+        self.build_with(modules, &[])
+    }
+
+    /// As `build`, saying why a build was made again.
+    fn build_traced(&self, modules: Option<&Path>) -> (bool, String) {
+        self.build_with(modules, &[("BRRRTY_JS_TRACE", "1")])
+    }
+
+    fn build_with(&self, modules: Option<&Path>, env: &[(&str, &str)]) -> (bool, String) {
         if let Some(m) = modules {
             std::os::unix::fs::symlink(m, self.0.path().join("node_modules")).unwrap();
         }
@@ -80,6 +89,7 @@ impl Site {
             .env_remove("BRRRTY_NODE")
             .env_remove("SOURCE_DATE_EPOCH")
             .env("COLUMNS", "1000")
+            .envs(env.iter().copied())
             .output()
             .expect("run brrrty");
         let text = format!(
@@ -1410,4 +1420,29 @@ fn a_template_rendered_in_node_costs_one_request() {
     let (ended, text) = renders_ended(&s, &m);
     assert!(!ended, "{text}");
     assert_eq!(s.page("a/index.html"), "<HI>");
+}
+
+/// Keeping track of what a render reads costs time on every read (brrrty#1398), so a build does it
+/// only once a tag has written to an object in its page's data: that build is run again.
+#[test]
+fn reads_are_tracked_only_once_a_tag_writes() {
+    let Some(m) = packages() else { return };
+    const AGAIN: &str = "the build is made again: a tag writes to an object in the page's data";
+    let files = |body: &'static str| {
+        [
+            ("_data/box.json", r#"{ "a": "A" }"#),
+            ("a.liquid", body),
+        ]
+    };
+    let reads = Site::new(HI, "", &files("{% hi %}{{ box.a }}"));
+    let (ok, text) = reads.build_traced(Some(&m));
+    assert!(ok, "{text}");
+    assert!(!text.contains(AGAIN), "{text}");
+    assert_eq!(reads.page("a/index.html"), "HIA");
+
+    let writes = Site::new(SET, "", &files("{% set box a B %}{{ box.a }}"));
+    let (ok, text) = writes.build_traced(Some(&m));
+    assert!(ok, "{text}");
+    assert!(text.contains(AGAIN), "{text}");
+    assert_eq!(writes.page("a/index.html"), "B");
 }
