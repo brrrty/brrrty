@@ -352,7 +352,11 @@ fn a_late_plugin_runs_when_11ty_runs_it() {
         "eleventy.config",
         "",
         &format!("{now}{add}"),
-        &[("index.njk", body), installed],
+        &[
+            ("index.njk", body),
+            installed,
+            ("node_modules/@11ty/eleventy/index.js", ""),
+        ],
     );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(page(&t, "index.html"), "2[2]");
