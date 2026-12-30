@@ -1557,3 +1557,94 @@ fn a_delayed_bundle_swaps_its_code_in_before_the_plugins_transforms() {
         "<p>queued:in sharedPlugin:out direct:out immediate:out </p><div><b>x</b></div>\n"
     );
 }
+
+/// Once bundle 1.x is added (WebC's nested copy, from its plugin function), `getBundle` reads 1.x's
+/// own lists, with 1.x's options. What the config's `addBundle` made is still a bundle 3 manager:
+/// tags are pruned, and what its selector or a later `{% css %}` collects is never printed. A
+/// bundle 3 `addPlugin` after it takes the reading back. Expected pages are real 11ty 3.1.8's
+/// (brrrty/corpus `probes/1071-*`, with eleventy-plugin-webc 0.11.2 and bundle 3.0.7).
+#[test]
+fn a_page_reads_the_lists_of_the_bundle_plugin_added_last() {
+    if !has_node() {
+        return;
+    }
+    let nested = "node_modules/some-plugin/node_modules/@11ty/eleventy-plugin-bundle";
+    // As WebC adds it: from a plugin function, hoisting css and js.
+    let webc =
+        "c.addPlugin((c) => c.addPlugin(one, { hoistDuplicateBundlesFor: [\"css\", \"js\"] }));";
+    let hoisted =
+        "<style>a{}\nb{}</style><link rel=\"stylesheet\" href=\"/bundle/zed0RLOFY-.css\">\n";
+    let apart = "<style>a{}</style><style>b{}</style><style>b{}</style><link rel=\"stylesheet\" href=\"/bundle/X1RutGBrXC.css\">\n";
+    let none = "<style>q{}</style>[]\n";
+    let mut wrong = Vec::new();
+    for (config, index, other) in [
+        (
+            format!("{webc} c.addBundle(\"css\", {{ bundleHtmlContentFromSelector: \"style\" }});"),
+            "<link rel=\"stylesheet\" href=\"/bundle/zed0RLOFY-.css\">\n",
+            "[]\n",
+        ),
+        (
+            format!("{webc} c.addBundle(\"css\", {{ toFileDirectory: \"mine\", hoist: false, transforms: [() => \"t{{}}\"] }});"),
+            hoisted,
+            none,
+        ),
+        (
+            format!("{webc} c.addBundle(\"css\", {{ delayed: true, outputFileExtension: \"txt\" }});"),
+            hoisted,
+            none,
+        ),
+        (
+            format!("{webc} c.addPlugin((c) => c.addBundle(\"css\", {{ toFileDirectory: \"late\" }}));"),
+            "\n",
+            none,
+        ),
+        (
+            "c.addBundle(\"css\", { toFileDirectory: \"mine\" }); c.addPlugin(three); c.addPlugin(one);".to_string(),
+            apart,
+            none,
+        ),
+        (
+            "c.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\", toFileDirectory: \"mine\" }); c.addPlugin(one); c.addPlugin(three);".to_string(),
+            "<style>a{}\nb{}</style><style></style><style></style><link rel=\"stylesheet\" href=\"/mine/zed0RLOFY-.css\">\n",
+            "<style>q{}</style>[q{}]\n",
+        ),
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+                "{\"name\":\"@11ty/eleventy-plugin-bundle\",\"version\":\"3.0.7\",\"main\":\"index.js\"}",
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+                "module.exports = function (c) { c.htmlTransformer.remove('html', () => {}); };\n",
+            ),
+            (
+                &format!("{nested}/index.js"),
+                "function eleventyBundlePlugin(c) {}\nObject.defineProperty(eleventyBundlePlugin, 'eleventyPackage', { value: '@11ty/eleventy-plugin-bundle' });\nmodule.exports = eleventyBundlePlugin;\nmodule.exports.normalizeOptions = (o) => ({ hoistDuplicateBundlesFor: [], ...o });\n",
+            ),
+            (
+                "eleventy.config.js",
+                &format!(
+                    "const one = require(\"./{nested}\");\nconst three = require(\"@11ty/eleventy-plugin-bundle\");\nmodule.exports = (c) => {{ {config} }};\n"
+                ),
+            ),
+            ("package.json", "{}"),
+            (
+                "index.njk",
+                "{% css %}a{}{% endcss %}{% css \"x\" %}b{}{% endcss %}<style>{% getBundle \"css\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><style>{% getBundle \"css\", \"x\" %}</style><link rel=\"stylesheet\" href=\"{% getBundleFileUrl \"css\" %}\">\n",
+            ),
+            (
+                "other.njk",
+                "<style>{% getBundle \"css\" %}</style><style>q{}</style>[{% getBundle \"css\" %}]<style></style>\n",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap_or_default();
+        let got = (page("index.html"), page("other/index.html"));
+        if !o.status.success() || got != (index.to_string(), other.to_string()) {
+            wrong.push(format!("{config}\n got {got:?}\n {}", text(&o)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
