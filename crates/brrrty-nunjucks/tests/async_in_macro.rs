@@ -46,6 +46,10 @@ fn a_macro_gives_what_it_wrote_before_the_call() {
         ("a{{ 1 | later }}b", "[a]"),
         ("a{% fetch 1 %}b", "[a]"),
         (
+            "a{% asyncAll x in [1, 2] %}b{{ x | later }}{% endall %}c",
+            "[a]",
+        ),
+        (
             "a{% for x in [1, 2] %}b{{ x | later }}c{% endfor %}d",
             "[ab]",
         ),

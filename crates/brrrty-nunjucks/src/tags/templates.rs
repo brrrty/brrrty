@@ -152,6 +152,7 @@ impl Renderer<'_> {
         });
         let scope = Scope::new(def.body.slots, None, tpl.clone());
         self.enter_template(&block.program.name)?;
+        let outer = std::mem::take(&mut self.lexical);
         let r = (|| {
             if let Some(slot) = def.super_slot {
                 let list = context
@@ -176,6 +177,7 @@ impl Renderer<'_> {
             self.capture(&def.body.stmts, &scope)
         })();
         self.templates -= 1;
+        self.lexical = outer;
         r
     }
 }

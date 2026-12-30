@@ -65,6 +65,8 @@ pub struct Engine {
     pub(crate) steady: std::collections::HashSet<String>,
     /// The filters and shortcodes marked as asynchronous.
     pub(crate) async_calls: std::collections::HashSet<String>,
+    /// Those of `async_calls` that take a callback.
+    pub(crate) callback_calls: std::collections::HashSet<String>,
     pub(crate) globals: HashMap<String, Value>,
     /// The tags the config's shortcodes add.
     pub(crate) shortcodes: crate::parser::Shortcodes,
@@ -98,6 +100,7 @@ impl Engine {
             js_filters: Default::default(),
             steady: Default::default(),
             async_calls: Default::default(),
+            callback_calls: Default::default(),
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
             output_limit: OUTPUT_LIMIT,
@@ -118,6 +121,7 @@ impl Engine {
         self.js_filters.remove(name);
         self.steady.remove(name);
         self.async_calls.remove(name);
+        self.callback_calls.remove(name);
         self.filters.insert(name.to_string(), f);
     }
 
@@ -161,6 +165,7 @@ impl Engine {
     /// call that before it returns, or later.
     pub fn mark_callback_filter(&mut self, name: &str) {
         self.mark_async_filter(name);
+        self.callback_calls.insert(name.to_string());
     }
 
     /// [`Engine::mark_async_filter`] for a shortcode.
@@ -205,6 +210,7 @@ impl Engine {
         );
         let key = format!("{}{name}", crate::parser::SHORTCODE_PREFIX);
         self.async_calls.remove(&key);
+        self.callback_calls.remove(&key);
         self.filters.insert(key, f);
     }
 
