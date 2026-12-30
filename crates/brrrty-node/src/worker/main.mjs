@@ -10300,6 +10300,59 @@ function compareGiven(given) {
   return changed;
 }
 
+// --- What computed functions returned, to see it change later. ---
+//
+// 11ty holds the object a computed function returned, and renders after all of them have run. Brrrty
+// has what it held when the call ended. So the worker keeps what that was, and compares once the
+// build's calls and renders are over (`returnedChanged`). Which pages show the key, Brrrty tells.
+
+// What counts is what each return gave a page, so that is what is kept: for each list or object, what
+// it held when each key's function returned it. It is held on to until then, as 11ty does: the
+// site may change a value and then let go of it.
+//
+// Only the value and what it holds directly are looked at: all of a large value, on every page,
+// nearly doubled the worker's time.
+let returned = new Map();
+// The keys that are known to have changed, by the function. Nothing more is noted for them.
+let returnedMoved = new Map();
+
+function noteReturned(key, fn, value) {
+  if (returnedMoved.has(key) || !mayBeKept(value)) return;
+  for (const x of noteOneReturned(key, fn, value)) if (mayBeKept(x)) noteOneReturned(key, fn, x);
+}
+
+// Notes that `key` returned `o`, and what that holds, which it gives.
+function noteOneReturned(key, fn, o) {
+  let gave = returned.get(o);
+  if (gave === undefined) returned.set(o, (gave = new Map()));
+  const before = gave.get(key);
+  if (before !== undefined) {
+    if (stillHolds({ o, kind: before.kind }, before.held)) return before.held;
+    // One of the two pages was given what the other wasn't, whatever `o` holds in the end.
+    returnedMoved.set(key, fn);
+    return [];
+  }
+  let now;
+  for (const other of gave.values()) if (stillHolds({ o, kind: other.kind }, other.held)) now = other;
+  now ??= look(o);
+  gave.set(key, { kind: now.kind, held: now.held, fn });
+  return now.held;
+}
+
+// Each computed key whose value changed since its function returned it, with why that refuses.
+function returnedChanged() {
+  for (const [o, gave] of returned) {
+    for (const [key, { kind, held, fn }] of gave) {
+      if (!returnedMoved.has(key) && !stillHolds({ o, kind }, held)) returnedMoved.set(key, fn);
+    }
+  }
+  const why = (fn) => `${describeFn(fn)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`;
+  const changed = [...returnedMoved].map(([key, fn]) => [key, why(fn)]);
+  returned = new Map();
+  returnedMoved = new Map();
+  return { ok: changed };
+}
+
 function changesGivenWhy(who) {
   return `${who} changes a list or object that this page was given before, which the config keeps: in 11ty what the page has of it changes too, which Brrrty can't follow, so return a new value instead (to add, sort or reorder, do it on a copy: \`[...arr]\`)`;
 }
@@ -10522,6 +10575,8 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     setOnPage(p, req.set, r.value);
     if (isObject(r.value)) noteGave(p.data, req.set, r.value);
   }
+  // (A replay runs what the build ran and didn't refuse.)
+  if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(req.set, fn, r.value);
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }
@@ -11055,6 +11110,8 @@ async function handle(req) {
       return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
+    case "returnedChanged":
+      return returnedChanged();
     case "keptListsChange":
       return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
     case "pageSet":

@@ -1050,6 +1050,20 @@ impl JsCalls {
         out
     }
 
+    /// Stops the build where a computed function's list or object changed after its call and a page
+    /// shows its key, as `shown` tells (see [`JsRuntime::returned_changed`]).
+    pub fn check_returned(&self, shown: impl FnOnce(&[(String, String)]) -> Option<String>) {
+        let JsResult::Ok(changed) = self.with(|rt| rt.returned_changed()) else {
+            return;
+        };
+        if changed.is_empty() {
+            return;
+        }
+        if let Some(why) = shown(&changed) {
+            self.note_refusal(&Refusal { why, impure: true });
+        }
+    }
+
     /// Run the replay check (see [`JsRuntime::verify`]): when a call's
     /// result depended on the calls before it, the build stops.
     ///

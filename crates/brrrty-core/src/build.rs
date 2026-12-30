@@ -4032,6 +4032,17 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
         .collect()
 }
 
+/// Whether a template that reads `path` may show the computed key `key` (dotted): the path leads to
+/// it or into it, from the page's data or from the `data` of a collection item. A read of a
+/// collection may: a function it is handed to sees its items' data. How many items it has shows
+/// nothing of them.
+fn may_show(path: &[String], key: &str) -> bool {
+    let leads = |path: &[String]| path.iter().zip(key.split('.')).all(|(p, k)| p == k);
+    let collection = path.first().is_some_and(|p| p == "collections")
+        && !(path.len() == 3 && matches!(path[2].as_str(), "length" | "size"));
+    collection || leads(path) || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]))
+}
+
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
     crate::trace::phase("build done");
@@ -7413,6 +7424,33 @@ fn build_once(
     for (i, _, _, _, d) in ready.iter_mut().flatten() {
         layout_drawn[*i] = Some(std::mem::take(d));
     }
+    // What the templates of a page read of their data.
+    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    // A computed function's list or object that changed after its call has its old value here, so
+    // the build stops where a page shows its key (brrrty#1388).
+    if let Some(c) = &js_calls {
+        c.check_returned(|changed| {
+            let mut reads = page_reads.borrow_mut();
+            let mut shows = |i: usize, key: &str| {
+                let source = &prepared[i].source;
+                let own = reads.page(&source.engines, source.real.as_deref(), &source.body);
+                let layouts = reads.layouts(prepared[i].layouts());
+                [(own, false), (layouts, true)]
+                    .into_iter()
+                    .any(|(paths, layouts)| {
+                        let by_functions = traps::vars_read(i, layouts);
+                        let name = key.split('.').next().unwrap_or(key);
+                        by_functions.all
+                            || by_functions.reads(name)
+                            || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key)))
+                    })
+            };
+            let shown = changed
+                .iter()
+                .find(|(key, _)| (0..prepared.len()).any(|i| shows(i, key)));
+            shown.map(|(_, why)| why.clone())
+        });
+    }
     // Which pages can show a list, whoever changed it.
     let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
     let mut layout_moves = layout_moves.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -7697,8 +7735,6 @@ fn build_once(
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
         shared_writes.retain(|w| !rendered.contains(&w.page));
     }
-    // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
     let content_paths = |i: usize| {
         let source = &prepared[i].source;
         let mut reads = page_reads.borrow_mut();

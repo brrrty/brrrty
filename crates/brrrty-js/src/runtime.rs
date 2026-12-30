@@ -849,6 +849,11 @@ pub trait JsRuntime: Send {
             kept: false,
         })
     }
+    /// Once every template has rendered: each computed key whose function returned a list or object
+    /// that changed afterwards, with why that refuses a build where a page shows the key.
+    fn returned_changed(&mut self) -> JsResult<Vec<(String, String)>> {
+        JsResult::Ok(Vec::new())
+    }
     /// The content of every page has rendered, and no layout has: what comes after is never
     /// called before what came so far, in 11ty either. The check [`JsRuntime::verify`] makes
     /// can begin.
