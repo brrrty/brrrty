@@ -1241,27 +1241,17 @@ function asStrict(source, file) {
 // name, a data file) is seen as it loads.
 const MOST_LOOKED_AT = 2000;
 
-// The files a syntax tree is sure to load, in order: each `import` and
-// `export ... from`, and each `require("...")` that runs whenever the file
-// does (not in a function, a branch or a loop).
-function sureLoads(tree) {
-  const found = [];
+// Ask `see` about each node of a syntax tree that runs whenever its file does (not one in a
+// function, a branch or a loop). Where it says true, nothing inside the node is asked about.
+function eachSure(tree, see) {
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
     if (Array.isArray(node)) {
       for (const n of node) visit(n);
       return;
     }
-    if (typeof node.type !== "string") return;
+    if (typeof node.type !== "string" || see(node)) return;
     switch (node.type) {
-      case "ImportDeclaration":
-      case "ExportAllDeclaration":
-        found.push(node.source.value);
-        return;
-      case "ExportNamedDeclaration":
-        if (node.source) found.push(node.source.value);
-        else visit(node.declaration);
-        return;
       case "FunctionDeclaration":
       case "FunctionExpression":
       case "ArrowFunctionExpression":
@@ -1287,20 +1277,56 @@ function sureLoads(tree) {
       case "TryStatement":
         visit(node.block);
         return;
-      case "CallExpression": {
-        const [arg] = node.arguments;
-        if (node.callee.type === "Identifier" && node.callee.name === "require" && arg && arg.type === "Literal" && typeof arg.value === "string") {
-          found.push(arg.value);
-          return;
-        }
-        break;
-      }
       default:
         break;
     }
     for (const k of Object.keys(node)) visit(node[k]);
   };
   visit(tree.body);
+}
+
+// The files a syntax tree is sure to load, in order: each `import` and `export ... from`, and
+// each `require("...")` that always runs.
+function sureLoads(tree) {
+  const found = [];
+  eachSure(tree, (node) => {
+    switch (node.type) {
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+        found.push(node.source.value);
+        return true;
+      case "ExportNamedDeclaration":
+        if (!node.source) return false;
+        found.push(node.source.value);
+        return true;
+      case "CallExpression": {
+        const [arg] = node.arguments;
+        if (node.callee.type !== "Identifier" || node.callee.name !== "require" || !arg || arg.type !== "Literal" || typeof arg.value !== "string") return false;
+        found.push(arg.value);
+        return true;
+      }
+      default:
+        return false;
+    }
+  });
+  return found;
+}
+
+// Text that may make a function from text.
+const MAKES_FUNCTION = /\bFunction\s*\(/;
+
+// Whether a syntax tree is sure to make a function from text that the worker can't vouch for (see
+// `harmlessBody`): it has parameters, or a body that says neither.
+function sureFunction(tree) {
+  let found = false;
+  eachSure(tree, (node) => {
+    if ((node.type === "NewExpression" || node.type === "CallExpression") && node.callee.type === "Identifier" && node.callee.name === "Function") {
+      const args = node.arguments;
+      if (args.some((a) => a.type === "SpreadElement")) return found;
+      if (args.length > 1 || (args.length === 1 && typeof args[0].value === "string" && !harmlessBody(args[0].value))) found = true;
+    }
+    return found;
+  });
   return found;
 }
 
@@ -1373,17 +1399,32 @@ function lookAhead(config) {
     if (text === undefined) texts.set(file, (text = readFileRaw(file, "utf8")));
     return text;
   };
-  const treeOf = (file, source) => {
+  const treeOf = (file, source, module = false) => {
     let tree = trees.get(file);
-    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, SCRIPT)));
+    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT)));
     return tree;
   };
   const rulesOut = (step, why = "has code that strict mode changes") => {
     if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
     return [];
   };
-  // First by the text, which takes a small part of the time parsing does. Most sites that walk have
-  // a file whose text shows why, and then nothing the other files hold matters.
+  // A file that makes a function from text makes the build walk, and only one whose text has
+  // `Function(` can: those are looked for before any other file is parsed.
+  followLoads(
+    config,
+    textOf,
+    (step, source) => Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]),
+    (step, source) => {
+      if (!MAKES_FUNCTION.test(source) || (source.length > LARGE && PACKAGE_FILE.test(step.file))) return;
+      try {
+        if (sureFunction(treeOf(step.file, source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+      } catch {
+        // It doesn't parse: what it loads is still looked at.
+      }
+    },
+  );
+  // Then by the text alone, which takes a small part of the time parsing does. Most sites that walk
+  // have a file whose text shows why, and then nothing the other files hold matters.
   followLoads(config, textOf, (step, source) => {
     const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
     if (!MAY_DIFFER.test(source)) return names;
@@ -1410,8 +1451,9 @@ function lookAhead(config) {
 }
 
 // Go through the files the config is sure to load, in the order they load, until one rules out
-// freezing. `sloppy` is asked about each that isn't strict as written: what it loads.
-function followLoads(config, textOf, sloppy) {
+// freezing. `sloppy` is asked about each that isn't strict as written: what it loads. `each`, where
+// given, is told of every file first.
+function followLoads(config, textOf, sloppy, each) {
   // What an `import` finds may be another file than what a `require` does:
   // older Nodes can't be asked.
   const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
@@ -1441,6 +1483,7 @@ function followLoads(config, textOf, sloppy) {
       step.source = source;
       step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
       step.parsed = false;
+      each?.(step, source);
       if (step.module) {
         names = Array.from(source.matchAll(IMPORTS), (m) => m[2]);
       } else if (isStrictSource(source)) {
@@ -1671,6 +1714,14 @@ function functionFromText(args) {
   return disguise(made, real);
 }
 
+// Why, when a function made from text makes the build walk.
+const FUNCTION_FROM_TEXT = "the site's code makes a function from text (`new Function`)";
+
+// Whether a function's body, made from text with no parameters, is one the worker vouches for.
+function harmlessBody(body) {
+  return /^\s*return this;?\s*$/.test(body) || isStrictSource(body);
+}
+
 // `eval` and the function constructors make code from text. Under the
 // walk only `new Function` has a stand-in.
 if (!walkOnly) {
@@ -1691,23 +1742,18 @@ if (!walkOnly) {
   // strict. Either only when the body is all there is: parameters are
   // code too (`Function("a = sloppy()", "return this")`). The body is
   // made text once, here, so what is checked is what is compiled.
-  const harmless = (args) => {
-    if (args.length === 0) return true;
-    if (args.length !== 1) return false;
-    const body = args[0];
-    return /^\s*return this;?\s*$/.test(body) || isStrictSource(body);
-  };
+  const harmless = (args) => args.length === 0 || (args.length === 1 && harmlessBody(args[0]));
   const asText = (args) => (args.length === 1 ? [`${args[0]}`] : args);
   const guard = (ctor) => {
     const standIn = new Proxy(ctor, {
       apply(t, self, args) {
         args = asText(args);
-        if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
+        if (!harmless(args)) cantVouch(FUNCTION_FROM_TEXT);
         return Reflect.apply(t, self, args);
       },
       construct(t, args, newTarget) {
         args = asText(args);
-        if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
+        if (!harmless(args)) cantVouch(FUNCTION_FROM_TEXT);
         return t === RawFunction && newTarget === standIn ? functionFromText(args) : Reflect.construct(t, args, newTarget);
       },
     });
