@@ -75,7 +75,7 @@ fn names_cli(s: &str) -> bool {
 }
 
 /// What one file does with 11ty.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct JsUse {
     /// It loads `@11ty/eleventy` as a module: the JavaScript API.
     pub api: bool,

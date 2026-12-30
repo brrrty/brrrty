@@ -20,7 +20,9 @@
 //! `init` recorded them ([`Cli::fingerprint`]), and to know which config file
 //! 11ty reads ([`current_config`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::markers::source_hash;
 
@@ -1308,7 +1310,7 @@ const MAX_FILES: usize = 64;
 
 /// The file Node runs for `spec` (relative to `base`, a path inside `root`):
 /// the path itself, then with `.js`, `.mjs` or `.cjs`, then a folder's `index`.
-fn resolve(root: &Path, base: &Path, spec: &str) -> Option<std::path::PathBuf> {
+fn resolve(root: &Path, base: &Path, spec: &str) -> Option<PathBuf> {
     let rel = normalize(&base.join(spec))?;
     let mut tries = vec![rel.clone()];
     for ext in ["js", "mjs", "cjs"] {
@@ -1325,9 +1327,9 @@ fn resolve(root: &Path, base: &Path, spec: &str) -> Option<std::path::PathBuf> {
 }
 
 /// `p` with `.` and `..` worked out, `None` if it leaves the project.
-fn normalize(p: &Path) -> Option<std::path::PathBuf> {
+fn normalize(p: &Path) -> Option<PathBuf> {
     use std::path::Component;
-    let mut out = std::path::PathBuf::new();
+    let mut out = PathBuf::new();
     for c in p.components() {
         match c {
             Component::Normal(x) => out.push(x),
@@ -1343,42 +1345,142 @@ fn normalize(p: &Path) -> Option<std::path::PathBuf> {
     Some(out)
 }
 
-/// Whether the file a script runs uses 11ty's JavaScript API, itself or
-/// through the site's own modules it loads (Node's resolution, up to
-/// [`MAX_FILES`] files); a hash of every file read when it does.
-fn uses_api(root: &Path, file: &str) -> Option<String> {
-    use std::io::Read as _;
+/// What a file's text says, whichever script it is in.
+struct ScriptFile {
+    /// It names `@11ty/eleventy`, as [`legacy_fingerprint`] looks for it.
+    names_api: bool,
+    used: crate::eleventy_js::JsUse,
+    /// The site's own modules it loads, as it writes them.
+    loads: Vec<String>,
+}
+
+/// What `bytes` say, kept by their hash: every build reads the scripts several times, and finding
+/// this is nearly all that takes.
+fn script_file(bytes: &[u8]) -> Arc<ScriptFile> {
+    use sha2::{Digest as _, Sha256};
+    /// `brrrty serve` meets a new text on every edit.
+    const MOST: usize = 4096;
+    type Known = std::collections::HashMap<[u8; 32], Arc<ScriptFile>>;
+    static KNOWN: std::sync::LazyLock<Mutex<Known>> = std::sync::LazyLock::new(Mutex::default);
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let hash: [u8; 32] = Sha256::digest(bytes).into();
+    if let Some(file) = known().get(&hash) {
+        return file.clone();
+    }
     let api = crate::pattern!(r#"@11ty/eleventy["'`/]"#);
     let local = crate::pattern!(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#);
-    let first = resolve(root, Path::new(""), file)?;
-    let mut queue = vec![first];
-    let mut seen: Vec<std::path::PathBuf> = Vec::new();
-    let mut all = Vec::new();
-    let mut found = false;
-    while let Some(rel) = queue.pop() {
-        if seen.contains(&rel) || seen.len() >= MAX_FILES {
-            continue;
+    let text = String::from_utf8_lossy(bytes);
+    let file = Arc::new(ScriptFile {
+        names_api: api.is_match(&text),
+        used: crate::eleventy_js::analyze(&text),
+        loads: local
+            .captures_iter(&text)
+            .map(|c| c[1].to_string())
+            .collect(),
+    });
+    let mut known = known();
+    if known.len() >= MOST {
+        known.clear();
+    }
+    known.insert(hash, file.clone());
+    file
+}
+
+/// A file read for a script, with those of the site it loads.
+struct ReadFile {
+    bytes: Vec<u8>,
+    says: Arc<ScriptFile>,
+    loads: Vec<PathBuf>,
+}
+
+/// The files the scripts run, each read once however many scripts load it.
+struct ScriptFiles<'a> {
+    root: &'a Path,
+    read: std::collections::HashMap<PathBuf, Option<Rc<ReadFile>>>,
+}
+
+impl<'a> ScriptFiles<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            read: std::collections::HashMap::new(),
         }
-        seen.push(rel.clone());
+    }
+
+    fn get(&mut self, rel: &Path) -> Option<Rc<ReadFile>> {
+        if let Some(known) = self.read.get(rel) {
+            return known.clone();
+        }
+        let file = self.read_file(rel).map(Rc::new);
+        self.read.insert(rel.to_path_buf(), file.clone());
+        file
+    }
+
+    fn read_file(&self, rel: &Path) -> Option<ReadFile> {
+        use std::io::Read as _;
         let mut bytes = Vec::new();
-        let Ok(f) = std::fs::File::open(root.join(&rel)) else {
-            continue;
-        };
-        if f.take(1 << 20).read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        found |= api.is_match(&text);
-        let dir = rel.parent().unwrap_or(Path::new("")).to_path_buf();
-        for c in local.captures_iter(&text) {
-            if let Some(next) = resolve(root, &dir, &c[1]) {
-                queue.push(next);
+        let f = std::fs::File::open(self.root.join(rel)).ok()?;
+        f.take(1 << 20).read_to_end(&mut bytes).ok()?;
+        let says = script_file(&bytes);
+        let dir = rel.parent().unwrap_or(Path::new(""));
+        let loads = says
+            .loads
+            .iter()
+            .filter_map(|spec| resolve(self.root, dir, spec))
+            .collect();
+        Some(ReadFile { bytes, says, loads })
+    }
+
+    /// The file a script runs and the site's own modules it loads (Node's resolution, up to
+    /// [`MAX_FILES`] files). `None` where there is no such file.
+    fn run_by(&mut self, file: &str) -> Option<Vec<Rc<ReadFile>>> {
+        let mut queue = vec![resolve(self.root, Path::new(""), file)?];
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let mut out = Vec::new();
+        while let Some(rel) = queue.pop() {
+            if seen.contains(&rel) || seen.len() >= MAX_FILES {
+                continue;
             }
+            if let Some(read) = self.get(&rel) {
+                queue.extend(read.loads.iter().cloned());
+                out.push(read);
+            }
+            seen.push(rel);
         }
-        all.extend_from_slice(&bytes);
+        Some(out)
+    }
+
+    /// Whether the file a script runs uses 11ty's JavaScript API, itself or through the site's own
+    /// modules it loads; a hash of every file read when it does.
+    fn uses_api(&mut self, file: &str) -> Option<String> {
+        let files = self.run_by(file)?;
+        files
+            .iter()
+            .any(|f| f.says.names_api)
+            .then(|| hash_of_all(&files))
+    }
+
+    /// What a file a script runs does with 11ty, itself or through the site's own modules it loads,
+    /// with a hash of every file read.
+    fn js_use(&mut self, file: &str) -> Option<(crate::eleventy_js::JsUse, String)> {
+        let files = self.run_by(file)?;
+        let mut found = crate::eleventy_js::JsUse::default();
+        for f in &files {
+            found.api |= f.says.used.api;
+            found.spawns.extend(f.says.used.spawns.iter().cloned());
+        }
+        (found.api || !found.spawns.is_empty()).then(|| (found, hash_of_all(&files)))
+    }
+}
+
+/// One hash of the files' bytes, in the order they were read.
+fn hash_of_all(files: &[Rc<ReadFile>]) -> String {
+    let mut all = Vec::new();
+    for f in files {
+        all.extend_from_slice(&f.bytes);
         all.push(0);
     }
-    found.then(|| source_hash(&all))
+    source_hash(&all)
 }
 
 /// Flags in a fixed order: by name, repeated ones in the order given. The
@@ -1459,44 +1561,6 @@ struct Run {
     same_env: bool,
 }
 
-/// What a file a script runs does with 11ty, following the site's own modules it
-/// loads (Node's resolution, up to [`MAX_FILES`] files), with a hash of every file read.
-fn js_use(root: &Path, file: &str) -> Option<(crate::eleventy_js::JsUse, String)> {
-    use std::io::Read as _;
-    let local = crate::pattern!(r#"["'`](\.{1,2}/[^"'`\s]+)["'`]"#);
-    let first = resolve(root, Path::new(""), file)?;
-    let mut queue = vec![first];
-    let mut seen: Vec<std::path::PathBuf> = Vec::new();
-    let mut all = Vec::new();
-    let mut found = crate::eleventy_js::JsUse::default();
-    while let Some(rel) = queue.pop() {
-        if seen.contains(&rel) || seen.len() >= MAX_FILES {
-            continue;
-        }
-        seen.push(rel.clone());
-        let mut bytes = Vec::new();
-        let Ok(f) = std::fs::File::open(root.join(&rel)) else {
-            continue;
-        };
-        if f.take(1 << 20).read_to_end(&mut bytes).is_err() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        let u = crate::eleventy_js::analyze(&text);
-        found.api |= u.api;
-        found.spawns.extend(u.spawns);
-        let dir = rel.parent().unwrap_or(Path::new("")).to_path_buf();
-        for c in local.captures_iter(&text) {
-            if let Some(next) = resolve(root, &dir, &c[1]) {
-                queue.push(next);
-            }
-        }
-        all.extend_from_slice(&bytes);
-        all.push(0);
-    }
-    (found.api || !found.spawns.is_empty()).then(|| (found, source_hash(&all)))
-}
-
 /// Whether flags name a comparison run's: `--output` (somewhere else to write) or
 /// `--dryrun` (nowhere).
 fn compare_only(name: &str) -> bool {
@@ -1525,6 +1589,7 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
         .filter_map(|(n, c)| Some((n.clone(), c.as_str()?.to_string(), false)));
     let deploys = deploy_commands(root);
     let sens = Sensitive::of(root);
+    let mut script_files = ScriptFiles::new(root);
     // CI jobs that run a Brrrty build: their 11ty runs are there to compare with it.
     // With the TZ the Brrrty build there runs with.
     let ci_brrrty: Vec<(String, Vec<String>)> = deploys
@@ -1578,7 +1643,7 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
                     found.push(args)
                 }
                 Step::Runs(file) if legacy => {
-                    if let Some(hash) = uses_api(root, &file) {
+                    if let Some(hash) = script_files.uses_api(&file) {
                         local_js.push((
                             name.clone(),
                             String::new(),
@@ -1589,7 +1654,7 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
                     }
                 }
                 Step::Runs(file) => {
-                    let Some((u, hash)) = js_use(root, &file) else {
+                    let Some((u, hash)) = script_files.js_use(&file) else {
                         continue;
                     };
                     let chain = format!("{name} → {file}");
