@@ -360,9 +360,8 @@ pub fn would_give_changed(args: &[Value]) -> bool {
     if CHANGED_READ.get() {
         return true;
     }
-    let of_item = |v: &Value| matches!(v, Value::Object(o) if crate::traps::is_item(o) || crate::traps::is_item_data(o));
     let changed: HashSet<usize> = CHANGED.with_borrow(|c| {
-        let own = c.iter().filter(|v| !of_item(v));
+        let own = c.iter().filter(|v| !crate::traps::is_of_item(v));
         own.filter_map(address).collect()
     });
     if changed.is_empty() {

@@ -608,9 +608,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             let Some(at) = address(v) else { continue };
             // What a computed text wrote onto a page is told by its keys
             // (`brrrty_js::functions::WroteOnto`).
-            let of_item =
-                |v: &Value| is_item(v) || matches!(v, Value::Object(o) if traps::is_item_data(o));
-            if w.by == Writer::Data && of_item(v) {
+            if w.by == Writer::Data && traps::is_of_item(v) {
                 continue;
             }
             let names = names_of(v);
