@@ -1550,6 +1550,7 @@ function sloppyRequires(source) {
   return names;
 }
 
+let lookedAhead = false;
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
   const texts = new Map();
@@ -1568,23 +1569,12 @@ function lookAhead(config) {
     if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
     return [];
   };
-  // A file that makes a function from text makes the build walk, and only one whose text has
-  // `Function(` can: those are looked for before any other file is parsed.
-  followLoads(
-    config,
-    textOf,
-    (step, source) => sloppyRequires(source),
-    (step, source) => {
-      if (!MAKES_FUNCTION.test(source) || (source.length > LARGE && PACKAGE_FILE.test(step.file))) return;
-      try {
-        if (sureFunction(treeOf(step.file, source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
-      } catch {
-        // It doesn't parse: what it loads is still looked at.
-      }
-    },
-  );
-  // Then by the text alone, which takes a small part of the time parsing does. Most sites that walk
+  // First by the text alone, which takes a small part of the time parsing does. Most sites that walk
   // have a file whose text shows why, and then nothing the other files hold matters.
+  const makers = [];
+  const noteMaker = (step, source) => {
+    if (MAKES_FUNCTION.test(source) && !(source.length > LARGE && PACKAGE_FILE.test(step.file))) makers.push(step);
+  };
   followLoads(config, textOf, (step, source) => {
     const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
@@ -1593,7 +1583,17 @@ function lookAhead(config) {
     if (strictEdits(ast) === null) return rulesOut(step);
     step.parsed = true;
     return sureLoads(ast);
-  });
+  }, noteMaker);
+  // A file that makes a function from text makes the build walk too, and only one whose text has
+  // `Function(` can: those are parsed before the rest.
+  for (const step of makers) {
+    if (unprovable !== null) break;
+    try {
+      if (sureFunction(treeOf(step.file, step.source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+    } catch {
+      // It doesn't parse.
+    }
+  }
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
       if (tooLarge(source, step.file)) return [];
@@ -9504,7 +9504,7 @@ function callFunction(req) {
   if (mayReadPageDate(fn)) S().varKeys.add("\0page.date");
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
-  const free = touchesNoState(fn, args);
+  const free = touchesNoState(fn, args, req.proven === true);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -10225,6 +10225,10 @@ async function handle(req) {
       encodedLive = false;
       return { okText: JSON.stringify(encodeValue(value, register)) };
     }
+    // Done before the request ran. The order check asks for it apart from the config's load: until that,
+    // no code of the site has run, and it can be stopped at once.
+    case "lookAhead":
+      return { ok: null };
     case "asWritten": {
       // The replay check of a build that walks: nothing is frozen, so there
       // is nothing a file loaded as strict would help to see, nor anything
@@ -10470,9 +10474,12 @@ async function handle(req) {
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
       if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
-      if (req.transform !== true && takesDates(getHandle(req.handle))) return { ok: "dates" };
-      if (req.transform !== true && looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
-      return { ok: isPureFunction(req.transform === true ? (getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) : getHandle(req.handle)) };
+      // A transform runs once a page: there are no calls to save, and the check runs it again.
+      if (req.transform === true) return { ok: isPureFunction(getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) === true };
+      if (isPureFunction(getHandle(req.handle), req.prove === true) === UNPROVEN) return { ok: UNPROVEN };
+      if (takesDates(getHandle(req.handle))) return { ok: "dates" };
+      if (looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
+      return { ok: isPureFunction(getHandle(req.handle)) };
     case "startsApart":
       return { okText: JSON.stringify(await startsApart(req.handles)) };
     case "describe":
@@ -10913,7 +10920,8 @@ async function handleRequest(req, after) {
     // While the watcher starts.
     // A worker started walking has nothing to look for.
     if (req.op === "configLoad" && process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: Node and the worker were ready in ${Math.round(rawNow())} ms\n`);
-    if (req.op === "configLoad" && !walkOnly) {
+    if ((req.op === "configLoad" || req.op === "lookAhead") && !walkOnly && !lookedAhead) {
+      lookedAhead = true;
       const started = rawNow();
       lookAhead(req.path);
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: looked ahead of the config in ${Math.round(rawNow() - started)} ms, ${parsedCount} parses\n`);
