@@ -1416,3 +1416,67 @@ fn a_later_collection_that_the_change_cant_move_is_written() {
         assert!(page("z").is_some(), "{body} {call}: {out}");
     }
 }
+
+/// `c` returns `held` of each post before `a` writes to `written` and fails: in 11ty they are one
+/// object, so a page that reads it from `c` is refused. `d` holds nothing written, and is kept.
+#[track_caller]
+fn earlier_list_refused(held: &str, written: &str, files: &[(&str, &str)]) {
+    let config = format!(
+        "module.exports = (c) => {{
+  c.addCollection(\"c\", (api) => api.getFilteredByTag(\"post\").map((p) => {held}));
+  c.addCollection(\"d\", (api) => api.getFilteredByTag(\"post\").map((p) => p.data.words));
+  c.addCollection(\"a\", (api) => {{
+    const l = api.getFilteredByTag(\"post\");
+    {written}
+    l[0].fn = () => 1;
+    return l;
+  }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    let mut all = vec![
+        ("z.njk", "[{% for i in collections.c %}{{ i.n }}{% endfor %}]"),
+        (
+            "y.njk",
+            "{% for l in collections.d %}({{ l | join }}){% endfor %}",
+        ),
+    ];
+    all.extend_from_slice(files);
+    let (page, out) = built_from(&config, &all, &[]);
+    assert_eq!(page("z"), None, "{held}: {out}");
+    assert!(out.contains("z.njk"), "{held}: {out}");
+    assert!(out.contains("collection `a`"), "{held}: {out}");
+    assert_eq!(page("y").as_deref(), Some("(ab)(ab)"), "{held}: {out}");
+}
+
+const ORIGIN: (&str, &str) = (
+    "_data/eleventyComputed.js",
+    "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { settings: { iso: { slug: \"iso-100\" } } } }) : null };",
+);
+
+const SHARED: (&str, &str) = (
+    "_data/eleventyComputed.js",
+    "const settings = { iso: {} };
+module.exports = { origin: () => ({ settings }) };",
+);
+
+#[test]
+fn an_earlier_list_of_objects_a_failed_callback_then_changed_is_refused() {
+    if !has_node() {
+        return;
+    }
+    earlier_list_refused("p.data.meta", "l[0].data.meta.n = 3;", &[]);
+    earlier_list_refused("({ m: p.data.meta })", "l[0].data.meta.n = 3;", &[]);
+    earlier_list_refused(
+        "p.data.origin.data.settings.iso",
+        "l[0].data.origin.data.settings.iso.number = 3;",
+        &[ORIGIN],
+    );
+    // One object in 11ty, which each page has a copy of here.
+    earlier_list_refused(
+        "p.data.origin.settings.iso",
+        "l[1].data.origin.settings.iso.n = 3;",
+        &[SHARED],
+    );
+}
