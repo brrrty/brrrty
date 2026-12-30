@@ -10595,7 +10595,7 @@ function provenCall(req) {
     }
     // One sent with the call itself is read in place, and couldn't be read again.
     const v = typeof a.$R === "number" ? objectAt(a.$R) : undefined;
-    if (v === undefined) return false;
+    if (v === undefined || !readsArgumentsOnly(fn)) return false;
     args.push(v);
     shared = true;
   }
