@@ -1929,7 +1929,10 @@ fn chain(
         .collect::<Vec<_>>()
         .join("`, `");
     let handles: std::sync::Arc<[_]> = run.iter().map(|t| t.h).collect();
-    let planned = handles.clone();
+    let (planned, asked) = (handles.clone(), handles.clone());
+    let plans = std::sync::Arc::new(move || {
+        brrrty_js::functions::installed().is_some_and(|c| c.plans_chain(&asked))
+    });
     let plan = std::sync::Arc::new(move |content: &str, on: &TransformPage, buffer: bool| {
         if let Some(caller) = brrrty_js::functions::installed() {
             let (this, args) = transform_call(content, on, buffer);
@@ -1982,6 +1985,7 @@ fn chain(
         stage,
         run,
         plan,
+        plans,
     }
 }
 

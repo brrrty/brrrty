@@ -869,6 +869,8 @@ pub struct JsConfigTransform {
     /// Tells the runtime of a `run` that will come with the same content, page and `buffer`. It
     /// calls nothing.
     pub plan: PlanTransformFn,
+    /// Whether `plan` does so: not where the order check leaves out one of the functions.
+    pub plans: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// `(content, page, buffer) -> transformed content`: `buffer` says 11ty hands the transform the
