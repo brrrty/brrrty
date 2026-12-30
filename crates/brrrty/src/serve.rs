@@ -1583,3 +1583,23 @@ mod echo_tests {
         assert!(!is_echo(Some(&b), Some(&b), Some(None), false));
     }
 }
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    /// A build writes each of these, so none may start the next build.
+    #[test]
+    fn every_folder_brrrty_keeps_in_the_cache_is_its_own_write() {
+        for name in [
+            "node-compile-cache",
+            "walk-memo",
+            "output-folders",
+            "order-check",
+        ] {
+            let kept = Path::new("/content/.cache/brrrty").join(name).join("1bd5");
+            assert!(in_compile_cache(&kept), "{name}");
+        }
+        assert!(!in_compile_cache(Path::new("/content/brrrty/post.md")));
+    }
+}

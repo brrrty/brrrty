@@ -27,7 +27,13 @@ fn build(files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String
         "brrrty.config.rhai",
         "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
     );
+    let mut names = std::collections::HashSet::new();
     for (name, text) in files {
+        // On a disk that ignores case, as macOS's does, one would replace the other.
+        assert!(
+            names.insert(name.to_lowercase()),
+            "{name} differs from another file only in case"
+        );
         write(name, text);
     }
     let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
