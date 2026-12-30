@@ -371,3 +371,66 @@ fn no_other_page_runs_between_a_pages_functions() {
         assert_eq!(*page, format!("<p>{z} {z} {z} s{n}!</p>\n"));
     }
 }
+
+/// Loading Node's parser and its first use take milliseconds. A computed function that only looks
+/// something up by a name it has to read first (`data.languages[data.lang].dir`) runs in Node
+/// whatever the parser finds in it, and so does one that starts with a name from around it, as
+/// `EleventyI18nPlugin`'s does (brrrty#1337).
+#[test]
+fn a_function_that_runs_in_node_anyway_needs_no_parser() {
+    if !has_node() {
+        return;
+    }
+    let parses = |label: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let data = format!(
+            "const small = (d) => d.sizes.s.of[0];\nconst none = undefined;\nexport default {{ sizes: {{ s: {{ of: [\"small\"] }} }}, size: \"s\", eleventyComputed: {{ label: {label} }} }};\n"
+        );
+        for (rel, body) in [
+            ("package.json", "{\"type\":\"module\"}"),
+            ("eleventy.config.js", "export default () => {};\n"),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("posts/posts.11tydata.js", data.as_str()),
+            ("posts/a.md", "{{ label }}\n"),
+        ] {
+            let path = t.path().join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--js-data", "node", "--no-order-check"])
+            .env("XDG_CACHE_HOME", t.path().join(".cache-home"))
+            .env("BRRRTY_JS_TRACE", "1")
+            .env_remove("BRRRTY_NODE")
+            .output()
+            .expect("run brrrty");
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(o.status.success(), "{err}");
+        let page = fs::read_to_string(t.path().join("_site/posts/a/index.html")).unwrap();
+        assert_eq!(page, "<p>small</p>\n", "{label}");
+        err.contains("note: the parser was loaded")
+    };
+    for label in [
+        "(data) => data.sizes[data.size].of[0]",
+        "d => d.sizes[d.size].of[0]",
+        "(data) => data[\"sizes\"][data.size].of[0]",
+        "(data) => {\n  return data.sizes[data.size].of[0];\n}",
+        "(data) => small(data)",
+        "(data) => {\n  return small(data) || data.size;\n}",
+        "(data) => none ?? data.sizes.s.of[0]",
+    ] {
+        assert!(!parses(label), "{label}");
+    }
+    for label in [
+        "(data) => data.sizes.s.of[0]",
+        "(data) => data.none || data.sizes[data.size].of[0]",
+        "(data) => data.size ? data.sizes.s.of[0] : data.sizes[data.size]",
+        "(data) => Boolean(data.none) || data.sizes.s.of[0]",
+        "(data) => undefined || data.sizes.s.of[0]",
+        "(data) => null || data.sizes.s.of[0]",
+        "(small) => small.sizes.s.of[0]",
+    ] {
+        assert!(parses(label), "{label}");
+    }
+}

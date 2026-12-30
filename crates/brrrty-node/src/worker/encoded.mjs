@@ -16,6 +16,11 @@ const encodedImages = new Map();
 const encodedTo = new Map();
 // What was set for the whole process: by function of the addon.
 const encoderSet = [];
+// What the addon was asked for and hasn't called back about. It works on Node's thread pool, writes
+// its files itself, and Node doesn't list it (`getActiveResourcesInfo`), so it is counted here:
+// 11ty's process lives until it is done and what the site's code does with it is too. `unknown`: it
+// was called without a function to tell, so when it is done can't be known.
+const encoding = { now: 0, unknown: false };
 // How many sources were hashed (`BRRRTY_JS_TRACE`).
 let encodedHashes = 0;
 const encodedStat = fs.statSync;
@@ -149,7 +154,29 @@ function watchEncoder(addon, file, changes) {
       return own.apply(this, args);
     };
   }
-  const { pipeline } = addon;
+  const own = addon.pipeline;
+  // Every call of the addon's, whatever it is for, goes through here.
+  const pipeline = function (options, done, ...more) {
+    if (typeof done !== "function") {
+      encoding.unknown = true;
+      return own.call(this, options, done, ...more);
+    }
+    let ended = false;
+    const end = () => {
+      if (!ended) encoding.now--;
+      ended = true;
+    };
+    encoding.now++;
+    try {
+      return own.call(this, options, function (...got) {
+        end();
+        return done.apply(this, got);
+      }, ...more);
+    } catch (e) {
+      end();
+      throw e;
+    }
+  };
   addon.pipeline = function (options, done, ...more) {
     if (!options?.fileOut) return pipeline.call(this, options, done, ...more);
     const key = typeof done === "function" ? encodedKey(file, options) : null;

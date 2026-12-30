@@ -378,6 +378,56 @@ fn results_of_calls_made_at_once_come_one_by_one() {
     }
 }
 
+/// Two computed keys, `a` and `b`, neither of which waits.
+fn two_keys(a: &str, b: &str) -> String {
+    [("a", a), ("b", b)]
+        .map(|(key, body)| {
+            format!(
+                "c.addGlobalData(\"eleventyComputed.{key}\", () => (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});"
+            )
+        })
+        .join("\n")
+}
+
+/// 11ty runs every page's first key before any page's second, so the second finds what the last
+/// page's first left (brrrty#1363; probes `1350-twokeys-sync-one` and `-two`:
+/// https://github.com/brrrty/corpus/actions/runs/52416762291).
+fn a_variable_two_keys_share(data_files: &[&str]) {
+    let keys = two_keys("last = data.page.fileSlug; return last;", "return last;");
+    match build_config(data_files, &keys, "{{ a }}|{{ b }}") {
+        Some(Ok(pages)) => assert_eq!(pages, ["a1|b2", "a2|b2", "b1|b2", "b2|b2"]),
+        Some(Err(err)) => assert!(err.contains("run in another order"), "{err}"),
+        None => {}
+    }
+}
+
+#[test]
+fn a_variable_two_keys_share_with_two_data_files() {
+    a_variable_two_keys_share(TWO);
+}
+
+#[test]
+fn a_variable_two_keys_share_with_one_data_file() {
+    a_variable_two_keys_share(ONE);
+}
+
+#[test]
+fn two_keys_that_share_nothing_are_built() {
+    let keys = two_keys(
+        "return data.page.fileSlug;",
+        "return data.a + \"!\" + data.collections.post.length;",
+    );
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build_config(data_files, &keys, "{{ a }}|{{ b }}") {
+            let want = ["a1|a1!4", "a2|a2!4", "b1|b1!4", "b2|b2!4"];
+            assert_eq!(built, Ok(want.map(String::from)));
+        }
+    }
+}
+
 /// One page asks whether any page's function ran before its own, and keeps nothing across a wait.
 fn first_of(folder: &str) -> String {
     format!(

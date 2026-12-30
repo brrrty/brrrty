@@ -309,6 +309,56 @@ const countMiss = (map, p, n = 1) => map.set(p, (map.get(p) ?? 0) + n);
 // (`why`). `beside`: something of the site's runs where this can't see what it writes. The build's
 // worker only notes both, so that no replay is begun for nothing.
 const leaving = { on: false, why: null, beside: null };
+// Once the site's code has run to its end, `exit` listeners and all, only Node's own end is left. The
+// system takes tens of milliseconds to take its memory back, which no one needs to wait for. So the
+// last thing the worker does is to say it is done (`due`: Brrrty asked it to end), and Brrrty kills
+// it. Not where something may be left to do that this can't see (`owed`): an addon or a thread of the
+// site's, or what Node was asked for (a profile, a report).
+const lastWords = {
+  due: false,
+  owed:
+    process.platform === "win32" ||
+    REPLAY_ROLE ||
+    process.execArgv.length > 0 ||
+    !/^(\s*--max[\w-]+=\d+)*\s*$/.test(process.env.NODE_OPTIONS ?? "") ||
+    Boolean(process.env.NODE_V8_COVERAGE),
+};
+{
+  const { reallyExit } = process;
+  // Node writes what it compiled as it ends: here, before that.
+  const { flushCompileCache, getCompileCacheDir } = nodeModule;
+  const say = () => {
+    // sharp's work may be left even so: `settled` waits only so long, and an `exit` listener may
+    // start some.
+    if (!lastWords.due || lastWords.owed || encoding.now > 0 || encoding.unknown) return;
+    try {
+      if (getCompileCacheDir?.() !== undefined) {
+        if (flushCompileCache === undefined) return;
+        flushCompileCache();
+      }
+      const words = Buffer.from("\x1eBRRRTY done\n");
+      for (let sent = 0; sent < words.length; ) {
+        try {
+          sent += writeFd(2, words, sent);
+        } catch (e) {
+          if (e?.code !== "EAGAIN") throw e;
+          Atomics.wait(sleepCell, 0, 0, 1);
+        }
+      }
+    } catch {
+      // Brrrty waits for the end.
+    }
+  };
+  // `process.exit` calls it once the listeners have run. Packages put their own in its place, which
+  // call this one last.
+  const standIn = {
+    reallyExit(...args) {
+      say();
+      return Reflect.apply(reallyExit, this, args);
+    },
+  }.reallyExit;
+  if (typeof reallyExit === "function") process.reallyExit = standIn;
+}
 // For Brrrty's own thread: the site's are noted in `leaving`.
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
@@ -634,6 +684,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   }
   threads.Worker = class Worker extends threads.Worker {
     constructor(...args) {
+      lastWords.owed = true;
       leaving.beside ??= "a worker thread";
       indexes.blind = true;
       changes("a worker thread");
@@ -645,6 +696,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   process.dlopen = function (module, file, ...rest) {
     const out = dlopen.call(this, module, file, ...rest);
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
+      lastWords.owed = true;
       leaving.beside ??= "a native addon";
       indexes.blind = true;
     } else if (typeof module.exports?.pipeline === "function") {
@@ -1106,6 +1158,7 @@ let parsedCount = 0;
 function acornParser() {
   if (acornModule !== undefined) return acornModule;
   acornModule = null;
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the parser was loaded\n");
   try {
     const source = rawBinding && rawBinding("natives")["internal/deps/acorn/acorn/dist/acorn"];
     if (typeof source === "string") {
@@ -6210,10 +6263,14 @@ try {
   realRoot = root;
 }
 
+// Asked of the system in one go: `fs.realpathSync` looks at each folder on the way. Only on Linux, as
+// macOS gives the names back as the disk spells them.
+const realFile = process.platform === "linux" ? fs.realpathSync.native : fs.realpathSync;
+
 function relFile(file) {
   let real = file;
   try {
-    real = fs.realpathSync(file);
+    real = realFile(file);
   } catch {
     real = file;
   }
@@ -7777,6 +7834,10 @@ function eleventyInputPath(file) {
   return `./${path.relative(root, f).split(path.sep).join("/")}`;
 }
 
+// On an instance of the worker's own, which the site's code never sees: a custom engine's render is
+// called on what 11ty gives it, without the filters.
+const UNSEEN = Symbol("unseen");
+
 function customInstance(ext, inputPath, content, layout = false) {
   noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
@@ -7785,6 +7846,7 @@ function customInstance(ext, inputPath, content, layout = false) {
   let innerTrapped = false;
   let userFn;
   return {
+    [UNSEEN]: true,
     get aliasedRender() {
       return inner?.render;
     },
@@ -7907,6 +7969,7 @@ let lastCustomRender = null;
 function customPermalinkInstance(ext, file, permalink) {
   noteRan(permalink, relFile(file));
   return {
+    [UNSEEN]: true,
     describedRender() {
       return lastCustomRender?.describedRender?.() ?? { name: `the \`${String(ext).toLowerCase()}\` extension's render` };
     },
@@ -8318,7 +8381,7 @@ async function renderWith(t, data, first, scope, follows) {
       const eleventy = wdata.eleventy;
       if (eleventy) inst.eleventy = eleventy;
     }
-    Object.assign(inst, filterFunctions(onInstance(inst)));
+    if (inst[UNSEEN] !== true) Object.assign(inst, filterFunctions(onInstance(inst)));
     addExportsToBundles(inst, wdata.page?.url);
     value = inst.render.call(inst, wdata);
     if (Buffer.isBuffer(value)) value = value.toString();
@@ -11108,8 +11171,8 @@ async function endLater(req, run, reply) {
 
 // 11ty's process lives until what a plugin started (an image written after the transform
 // returned) has finished, so the build's last word waits for the same: no timer, file
-// operation or immediate still pending. Bounded, so a plugin that never stops can't hold
-// the build.
+// operation, immediate or image of sharp's still pending. Bounded, so a plugin that never stops
+// can't hold the build.
 const count = (kind) => process.getActiveResourcesInfo().filter((r) => r === kind).length;
 // The timers the worker keeps for itself.
 let ownTimers = Infinity;
@@ -11119,7 +11182,7 @@ async function settled() {
   // The wait's own timer is still listed while its callback runs.
   for (let own = ownTimers; ; own = ownTimers + 1) {
     const busy =
-      count("Timeout") > own || process.getActiveResourcesInfo().some((r) => pending.has(r));
+      encoding.now > 0 || count("Timeout") > own || process.getActiveResourcesInfo().some((r) => pending.has(r));
     if (!busy || Date.now() > until) return;
     await new Promise((r) => realSetTimeout(r, 10));
   }
@@ -11144,6 +11207,7 @@ async function handleRequest(req, after) {
     }
     if (req.op === "bye") {
       await settled();
+      lastWords.due = true;
       process.exit(0);
     }
     if (req.op === "def") {
