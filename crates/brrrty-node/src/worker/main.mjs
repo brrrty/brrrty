@@ -28,13 +28,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-// Node keeps what it compiles in Brrrty's folder (see `start_checked` in client.rs), which it was
+// Node keeps what it compiles in Brrrty's folder (see `start_waiting` in client.rs), which it was
 // told by the environment: the site's code, and the processes it starts, are to see none of that.
-// `flush`: the order check's Nodes load the same files next. Node would write what it compiled only
-// when it exits, so it is written once the config has loaded, and they needn't compile it again.
+// The order check's Nodes load the same files next. Node would write what it compiled only when it
+// exits, so with a check (`keep`) it is written once the config has loaded, and they needn't compile
+// it again.
 let keepCompiled = null;
 if (process.env.BRRRTY_COMPILE_CACHE) {
-  if (process.env.BRRRTY_COMPILE_CACHE === "flush") keepCompiled = nodeModule.flushCompileCache ?? null;
+  keepCompiled = nodeModule.flushCompileCache ?? null;
   delete process.env.NODE_COMPILE_CACHE;
   delete process.env.BRRRTY_COMPILE_CACHE;
 }
@@ -11275,7 +11276,7 @@ async function handleRequest(req, after) {
     }
     if (again === null && lookIsDue()) await findKept();
     endRequest(req, run, reply);
-    if (req.op === "configLoad" && keepCompiled !== null) {
+    if (req.op === "configLoad" && req.keep && keepCompiled !== null) {
       const started = rawNow();
       keepCompiled();
       keepCompiled = null;

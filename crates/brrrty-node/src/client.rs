@@ -1279,6 +1279,36 @@ pub(crate) struct Wait {
     exited_at: Option<Instant>,
 }
 
+/// A Node that starts while Brrrty still finds out what its build is to do. It has been asked
+/// nothing, so none of the site's code has run.
+pub struct Waiting(Worker);
+
+impl Waiting {
+    /// The worker, for a build that runs the order check or leaves it out (see
+    /// [`Worker::start_with`]).
+    pub fn build(self, order_check: bool) -> Worker {
+        let mut w = self.0;
+        w.order_check = order_check;
+        // One of the replay check's own has no `boot`.
+        w.serial = w.boot.is_some() && brrrty_js::serial::requested(&w.root);
+        if !order_check {
+            w.boot = None;
+        }
+        // The replay check's Node starts now, while this one loads.
+        w.replays = w
+            .boot
+            .as_ref()
+            .map(|b| crate::replay::Handle::pair(b, w.serial));
+        w
+    }
+
+    /// Stop it: nothing in it is worth waiting for, and it may not be Node at all (see
+    /// [`crate::ask_node`]).
+    pub fn discard(self) {
+        let _ = locked(&self.0.mux.child).kill();
+    }
+}
+
 impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
@@ -1293,13 +1323,7 @@ impl Worker {
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(node, root, run_mode, replay, true, None, None)
-    }
-
-    /// Stop a worker that ran none of the site's code: nothing in it is worth waiting for, and it
-    /// may not be Node at all (see [`crate::ask_node`]).
-    pub fn discard(self) {
-        let _ = locked(&self.mux.child).kill();
+        Worker::start_waiting(node, root, run_mode, replay, None, None).map(|w| w.build(true))
     }
 
     /// The `--input` and `--output` flags: the config sees them in `directories`, as 11ty's
@@ -1323,7 +1347,8 @@ impl Worker {
         run_mode: RunMode,
         order_check: bool,
     ) -> Result<Worker, WorkerError> {
-        Worker::start_checked(&node.path, root, run_mode, None, order_check, None, None)
+        Worker::start_waiting(&node.path, root, run_mode, None, None, None)
+            .map(|w| w.build(order_check))
     }
 
     /// [`Worker::start_with`], for a worker that will load the 11ty config `config`.
@@ -1337,15 +1362,16 @@ impl Worker {
     /// `BRRRTY_JS_EXPORTS=freeze`.
     /// Only the time depends on these guesses: the worker decides by what the config registers.
     ///
+    /// It waits to be told whether the build runs the order check ([`Waiting::build`]).
+    ///
     /// `node` is the program alone, which may not have said yet that it is Node (see
     /// [`crate::ask_node`]): wait for that before the first request.
     pub fn start_for_config(
         node: &Path,
         root: &Path,
         run_mode: RunMode,
-        order_check: bool,
         config: &Path,
-    ) -> Result<Worker, WorkerError> {
+    ) -> Result<Waiting, WorkerError> {
         let walk = config_names_before_event(config)
             .then(|| Walk::because("the config names an event that runs before the build"))
             .or_else(|| {
@@ -1353,18 +1379,17 @@ impl Worker {
                 (!asked && crate::size::small_site(root))
                     .then(|| Walk::because("the site is small"))
             });
-        Worker::start_checked(node, root, run_mode, None, order_check, walk, Some(config))
+        Worker::start_waiting(node, root, run_mode, None, walk, Some(config))
     }
 
-    fn start_checked(
+    fn start_waiting(
         node: &Path,
         root: &Path,
         run_mode: RunMode,
         replay: Option<&crate::replay::Boot>,
-        order_check: bool,
         walk: Option<Walk>,
         config: Option<&Path>,
-    ) -> Result<Worker, WorkerError> {
+    ) -> Result<Waiting, WorkerError> {
         // The build's own worker asks whether this folder's builds walk;
         // the replay check's workers do as it did.
         let memo = replay.is_none().then(|| Memo {
@@ -1431,9 +1456,7 @@ impl Worker {
             && let Some(folder) = walk_memo::cache_folder(root, "node-compile-cache")
         {
             cmd.env("NODE_COMPILE_CACHE", &folder);
-            // The replay check's workers are to find it there.
-            let flush = replay.is_none() && order_check;
-            cmd.env("BRRRTY_COMPILE_CACHE", if flush { "flush" } else { "1" });
+            cmd.env("BRRRTY_COMPILE_CACHE", "1");
             // Not for the replay check's workers, which start beside the build's own.
             if replay.is_none() {
                 compiled = std::thread::Builder::new()
@@ -1486,18 +1509,13 @@ impl Worker {
                 says.store(true, std::sync::atomic::Ordering::Release);
             }
         });
-        // The replay check's Node starts now, while this one loads.
-        let boot = (replay.is_none() && order_check).then(|| crate::replay::Boot {
+        let boot = replay.is_none().then(|| crate::replay::Boot {
             node: node.to_path_buf(),
             root: root.to_path_buf(),
             run_mode,
-            walk: walk.clone(),
+            walk,
         });
-        let serial = replay.is_none() && brrrty_js::serial::requested(root);
-        let replays = boot
-            .as_ref()
-            .map(|b| crate::replay::Handle::pair(b, serial));
-        Ok(Worker {
+        Ok(Waiting(Worker {
             _source: source,
             mux,
             pid,
@@ -1542,15 +1560,15 @@ impl Worker {
             load_missed: Json::Null,
             encoded: json!([]),
             cli_dirs: (None, None),
-            replays,
+            replays: None,
             starters: Vec::new(),
             starts: None,
             computed_waited: false,
             boot,
             loaded: None,
             replays_started: false,
-            order_check,
-            serial,
+            order_check: false,
+            serial: false,
             replay_exempt: HashSet::new(),
             drew_seeded: false,
             seeded: std::env::var_os("BRRRTY_JS_RANDOM_SEED").is_some(),
@@ -1569,7 +1587,7 @@ impl Worker {
             started_walking,
             memo,
             compiled,
-        })
+        }))
     }
 
     /// This build was sent back: it runs again as `walk` says, and this folder's next ones walk.
@@ -4406,6 +4424,8 @@ impl JsRuntime for Worker {
         let text = op_text("configLoad", |t| {
             t.push_str(",\"path\":");
             crate::wire::string(t, &file.to_string_lossy());
+            // The replay check's workers are to find what this one compiled.
+            let _ = write!(t, ",\"keep\":{}", self.boot.is_some());
             t.push_str(",\"cli\":{");
             let mut first = true;
             for (key, v) in [("input", &cli.0), ("output", &cli.1)] {
