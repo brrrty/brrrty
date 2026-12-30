@@ -381,7 +381,9 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     const state = S();
     const outer = state.noteChanges;
     state.noteChanges = () => (changed ??= firstTopLevelChange(env, before));
-    const written = writesFollowed ? objectWrites(ownKeys) : null;
+    const written = writesTracked ? objectWrites(ownKeys) : null;
+    const outerUnfollowed = state.unfollowed;
+    state.unfollowed = writesFollowed && !writesTracked;
     const outerWrites = state.objectWrites;
     state.objectWrites = written;
     try {
@@ -410,6 +412,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     } finally {
       state.noteChanges = outer;
       state.objectWrites = outerWrites;
+      state.unfollowed = outerUnfollowed;
       written?.close();
     }
   };

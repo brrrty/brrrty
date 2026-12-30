@@ -2981,6 +2981,7 @@ function configRecorder() {
           const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
           // A preprocessor may put an object of its own in each page's data, after 11ty's merge.
           writesFollowed = major >= 3 && preprocessors === 0;
+          writesTracked = writesFollowed && followAsked;
           functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
         }
       }

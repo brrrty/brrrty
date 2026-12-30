@@ -1428,12 +1428,7 @@ fn a_template_rendered_in_node_costs_one_request() {
 fn reads_are_tracked_only_once_a_tag_writes() {
     let Some(m) = packages() else { return };
     const AGAIN: &str = "the build is made again: a tag writes to an object in the page's data";
-    let files = |body: &'static str| {
-        [
-            ("_data/box.json", r#"{ "a": "A" }"#),
-            ("a.liquid", body),
-        ]
-    };
+    let files = |body: &'static str| [("_data/box.json", r#"{ "a": "A" }"#), ("a.liquid", body)];
     let reads = Site::new(HI, "", &files("{% hi %}{{ box.a }}"));
     let (ok, text) = reads.build_traced(Some(&m));
     assert!(ok, "{text}");

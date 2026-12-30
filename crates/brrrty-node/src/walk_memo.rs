@@ -155,15 +155,36 @@ pub(crate) struct Walk {
     /// What a page was given is compared after each of its calls: a change couldn't be told from
     /// another page's (see `changedGiven` in the worker).
     pub each_call: bool,
+    /// A tag wrote to an object in a page's data: the next build follows such writes (see
+    /// [`brrrty_js::follow`]). That alone is no reason to walk.
+    pub follow_writes: bool,
 }
 
 impl Walk {
+    /// Whether all it asks is that what tags write is followed.
+    pub(crate) fn only_follows_writes(&self) -> bool {
+        self.follow_writes && !self.shared_lists && !self.refuse_item_writes && !self.each_call
+    }
+
+    /// Why the build is made again for it.
+    pub(crate) fn again(&self) -> String {
+        if self.only_follows_writes() {
+            self.why.clone()
+        } else {
+            format!(
+                "the JavaScript worker has to check the data files' values after every call ({})",
+                self.why
+            )
+        }
+    }
+
     pub(crate) fn because(why: &str) -> Walk {
         Walk {
             why: why.to_string(),
             shared_lists: false,
             refuse_item_writes: false,
             each_call: false,
+            follow_writes: false,
         }
     }
 
@@ -174,6 +195,7 @@ impl Walk {
             shared_lists: reply.get("shared").is_some(),
             refuse_item_writes: reply.get("noDrops").is_some(),
             each_call: reply.get("eachCall").is_some(),
+            follow_writes: reply.get("followWrites").is_some(),
         }
     }
 }
