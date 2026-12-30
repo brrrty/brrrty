@@ -31,6 +31,16 @@ const CONFIG_FUNCTIONS = {
   addTransform: ["transform", "all", null],
 };
 
+// 11ty copies what the config and its plugins registered into its own config before it emits any
+// event, so an `add*`, `set*` or `amend*` call made later (in a handler, or while pages render) is
+// never read. These are the ones it reads from `UserConfig` itself. Probed on 11ty 1.0.2, 2.0.1
+// and 3.1.8 (brrrty#1148); `ignores` and `htmlTransformer` are objects 11ty keeps, so they stay
+// live too. `addPlugin` only queues here: a plugin queued this late never runs.
+const READ_AFTER_MERGE = new Set(["addPlugin", "addCollection", "addUrlTransform", "addDateParsing"]);
+const REGISTERS = /^(add|set|amend)/;
+// The ones 11ty chains.
+const CHAINS = new Set(["addPassthroughCopy", "addGlobalData"]);
+
 // 11ty keeps what a transform returns as it is, writes a Buffer as its bytes, and hands the next
 // transform that Buffer. Brrrty passes text between transforms, so a Buffer result becomes its
 // UTF-8 text (refused when the bytes aren't valid UTF-8, which text can't hold) and the next
@@ -1048,6 +1058,10 @@ function eleventyWriteWrapper() {
 function configRecorder() {
   const values = { passthroughCopy: [], ignores: [] };
   const functions = [];
+  // Whether 11ty's config has been made (see `READ_AFTER_MERGE`), and what was added by name
+  // after: no page gets it, but `getFilter` and its like read `UserConfig`, so they do.
+  let merged = false;
+  const addedLate = [];
   const unsupported = [];
   const ignores = new Set();
   const notedAt = (method) => unsupported.push({ method, at: configPlace() });
@@ -1368,14 +1382,14 @@ function configRecorder() {
   // `getFilter`, `getFilters`, `getShortcodes` and `getPairedShortcodes` all read this one map.
   const universal = (kind) => {
     const out = Object.create(null);
-    for (const f of functions) {
+    for (const f of [...functions, ...addedLate]) {
       if ((f.kind === kind || (kind === "filter" && f.kind === "nativeFilter")) && f.engine === "all") out[f.name] = f.fn;
     }
     return out;
   };
   const javascriptFunctions = () => {
     const out = Object.create(null);
-    for (const f of functions) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
+    for (const f of [...functions, ...addedLate]) if (f.kind === "filter" && f.engine === "javascript") out[f.name] = f.fn;
     return out;
   };
   methods.getFilter = (name) => {
@@ -2358,7 +2372,10 @@ function configRecorder() {
       return dirMap.get(p);
     },
   });
+  // What the handlers called that 11ty doesn't read, to say so once.
+  const ignoredLate = new Set();
   const runInitEvents = async (returned) => {
+    merged = true;
     let templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,
       get inputDir() { return directories.input; },
@@ -2414,6 +2431,10 @@ function configRecorder() {
       const step = event === "eleventy.directories" ? writeWrapper.unawaited : writeWrapper.awaited;
       for (const fn of handlers.get(event) || []) await step(() => fn.call(proxy, args[event]));
       handlers.delete(event);
+    }
+    if (ignoredLate.size > 0 && !REPLAY_ROLE) {
+      const calls = [...ignoredLate].map((key) => `\`${key}\``).join(", ");
+      process.stderr.write(`warning: ${calls} called in an \`eleventy.config\`, \`eleventy.extensionmap\` or \`eleventy.directories\` handler does nothing: 11ty has made its config by then, so Brrrty ignores it too. Call it in the config function or a plugin.\n`);
     }
   };
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
@@ -2650,6 +2671,16 @@ function configRecorder() {
     get(t, key) {
       if (typeof key === "symbol" || key === "then") return;
       if (Object.hasOwn(named, key)) return named[key]();
+      if (merged && REGISTERS.test(key) && !READ_AFTER_MERGE.has(key)) {
+        return (name, fn) => {
+          if (Object.hasOwn(CONFIG_FUNCTIONS, key) && typeof fn === "function") {
+            const [kind, engine] = CONFIG_FUNCTIONS[key];
+            addedLate.push({ kind, engine, name: namespaced(name), fn });
+          }
+          ignoredLate.add(key);
+          return CHAINS.has(key) ? proxy : undefined;
+        };
+      }
       if (Object.hasOwn(methods, key)) {
         return (...given) => {
           const namespace = activeNamespace;
@@ -2665,7 +2696,9 @@ function configRecorder() {
       };
     },
     set(t, key, value) {
-      if (!CONFIG_PROPS.has(key)) notedAt(`${String(key)} = `);
+      // 11ty has read its folders and path prefix by now.
+      if (merged && CONFIG_PROPS.has(key)) return true;
+      if (!merged && !CONFIG_PROPS.has(key)) notedAt(`${String(key)} = `);
       t[key] = value;
       return true;
     },
