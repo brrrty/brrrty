@@ -1619,7 +1619,7 @@ fn a_list_a_function_kept_after_the_refused_change() {
 }
 
 const READS: &str = r#"module.exports = function (c) {
-  let kept = [];
+  let kept;
   c.addFilter("push9", (l) => { l.push(9); return ""; });
   c.addFilter("setK", (o) => { o.k = "x"; return ""; });
   c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
@@ -1630,10 +1630,10 @@ const READS: &str = r#"module.exports = function (c) {
   c.addFilter("keepRead", (l) => { kept = l; return l.length; });
   c.addShortcode("keepS", (l) => { kept = l; return ""; });
   c.addShortcode("keepCtx", function () { kept = this.ctx.nums.list; return ""; });
-  c.addFilter("read", (how) => String(new Function("kept", `return ${how}`)(kept)));
+  // Before anything is kept, which 11ty's order never has, it gives what no page can show.
+  c.addFilter("read", (how) => (kept === undefined ? Symbol("nothing kept") : String(new Function("kept", `return ${how}`)(kept))));
   c.addFilter("items", (l) => l.map((o) => o));
   c.addFilter("as", (l) => l.map((o) => o.a).join());
-  c.addFilter("same", (l) => String(l === kept));
   return { dir: { input: "src" } };
 };
 "#;
@@ -1647,7 +1647,7 @@ fn a_kept_value_is_read_in_any_way() {
     }
     let push = "{{ nums.list | push9 }}";
     let keep = "{{ nums.list | keep }}";
-    let (none, keep_none) = ("{{ nums.none | push9 }}", "{{ nums.none | keep }}");
+    let (empty, keep_empty) = ("{{ nums.empt | push9 }}", "{{ nums.empt | keep }}");
     let (set_k, keep_k) = ("{{ nums.rows[0] | setK }}", "{{ nums.rows[0] | keep }}");
     let (year, keep_date) = ("{{ dt.when | setYear }}", "{{ dt.when | keep }}");
     let rows: [(&str, &str, &[(&str, &str)]); 14] = [
@@ -1675,8 +1675,8 @@ fn a_kept_value_is_read_in_any_way() {
         (push, "{% keepS nums.list %}", &[("kept.length", "4")]),
         (push, "{% keepCtx %}", &[("kept.length", "4")]),
         (
-            none,
-            keep_none,
+            empty,
+            keep_empty,
             &[
                 ("kept.join()", "9"),
                 ("kept.length ? 'full' : 'empty'", "full"),
@@ -1732,7 +1732,7 @@ fn read_kept(&(a, b, reads): &(&str, &str, &[(&str, &str)])) -> Option<String> {
         ("eleventy.config.js", READS),
         (
             "src/_data/nums.json",
-            r#"{"list":[3,1,2],"none":[],"rows":[{"a":1},{"a":2}]}"#,
+            r#"{"list":[3,1,2],"empt":[],"rows":[{"a":1},{"a":2}]}"#,
         ),
         (
             "src/_data/dt.js",
@@ -1767,28 +1767,6 @@ fn read_kept(&(a, b, reads): &(&str, &str, &[(&str, &str)])) -> Option<String> {
         wrong.push(format!("{a} {b}: a page that kept nothing: {:?}", w[0]));
     }
     (!wrong.is_empty()).then(|| format!("{}\n{err}", wrong.join("\n")))
-}
-
-/// What a function keeps is still the very object a later call is handed.
-#[test]
-fn a_kept_list_is_the_one_a_later_call_is_handed() {
-    if !has_node() {
-        return;
-    }
-    let (w, err) = build(
-        &[
-            ("eleventy.config.js", READS),
-            (
-                "src/_data/nums.json",
-                r#"{"list":[3,1,2],"rows":[{"a":1}]}"#,
-            ),
-            ("src/a.njk", "{{ nums.list | push9 }}"),
-            ("src/b.njk", "{{ nums.rows | keep }}"),
-            ("src/c.njk", "{{ nums.rows | same }}"),
-        ],
-        &["c"],
-    );
-    assert_eq!(w[0].as_deref(), Some("true"), "{err}");
 }
 
 const TWO_LISTS: (&str, &str) = (

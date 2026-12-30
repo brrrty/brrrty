@@ -2205,9 +2205,9 @@ impl State<'_> {
         let got = got?;
         // A function made by a call is matched up with the first run's as
         // it first appears.
-        let same = if r.unchecked || r.body.text().contains(READS_KEPT) {
-            // It ran on what a call sent with it had changed, or on a list
-            // the config kept from the build's values: the first run made
+        let same = if r.unchecked {
+            // It ran on what a call sent with it had changed, or read a
+            // value the config kept from the build's: the first run made
             // nothing of its reply.
             true
         } else if !r.left.is_empty() {
@@ -2339,10 +2339,6 @@ fn same_body(a: &str, b: &str) -> bool {
     same_result(&result(a), &result(b))
 }
 
-/// What marks the reply of a call refused for reading what a function kept from a call of the build
-/// that was sent old values (see the worker's `watchKept`). No replay is sent those.
-const READS_KEPT: &str = r#""readsKept":true"#;
-
 /// [`same_body`] of a reply and the first run's.
 fn same_reply(got: &str, r: &Record) -> bool {
     r.body.is(got) || same_body(got, &r.body.text())
@@ -2350,9 +2346,6 @@ fn same_reply(got: &str, r: &Record) -> bool {
 
 /// [`same_body`] of two replies as [`result`] gives them.
 fn same_result(x: &Json, y: &Json) -> bool {
-    if x.get("readsKept").is_some() {
-        return true;
-    }
     if x == y {
         // Plain data keeps its keys in objects, which compare in any order: the order is what
         // templates list them in, so it must be the same too.

@@ -296,7 +296,8 @@ pub(crate) struct Record {
     /// Nothing came back from it, and nothing will.
     pub one_way: bool,
     /// It ran after a call sent with it changed a value the worker kept:
-    /// what it gave isn't used, and a replay's won't be the same.
+    /// what it gave isn't used, and a replay's won't be the same. Or its
+    /// reply says so itself (`itemTraps`, `readsKept`).
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
@@ -2249,11 +2250,15 @@ impl Worker {
                     one_way: req.one_way,
                     // A call that read content the worker lacked is a draft:
                     // the page renders again, and a replay's worker, which
-                    // has the content by then, gives another reply.
+                    // has the content by then, gives another reply. One refused
+                    // for reading what the config kept read a value that lacks
+                    // a refused change, and a replay has no such value.
                     unchecked: unchecked
-                        || frame
-                            .as_ref()
-                            .is_some_and(|f| f.head.get("itemTraps").is_some()),
+                        || frame.as_ref().is_some_and(|f| {
+                            ["itemTraps", "readsKept"]
+                                .iter()
+                                .any(|key| f.head.get(key).is_some())
+                        }),
                     images: frame.as_ref().is_some_and(|f| f.images),
                     link: req.link,
                     lent: frame.as_ref().is_some_and(|f| {
@@ -6251,7 +6256,7 @@ mod kept_after_a_refusal {
         let file = t.path().join("h.js");
         std::fs::write(
             &file,
-            "let kept; module.exports = { poke(o) { o.k = 2; return ''; }, keep(l) { kept = l; return String(l.length); }, read() { return String(kept.length); } };",
+            "let kept; module.exports = { poke(o) { o.k = 2; return ''; }, keep(l) { kept = l; return String(l.length); }, read() { return String(kept.length); }, same(l) { return String(l === kept); } };",
         )
         .unwrap();
         let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
@@ -6280,6 +6285,9 @@ mod kept_after_a_refusal {
             assert_eq!(kept.head.get("dropShared"), None, "{}", kept.body);
             assert!(kept.body.contains(r#""ok":"2""#), "{}", kept.body);
         }
+        // What it keeps is still the very object a later call is handed.
+        let same = call(&mut w, 3, r#"{"$R":60}"#);
+        assert!(same.body.contains(r#""ok":"true""#), "{}", same.body);
         let read = call(&mut w, 2, "1");
         assert!(read.head.get("refused").is_some(), "{}", read.body);
     }
