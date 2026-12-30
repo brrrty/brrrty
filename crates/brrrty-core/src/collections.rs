@@ -22,7 +22,7 @@ use crate::item_links::{Carver, OldItem, Remade, holds_none};
 use crate::load_orders::{self, SetOf};
 use crate::options::{
     CollectionError, CollectionFailure, CollectionInput, CollectionPage, ConfigCollection,
-    ListInOrders, UndatedPage,
+    ListInOrders, LostOrder, UndatedPage,
 };
 use crate::problem::{Problem, codes};
 
@@ -1087,6 +1087,8 @@ pub(crate) struct ItemWrites {
     pub remade: Remade,
     /// Something was written since `remade` was worked out.
     stale: bool,
+    /// What a failed callback changed that Brrrty sorts and filters pages by.
+    lost_order: LostOrder,
 }
 
 /// What was written onto one page.
@@ -1191,6 +1193,7 @@ impl ItemWrites {
                 continue;
             }
             self.stale = true;
+            self.lost_order.note(&w, why);
             if let Some(rest) = self.without(&added[w.page], &w, &mut carver) {
                 for key in w.inside.iter().filter_map(|path| path.last()) {
                     note(key, why);
@@ -1347,6 +1350,44 @@ fn object(v: &Value) -> Option<&Arc<IndexMap<String, Value>>> {
     }
 }
 
+impl LostOrder {
+    fn note(&mut self, w: &brrrty_js::functions::LostWrite, why: &str) {
+        let (changed, what) = match (w.in_data, w.key.as_str()) {
+            (false, "date") => (&mut self.dates, "date"),
+            (true, "tags") => (&mut self.tags, "tags"),
+            _ => return,
+        };
+        changed.pages.insert(w.page);
+        if changed.why.is_empty() {
+            changed.why = format!(
+                "it lists pages by their {what}, which a callback changed before it failed: {why}"
+            );
+        }
+    }
+
+    /// Why the list of the pages tagged `tag`, made now, may not be 11ty's.
+    fn in_list(&self, added: &[Page], tag: &str) -> Option<&str> {
+        let all = tag == "all";
+        // Any page may have the tag by now.
+        if !all && !self.tags.pages.is_empty() {
+            return Some(&self.tags.why);
+        }
+        let mut listed =
+            (0..added.len()).filter(|&i| all || added[i].tags.iter().any(|t| t == tag));
+        let moved = listed.clone().any(|i| self.dates.pages.contains(&i));
+        (moved && listed.nth(1).is_some()).then_some(&self.dates.why)
+    }
+}
+
+/// A tag's collection, made after a failed callback changed what orders or fills it.
+fn stale_list(tag: &str, why: &str) -> Problem {
+    Problem::error(
+        codes::CONFIG_ERROR,
+        format!("collection `{tag}` failed: {why}"),
+    )
+    .with_help("pages that read this collection were not written")
+}
+
 /// What building the collections gave.
 pub(crate) struct Built {
     /// `collections`, in the order 11ty fills it in.
@@ -1449,6 +1490,7 @@ fn collection_input(
                 || dates.windows(2).any(|w| w[0].0 == w[1].0)
         },
         undated,
+        lost_order: LostOrder::default(),
         unordered: None,
         orders: None,
     }
@@ -1653,6 +1695,7 @@ pub(crate) fn build(
             let unplaced = [undated.as_slice(), by_name.as_slice()].concat();
             let mut input = collection_input(&added, &mut sorted, &mut dirty, unplaced);
             input.unordered = unordered.map(|u| u.why.to_string());
+            input.lost_order = writes.lost_order.clone();
             let times = runs.entry($node.clone()).or_default();
             input.orders = unordered.map(|u| OtherOrders {
                 orders: u.orders.clone(),
@@ -1770,7 +1813,10 @@ pub(crate) fn build(
                 run_config!(c, node);
             } else {
                 let v = snapshot(&added, &mut sorted, &mut dirty, "all");
-                set(&mut data, &mut poisoned, &poison_in, "all", v);
+                match writes.lost_order.in_list(&added, "all") {
+                    Some(why) => drop(broken.insert("all".to_string(), stale_list("all", why))),
+                    None => set(&mut data, &mut poisoned, &poison_in, "all", v),
+                }
             }
         } else if let Some(name) = node
             .strip_prefix(PREFIX)
@@ -1779,7 +1825,10 @@ pub(crate) fn build(
             run_config!(name, node);
         } else if let Some(tag) = node.strip_prefix(PREFIX) {
             let v = snapshot(&added, &mut sorted, &mut dirty, tag);
-            set(&mut data, &mut poisoned, &poison_in, tag, v);
+            match writes.lost_order.in_list(&added, tag) {
+                Some(why) => drop(broken.insert(tag.to_string(), stale_list(tag, why))),
+                None => set(&mut data, &mut poisoned, &poison_in, tag, v),
+            }
         } else if let Some(&i) = by_path.get(&node) {
             order.push(i);
             let target = entries[i].membership.pagination.clone().and_then(|t| {

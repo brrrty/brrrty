@@ -1651,6 +1651,10 @@ fn js_collection(
                 })
                 .collect(),
         );
+        let changed = |c: &brrrty_core::Changed| {
+            let pages = c.pages.iter().map(|&i| Value::Number(i as f64)).collect();
+            list(vec![list(pages), Value::String(c.why.as_str().into())])
+        };
         // The orders to try the callback in, when this is a trial.
         let (orders, trial) = match kind {
             Call::First => (Value::Undefined, Value::Bool(false)),
@@ -1678,6 +1682,8 @@ fn js_collection(
                     trial,
                     undated_paths,
                     undated_tags,
+                    changed(&input.lost_order.dates),
+                    changed(&input.lost_order.tags),
                 ],
                 Settle::Await,
             )
@@ -1722,7 +1728,14 @@ fn js_collection(
             _ => false,
         };
         // By what Brrrty couldn't give it: the order, or a page it has no place for.
-        *was_stopped = asked_order || matches!(first, Err(CollectionFailure::Undated(_)));
+        let asked_changed = match &first {
+            Err(CollectionFailure::Failed(p)) => [&input.lost_order.dates, &input.lost_order.tags]
+                .iter()
+                .any(|c| !c.why.is_empty() && p.message.contains(&c.why)),
+            _ => false,
+        };
+        *was_stopped =
+            asked_order || asked_changed || matches!(first, Err(CollectionFailure::Undated(_)));
         if !asked_order {
             return first;
         }

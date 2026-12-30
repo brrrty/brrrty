@@ -59,7 +59,7 @@ pub use filters::{register_nunjucks_filters, register_nunjucks_shortcodes};
 pub use frontmatter::split_front_matter;
 pub use js::js_truthy;
 pub use options::{
-    BuildOptions, BundleReads, BundleTransform, BundleTransformFn, CollectionError,
+    BuildOptions, BundleReads, BundleTransform, BundleTransformFn, Changed, CollectionError,
     CollectionFailure, CollectionFn, CollectionInput, CollectionOutput, CollectionPage,
     ConfigCollection, ConfigFilter, ConfigOptions, CustomExtension, DataFn, DataRequest,
     DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
@@ -67,10 +67,11 @@ pub use options::{
     JsConfigShortcode, JsConfigTransform, JsContent, JsData, JsDataSource, JsDateParsing, JsEvents,
     JsFunctionStats, JsLateEvents, JsLiquid, JsLiquidShortcode, JsMarkdown, JsNjk, JsNode,
     JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin, JsPreprocessors, JsStarter, JsThis,
-    JsUnsupported, JsUrlTransforms, LateEventsFn, LateProblems, LiquidFn, ListInOrders, MarkdownFn,
-    MarkdownRules, NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed,
-    ReplacedFilters, RunMode, SERVE_STAGING_DIR, StartedJs, StoppedCallbacks, TemplateEngines,
-    TemplateLanguage, TransformPage, TransformStage, UndatedPage, UrlTransformFn, VirtualTemplate,
+    JsUnsupported, JsUrlTransforms, LateEventsFn, LateProblems, LiquidFn, ListInOrders, LostOrder,
+    MarkdownFn, MarkdownRules, NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn,
+    Preprocessed, ReplacedFilters, RunMode, SERVE_STAGING_DIR, StartedJs, StoppedCallbacks,
+    TemplateEngines, TemplateLanguage, TransformPage, TransformStage, UndatedPage, UrlTransformFn,
+    VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};
