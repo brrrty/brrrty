@@ -377,6 +377,9 @@ pub struct CallContext {
     /// The function is proven to use only its arguments, and these are plain values without a
     /// `Date`.
     pub proven: bool,
+    /// An argument holds a Map inside an object: the function may be handed it, and is refused if
+    /// it reads or changes it (see [`seals_maps`]).
+    pub sealed_maps: bool,
 }
 
 static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -423,6 +426,21 @@ pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
     CONTEXT.with(|c| c.borrow_mut().safe_args = positions);
     let out = f();
     CONTEXT.with(|c| c.borrow_mut().safe_args.clear());
+    out
+}
+
+/// Whether the call of a config filter or shortcode `name` with `values` is to refuse the
+/// function any use of a Map in them: the one it is handed isn't the site's, so a change to it
+/// would be lost.
+pub fn seals_maps(name: &str, values: &[Value]) -> bool {
+    !FILTERS_FOR_MAPS.contains(&name) && values.iter().any(holds_map)
+}
+
+/// Run `f`, a call that [`seals_maps`] or not.
+pub fn with_sealed_maps<T>(yes: bool, f: impl FnOnce() -> T) -> T {
+    CONTEXT.with(|c| c.borrow_mut().sealed_maps = yes);
+    let out = f();
+    CONTEXT.with(|c| c.borrow_mut().sealed_maps = false);
     out
 }
 
@@ -837,23 +855,34 @@ thread_local! {
 
 thread_local! {
     /// What [`holds_map`] said of the large values this thread was given: a layout hands a filter
-    /// the same collection on every page.
-    static MAP_ANSWERS: RefCell<ByAddress<bool>> = RefCell::default();
+    /// the same collection on every page. The second is [`is_bare_map`]'s.
+    static MAP_ANSWERS: [RefCell<ByAddress<bool>>; 2] = Default::default();
 }
 
 /// Whether `v` is a Map or holds one anywhere inside it: a filter reads
 /// the items of an array, so a nested Map reaches it as well.
 fn holds_map(v: &Value) -> bool {
+    find_map(v, true)
+}
+
+/// Whether `v` is a Map, or a list with one among its items, however deep in lists: not one
+/// inside an object, which a filter that only takes items as they are never comes to.
+fn is_bare_map(v: &Value) -> bool {
+    find_map(v, false)
+}
+
+fn find_map(v: &Value, objects: bool) -> bool {
     type Seen = std::collections::HashSet<usize>;
 
-    fn walk(v: &Value, seen: &mut Seen, answers: &mut ByAddress<bool>) -> bool {
+    fn walk(v: &Value, objects: bool, seen: &mut Seen, answers: &mut ByAddress<bool>) -> bool {
         #[cfg(test)]
         VISITS.with(|n| n.set(n.get() + 1));
         match v {
             Value::Map(_) => true,
-            Value::Array(a) => inside(v, a.iter(), seen, answers),
-            Value::Object(o) => inside(v, o.values(), seen, answers),
-            Value::Undefined
+            Value::Array(a) => inside(v, a.iter(), objects, seen, answers),
+            Value::Object(o) if objects => inside(v, o.values(), objects, seen, answers),
+            Value::Object(_)
+            | Value::Undefined
             | Value::Null
             | Value::Bool(_)
             | Value::Number(_)
@@ -869,6 +898,7 @@ fn holds_map(v: &Value) -> bool {
     fn inside<'a>(
         v: &Value,
         mut values: impl Iterator<Item = &'a Value>,
+        objects: bool,
         seen: &mut Seen,
         answers: &mut ByAddress<bool>,
     ) -> bool {
@@ -882,14 +912,17 @@ fn holds_map(v: &Value) -> bool {
             return false;
         }
         let before = seen.len();
-        let holds = values.any(|x| walk(x, seen, answers));
+        let holds = values.any(|x| walk(x, objects, seen, answers));
         if seen.len() - before >= LARGE {
             answers.keep(v, holds);
         }
         holds
     }
 
-    MAP_ANSWERS.with(|m| walk(v, &mut Default::default(), &mut m.borrow_mut()))
+    MAP_ANSWERS.with(|m| {
+        let answers = &mut m[usize::from(!objects)].borrow_mut();
+        walk(v, objects, &mut Default::default(), answers)
+    })
 }
 
 /// Filters that give a Map's result as 11ty does, in every engine.
@@ -904,16 +937,19 @@ pub fn check_filter_args_with<'a>(
     values: impl IntoIterator<Item = &'a Value>,
     map_ok: &[&str],
 ) {
-    check_filter_args_live(name, values, map_ok, false);
+    check_filter_args_live(name, values, map_ok, false, false);
 }
 
 /// [`check_filter_args_with`], where `live_objects` says the filter is a JavaScript function in
 /// the same runtime that made an object with a `toString()`, so it is handed the object itself.
+/// `takes_items_as_they_are` says the filter never comes to what an object holds (or, like such a
+/// JavaScript function, is refused when it does): a Map inside one doesn't trap.
 pub fn check_filter_args_live<'a>(
     name: &str,
     values: impl IntoIterator<Item = &'a Value>,
     map_ok: &[&str],
     live_objects: bool,
+    takes_items_as_they_are: bool,
 ) {
     let mut function = false;
     let mut map = false;
@@ -926,7 +962,11 @@ pub fn check_filter_args_live<'a>(
             used_refused(what, &format!("passes to the `{name}` filter"));
         }
         function |= matches!(v, Value::Function(_));
-        map |= holds_map(v);
+        map |= if takes_items_as_they_are {
+            is_bare_map(v)
+        } else {
+            holds_map(v)
+        };
     }
     if url {
         used_url(&format!("passes to the `{name}` filter"));

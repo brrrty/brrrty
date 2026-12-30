@@ -101,6 +101,10 @@ const WELL_KNOWN = new Set(
 // carry: own non-enumerable string keys (other than an array's indexes and
 // `length`) and own well-known symbols. 11ty hands some objects to
 // templates as they are, where these stay readable.
+// The functions a Map made from Brrrty's entries has of its own (the worker fills it), which are
+// no property of the site's.
+const sealedMethods = new Set();
+
 function unseen(v, isArray) {
   const symbols = Object.getOwnPropertySymbols(v);
   const names = Object.getOwnPropertyNames(v);
@@ -110,9 +114,9 @@ function unseen(v, isArray) {
   const hidden = names.filter((k) => {
     if (isArray && (k === "length" || (String(k >>> 0) === k && (k >>> 0) !== 4294967295))) return false;
     const d = ownDescriptor(v, k);
-    return d && !d.enumerable;
+    return d && !d.enumerable && !sealedMethods.has(d.value ?? d.get);
   });
-  const known = symbols.filter((s) => WELL_KNOWN.has(s)).map((s) => s.description);
+  const known = symbols.filter((s) => WELL_KNOWN.has(s) && !sealedMethods.has(ownDescriptor(v, s).value)).map((s) => s.description);
   return [...hidden, ...known];
 }
 

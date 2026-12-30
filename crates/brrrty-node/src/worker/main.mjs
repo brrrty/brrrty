@@ -7526,7 +7526,9 @@ function fromMarker(w, tag, def) {
       // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
       // entry is read first: each takes its ids.
       const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
-      return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
+      const trap = entries.flat().find((x) => x instanceof Trap);
+      if (trap !== undefined) return trap;
+      return Object.defineProperties(new Map(entries), sealedProperties);
     }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
@@ -10042,6 +10044,33 @@ function siteSafeString() {
   return safeStringClass;
 }
 
+// Set while a function runs that was handed Maps inside its arguments' objects (`sealedMaps`),
+// and in what it waits for.
+const sealedCall = new AsyncLocalStorage();
+const SEALED_MAP = "reads or changes a Map from JavaScript data that it was given inside other data, which Brrrty can't follow; convert it in the data file: `Object.fromEntries(map)` or `[...map]`";
+// What a Map made from Brrrty's entries has of its own, so that such a function is refused when
+// it reads or changes one: a change would be lost, and 11ty's is one object for all of the
+// site's code. Elsewhere they are `Map`'s own. The functions are in `sealedMethods`.
+const sealedProperties = (() => {
+  const sealed = (method) => {
+    const f = function (...args) {
+      if (sealedCall.getStore() === true) throw refuse(SEALED_MAP);
+      return method.apply(this, args);
+    };
+    sealedMethods.add(f);
+    return { value: f, configurable: true };
+  };
+  const all = {};
+  for (const key of ["get", "set", "has", "delete", "clear", "forEach", "entries", "keys", "values", "getOrInsert", "getOrInsertComputed"]) {
+    if (typeof Map.prototype[key] === "function") all[key] = sealed(Map.prototype[key]);
+  }
+  // `for (const x of map)` and `entries` are one method.
+  all[Symbol.iterator] = all.entries;
+  const size = Object.getOwnPropertyDescriptor(Map.prototype, "size");
+  all.size = { get: sealed(size.get).value, configurable: true };
+  return all;
+})();
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -10104,7 +10133,8 @@ function callFunction(req) {
   }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
-  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
+  const run = req.sealedMaps === true ? (...a) => sealedCall.run(true, runOnce, ...a) : runOnce;
+  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);

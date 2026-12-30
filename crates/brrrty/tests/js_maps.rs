@@ -44,7 +44,7 @@ fn site(filters: &str, pages: &[(&str, &str)]) -> tempfile::TempDir {
         ),
         (
             "node_modules/@11ty/eleventy-plugin-rss/package.json",
-            r#"{"name":"@11ty/eleventy-plugin-rss","version":"2.0.2","main":"index.js"}"#,
+            r#"{"name":"@11ty/eleventy-plugin-rss","version":"3.1.0","main":"index.js"}"#,
         ),
         (
             "node_modules/@11ty/eleventy-plugin-rss/index.js",
@@ -120,6 +120,12 @@ fn filters_that_never_look_at_the_map_give_11tys_output() {
             "{{ (collections.post | getNewestCollectionItemDate).getTime() }}".into(),
             "1577923200000",
         ),
+        // The function hands the Map back without using it.
+        (
+            "given-back",
+            "{{ (collections.post | give).m.get(\"a\") }}".into(),
+            "1",
+        ),
         (
             "after",
             "{% for p in collections.post | reverse | head(1) %}{{ p.data.meta.links.get(\"a\") }}{% endfor %}"
@@ -132,7 +138,8 @@ fn filters_that_never_look_at_the_map_give_11tys_output() {
         .map(|(n, t, _)| (format!("src/{n}.njk"), t.clone()))
         .collect();
     let pages: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
-    let t = site(HEAD, &pages);
+    let give = "c.addFilter(\"give\", (l) => ({ m: l[0].data.meta.links }));";
+    let t = site(&format!("{HEAD}\n{give}"), &pages);
     let o = build(&t);
     assert!(o.status.success(), "{}", text(&o));
     for (name, _, want) in &cases {
