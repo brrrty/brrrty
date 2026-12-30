@@ -4032,6 +4032,17 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
         .collect()
 }
 
+/// Whether a template that reads `path` may show the computed key `key` (dotted): the path leads to
+/// it or into it, from the page's data or from the `data` of a collection item. A read of a
+/// collection may: a function it is handed to sees its items' data. How many items it has shows
+/// nothing of them.
+fn may_show(path: &[String], key: &str) -> bool {
+    let leads = |path: &[String]| path.iter().zip(key.split('.')).all(|(p, k)| p == k);
+    let collection = path.first().is_some_and(|p| p == "collections")
+        && !(path.len() == 3 && matches!(path[2].as_str(), "length" | "size"));
+    collection || leads(path) || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]))
+}
+
 /// Sort by path then code, and in strict mode keep only up to the first error.
 fn finish(mut report: BuildReport, strict: bool, start: Instant) -> BuildReport {
     crate::trace::phase("build done");
@@ -7338,9 +7349,13 @@ fn build_once(
                 (t.plan)(html, &on, *buffer);
             }
         };
+        let plans = || {
+            let stage = last_stage(&opts.config);
+            (stage.and_then(|s| transforms_at(&opts.config, s).next())).is_some_and(|t| (t.plans)())
+        };
         let unit =
             |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
-        last_transforms_of(&pages, lay_out, js_calls.clone(), unit, plan, last)
+        last_transforms_of(&pages, lay_out, js_calls.clone(), unit, plans, plan, last)
     } else {
         lay_out(&pages, false)
     };
@@ -7412,6 +7427,33 @@ fn build_once(
     let mut layout_drawn: Vec<Option<LayoutDrawn>> = (0..prepared.len()).map(|_| None).collect();
     for (i, _, _, _, d) in ready.iter_mut().flatten() {
         layout_drawn[*i] = Some(std::mem::take(d));
+    }
+    // What the templates of a page read of their data.
+    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    // A computed function's list or object that changed after its call has its old value here, so
+    // the build stops where a page shows its key (brrrty#1388).
+    if let Some(c) = &js_calls {
+        c.check_returned(|changed| {
+            let mut reads = page_reads.borrow_mut();
+            let mut shows = |i: usize, key: &str| {
+                let source = &prepared[i].source;
+                let own = reads.page(&source.engines, source.real.as_deref(), &source.body);
+                let layouts = reads.layouts(prepared[i].layouts());
+                [(own, false), (layouts, true)]
+                    .into_iter()
+                    .any(|(paths, layouts)| {
+                        let by_functions = traps::vars_read(i, layouts);
+                        let name = key.split('.').next().unwrap_or(key);
+                        by_functions.all
+                            || by_functions.reads(name)
+                            || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key)))
+                    })
+            };
+            let shown = changed
+                .iter()
+                .find(|(key, _)| (0..prepared.len()).any(|i| shows(i, key)));
+            shown.map(|(_, why)| why.clone())
+        });
     }
     // Which pages can show a list, whoever changed it.
     let mut reach = Reach::new(page_collections.clone().unwrap_or_default());
@@ -7697,8 +7739,6 @@ fn build_once(
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
         shared_writes.retain(|w| !rendered.contains(&w.page));
     }
-    // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
     let content_paths = |i: usize| {
         let source = &prepared[i].source;
         let mut reads = page_reads.borrow_mut();
@@ -8952,13 +8992,14 @@ const FIRST: usize = 16;
 
 /// `pages` after `lay_out` ran their layouts and `last` their last transforms. When nothing speaks
 /// against it, `plan` tells the runtime of those first, so that the order check runs them at the
-/// same time. Only for that are the pages' texts all held until the last layout has run: else each
-/// page's transforms run right after its layouts (`lay_out` with `false`).
+/// same time (where it can: `plans`). Only for that are the pages' texts all held until the last
+/// layout has run: else each page's transforms run right after its layouts (`lay_out` with `false`).
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     pages: &[usize],
     lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
     calls: Option<Arc<JsCalls>>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
+    plans: impl Fn() -> bool,
     plan: impl Fn(&R),
     last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
@@ -8973,7 +9014,7 @@ fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     // What the layouts did says nothing about the transforms.
     let planning = calls.as_deref().filter(|c| c.can_plan(&[]));
     let mut done = run(first);
-    let Some(planning) = planning.filter(|c| c.can_plan(&shown)) else {
+    let Some(planning) = planning.filter(|c| plans() && c.can_plan(&shown)) else {
         done.extend(lay_out(rest, false));
         return done;
     };
