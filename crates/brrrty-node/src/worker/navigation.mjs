@@ -6,13 +6,14 @@
 // loading. It reads its arguments, JavaScript's own `Object`, `Boolean`, lists and texts, and
 // nothing else, and it changes only what it made. And only while what it read is as it was: either the
 // collection can't change (one Brrrty keeps, given as a frozen stand-in), or, where the data isn't
-// frozen, what a version in `READS_KNOWN` reads of it is looked at again before each call
-// (`navigationRead`). In both, the items' navigation data is texts, numbers and the like. The reply
+// frozen, what the function reads of it is looked at again before each call (`navigationRead`). In both, the items' navigation data is texts, numbers and the like. The reply
 // holds the items' `data` by its id, so it stands as long as the collection does: when the worker
 // forgets what Brrrty sent (`dropPersistent`), the next request brings another list.
 //
 // The order check needs nothing of this: its workers run every call too, and remember as this does.
 
+// A version is only added here once its function is known to read of an item no more than
+// `navigationRead` and `callNavigation` know of.
 const NAVIGATION_FILES = new Set([
   "6cc02fb604cc519ba9928571ea5ca4b76df380be3586dcb28d9e388ac72b3f51", // 0.1.0
   "521805521c82aff25ab6357ef11442b986c162f5c5b18d3bf3f0345a29e009d8", // 0.1.1
@@ -32,15 +33,10 @@ const NAVIGATION_FILES = new Set([
   "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
 ]);
 
-// Those `callNavigation` and `navigationRead` know what they read of an item.
-const READS_KNOWN = new Set([
-  "2a74f023de2d26650b0de1a59d8b1d37b80e75c6efbe4247e0911f9d193526e2", // 1.0.4, 1.0.5
-]);
-
-// The functions such files made, with the hash of the file: only `navigationCompiled` adds one.
-const navigationFns = new WeakMap();
-// What a published file is run as, with its hash: its text, or that text made strict (see `asStrict`).
-const navigationTexts = new Map();
+// The functions such files made: only `navigationCompiled` adds one.
+const navigationFns = new WeakSet();
+// What a published file is run as: its text, or that text made strict (see `asStrict`).
+const navigationTexts = new Set();
 // By the list: what was read of it (`navigationRead`), and the reply for each key, or null for those
 // where its items aren't as above.
 let navigationReplies = new WeakMap();
@@ -52,8 +48,7 @@ const isNavigationFile = (file) => typeof file === "string" && path.basename(fil
 // A file is about to run as `text`, which was `written` on disk.
 function navigationText(file, written, text) {
   if (typeof written !== "string" || !isNavigationFile(file)) return;
-  const hash = sha256(written);
-  if (NAVIGATION_FILES.has(hash)) navigationTexts.set(text, hash);
+  if (NAVIGATION_FILES.has(sha256(written))) navigationTexts.add(text);
 }
 
 // `m` has just run `text`, and no other code has run since: what it exports is still what the
@@ -61,7 +56,7 @@ function navigationText(file, written, text) {
 function navigationCompiled(m, file, text) {
   if (!isNavigationFile(file) || !navigationTexts.has(text)) return;
   const fn = ownDescriptor(ownDescriptor(m, "exports")?.value ?? {}, "findNavigationEntries")?.value;
-  if (typeof fn === "function") navigationFns.set(fn, navigationTexts.get(text));
+  if (typeof fn === "function") navigationFns.add(fn);
 }
 
 // What the function uses of JavaScript is JavaScript's own.
@@ -105,7 +100,7 @@ function navigationHeldStill(list) {
   }
 }
 
-// All that a version in `READS_KNOWN` reads of `list`, as one flat list, or null where it can't be told
+// All that the function reads of `list`, as one flat list, or null where it can't be told
 // without running the site's code. It looks past the wrappers, whose every read costs more.
 function navigationRead(list) {
   const out = [idOf, list.length];
@@ -155,7 +150,7 @@ function navigationReply(fn, args) {
     return menu(known.replies);
   }
   // Where tags may write to a page's data, more is noted of a read than `itemKeys`.
-  if (writesFollowed || S().itemKeys.size > 0 || !READS_KNOWN.has(navigationFns.get(fn))) return null;
+  if (writesFollowed || S().itemKeys.size > 0) return null;
   const read = navigationRead(list);
   if (read === null) return null;
   if (known === undefined || !sameList(known.read, read)) {
@@ -223,7 +218,7 @@ class NavigationData {
 // items' `data`, which is put back in it.
 function callNavigation(fn, self, args) {
   const list = args[0];
-  if (!READS_KNOWN.has(navigationFns.get(fn)) || !Array.isArray(list) || !navigationBuiltIns()) return fn.apply(self, args);
+  if (!navigationFns.has(fn) || !Array.isArray(list) || !navigationBuiltIns()) return fn.apply(self, args);
   const items = [];
   for (const item of list) items.push(isObject(item) ? new NavigationItem(item) : item);
   const putBack = (entries) => {

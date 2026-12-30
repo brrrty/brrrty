@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 /// `eleventy-navigation.js` of @11ty/eleventy-navigation 1.0.5 (MIT, see NOTICE).
 const NAVIGATION: &str = include_str!("data/eleventy-navigation-1.0.5/eleventy-navigation.js");
 
+/// The same of 0.3.5: the function that 0.1.4 to 0.3.5 have, whose entries have no `data`.
+const NAVIGATION_0_3: &str = include_str!("data/eleventy-navigation-0.3.5/eleventy-navigation.js");
+
 const CONFIG: &str = r#"const nav = require("@11ty/eleventy-navigation/eleventy-navigation");
 module.exports = function (c) {
   c.addFilter("eleventyNavigation", nav.findNavigationEntries);
@@ -156,8 +159,8 @@ fn a_menu_is_made_once_where_the_data_is_walked_too() {
     if !has_node() {
         return;
     }
-    let pages = |walk| {
-        let t = site(&walked_config(), NAVIGATION, 40);
+    let pages = |plugin, walk| {
+        let t = site(&walked_config(), plugin, 40);
         let o = build(t.path(), walk);
         let out = text(&o);
         assert!(o.status.success(), "{out}");
@@ -167,11 +170,13 @@ fn a_menu_is_made_once_where_the_data_is_walked_too() {
             .map(|p| fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap());
         (n, html, out)
     };
-    let (_, frozen, _) = pages(false);
-    let (n, walked, out) = pages(true);
-    assert_eq!(walked, frozen);
-    // 43 pages x 3 calls, of 2 different ones.
-    assert!(n >= 100, "{n} calls remembered\n{out}");
+    for (version, plugin) in [("1.0.5", NAVIGATION), ("0.3.5", NAVIGATION_0_3)] {
+        let (_, frozen, _) = pages(plugin, false);
+        let (n, walked, out) = pages(plugin, true);
+        assert_eq!(walked, frozen, "{version}");
+        // 43 pages x 3 calls, of 2 different ones.
+        assert!(n >= 100, "{version}: {n} calls remembered\n{out}");
+    }
 }
 
 /// A Node before 22.15 has no hooks that see a module load. The published plugin is known there too,
@@ -439,9 +444,9 @@ module.exports = function (c) {
     }
 }
 
-/// The plugin's text with a comment more: the same function, but not one known to be published.
-fn unknown() -> String {
-    format!("// Edited.\n{NAVIGATION}")
+/// The text of `plugin` with a comment more: the same function, but not one known to be published.
+fn unknown(plugin: &str) -> String {
+    format!("// Edited.\n{plugin}")
 }
 
 /// The plugin goes over the whole list once more for each page in it. That is `n` times `n` reads of
@@ -451,31 +456,34 @@ fn a_long_menu_reads_each_page_once() {
     if !has_node() {
         return;
     }
-    let t = site(CONFIG, NAVIGATION, 0);
-    // Dated: without a date the menu follows the times the files were made.
-    for i in 0..400 {
-        let parent = match i {
-            0 => String::new(),
-            _ => format!("  parent: k{}\n", (i - 1) / 20),
-        };
-        let front = format!(
-            "---\ndate: 2024-01-01\npermalink: false\neleventyNavigation:\n  key: k{i}\n{parent}---\n"
-        );
-        fs::write(t.path().join(format!("src/n{i}.md")), front).unwrap();
+    for (version, plugin) in [("1.0.5", NAVIGATION), ("0.3.5", NAVIGATION_0_3)] {
+        let t = site(CONFIG, plugin, 0);
+        // Dated: without a date the menu follows the times the files were made.
+        for i in 0..400 {
+            let parent = match i {
+                0 => String::new(),
+                _ => format!("  parent: k{}\n", (i - 1) / 20),
+            };
+            let front = format!(
+                "---\ndate: 2024-01-01\npermalink: false\neleventyNavigation:\n  key: k{i}\n{parent}---\n"
+            );
+            fs::write(t.path().join(format!("src/n{i}.md")), front).unwrap();
+        }
+        let o = build(t.path(), false);
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/top/index.html")).unwrap();
+        // (0.3.5 gives the URL of a page without one as `false`.)
+        assert!(page.contains("(k1)(k10)(k11)"), "{page}");
+        let read = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("note: the site's functions read "))
+            .filter_map(|l| l.split(' ').next()?.parse::<usize>().ok())
+            .max()
+            .unwrap_or_else(|| panic!("no count: {out}"));
+        // 400 times 400 is 160,000, and the layout makes two different menus.
+        assert!(read < 20_000, "{version}: {read} reads");
     }
-    let o = build(t.path(), false);
-    let out = text(&o);
-    assert!(o.status.success(), "{out}");
-    let page = fs::read_to_string(t.path().join("_site/top/index.html")).unwrap();
-    assert!(page.contains("[k0 (k1)(k10)(k11)"), "{page}");
-    let read = out
-        .lines()
-        .filter_map(|l| l.strip_prefix("note: the site's functions read "))
-        .filter_map(|l| l.split(' ').next()?.parse::<usize>().ok())
-        .max()
-        .unwrap_or_else(|| panic!("no count: {out}"));
-    // 400 times 400 is 160,000, and the layout makes two different menus.
-    assert!(read < 20_000, "{read} reads");
 }
 
 /// However the site's data is, the menu is the one the plugin makes of the data itself.
@@ -544,7 +552,9 @@ fn a_menu_of_odd_data_is_the_plugin_s_own() {
         assert!(o.status.success(), "{}", text(&o));
         fs::read_to_string(t.path().join("_site/a/index.html")).unwrap()
     };
-    let known = menus(NAVIGATION);
-    assert!(known.contains("extra="), "{known}");
-    assert_eq!(known, menus(&unknown()));
+    for plugin in [NAVIGATION, NAVIGATION_0_3] {
+        let known = menus(plugin);
+        assert!(known.contains("extra="), "{known}");
+        assert_eq!(known, menus(&unknown(plugin)));
+    }
 }
