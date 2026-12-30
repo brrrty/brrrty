@@ -8,7 +8,10 @@
 // CHANGELOG.md section, every interface that is gone from the stability page
 // by a "- Removed: " line, and a page a fixture newly refuses needs a
 // "- Newly refused: " line. From 1.0 an interface only goes in a new major
-// version.
+// version; a platform or Node version only in a minor or major one, after a
+// release with a "- Will remove: " line naming it, and a Node version no sooner
+// than its end of life; and another 11ty only in a minor or major one, with a
+// line naming both versions.
 //
 // Run it on the release commit. It does nothing once the version's tag is on
 // another commit. `--base` is for a pull request: it does nothing unless the
@@ -33,6 +36,20 @@ function section(page, title) {
   const end = rest.findIndex((l) => l.startsWith('#'));
   return end < 0 ? rest : rest.slice(0, end);
 }
+
+/** When each Node version's life ends: nodejs/Release, `schedule.json`. */
+const NODE_END_OF_LIFE = {
+  18: '2025-04-30',
+  19: '2023-06-01',
+  20: '2026-04-30',
+  21: '2024-06-01',
+  22: '2027-04-30',
+  23: '2025-06-01',
+  24: '2028-04-30',
+  25: '2026-06-01',
+  26: '2029-04-30',
+  27: '2030-04-30',
+};
 
 const spans = (text) => text.split('`').filter((_, i) => i % 2 === 1);
 
@@ -87,14 +104,38 @@ export function interfaces(page, stability) {
   const versions = section(page, 'Supported versions').join('\n');
   add('platforms', spans(versions).filter((s) => /^(linux|darwin|win32)-/.test(s)).map((p) => `platform ${p}`));
   add('Node floor', [...versions.matchAll(/Node (\d+) or later/g)].map((m) => `Node ${m[1]}`));
+  add('promised Node versions', [...versions.matchAll(/releases of Node (\d+(?:(?:, | and )\d+)*)/g)]
+    .flatMap((m) => m[1].match(/\d+/g).map((n) => `output on Node ${n}`)));
   add('config calls', [...stability.matchAll(/^(config\.[\w.]+)\((.*)\);$/gm)].map(([, name, args]) => `${name}(${kinds(args)})`));
   return found;
 }
 
+const floorOf = (found) => Math.min(...[...found.keys()].map((n) => Number(n.match(/^Node (\d+)$/)?.[1] ?? Infinity)));
+
+/** The Node versions that `after` no longer runs on, or no longer promises output on. */
+function droppedNode(before, after) {
+  const dropped = new Set();
+  for (let v = floorOf(before); v < floorOf(after) && Number.isFinite(floorOf(after)); v += 1) dropped.add(v);
+  for (const name of before.keys()) {
+    const promised = name.match(/^output on Node (\d+)$/);
+    if (promised && !after.has(name)) dropped.add(Number(promised[1]));
+  }
+  return [...dropped].sort((a, b) => a - b);
+}
+
+/** The 11ty version the page says output matches. */
+function eleventy(page) {
+  const version = section(page, 'Supported versions').join('\n').match(/\*\*11ty:\*\* (\d+\.\d+\.\d+(?:-[\w.]*\w)?)/)?.[1];
+  if (!version) throw new Error(`no 11ty version found: has ${PAGE} changed its layout?`);
+  return version;
+}
+
+const names = (text, version) => new RegExp(`(?<![\\d.])${version.replaceAll('.', '\\.')}(?![\\w-]|\\.\\d)`).test(text);
+
 /** The names in `before` that `after` lacks, without the parts of one that is gone whole. */
 function removed(before, after) {
   const gone = [...before.keys()].filter((name) => !after.has(name));
-  const floor = Math.min(...[...after.keys()].map((n) => Number(n.match(/^Node (\d+)$/)?.[1] ?? Infinity)));
+  const floor = floorOf(after);
   return gone.filter((name) => {
     const flag = name.match(/^flag (\S+) /);
     if (flag) return !gone.includes(`command ${flag[1]}`);
@@ -170,18 +211,43 @@ export function check({ root, base, outputChange }) {
 
   const before = at(since, PAGE);
   if (before !== null) {
-    const gone = removed(
-      interfaces(before, at(since, STABILITY) ?? ''),
-      interfaces(at('HEAD', PAGE) ?? '', at('HEAD', STABILITY) ?? ''),
-    );
-    const major = parts(version)[0];
-    for (const name of gone) {
-      // Ending support isn't an interface: it needs saying, not a major version.
-      const support = /^(platform|Node) /.test(name);
-      if (!support && major >= 1 && major === parts(previous)[0]) {
+    const after = at('HEAD', PAGE) ?? '';
+    const old = interfaces(before, at(since, STABILITY) ?? '');
+    const now = interfaces(after, at('HEAD', STABILITY) ?? '');
+    const [major, minor] = parts(version);
+    const [lastMajor, lastMinor] = parts(previous);
+    // Nothing about how things end is promised before 1.0.
+    const promised = lastMajor >= 1;
+    const patch = major === lastMajor && minor === lastMinor;
+    // As the last release left it, so that this one can't announce for itself.
+    const announced = (at(since, 'CHANGELOG.md') ?? '').replace(/\n[ \t]+/g, ' ').split('\n').filter((l) => l.startsWith('- Will remove: '));
+    for (const name of removed(old, now)) {
+      // Ending support isn't an interface: it needs no new major version.
+      const support = /^(platform|Node|output on Node) /.test(name);
+      if (!support && promised && major === lastMajor) {
         problems.push(`${name} is gone, which ${version} may not do: from 1.0 it needs a new major version`);
-      } else if (!marked('Removed').some((b) => b.includes(`\`${name}\``))) {
+        continue;
+      }
+      if (support && promised && patch) problems.push(`${name} is gone, which the patch release ${version} may not do`);
+      if (support && promised && !announced.some((l) => l.includes(`\`${name}\``))) {
+        problems.push(`${name} is gone, and no release before ${version} had a "- Will remove: " line naming \`${name}\``);
+      }
+      if (!marked('Removed').some((b) => b.includes(`\`${name}\``))) {
         problems.push(`${name} is gone, and no "- Removed: " line of ${version} names \`${name}\``);
+      }
+    }
+    if (promised) {
+      const date = notes?.match(/^## \S+ - (\d{4}-\d\d-\d\d)/)?.[1] ?? '';
+      for (const node of droppedNode(old, now)) {
+        const end = NODE_END_OF_LIFE[node];
+        if (!end) problems.push(`Node ${node} is dropped, and check-release.mjs has no end of life for it`);
+        else if (date < end) problems.push(`Node ${node} is dropped before its end of life, ${end}`);
+      }
+      const [from, to] = [eleventy(before), eleventy(after)];
+      if (from !== to) {
+        const change = `11ty goes from ${from} to ${to}`;
+        if (patch) problems.push(`${change}, which the patch release ${version} may not do`);
+        if (!bullets.some((b) => names(b, from) && names(b, to))) problems.push(`${change}, and no line of ${version} names both`);
       }
     }
   }
