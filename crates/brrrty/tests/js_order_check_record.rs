@@ -951,6 +951,7 @@ const rank = (a, b) => b.data.rank - a.data.rank;
 const title = (a, b) => (a.data.title < b.data.title ? -1 : 1);
 module.exports = (c) => {
   c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('taggedLater', async (l, k) => { await wait(); return (memo[k] ??= l.filter((p) => p.data.rank > 0)); });
   c.addFilter('fresh', (l) => l.filter((p) => p.data.rank > 0));
   c.addFilter('byRank', (l) => l.sort(rank));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
@@ -1114,6 +1115,33 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
             })
             .collect();
         let want: Vec<&str> = want.iter().map(String::as_str).collect();
+        checks_and_shows(&s, &want);
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// The same, where `.11ty.js` pages are given the kept list by calling the filter themselves
+/// (#1448). Real 11ty 3.1.8: corpus probe `r1445-jsread`.
+#[test]
+fn an_edit_that_sorts_a_list_kept_for_js_templates_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for call in ["this.tagged", "await this.taggedLater"] {
+        let s = keeps_a_list(&[]);
+        let page = format!(
+            "module.exports = class {{ data() {{ return {{ x: 1 }}; }} async render(d) {{ return ({call}(d.collections.post, 'x')).map((p) => p.data.title).join() + ','; }} }};\n"
+        );
+        for i in [0, 1, 3, 4, 5, 6, 7] {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+        }
+        s.write("proj/src/q02.md", "plain\n");
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "a kept list that never changes needs none");
+        s.write("proj/src/q02.md", "{% sortKept %}\n");
+        let shown = format!("{BY_TITLE},");
+        let mut want = [shown.as_str(); 8];
+        want[2] = "sorted";
         checks_and_shows(&s, &want);
         checks_and_shows(&s, &want);
     }
