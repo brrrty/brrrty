@@ -18,6 +18,29 @@ const PRIMITIVES = new Set(["string", "number", "boolean", "bigint", "undefined"
 
 // By a script's id: `{ text, tree, starts, uses }`, or null for one that can't be read.
 const scriptsRead = new Map();
+// The texts of scripts, by id, that haven't been needed yet.
+const scriptTexts = new Map();
+
+// The text of a script. Only the debugger gives it, and turning that on goes over every script Node
+// has loaded. So the texts of all the site's own scripts are taken at once: the next filter is
+// likely in one of those.
+function scriptText(session, ask, scriptId) {
+  if (!scriptTexts.has(scriptId)) {
+    if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the debugger was turned on for the text of the filters' scripts\n");
+    const wanted = new Set([scriptId]);
+    const parsed = ({ params: { scriptId: id, url, length } }) => {
+      if (url !== "" && length <= LONGEST_SCRIPT && !/^node:|[\\/]node_modules[\\/]|brrrty-worker-source/.test(url) && !scriptsRead.has(id)) wanted.add(id);
+    };
+    session.on("Debugger.scriptParsed", parsed);
+    ask("Debugger.enable");
+    for (const id of wanted) scriptTexts.set(id, ask("Debugger.getScriptSource", { scriptId: id })?.scriptSource);
+    ask("Debugger.disable");
+    session.off("Debugger.scriptParsed", parsed);
+  }
+  const text = scriptTexts.get(scriptId);
+  scriptTexts.delete(scriptId);
+  return text;
+}
 
 // What a pattern gives a value: names, and members (`[a, b.c] = list`).
 function targetsIn(pattern, out = []) {
@@ -264,11 +287,7 @@ function helpersAround(fn, names) {
     if (left.size > 0) return null;
     const { scriptId, lineNumber, columnNumber } = inner("[[FunctionLocation]]").value;
     if (!scriptsRead.has(scriptId)) {
-      if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the debugger was turned on for the text of the filters' scripts\n");
-      ask("Debugger.enable");
-      const text = ask("Debugger.getScriptSource", { scriptId })?.scriptSource;
-      ask("Debugger.disable");
-      scriptsRead.set(scriptId, readScript(acorn, text));
+      scriptsRead.set(scriptId, readScript(acorn, scriptText(session, ask, scriptId)));
     }
     const script = scriptsRead.get(scriptId);
     const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names.keys());
