@@ -4846,6 +4846,85 @@ fn a_build_that_will_walk_is_found_out_without_parsing_every_file() {
     assert!(parses <= 5, "{parses} parses: {out}");
 }
 
+/// Files that make a harmless function from text aren't parsed when another file's text already
+/// shows that the build will walk (#1490).
+#[test]
+fn files_that_make_a_function_are_not_parsed_where_another_file_settles_it() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let mut files: Vec<(String, String)> = (0..20)
+        .map(|i| {
+            (
+                format!("lib/m{i}.js"),
+                format!("var all = Function('return this')();\nexports.f{i} = typeof all;\n"),
+            )
+        })
+        .collect();
+    let loads: String = (0..20).map(|i| format!("require('./m{i}');\n")).collect();
+    files.push((
+        "lib/index.js".into(),
+        format!("{loads}var old = require('./legacy');\nexports.mark = old.f;\n"),
+    ));
+    files.push((
+        "lib/legacy.js".into(),
+        "exports.f = function (a) { arguments[0] = 2; return a; };\n".into(),
+    ));
+    files.push((
+        ".eleventy.js".into(),
+        "const { mark } = require('./lib/index.js');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n".into(),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | mark }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(out.contains("legacy.js is not in strict mode"), "{out}");
+    let parses = parses(&out);
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
+/// An order check's Node that hasn't run any of the site's code has no file half written: a build
+/// that has no more use for it stops it at once (#1490).
+#[test]
+fn an_order_check_that_only_looks_ahead_is_stopped_with_the_build() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    // Enough to look through that the build has failed long before a replay is done with it.
+    let body: String = (0..200)
+        .map(|j| format!("exports.g{j} = function (a) {{ return [a, {j}].map(String); }};\n"))
+        .collect();
+    let mut files: Vec<(String, String)> = (0..40)
+        .map(|i| (format!("lib/m{i}.js"), body.clone()))
+        .collect();
+    let loads: String = (0..40)
+        .map(|i| format!("require('./lib/m{i}.js');\n"))
+        .collect();
+    files.push((
+        ".eleventy.js".into(),
+        format!("{loads}module.exports = (c) => {{\n  c.addFilter('boom', () => {{ throw new Error('boom'); }});\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | boom }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE, ("BRRRTY_JS_EXPORTS", "freeze")],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    let loaded = out.matches("note: the config's files loaded").count();
+    assert_eq!(loaded, 1, "{out}");
+}
+
 /// A file that makes a function from text as it loads makes the build walk, and its text says
 /// where to look: the other files aren't parsed to learn it (#1315). `uglify-js` does this, and
 /// `html-minifier`, which is strict, loads it.
