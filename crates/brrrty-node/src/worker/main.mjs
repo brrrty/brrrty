@@ -2187,12 +2187,18 @@ unwrapHook = unwrapProxy;
 // its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
 // refuses what reads a key they changed.
 //
-// `followed`: a computed function's write that Brrrty follows (see `pageWrites`).
-// Called before the write is made.
+// Called before the write is made. Both logs hold the same entries:
+// - `target`, `key`: what is written to. No key where a list is reordered or a date set.
+// - `before`: where an item's `data` may be replaced, the one it had, or `null` (see `lostWrites`).
+//   `undefined` for any other write.
+// - `followed`: a computed function's write that Brrrty follows (see `pageWrites`).
 function noteLost(target, key, followed = false) {
-  // With the `data` an item had, where it may be replaced: see `lostWrites`.
-  S().lost?.log.push(key === "data" && isItem(target) ? [target, key, dataNow(target)] : [target, key]);
-  S().onto?.log.push([target, key, followed]);
+  const { lost, onto } = S();
+  if (lost === null && onto === null) return;
+  const before = key === "data" && isItem(target) ? dataNow(target) : undefined;
+  const entry = { target, key, before, followed };
+  lost?.log.push(entry);
+  onto?.log.push(entry);
 }
 
 // The keys of pages' data that a computed function wrote, or tried to, as `[inputPath, url,
@@ -2220,7 +2226,8 @@ function wroteOnto({ own, sent, log }) {
     out.set(JSON.stringify([names, inData, key]), [...names, inData, toWellFormed(key)]);
   };
   const inside = [];
-  for (const [target, key, followed] of log) {
+  for (const entry of log) {
+    const { target, key, followed } = entry;
     const data = target === own ? self : target;
     if (data !== undefined && items.has(data) && typeof key === "string") {
       // Once is enough: Brrrty keeps them all, and every page may write onto every page.
@@ -2231,7 +2238,7 @@ function wroteOnto({ own, sent, log }) {
       add(items.get(data), true, key);
     }
     // One that is followed is in a value written onto a page before, which was told then.
-    else if (!followed && data !== undefined) inside.push([data, key]);
+    else if (!followed && data !== undefined) inside.push({ ...entry, target: data });
   }
   if (inside.length !== 0) {
     const all = [...items.values()];
@@ -2285,7 +2292,7 @@ function lostWrites({ items, log, ended = false }, succeeded) {
   // An item's `data` replaced is each of its keys that differs written. What was written onto an
   // object it had before counts too, as the new one may be a copy of it.
   const replaced = new Set();
-  for (const [target, key, before] of log) {
+  for (const { target, key, before } of log) {
     const at = places.get(target);
     if (key !== "data" || before === undefined || at === undefined || at[1]) continue;
     const i = at[0];
@@ -2297,7 +2304,7 @@ function lostWrites({ items, log, ended = false }, succeeded) {
   }
   // Each with the keys written, or `null` where one isn't known.
   const within = new Map();
-  for (const [target, key] of log) {
+  for (const { target, key } of log) {
     const at = places.get(target);
     // With no key (a list reordered, a date set), the change is somewhere inside `target`.
     if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
