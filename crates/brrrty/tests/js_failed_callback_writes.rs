@@ -28,6 +28,15 @@ fn built_with(
     callback: &str,
     files: &[(&str, &str)],
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    built_as(callback, files, &[])
+}
+
+/// The same, with `flags` for `brrrty build`.
+fn built_as(
+    callback: &str,
+    files: &[(&str, &str)],
+    flags: &[&str],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -58,6 +67,7 @@ fn built_with(
     }
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
+        .args(flags)
         .current_dir(t.path())
         .output()
         .unwrap();
@@ -773,4 +783,88 @@ fn what_a_callback_stopped_at_an_unbuilt_page_would_have_written_is_withheld() {
     assert_eq!(page("z"), None, "{out}");
     assert!(out.contains("z.njk"), "{out}");
     assert!(out.contains("collection `a`"), "{out}");
+}
+
+/// Learning what a stopped callback would have written takes a call 11ty doesn't make. What that
+/// call keeps must reach no other: here a list that lacks a page, or one in an order that isn't
+/// known, which collection `b` would take from it.
+#[test]
+fn what_a_stopped_callback_keeps_reaches_no_other_call() {
+    if !has_node() {
+        return;
+    }
+    let config = |asks: &str, more: &str| {
+        format!(
+            "let m;
+let calls = 0;
+const posts = (api) => {{ calls++; return (m ??= {asks}); }};
+module.exports = (c) => {{
+  {more}
+  c.addCollection(\"a\", (api) => posts(api));
+  c.addCollection(\"b\", (api) => posts(api).map((p) => p.url));
+  c.addShortcode(\"kept\", () => String(m === undefined));
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        )
+    };
+    let unbuilt = config(
+        "api.getFilteredByTag(\"post\")",
+        "c.addCollection(\"bad\", () => { throw new Error(\"no\"); });",
+    );
+    let tied = config("api.getSortedByDate()", "");
+    let paged = (
+        "paged.njk",
+        "---\ntags: post\npagination:\n  data: collections.bad\n  size: 1\n---\nx\n",
+    );
+    let z = ("z.njk", "{% for u in collections.b %}[{{ u }}]{% endfor %}");
+    let kept = ("kept.njk", "{% kept %}");
+    for (config, files) in [
+        (&unbuilt, vec![paged, z, kept]),
+        (&tied, vec![TIED[0], TIED[1], TIED[2], z, kept]),
+    ] {
+        for flags in [&[][..], &["--no-order-check"]] {
+            let mut files = files.clone();
+            files.push(("../eleventy.config.js", config));
+            let (page, out) = built_as("", &files, flags);
+            assert_eq!(page("z"), None, "{flags:?} {config}: {out}");
+            assert!(out.contains("z.njk"), "{flags:?} {config}: {out}");
+            // A shortcode reads the same variable.
+            assert_eq!(
+                page("kept").as_deref(),
+                Some("true"),
+                "{flags:?} {config}: {out}"
+            );
+            for post in ["p/one", "p/two"] {
+                assert!(page(post).is_some(), "{flags:?} {config}: {out}");
+            }
+        }
+    }
+}
+
+/// Which page is first in a list whose order isn't known isn't known either: what the callback
+/// writes onto it may be on any of them.
+#[test]
+fn what_a_stopped_callback_writes_onto_one_page_is_withheld_from_all() {
+    if !has_node() {
+        return;
+    }
+    let show = |name| {
+        format!(
+            "{{% for p in collections.post %}}{{% if p.fileSlug == \"{name}\" %}}[{{{{ p.k }}}}]{{% endif %}}{{% endfor %}}"
+        )
+    };
+    let (one, two) = (show("one"), show("two"));
+    let (page, out) = built_with(
+        "api.getSortedByDate()[0].k = 1; return [];",
+        &[
+            TIED[0],
+            TIED[1],
+            TIED[2],
+            ("n1.njk", &one),
+            ("n2.njk", &two),
+            URLS,
+        ],
+    );
+    assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
+    assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
 }
