@@ -251,7 +251,7 @@ fn a_lost_change_is_refused(config: &str, template: &str) -> String {
 }
 
 /// What was handed the Map keeps it, or a list that leads to it, and changes it in a later call.
-/// Real 11ty 3.1.8 prints a size of 2.
+/// Real 11ty 3.1.8 prints a size of 2 after a `set`.
 #[test]
 fn a_change_after_the_filters_call_is_refused() {
     if !has_node() {
@@ -291,8 +291,8 @@ fn a_change_after_the_filters_call_is_refused() {
     }
 }
 
-/// A change that doesn't go through the Map's own methods. Real 11ty 3.1.8 prints `ok15`, or
-/// `ok2` for the call of the prototype's `set`.
+/// A change that doesn't go through the Map's own methods. Real 11ty 3.1.8 prints `ok15` for the
+/// first two, and `ok2` where the prototype's `set` adds a key.
 #[test]
 fn a_change_without_the_maps_methods_is_refused() {
     if !has_node() {
