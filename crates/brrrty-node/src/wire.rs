@@ -237,6 +237,9 @@ pub(crate) struct Table {
     held: HashMap<Arc<str>, u32>,
     /// By key of the pages' data, the last value sent as text, when it was [`plain`].
     last_held: HashMap<String, Held>,
+    /// The values the data files gave that the worker can make again by itself, with the key of
+    /// the text it has of each (see [`Writer::own`]).
+    pub own: ByAddress<u32>,
     /// A function read the content of an item: from now on, a request that
     /// refers to items sends the content the pages rendered so far have.
     pub wants_content: bool,
@@ -957,8 +960,41 @@ impl Writer<'_> {
         self.added.dynamic.sort_unstable();
     }
 
+    /// Define `v` (at address `p`), which a data file gave, as what the worker sent then:
+    /// `{"op":"own","id":id,"n":n,"key":key}`. The worker makes the value when something first
+    /// reads it there, and most of a site's data no function reads. `None` where it isn't such a
+    /// value, or something is known of it that the text doesn't say.
+    fn own(&mut self, v: &Value, p: usize) -> Option<u32> {
+        let key = *self.table.own.get(address(v)?)?;
+        let mut parts = Vec::new();
+        if brrrty_js::traps::is_everybodys(p) || !plain(v, &ByObject::read(), &mut parts) {
+            return None;
+        }
+        let id = self.table.flags.len() as u32;
+        let root = self.root.replace(id);
+        let numbered = self.number(&parts);
+        self.root = root;
+        if !numbered {
+            return None;
+        }
+        self.table.holds.push(v.clone());
+        let n = parts.len();
+        let line = Line::new(
+            Arc::from(format!(
+                "{{\"op\":\"own\",\"id\":{id},\"n\":{n},\"key\":{key}}}"
+            )),
+            0,
+        );
+        self.table.lines.push(line.clone());
+        self.added.lines.push(line);
+        Some(id)
+    }
+
     /// Define `v` (at address `p`) in a line of its own.
     fn define(&mut self, v: &Value, p: usize) -> Result<u32, String> {
+        if let Some(id) = self.own(v, p) {
+            return Ok(id);
+        }
         let id = self.table.flags.len() as u32;
         let (root_before, needs_before) = (self.root, std::mem::take(&mut self.needs));
         self.root = Some(id);

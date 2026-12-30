@@ -895,6 +895,10 @@ let outerHelpers = (_fn, _names, _top) => null;
 // The functions of `pureCache` that may be given a `Date`.
 const dateSafe = new WeakSet();
 
+// The functions of `pureCache` that change nothing in a list or an object they are given either. The
+// proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
+const readsOnly = new WeakSet();
+
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
 
@@ -952,6 +956,7 @@ function isPureFunction(fn, prove = false) {
       }
       if (known && prove) provenLate.add(fn);
       if (known && !group.changesDates) dateSafe.add(fn);
+      if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
     } catch {
       known = false;
@@ -964,6 +969,12 @@ function isPureFunction(fn, prove = false) {
 // Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.
 function takesDates(fn) {
   return isPureFunction(fn) === true && dateSafe.has(fn);
+}
+
+// Whether the proof of `isPureFunction` holds for lists and objects of plain values among the
+// arguments too, given as they are, with nothing to see a change to one.
+function readsArgumentsOnly(fn) {
+  return isPureFunction(fn) && readsOnly.has(fn);
 }
 
 // What `fn` can tell of the `this` it is called with: the names it reads as `this.page.name`, or null
