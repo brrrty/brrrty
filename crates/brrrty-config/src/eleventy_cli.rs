@@ -2122,6 +2122,30 @@ mod tests {
         assert!(took.as_millis() < 500, "50 reads took {took:?}");
     }
 
+    /// Scripts often share modules, and a build reads the scripts several times: a file is parsed once.
+    #[test]
+    fn a_file_the_scripts_share_is_parsed_once() {
+        let t = site();
+        let scripts: serde_json::Map<String, serde_json::Value> = (0..5)
+            .map(|i| (format!("s{i}"), json!(format!("node s{i}.js"))))
+            .collect();
+        let pkg = json!({ "scripts": scripts });
+        std::fs::write(t.path().join("package.json"), pkg.to_string()).unwrap();
+        for i in 0..5 {
+            let main = format!("import './shared.js'; // script {i}\n");
+            std::fs::write(t.path().join(format!("s{i}.js")), main).unwrap();
+        }
+        let shared = "import '@11ty/eleventy'; // shared by the scripts\n";
+        std::fs::write(t.path().join("shared.js"), shared).unwrap();
+        let before = crate::eleventy_js::analyzed();
+        let first = read(t.path()).expect("the scripts use 11ty").fingerprint();
+        assert_eq!(read(t.path()).map(|c| c.fingerprint()), Some(first.clone()));
+        assert_eq!(crate::eleventy_js::analyzed() - before, 6);
+        // One that changed is looked at again (`brrrty serve`).
+        std::fs::write(t.path().join("shared.js"), "export default 1;\n").unwrap();
+        assert_ne!(read(t.path()).map(|c| c.fingerprint()), Some(first));
+    }
+
     fn args_of(step: &str) -> Vec<(String, Option<String>)> {
         match classify(step, &serde_json::Map::new()) {
             Step::Eleventy(a) => parse(&a),

@@ -264,6 +264,7 @@ function helpersAround(fn, names) {
     if (left.size > 0) return null;
     const { scriptId, lineNumber, columnNumber } = inner("[[FunctionLocation]]").value;
     if (!scriptsRead.has(scriptId)) {
+      if (process.env.BRRRTY_JS_TRACE) process.stderr.write("note: the debugger was turned on for the text of the filters' scripts\n");
       ask("Debugger.enable");
       const text = ask("Debugger.getScriptSource", { scriptId })?.scriptSource;
       ask("Debugger.disable");

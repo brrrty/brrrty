@@ -694,8 +694,21 @@ fn changes_children(src: &str) -> bool {
     .is_match(src)
 }
 
+#[cfg(test)]
+thread_local! {
+    static ANALYZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many files this test's thread has analyzed.
+#[cfg(test)]
+pub(crate) fn analyzed() -> usize {
+    ANALYZED.get()
+}
+
 /// What `src` does with 11ty.
 pub(crate) fn analyze(src: &str) -> JsUse {
+    #[cfg(test)]
+    ANALYZED.set(ANALYZED.get() + 1);
     let lits = literals(src);
     let mut out = JsUse::default();
     // A spawn needs something that runs a process: `child_process` (which also covers
