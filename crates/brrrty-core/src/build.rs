@@ -4034,10 +4034,12 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
 
 /// Whether a template that reads `path` may show the computed key `key` (dotted): the path leads to
 /// it or into it, from the page's data or from the `data` of a collection item. A read of a
-/// collection may: a function it is handed to sees its items' data.
+/// collection may: a function it is handed to sees its items' data. How many items it has shows
+/// nothing of them.
 fn may_show(path: &[String], key: &str) -> bool {
     let leads = |path: &[String]| path.iter().zip(key.split('.')).all(|(p, k)| p == k);
-    let collection = path.first().is_some_and(|p| p == "collections");
+    let collection = path.first().is_some_and(|p| p == "collections")
+        && !(path.len() == 3 && matches!(path[2].as_str(), "length" | "size"));
     collection || leads(path) || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]))
 }
 

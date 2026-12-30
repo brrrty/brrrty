@@ -10171,45 +10171,51 @@ function compareGiven(given) {
 // has what it held when the call ended. So the worker keeps what that was, and compares once the
 // build's calls and renders are over (`returnedChanged`). Which pages show the key, Brrrty tells.
 
+// What counts is what each return gave a page, so that is what is kept: for each list or object, what
+// it held when each key's function returned it. It is held on to until then, as 11ty does: the
+// site may change a value and then let go of it.
+//
 // Only the value and what it holds directly are looked at: all of a large value, on every page,
 // nearly doubled the worker's time.
-//
-// Weakly: what nothing else holds can't be changed.
-let returned = new WeakMap();
-let returnedRefs = [];
+let returned = new Map();
+// The keys that are known to have changed, by the function. Nothing more is noted for them.
+let returnedMoved = new Map();
 
 function noteReturned(key, fn, value) {
-  if (!mayBeKept(value)) return;
+  if (returnedMoved.has(key) || !mayBeKept(value)) return;
   for (const x of noteOneReturned(key, fn, value)) if (mayBeKept(x)) noteOneReturned(key, fn, x);
 }
 
-// Notes what `o` holds, unless that is on record, and that `key` returned it. Gives what it holds.
+// Notes that `key` returned `o`, and what that holds, which it gives.
 function noteOneReturned(key, fn, o) {
-  const known = returned.get(o);
-  if (known !== undefined) {
-    known.keys.add(key);
-    return known.held;
+  let gave = returned.get(o);
+  if (gave === undefined) returned.set(o, (gave = new Map()));
+  const before = gave.get(key);
+  if (before !== undefined) {
+    if (stillHolds({ o, kind: before.kind }, before.held)) return before.held;
+    // One of the two pages was given what the other wasn't, whatever `o` holds in the end.
+    returnedMoved.set(key, fn);
+    return [];
   }
-  const { kind, held } = look(o);
-  returned.set(o, { kind, held, fn, keys: new Set([key]) });
-  returnedRefs.push(new WeakRef(o));
-  return held;
+  let now;
+  for (const other of gave.values()) if (stillHolds({ o, kind: other.kind }, other.held)) now = other;
+  now ??= look(o);
+  gave.set(key, { kind: now.kind, held: now.held, fn });
+  return now.held;
 }
 
 // Each computed key whose value changed since its function returned it, with why that refuses.
 function returnedChanged() {
-  const changed = new Map();
-  for (const ref of returnedRefs) {
-    const o = ref.deref();
-    if (o === undefined) continue;
-    const { kind, held, fn, keys } = returned.get(o);
-    if (stillHolds({ o, kind }, held)) continue;
-    for (const key of keys) if (!changed.has(key)) changed.set(key, fn);
+  for (const [o, gave] of returned) {
+    for (const [key, { kind, held, fn }] of gave) {
+      if (!returnedMoved.has(key) && !stillHolds({ o, kind }, held)) returnedMoved.set(key, fn);
+    }
   }
-  returned = new WeakMap();
-  returnedRefs = [];
   const why = (fn) => `${describeFn(fn)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`;
-  return { ok: [...changed].map(([key, fn]) => [key, why(fn)]) };
+  const changed = [...returnedMoved].map(([key, fn]) => [key, why(fn)]);
+  returned = new Map();
+  returnedMoved = new Map();
+  return { ok: changed };
 }
 
 function changesGivenWhy(who) {

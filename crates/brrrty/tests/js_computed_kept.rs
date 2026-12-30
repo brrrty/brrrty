@@ -181,6 +181,10 @@ fn a_returned_object_that_changes_and_changes_back() {
   const set = (v) => () => { o.v = v; return o; };
   c.addGlobalData(\"eleventyComputed\", { a: set(0), b: set(1), d: set(0) });";
     as_11ty_or_refused(ONE, keys, "{{ b.v }}", "0");
+    // What `d` gave is what the pages of both show.
+    if let Some(built) = build_config(ONE, keys, "{{ d.v }}") {
+        assert_eq!(built.unwrap(), ["0"; 4]);
+    }
 }
 
 /// The second page's call changes what the first returned and lets go of it (as in probe
