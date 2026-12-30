@@ -99,10 +99,20 @@ pub(crate) fn folder(root: &Path) -> Option<PathBuf> {
     cache_folder(root, "walk-memo")
 }
 
-/// Brrrty's folder `name` in the user's cache folder, or `None` where there is none or it is in
+/// The folders Brrrty keeps in the user's cache folder, in `brrrty/`. A build may write any of
+/// them, so `serve` takes no change in one for an edit.
+pub const CACHE_FOLDERS: [&str; 4] = [
+    "node-compile-cache",
+    "walk-memo",
+    "output-folders",
+    "order-check",
+];
+
+/// Brrrty's folder `name` (one of [`CACHE_FOLDERS`]) in the user's cache folder, or `None` where there is none or it is in
 /// the project (a build writes only its output there). The worker finds the folder of its compile
 /// cache like this too.
 pub fn cache_folder(root: &Path, name: &str) -> Option<PathBuf> {
+    debug_assert!(CACHE_FOLDERS.contains(&name), "add {name} to CACHE_FOLDERS");
     let var = |name| std::env::var_os(name).filter(|v: &OsString| !v.is_empty());
     let cache = var("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| {
         if cfg!(windows) {

@@ -5840,7 +5840,8 @@ fn a_component_that_reads_page_without_being_given_it_is_refused() {
         "<i @text=\"leak() || page.url\"></i>",
     ] {
         let (_t, o) = build(component);
-        let out = text(&o);
+        // A long temporary folder, as on macOS, wraps the file's name onto two lines.
+        let out = text(&o).replace("\n  │ ", "");
         assert!(!o.status.success(), "{component}: {out}");
         assert!(
             out.contains("my-foot.webc") && out.contains("`$data."),
