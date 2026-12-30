@@ -6422,13 +6422,10 @@ fn build_once(
         data: layout_data[i].as_ref().unwrap_or(jobs[i].job.data),
         ..jobs[i].job
     };
-    let pages: Vec<usize> = (0..prepared.len())
-        .filter(|&i| writes(&prepared[i]))
-        .collect();
     // With many pages, the last of the config's transforms run once every page's layouts have: the
     // order check can then run them at the same time.
     let apart = last_stage(&opts.config).is_some()
-        && pages.len() >= APART_FROM
+        && prepared.iter().filter(|p| writes(p)).count() >= APART_FROM
         && js_calls.as_ref().is_some_and(|c| c.can_plan(&[]));
     // By page, the render those transforms belong to, and whether they are given a Buffer.
     let rests: Vec<OnceLock<(brrrty_js::functions::Unit, bool)>> =
@@ -6443,8 +6440,10 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    // `wait`: the last transforms don't run here.
-    let layouts = |i: usize, wait: bool| -> Ready<'_> {
+    let ready: Vec<Ready<'_>> = (0..prepared.len())
+        .into_par_iter()
+        .filter(|&i| writes(&prepared[i]))
+        .map(|i| -> Ready<'_> {
             let p = &prepared[i];
             let _unit = UnitGuard::enter_page(format!("6 layout {}", p.label()), i);
             let _own = brrrty_js::functions::OwnPageGuard::enter(&p.data);
@@ -6503,10 +6502,7 @@ fn build_once(
                     if let (true, Some(unit)) = (all, unit)
                         && let Some(mut moved) = turns.reorders.layout_move(i, &last, &made)
                     {
-                    moved.rendered = Some(Rendered {
-                        unit,
-                        layouts: notes.chain.take(),
-                    });
+                        moved.rendered = Some(Rendered { unit, layouts: notes.chain.take() });
                         lock(&layout_moves).push(moved);
                         return first;
                     }
@@ -6542,7 +6538,12 @@ fn build_once(
                 result: rendered,
                 reads,
                 ..
-        } = any_order::render(names.as_ref(), &layout_job(i), places, render);
+            } = any_order::render(
+                names.as_ref(),
+                &layout_job(i),
+                places,
+                render,
+            );
             let mut drawn = draws.finish();
             let seen = drawn.reads.clone();
             drawn.touched |= may_read;
@@ -6588,12 +6589,7 @@ fn build_once(
                     p.page_extension(),
                 )
             {
-            if opts
-                .config
-                .js_transforms
-                .iter()
-                .any(|t| t.stage == crate::options::TransformStage::First)
-            {
+                if opts.config.js_transforms.iter().any(|t| t.stage == crate::options::TransformStage::First) {
                     let (what, func) = if opts
                         .config
                         .custom_extensions
@@ -6689,7 +6685,7 @@ fn build_once(
                 buffer,
             )
             .and_then(|(html, buffer)| {
-            if wait && let Some(unit) = brrrty_js::functions::unit() {
+                if apart && let Some(unit) = brrrty_js::functions::unit() {
                     let _ = rests[i].set((unit, buffer));
                     return Ok(html);
                 }
@@ -6705,16 +6701,8 @@ fn build_once(
             })
             .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
-    };
-    let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
-        let laid = pages.par_iter().map(|&i| layouts(i, wait));
-        // A posthtml plugin may wait (eleventy-img's transform does, for its images).
-        if opts.config.js_posthtml.is_some() {
-            laid.collect()
-        } else {
-            laid.collect()
-        }
-    };
+        })
+        .collect();
     let ready = if apart {
         // The page after its last transforms, called when it is their turn.
         let last = |r, turn: Option<Turn>| {
@@ -6760,17 +6748,10 @@ fn build_once(
         };
         let unit =
             |r: &(usize, PathBuf, String, &Path, LayoutDrawn)| rests[r.0].get().map(|(u, _)| u.id);
-        last_transforms_of(&pages, lay_out, js_calls.as_deref(), unit, plan, last)
+        last_transforms_of(ready, js_calls.as_deref(), unit, plan, last)
     } else {
-        lay_out(&pages, false)
+        ready
     };
-    if std::env::var_os("BRRRTY_JS_TRACE").is_some() {
-        let len: usize = ready.iter().flatten().map(|r| r.2.len()).sum();
-        let cap: usize = ready.iter().flatten().map(|r| r.2.capacity()).sum();
-        let rss = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
-        eprintln!("note: progress MEMY apart {apart} pages {} html {} KB cap {} KB statm {}", ready.len(), len / 1024, cap / 1024, rss.trim());
-        if let Some(c) = &js_calls { c.can_plan(&[]); }
-    }
     let repeats = repeats.into_inner().unwrap_or_else(|e| e.into_inner());
     let refused: HashMap<usize, Problem> = repeats
         .into_par_iter()
@@ -8009,35 +7990,29 @@ const APART_FROM: usize = 64;
 /// How many of those run before the others are planned: they show whether that is any use.
 const FIRST: usize = 16;
 
-/// `pages` after `lay_out` ran their layouts and `last` their last transforms. When nothing speaks
-/// against it, `plan` tells the runtime of those first, so that the order check runs them at the
-/// same time. Only for that are the pages' texts all held until the last layout has run: else each
-/// page's transforms run right after its layouts (`lay_out` with `false`).
+/// The pages `ready` after `last` ran their last transforms. When nothing speaks against it, `plan`
+/// tells the runtime of them first, so that the order check runs them at the same time.
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
-    pages: &[usize],
-    lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
+    ready: Vec<Result<R, E>>,
     calls: Option<&crate::data::JsCalls>,
     unit: impl Fn(&R) -> Option<u64> + Sync,
     plan: impl Fn(&R),
     last: impl Fn(R, Option<Turn>) -> Result<R, E> + Sync,
 ) -> Vec<Result<R, E>> {
-    let (first, rest) = pages.split_at(pages.len().min(FIRST));
+    let (mut first, mut rest) = (ready, Vec::new());
+    if first.len() > FIRST {
+        rest = first.split_off(FIRST);
+    }
     let run = |pages: Vec<Result<R, E>>| -> Vec<Result<R, E>> {
         (pages.into_par_iter())
             .map(|r| r.and_then(|r| last(r, None)))
             .collect()
     };
-    let first = lay_out(first, true);
     let shown: Vec<u64> = first.iter().flatten().filter_map(&unit).collect();
     // What the layouts did says nothing about the transforms.
     let calls = calls.filter(|c| c.can_plan(&[]));
     let mut done = run(first);
-    let Some(calls) = calls.filter(|c| c.can_plan(&shown)) else {
-        done.extend(lay_out(rest, false));
-        return done;
-    };
-    let rest = lay_out(rest, true);
-    let order = Some(calls).filter(|c| c.can_plan(&[])).and_then(|c| {
+    let order = calls.filter(|c| c.can_plan(&shown)).and_then(|c| {
         rest.iter().flatten().for_each(plan);
         c.check_planned()
     });
