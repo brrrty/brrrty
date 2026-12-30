@@ -2208,3 +2208,32 @@ fn a_page_after_a_refused_read_of_collections_through_an_item_is_refused() {
         );
     }
 }
+
+/// A collection the refused call itself added to or took from has another length in 11ty too: a page
+/// that shows no more than that is refused, where one that shows the length of another is written.
+#[test]
+fn a_length_a_call_changed_before_its_refused_read_of_collections_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for change in ["l.push(l[0])", "l.pop()", "l.splice(1, 1)"] {
+        let config = format!(
+            "c.addFilter(\"f\", (l) => {{ {change}; return l[0].data.collections.post.length; }});"
+        );
+        let (page, out) = built(
+            &config,
+            &[
+                ("a.njk", "{{ collections.post | f }}"),
+                ("b.njk", READS),
+                ("c.njk", "{{ collections.post.length }}"),
+                ("d.njk", "{{ collections.all.length }}"),
+            ],
+        );
+        assert_eq!(page("a"), None, "{change}: {out}");
+        assert_eq!(page("b"), None, "{change}: {out}");
+        assert_eq!(page("c"), None, "{change}: {out}");
+        assert!(page("d").is_some(), "{change}: {out}");
+        assert!(out.contains("src/a.njk changed it"), "{change}: {out}");
+        assert!(!out.contains("may have changed"), "{change}: {out}");
+    }
+}
