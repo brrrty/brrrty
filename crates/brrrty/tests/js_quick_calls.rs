@@ -443,9 +443,10 @@ fn a_change_to_an_invalid_date_is_refused() {
         (
             r#"
   let kept;
-  c.addFilter("f", function (name) { const d = this.ctx[name]; if (kept) kept.setTime(0); kept = d; return d.getUTCFullYear(); });
+  c.addFilter("mk", () => new Date(NaN));
+  c.addFilter("f", function (name) { const d = Object.getOwnPropertyDescriptor(this, "ctx").value[name]; if (kept) kept.setTime(0); kept = d; return d.getUTCFullYear(); });
 "#,
-            "---\nwhen: !!js/undefined ''\n---\n{{ 'bad' | f }} {{ 'bad' | f }}",
+            "{% set z = 'x' | mk %}{{ 'z' | f }} {{ 'z' | f }}",
         ),
     ] {
         let t = site(&config(filters), &[("a.njk", body)]);
