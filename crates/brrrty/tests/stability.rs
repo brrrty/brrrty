@@ -312,3 +312,14 @@ fn every_test_and_job_the_page_names_exists() {
     }
     assert!(named > 0, "the page names no test");
 }
+
+/// `main` gets a push more often than a macOS run finishes, so a run that a
+/// push cancels would mostly never report.
+#[test]
+fn a_newer_push_does_not_cancel_a_macos_run() {
+    let workflow = read(".github/workflows/macos.yml");
+    assert!(
+        workflow.contains("\n  cancel-in-progress: false\n"),
+        "{workflow}"
+    );
+}
