@@ -2285,11 +2285,16 @@ impl Worker {
             // The call changed data 11ty shares, and was refused: the pages that could show the
             // change are refused too (see `build_once`). A computed function's call has no page
             // here: its writes are followed, or refused, on their own.
-            if let Some(wrote) = wrote
-                && let JsResult::Refused(Refusal { why, .. }) = &r
+            // So is a call stopped before a change 11ty's may go on to make.
+            if let JsResult::Refused(Refusal { why, .. }) = &r
+                && let every_collection = crate::wire::stopped_at_collections(why)
+                && (wrote.is_some() || every_collection)
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
-                let (values, dates, other) = self.wrote_to(&wrote);
+                let (values, dates, other) = match &wrote {
+                    Some(wrote) => self.wrote_to(wrote),
+                    None => (Vec::new(), Vec::new(), false),
+                };
                 brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
                     page,
                     why: why.clone(),
@@ -2298,6 +2303,7 @@ impl Worker {
                     values,
                     dates,
                     other,
+                    every_collection,
                 });
             }
             let failed = matches!(r, JsResult::Failed(_));

@@ -28,6 +28,8 @@ pub(crate) struct Change {
     pub lists: Vec<List>,
     /// It changed something that isn't known.
     pub anywhere: bool,
+    /// It was stopped before it could change anything in `names`, which 11ty's may have.
+    pub unseen: bool,
     /// The lists and objects it changed that pages may have in their data.
     pub values: Vec<Changed>,
     pub dates: Vec<ChangedDate>,
@@ -574,9 +576,14 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             names: BTreeSet::new(),
             lists: Vec::new(),
             anywhere: w.other,
+            unseen: w.every_collection,
             values: Vec::new(),
             dates: Vec::new(),
         };
+        if w.every_collection {
+            let all = shared.collections.into_iter().flat_map(|c| c.keys());
+            change.names.extend(all.cloned());
+        }
         for time in w.dates {
             let mut date = ChangedDate {
                 time,

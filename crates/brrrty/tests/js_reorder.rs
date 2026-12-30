@@ -2179,34 +2179,25 @@ fn a_page_after_a_refused_read_of_collections_through_an_item_is_refused() {
                 &format!("(d) => {{ const l = d.collections.post; return String({REV}); }}"),
             ),
             SHOWS,
-            ("len", "(d) => String(d.collections.post.length)"),
         ],
     );
     let filter = format!("c.addFilter(\"rev\", (l) => {REV});");
     let template = format!(
         "module.exports = (d) => {{ const l = d.collections.post; return String({REV}); }};"
     );
-    for (config, first, a, b, reads, len) in [
-        (engine.as_str(), "a.tt", "rev", "b.tt", "shows", "len"),
+    for (config, first, a, reader, reads) in [
+        (engine.as_str(), "a.tt", "rev", "b.tt", "shows"),
         (
             filter.as_str(),
             "a.njk",
             "{{ collections.post | rev }}",
             "b.njk",
             READS,
-            "{{ collections.post.length }}",
         ),
-        (
-            "",
-            "a.11ty.js",
-            template.as_str(),
-            "b.njk",
-            READS,
-            "{{ collections.post.length }}",
-        ),
+        ("", "a.11ty.js", template.as_str(), "b.njk", READS),
     ] {
-        let c = b.replace('b', "c");
-        let (page, out) = built(config, &[(first, a), (b, reads), (&c, len)]);
+        let len = ("c.njk", "{{ collections.post.length }}");
+        let (page, out) = built(config, &[(first, a), (reader, reads), len]);
         assert_eq!(page("a"), None, "{first}: {out}");
         assert_eq!(page("b"), None, "{first}: {out}");
         assert_eq!(page("c").as_deref(), Some("3"), "{first}: {out}");

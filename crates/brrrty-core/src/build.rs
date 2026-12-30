@@ -7005,6 +7005,7 @@ fn build_once(
                     why: why.to_string(),
                     function: None,
                     handed: Vec::new(),
+                    every_collection: false,
                     values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
                     dates: Vec::new(),
                     other: false,
@@ -7688,6 +7689,14 @@ fn build_once(
                 .iter()
                 .filter(|c| c.page != i)
                 .find_map(|call| {
+                    // A reorder leaves the length, so a page that reads no more than that of a
+                    // list 11ty may have reordered is written.
+                    let past_length =
+                        |n: &str| content_reads(n) && !(call.unseen && only_the_length(i, n));
+                    let content = View {
+                        reads: &past_length,
+                        ..content
+                    };
                     let content = may_follow(i, call.page).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
                     let what = views.find_map(|view| {
@@ -7710,9 +7719,19 @@ fn build_once(
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "{what}, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {}",
+                        "{what}, and {} {} it with {} ({}), which 11ty then shows to the pages after it: {}",
                         prepared[call.page].source.shown.display(),
+                        if call.unseen {
+                            "may have changed"
+                        } else {
+                            "changed"
+                        },
                         call.function.as_deref().unwrap_or("a function"),
+                        if call.unseen {
+                            "it was refused where 11ty hands it `collections`"
+                        } else {
+                            "it sorts or changes the list it is given"
+                        },
                         call.why
                     ),
                 )
