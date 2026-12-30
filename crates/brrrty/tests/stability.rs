@@ -323,3 +323,22 @@ fn a_newer_push_does_not_cancel_a_macos_run() {
         "{workflow}"
     );
 }
+
+/// The page says macOS holds the output promise, so a workflow has to run the
+/// whole suite there on `main`.
+#[test]
+fn the_page_lists_macos_and_its_workflow_runs_the_full_suite() {
+    let platforms = section("Supported versions");
+    assert!(
+        platforms.contains("macOS on Apple silicon (`macos.yml`)"),
+        "{platforms}"
+    );
+    let workflow = read(".github/workflows/macos.yml");
+    for part in [
+        "branches: [main]",
+        "runs-on: macos-latest",
+        "cargo test --workspace",
+    ] {
+        assert!(workflow.contains(part), "macos.yml lacks {part}");
+    }
+}

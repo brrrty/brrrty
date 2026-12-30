@@ -81,7 +81,7 @@ Changing the platforms or the Node floor below fails `crates/brrrty/tests/stabil
 
 - **11ty:** 3.1.8. The fixtures' expected files come from it. A few fixtures, for the places where 2.x differs, come from 2.0.1; for 2.x the output promise reaches only what they cover. The corpus builds other versions too, without a promise.
 - **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
-- **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`).
+- **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`) and on macOS on Apple silicon (`macos.yml`). A pull request waits for the Linux run; the macOS one runs on `main` after the merge, and daily.
 
 ## Not promised yet
 
@@ -90,7 +90,6 @@ Nothing checks these, so they aren't promises until something does:
 - that [a public site](https://github.com/brrrty/brrrty/issues/1373) which built keeps building;
 - that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
 - [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
-- matching output [on macOS](https://github.com/brrrty/brrrty/issues/1375);
 - [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
 - [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
 
