@@ -69,6 +69,7 @@ function repository(t, version = '1.2.3') {
   write('site/docs/stability.md', PAGE);
   write('crates/brrrty/tests/stability.rs', STABILITY);
   write('tests/fixtures/a/fixture.toml', '[refused]\n"old.md" = "old/index.html"\n');
+  write('tests/fixtures/a/site/one.md', 'one\n');
   write('CHANGELOG.md', '# Changelog\n');
   commit('first');
   git('tag', `v${version}`);
@@ -188,6 +189,16 @@ test('a page a fixture newly refuses needs a line that says so', (t) => {
   r.release('1.2.4', ['- Refused one (#7).']);
   assert.deepEqual(r.problems(), ['tests/fixtures/a newly refuses one.md, and 1.2.4 has no "- Newly refused: " line']);
   r.release('1.2.4', ['- Newly refused: one (#7).']);
+  assert.deepEqual(r.problems(), []);
+});
+
+test('a lower Node floor and a new page that is refused are no loss', (t) => {
+  const r = repository(t);
+  r.write('site/docs/stability.md', PAGE.replace('Node 18 or', 'Node 16 or'));
+  r.write('tests/fixtures/a/site/new.md', 'new\n');
+  r.write('tests/fixtures/a/fixture.toml', '[refused]\n"old.md" = "old/index.html"\n"new.md" = "new/index.html"\n');
+  r.commit('feat: more (#7)');
+  r.release('1.2.4', []);
   assert.deepEqual(r.problems(), []);
 });
 

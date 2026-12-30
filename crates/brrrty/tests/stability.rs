@@ -291,7 +291,7 @@ fn the_platforms_and_node_floor_are_the_codes() {
 }
 
 /// `file.rs::test_name` is a test, `name.yml` a workflow, and `cargo xtask name`
-/// a check that `ci.yml` runs.
+/// or a `.mjs` script a check that `ci.yml` runs.
 #[test]
 fn every_test_and_job_the_page_names_exists() {
     let page = read("site/docs/stability.md");
@@ -304,6 +304,10 @@ fn every_test_and_job_the_page_names_exists() {
             );
             named += 1;
         } else if span.starts_with("cargo xtask ") {
+            let ci = read(".github/workflows/ci.yml");
+            assert!(ci.contains(span), "ci.yml doesn't run {span}");
+        } else if span.ends_with(".mjs") {
+            read(span);
             let ci = read(".github/workflows/ci.yml");
             assert!(ci.contains(span), "ci.yml doesn't run {span}");
         } else if span.ends_with(".yml") {

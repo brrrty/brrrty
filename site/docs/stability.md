@@ -89,11 +89,20 @@ Changing the platforms or the Node floor below fails `crates/brrrty/tests/stabil
 - **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
 - **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`) and on macOS on Apple silicon (`macos.yml`). A pull request waits for the Linux run; the macOS one runs on `main` after the merge, and daily.
 
+## Release notes
+
+A release's section of [the changelog](https://github.com/brrrty/brrrty/blob/main/CHANGELOG.md), which is also its release notes, says what it changes:
+
+- each pull request that changes the pages Brrrty writes is named by a "Changes output" line;
+- an interface, platform or Node version that was listed on this page and is gone is named by a "Removed" line, and from 1.0 an interface goes only in a new major version;
+- a release where a test fixture's page is newly refused has a "Newly refused" line.
+
+Held by `.github/scripts/check-release.mjs`, which `ci.yml` runs on the pull request that changes the version and `release.yml` on the tag, before anything is published (tests: `.github/scripts/check-release.test.mjs`). Which pull requests change output is what their `output-change` label says, so one left without the label is missed.
+
 ## Not promised yet
 
 Nothing checks these, so they aren't promises until something does:
 
-- that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
 - [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
 - [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
 - [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
