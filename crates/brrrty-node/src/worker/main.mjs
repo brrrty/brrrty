@@ -3319,6 +3319,22 @@ frozenHook = (o) => {
   if (clockPhase === "load" && !frozenArgument.has(o)) writesFollowed = writesTracked = false;
 };
 
+// Whether `fn`'s source shows a write to something that may not be its own: `a[k] = v`,
+// `a.b.c = v` (not `this.x = v`), `delete`, `Object.assign`. Such a tag's site is tracked from the
+// start, which saves it running the build again. Where this is wrong either way, only time is lost.
+function showsWrite(fn) {
+  let source;
+  try {
+    source = String(fn);
+  } catch {
+    return false;
+  }
+  if (/[\w$\])]\[(?:[^[\]]|\[[^[\]]*\])*\]\s*(?:[-+*/]|\|\||\?\?|&&)?=(?![=>])/.test(source)) return true;
+  if (/\bdelete\s|\bObject\.assign\b|\bReflect\.set\b|\bdefineProperty\b/.test(source)) return true;
+  const members = source.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*(?:\??\.[\w$]+)+)\s*(?:[-+*/]|\|\||\?\?|&&)?=(?![=>])/g);
+  return [...members].some(([, to]) => !/^this\.[\w$]+$/.test(to));
+}
+
 // A tag's write to `t`, where reads aren't tracked: the build is made again with that.
 function noteUnfollowed(t) {
   if (!S().unfollowed || Array.isArray(t) || isItem(t) || !isPlainObject11ty(t)) return;
