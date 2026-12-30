@@ -2184,7 +2184,13 @@ fn same_body(a: &str, b: &str) -> bool {
 /// [`same_body`] of two replies as [`result`] gives them.
 fn same_result(x: &Json, y: &Json) -> bool {
     if x == y {
-        return true;
+        // Plain data keeps its keys in objects, which compare in any order: the order is what
+        // templates list them in, so it must be the same too.
+        let plain = x.get("ok").is_some_and(|ok| ok.get("$j").is_some());
+        return !plain || {
+            let (x, y) = (x.to_string(), y.to_string());
+            x == y
+        };
     }
     let key = |j: &Json| {
         let t = j.get("thrown")?;
@@ -2379,6 +2385,15 @@ mod item_reads_tests {
 
     /// Which collection items a call read is numbered by each worker as it meets them, so two
     /// workers that gave the same result in another order must not differ on it.
+    /// A data file's plain value holds its keys in JSON objects, whose order is what templates
+    /// list them in.
+    #[test]
+    fn plain_data_in_another_key_order_is_another_result() {
+        let built = r#"{"ok":{"$j":{"a":1,"b":2}}}"#;
+        assert!(same_body(built, r#"{ "ok":{"$j":{"a":1,"b":2}}}"#));
+        assert!(!same_body(built, r#"{"ok":{"$j":{"b":2,"a":1}}}"#));
+    }
+
     #[test]
     fn the_ids_of_items_a_call_read_are_no_part_of_its_result() {
         let first = r#"{"itemReads":[5480],"ok":"4 min"}"#;
