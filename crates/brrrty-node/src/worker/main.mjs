@@ -166,13 +166,15 @@ function armHeld() {
   }, 50);
 }
 
-function out(text, hold = false) {
+// `body`: bytes that follow `text`.
+function out(text, hold = false, body = null) {
   // Not for long: Brrrty takes a slow reply for a stuck worker. A timer
   // sends what is held when the request after it waits on something (a
   // fetch): the next reply may be a while.
   if (hold && (held.length === 0 || realNow() - heldSince < 50)) {
     if (held.length === 0) heldSince = realNow();
     held.push(text);
+    if (body !== null) held.push(body);
     if (!quick) armHeld();
     return;
   }
@@ -180,11 +182,26 @@ function out(text, hold = false) {
     realClearTimeout(heldTimer);
     heldTimer = null;
   }
-  if (held.length) {
-    text = held.join("") + text;
+  if (held.length === 0) {
+    writeOut(Buffer.from(text, "utf8"));
+  } else {
+    let texts = "";
+    for (const part of held) {
+      if (typeof part === "string") {
+        texts += part;
+        continue;
+      }
+      writeOut(Buffer.from(texts, "utf8"));
+      texts = "";
+      writeOut(part);
+    }
     held = [];
+    writeOut(Buffer.from(texts + text, "utf8"));
   }
-  const bytes = Buffer.from(text, "utf8");
+  if (body !== null) writeOut(body);
+}
+
+function writeOut(bytes) {
   let done = 0;
   while (done < bytes.length) {
     try {
@@ -204,6 +221,17 @@ const LARGE_REPLY = 4096;
 // The last large reply of each computed function, by its handle.
 const lastLarge = new Map();
 
+// A reply whose `ok` is the text `raw`, which goes after the rest of it as it is (`<rest>&<raw>`
+// bytes): a page's text takes long to write as JSON, and to read again. Only where Brrrty asked for
+// it (`raw`), as no replay compares what isn't JSON.
+let rawReplies = 0;
+function frameRaw(kind, id, rest, clock, raw) {
+  rawReplies++;
+  const body = Buffer.from(raw, "utf8");
+  const clockText = clock && clock.length ? JSON.stringify(clock) : "";
+  out(`\x1eBRRRTY ${kind} ${id} ${Buffer.byteLength(clockText, "utf8")} ${Buffer.byteLength(rest, "utf8")}&${body.length}\n${clockText}${rest}`, HOLDS && queued > 0, body);
+}
+
 // One frame: `kind` is "r" for a reply, "f" for a reply that mentions a
 // function a call made, "s" for a reply of a call that provably neither
 // read nor changed state other calls share (see `touchesNoState`), "i"
@@ -215,6 +243,14 @@ const lastLarge = new Map();
 function frame(kind, id, obj, clock, slot) {
   // A value already encoded as JSON text goes in as it is.
   let json;
+  if (obj.rawText !== undefined) {
+    const { rawText, ...rest } = obj;
+    if (rawText.length >= LARGE_REPLY) {
+      frameRaw(kind, id, JSON.stringify(rest), clock, rawText);
+      return;
+    }
+    obj = { ...rest, okText: JSON.stringify(rawText) };
+  }
   if (obj.okText !== undefined) {
     const { okText, ...rest } = obj;
     const head = JSON.stringify(rest);
@@ -226,19 +262,22 @@ function frame(kind, id, obj, clock, slot) {
   // A large reply is kept, and named (`=slot`) where it comes again: a computed function that
   // describes the whole site (a graph, a file tree) gives the same on every page.
   let size = null;
-  if (slot !== undefined && json.length >= LARGE_REPLY) {
-    if (lastLarge.get(slot) === json) {
-      json = "";
-      size = `=${slot}`;
-    } else {
-      lastLarge.set(slot, json);
-      size = `${Buffer.byteLength(json, "utf8")}+${slot}`;
-    }
+  const large = json.length >= LARGE_REPLY;
+  if (slot !== undefined && large && lastLarge.get(slot) === json) {
+    json = "";
+    size = `=${slot}`;
+  }
+  // The length in bytes takes as long to find as the bytes do to make: those are made once.
+  const body = large && size === null ? Buffer.from(json, "utf8") : null;
+  if (slot !== undefined && body !== null) {
+    lastLarge.set(slot, json);
+    size = `${body.length}+${slot}`;
   }
   // A question goes at once: the worker waits for its answer.
   out(
-    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? Buffer.byteLength(json, "utf8")}\n${clockText}${json}`,
+    `\x1eBRRRTY ${kind} ${id === null ? 0 : id} ${Buffer.byteLength(clockText, "utf8")} ${size ?? body?.length ?? Buffer.byteLength(json, "utf8")}\n${clockText}${body === null ? json : ""}`,
     HOLDS && kind !== "q" && queued > 0,
+    body,
   );
 }
 
@@ -6141,6 +6180,8 @@ let callsSince = 0;
 // own, and what it misses is found the same way.
 const COMPARE_SHARE = 0.02;
 let compareMs = 0;
+// The longest of them (`BRRRTY_JS_TRACE`): the last one may go over the limit by as much.
+let longestCompare = 0;
 // The calls since the last walk, and since the prototypes were last compared.
 let unwalked = { calls: [], more: false };
 let uncompared = { calls: [], more: false };
@@ -6212,7 +6253,9 @@ function checkAfterCall(labelOf, key) {
       return;
     }
     uncompared = { calls: [], more: false };
-    compareMs += rawNow() - now;
+    const took = rawNow() - now;
+    compareMs += took;
+    longestCompare = Math.max(longestCompare, took);
   }
   const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
   if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
@@ -6738,7 +6781,31 @@ class Held {
     this.key = key;
     this.ranges = heldRanges;
     this.value = undefined;
+    // Its text is what this worker sent of a data file's value (see `ownText`).
+    this.own = false;
   }
+}
+
+// How many texts `ownText` kept.
+let ownTexts = 0;
+// From how many characters on a data file's value is kept as text.
+const OWN_MIN = 4096;
+
+// Keeps `text`, what Brrrty is sent of a data file's value, so that Brrrty needn't send it back for
+// a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
+// say all there is to the value, or is short.
+function ownText(text) {
+  if (text.length < OWN_MIN || /\{"\$(?![oun]")/.test(text)) return undefined;
+  heldTexts.set(`own ${ownTexts}`, text);
+  return ownTexts++;
+}
+
+// Such a value takes the ids from `req.id` on. It is made when something first reads it.
+function defineOwn(req) {
+  if (defProblem !== null) return;
+  const h = new Held(req.id, req.n, `own ${req.key}`);
+  h.own = true;
+  heldRanges.push(h);
 }
 // The texts, by the key Brrrty gave each.
 const heldTexts = new Map();
@@ -6755,14 +6822,17 @@ function openHeld(h) {
   heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
+  let end;
   nextObject = h.id;
   try {
     h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+    end = nextObject;
   } finally {
     nextObject = at;
   }
   // A value the worker forgot since: what is in it is as forgotten.
   if (!known) forget(h.value);
+  else if (h.own && end - h.id !== h.n) defProblem = `definition ${h.id} holds ${end - h.id} values, not ${h.n}`;
   return h.value;
 }
 
@@ -7045,7 +7115,11 @@ function fromMarker(w, tag, def) {
       const o = {};
       const id = def ? nextObject++ : -1;
       if (def) idOf.set(o, id);
-      for (const [k, x] of w.$o) place(o, k, decodeWire(x, def));
+      for (const [k, x] of w.$o) {
+        // (`__proto__` is in it already.)
+        if ((x === null || typeof x !== "object") && !(k in o)) o[k] = x;
+        else place(o, k, decodeWire(x, def));
+      }
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -9523,7 +9597,7 @@ function callFunction(req) {
   }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
-  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", false, req.follows === true);
+  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);
@@ -9806,6 +9880,8 @@ function callReply(r) {
   const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
   const lists = { took, resorted, outdated, mixed, changedGiven, noted };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
+  // Text, and asked for as it is (`raw`).
+  if (r.okText === undefined) return { rawText: r.value, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
 }
 
@@ -9844,7 +9920,8 @@ function setOnPage(p, key, value) {
 // The steps of a page with computed data. None waits where the site's function gives nothing to
 // wait for, so that `quickCall` answers them in one turn.
 function pageOpen(req) {
-  const data = fromWire(req.data);
+  // (Where writes to it are followed, what is in it has to be known.)
+  const data = writesFollowed ? fromWire(req.data) : argumentUnopened(req.data);
   const under = setTraps(data, req.traps);
   // The computed names the template's data doesn't have: on a
   // paginated page their values are the values themselves.
@@ -10049,6 +10126,8 @@ async function handle(req) {
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
+      const own = req.keep === true ? ownText(text) : undefined;
+      if (own !== undefined) fixed.own = own;
       return { okText: text, ...fixed };
     }
     case "frontMatter": {
@@ -10279,13 +10358,14 @@ async function handle(req) {
         const last = at === fns.length - 1;
         let r;
         try {
-          r = await runOnce(fn, { ...self }, given, "await", null, null, null, "refuse", !last);
+          r = await runOnce(fn, { ...self }, given, "await", null, null, null, "refuse", !last || req.raw === true);
         } catch (e) {
           return { ...failedReply(e), at };
         }
         if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, at };
         // The last one's result, or one before it that isn't text the next can be handed.
         if (r.okText !== undefined) return { okText: r.okText, at };
+        if (last) return { rawText: r.value, at };
         checkAfterCall(() => describeFn(fn), fn);
         given[0] = r.value;
         given.length = Math.min(given.length, 2);
@@ -10406,9 +10486,15 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE && !replaying) {
         if (pageSteps.atOnce + pageSteps.waited > 0) process.stderr.write(`note: ${pageSteps.atOnce} steps of pages with computed data were answered at once, ${pageSteps.waited} waited\n`);
+        if (provenCalls > 0) process.stderr.write(`note: ${provenCalls} calls of proven functions were answered at once\n`);
+        if (rawReplies > 0) process.stderr.write(`note: ${rawReplies} results came back as they are\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
+        if (callsSince > 0) {
+          const us = (ms) => Math.ceil(ms * 1000);
+          process.stderr.write(`note: comparing them took ${us(compareMs)} us, ${us(longestCompare)} us at most at once, of the ${us(rawNow() - callsSince)} us since the first call\n`);
+        }
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
@@ -10644,7 +10730,7 @@ let running = false;
 // The requests of one ticket run one after another, so their replies are in order.
 const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "renderOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
-const LIGHT = new Set(["def", "held", "link", "content"]);
+const LIGHT = new Set(["def", "held", "own", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
 // the first run gave it.
 const SERIAL = REPLAY_ROLE;
@@ -10812,8 +10898,54 @@ function quickly(run) {
   }
 }
 
+// How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
+let provenCalls = 0;
+// Thrown where a proven function gives a function.
+const NOT_PLAIN = new Error("gives a function");
+const refuseFunctions = () => {
+  throw NOT_PLAIN;
+};
+
+// Answers a call of a function proven to use only its arguments (`isPureFunction`), which Brrrty
+// says are plain values. Such a call reads and changes nothing else, so nothing has to be looked at
+// before or after it, which for a small function costs many times what it does itself. False where
+// that isn't all there is to it, or the function throws: it is then called as any other, which for
+// such a function is the same as if this call had not been.
+function provenCall(req) {
+  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.t !== undefined && req.t === staleTicket) return false;
+  // What something left running did is found before the next call.
+  if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0) return false;
+  const fn = handles[req.handle];
+  if (isPureFunction(fn) !== true) return false;
+  const args = [];
+  let shared = false;
+  for (const a of req.args) {
+    if (a === null || typeof a !== "object") {
+      args.push(a);
+      continue;
+    }
+    // One sent with the call itself is read in place, and couldn't be read again.
+    const v = typeof a.$R === "number" ? objectAt(a.$R) : undefined;
+    if (v === undefined || !readsArgumentsOnly(fn)) return false;
+    args.push(v);
+    shared = true;
+  }
+  let text;
+  try {
+    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+  } catch {
+    return false;
+  }
+  provenCalls++;
+  frame(shared ? "r" : "s", req.id, { okText: text }, null);
+  checkTimeZone(() => describeFn(fn));
+  return true;
+}
+
 // Runs the request. What ends it, or nothing when it ends by itself later.
 function startQuick(req) {
+  if (req.atOnce === true && provenCall(req)) return undefined;
   if (req.t !== undefined && req.t === staleTicket) {
     frame("r", req.id, { stale: true }, null);
     return undefined;
@@ -10887,6 +11019,10 @@ async function handleRequest(req, after) {
     }
     if (req.op === "held") {
       heldTexts.set(req.key, req.text);
+      return;
+    }
+    if (req.op === "own") {
+      defineOwn(req);
       return;
     }
     if (req.op === "link") {
@@ -10989,6 +11125,8 @@ function beginRequest(req, overlapped) {
 }
 
 // Sends the reply of a request and looks at what it left.
+const gaveValue = (reply) => reply.okText !== undefined || reply.rawText !== undefined;
+
 function endRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
   if (req.op !== "call" && req.op !== "renderOver") codeRan++;
@@ -11000,7 +11138,7 @@ function endRequest(req, run, reply) {
   s.onto = null;
   if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
   if (lost !== null && lost.log.length) {
-    const succeeded = reply.okText !== undefined;
+    const succeeded = gaveValue(reply);
     reply.lost = lostWrites(lost, succeeded);
     if (!succeeded) {
       // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
@@ -11053,10 +11191,10 @@ function endRequest(req, run, reply) {
   }
   // Only a plain result: what the proof says is about the function's own text, not a throw, a
   // refusal, or a clock, random value or item the call turned out to read.
-  const stateFree = s.stateFree && reply.okText !== undefined && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
+  const stateFree = s.stateFree && gaveValue(reply) && !clock?.length && reply.itemReads === undefined && reply.itemTraps === undefined;
   // Its queue reads the clock for a rate limit eleventy-img doesn't set: nothing it prints
   // follows the time.
-  const imageOnly = s.imageOnly && reply.okText !== undefined && reply.itemReads === undefined && reply.itemTraps === undefined;
+  const imageOnly = s.imageOnly && gaveValue(reply) && reply.itemReads === undefined && reply.itemTraps === undefined;
   const kind = s.mentionedMade ? "f" : stateFree ? "s" : imageOnly ? "i" : "r";
   if (s.imageMisses !== null) {
     for (const p of s.imageMisses) countMiss(kind === "i" ? fileMisses.images : fileMisses.counts, p);

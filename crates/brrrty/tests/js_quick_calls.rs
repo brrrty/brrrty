@@ -61,7 +61,7 @@ fn counts(all: &str, what: &str) -> (u64, u64) {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|w| w.parse().ok())
         .collect();
-    (n[0], n[1])
+    (n[0], n.get(1).copied().unwrap_or(0))
 }
 
 /// Not provably pure: each keeps what it made.
@@ -94,9 +94,22 @@ fn the_built_in_prototypes_are_not_compared_after_every_call() {
     let (compared, calls) = counts(&all, "built-in prototypes were compared");
     assert!(calls >= 2000, "{all}");
     assert!(
-        compared * 2 <= calls,
+        compared < calls,
         "compared {compared} times for {calls} calls"
     );
+    // It may take 2% of the time. How many comparisons that is depends on how busy the machine is.
+    let line = all
+        .lines()
+        .find(|l| l.contains("comparing them took"))
+        .unwrap_or_else(|| panic!("no time of the comparisons in the trace:\n{all}"));
+    let us: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let [took, longest, since] = us[..] else {
+        panic!("{line}");
+    };
+    assert!(took <= since / 50 + longest + 2, "{line}");
     assert!(page(t.path(), "a").ends_with("<i>1998</i><i>1999</i>"));
 }
 
@@ -622,4 +635,247 @@ fn a_lookup_of_a_variable_that_cant_be_handed_over_is_still_refused() {
     let (o, all) = run(t.path(), &["build", "--no-order-check"]);
     assert!(!o.status.success(), "{all}");
     assert!(all.contains("can't hand to a function"), "{all}");
+}
+
+/// A function proven to use only its arguments can leave nothing behind, so nothing is looked at
+/// around its calls (#1313). What it gives, throws or can't hand over is as for any other: each
+/// filter here has a twin that isn't proven, as it reads a variable that may change.
+#[test]
+fn calls_of_a_proven_function_are_answered_at_once_and_give_the_same() {
+    if !has_node() {
+        return;
+    }
+    let bodies = [
+        "{ x: v.t.toUpperCase(), n: [v.n, -0, NaN, null] }",
+        "v.t + `<${v.n}>`",
+        "v.none",
+        "v.n / 0",
+        "v.tags",
+        "v.n % 2 ? v : v.tags",
+        "Object.keys(v).join()",
+        "v.t.length > 2 && v.tags.map((t) => t + '!')",
+    ];
+    let filters: String = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, b)| {
+            format!(
+                "  c.addFilter(\"p{n}\", (v) => ({b}));\n  c.addFilter(\"q{n}\", (v) => (moves, {b}));\n"
+            )
+        })
+        .collect();
+    let config = format!("let moves = 0;\nmodule.exports = (c) => {{\n  moves++;\n{filters}}};\n");
+    let shown: String = (0..bodies.len())
+        .map(|n| format!("{{{{ v | p{n} | dump }}}} = {{{{ v | q{n} | dump }}}}\n"))
+        .collect();
+    let list: Vec<String> = (0..40)
+        .map(|n| format!("{{\"t\":\"t\u{e9}{n}\",\"n\":{n},\"tags\":[\"a{n}\",\"b\"]}}"))
+        .collect();
+    let list = format!("[{}]", list.join(","));
+    let page_text = format!("{{% for v in list %}}{shown}{{% endfor %}}");
+    let t = site(
+        &config,
+        &[("_data/list.json", &list), ("a.njk", &page_text)],
+    );
+    for args in [&["build", "--no-order-check"][..], &["build"]] {
+        let (o, all) = run(t.path(), args);
+        assert!(o.status.success(), "{all}");
+        let said = page(t.path(), "a");
+        let lines: Vec<&str> = said.lines().filter(|l| l.contains(" = ")).collect();
+        assert_eq!(lines.len(), 40 * bodies.len(), "{said}");
+        for (i, line) in lines.iter().enumerate() {
+            let (proven, other) = line.split_once(" = ").unwrap();
+            assert_eq!(proven, other, "{}", bodies[i % bodies.len()]);
+        }
+        let (at_once, _) = counts(&all, "calls of proven functions were answered at once");
+        assert!(at_once >= 200, "{all}");
+    }
+}
+
+#[test]
+fn a_proven_function_that_throws_is_named_as_any_other() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {\n  c.addFilter(\"first\", (v) => v.none.first);\n};\n";
+    let t = site(
+        config,
+        &[
+            ("_data/v.json", "{\"list\":[{\"a\":1}]}"),
+            ("a.njk", "{% for x in v.list %}{{ x | first }}{% endfor %}"),
+        ],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(
+        all.contains("Cannot read properties of undefined (reading 'first')"),
+        "{all}"
+    );
+    assert!(all.contains("eleventy.config.js:2"), "{all}");
+}
+
+/// What another function left running still stops the build, though only proven ones are called
+/// after it.
+#[test]
+fn a_late_write_is_seen_where_only_proven_functions_are_called_after_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addAsyncShortcode("wait", () => new Promise((r) => setTimeout(r, 60)));
+  c.addFilter("late", (v) => { setTimeout(() => { v[0].n = 9; }, 5); return ""; });
+  c.addFilter("show", (v) => v.n + "!");
+};
+"#;
+    let pages = [
+        ("_data/list.json", "[{\"n\":1},{\"n\":2}]"),
+        (
+            "a.njk",
+            "{{ list | late }}{% wait %}{% for v in list %}{{ v | show }}{% endfor %}",
+        ),
+    ];
+    let (o, all) = run(site(config, &pages).path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+}
+
+/// What a data file gave, Node has already: where a function there reads a page's data, it isn't
+/// sent all of that again (#1313). A function that does read it sees the same as on any build.
+#[test]
+fn what_a_data_file_gave_is_not_sent_back_to_node() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let calls = 0;
+  c.addFilter("count", (l) => `${++calls && l.length} ${l[1].in.deep[0]} ${l === l.self} ${Object.keys(l[2])} ${JSON.stringify(l[3]).slice(0, 60)}`);
+};
+"#;
+    let data = "module.exports = () => Array.from({ length: 3000 }, (_, n) => (\n\
+        { 'name': `\u{e9} \"${n}\"`, 2: undefined, 1: -0, in: { deep: [`d${n}`, null, NaN] }, text: 'x'.repeat(100) }));\n";
+    let computed = "module.exports = { eleventyComputed: {\n\
+        a: (d) => { Math.abs(1); return d.title + '!'; },\n\
+        b: (d) => { Math.abs(1); return d.big ? `${d.reads ? d.big[7].name + Object.is(d.big[7][1], -0) + ('2' in d.big[7]) : 'no'}` : 'none'; },\n} };\n";
+    let page = |title: &str, more: &str| {
+        format!(
+            "---\ntitle: {title}\n{more}---\n{{{{ a }}}} {{{{ b | safe }}}} {{{{ big[7].name | safe }}}}\n"
+        )
+    };
+    let (one, two) = (page("one", ""), page("two", "reads: true\n"));
+    let t = site(
+        config,
+        &[
+            ("_data/big.js", data),
+            ("p/p.11tydata.js", computed),
+            ("p/one.njk", &one),
+            ("p/two.njk", &two),
+        ],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    let checked = |t: &tempfile::TempDir| {
+        assert_eq!(page_of(t, "p/one"), "one! no \u{e9} \"7\"");
+        assert_eq!(
+            page_of(t, "p/two"),
+            "two! \u{e9} \"7\"truetrue \u{e9} \"7\""
+        );
+    };
+    checked(&t);
+    let sent = sent_mb(&all);
+    assert!(sent < 0.1, "{sent} MB of definitions\n{all}");
+    // As the order check has it, with everything sent, and for a filter that is handed the value.
+    fs::write(t.path().join("c.njk"), "{{ big | count | safe }}").unwrap();
+    let said: Vec<String> = [&["build", "--no-order-check"][..], &["build"]]
+        .iter()
+        .map(|args| {
+            let (o, all) = run(t.path(), args);
+            assert!(o.status.success(), "{all}");
+            checked(&t);
+            page_of(&t, "c")
+        })
+        .collect();
+    assert_eq!(
+        said[0],
+        "3000 d1 false 1,2,name,in,text {\"1\":0,\"name\":\"\u{e9} \\\"3\\\"\",\"in\":{\"deep\":[\"d3\",null,null]},\"text"
+    );
+    assert_eq!(said[0], said[1]);
+}
+
+fn page_of(t: &tempfile::TempDir, name: &str) -> String {
+    page(t.path(), name).trim().to_string()
+}
+
+/// How many megabytes of definitions the trace says were sent by the end.
+fn sent_mb(all: &str) -> f64 {
+    let line = all
+        .lines()
+        .find(|l| l.contains("the pages' calls ended"))
+        .unwrap_or_else(|| panic!("no end of the calls in the trace:\n{all}"));
+    let from = line.split("definitions (").nth(1).unwrap();
+    from.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// A page's text comes back from its transforms as it is, not as JSON to write and read again
+/// (#1313), where no order check compares the replies. The page is the same, whatever is in it.
+#[test]
+fn a_transformed_page_comes_back_as_it_is() {
+    if !has_node() {
+        return;
+    }
+    // Neither can be proven pure. Text that looks like a frame of the worker's must not be read as one.
+    let first = r#"  let n = 0;
+  c.addTransform("one", (s) => { n++; return s.replace("MARK", "\x1eBRRRTY s 1 0 5\n{\"ok\"}\\ \u2028 \u0001\t"); });
+"#;
+    let second = r#"  let m = 0;
+  c.addTransform("two", async function (s) { m++; if (this.page.url === "/bytes/") return Buffer.from(s + "buffer"); return this.page.url === "/short/" ? "short \u{1f600}" : s + this.page.url; });
+"#;
+    let long = "<p class=\"a\">caf\u{e9} \u{1f600} \\n 'x'</p>\n".repeat(400);
+    let marked = format!("MARK{long}");
+    for config in [first.to_string(), format!("{first}{second}")] {
+        let config = format!("module.exports = (c) => {{\n{config}}};\n");
+        let t = site(
+            &config,
+            &[
+                ("long.html", &marked),
+                ("bytes.html", &marked),
+                ("short.html", "MARK"),
+            ],
+        );
+        let names = ["long", "bytes", "short"];
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{all}");
+        let raw = names.map(|n| page(t.path(), n));
+        assert_eq!(counts(&all, "results came back as they are").0, 2, "{all}");
+        let mark = "\u{1e}BRRRTY s 1 0 5\n{\"ok\"}\\ \u{2028} \u{1}\t";
+        assert!(raw[0].starts_with(&format!("{mark}{long}")));
+        // As JSON, for the order check to compare.
+        let (o, all) = run(t.path(), &["build"]);
+        assert!(o.status.success(), "{all}");
+        assert!(!all.contains("results came back as they are"), "{all}");
+        assert_eq!(raw, names.map(|n| page(t.path(), n)));
+    }
+}
+
+/// Half a character can't be written to a file: it is refused as it is with the order check.
+#[test]
+fn a_transform_that_gives_half_a_character_is_answered_as_before() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {\n  let n = 0;\n  c.addTransform(\"half\", (s) => { n++; return s + \"\\ud83d\"; });\n};\n";
+    let long = "x".repeat(9000);
+    let said = [&["build", "--no-order-check"][..], &["build"]].map(|args| {
+        let t = site(config, &[("a.html", &long)]);
+        let (o, all) = run(t.path(), args);
+        let error: Vec<String> = all
+            .lines()
+            .filter(|l| l.contains("half") && !l.starts_with("note:"))
+            .map(str::to_string)
+            .collect();
+        (
+            o.status.success(),
+            error,
+            fs::read(t.path().join("_site/a/index.html")).ok(),
+        )
+    });
+    assert_eq!(said[0], said[1]);
 }
