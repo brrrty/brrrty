@@ -4506,9 +4506,9 @@ impl JsRuntime for Worker {
         let Value::Array(keys) = reads.get("keys")? else {
             return None;
         };
-        let at = |v: &Value| match v {
-            Value::Number(n) => Some(*n as usize),
-            _ => None,
+        let at = |v: &Value| {
+            let Value::Number(n) = v else { return None };
+            Some(*n as usize)
         };
         Some(ThisReads {
             names: texts(reads.get("names")?)?,
