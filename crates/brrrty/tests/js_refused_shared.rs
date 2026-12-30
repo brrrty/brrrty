@@ -1713,6 +1713,9 @@ const SEES: &str = r#"let kept = "", seen = "good", count = 0;
   c.addFilter("listLong", (o) => { if (o.list.length !== 4) seen = "bad"; return ""; });
   c.addFilter("four", (n) => { if (n !== 4) seen = "bad"; return ""; });
   c.addFilter("two", (n) => { if (n !== 2) seen = "bad"; return ""; });
+  c.addFilter("ctxLong", function () { if (this.ctx.nums.list.length !== 4) seen = "bad"; return ""; });
+  c.addFilter("mark", (l) => { l[0].data.mark = "new"; return ""; });
+  c.addFilter("marked", (l) => { if (l[0].data.mark !== "new") seen = "bad"; return ""; });
   c.addFilter("seen", () => seen);
   c.addPairedShortcode("around", (text) => text);"#;
 
@@ -1788,16 +1791,20 @@ fn a_call_that_would_be_given_what_changed_ends_the_render() {
         for later in [
             "{{ nums.list | long }}",
             "{{ nums | listLong }}",
+            "{{ 1 | ctxLong }}",
             "{{ nums.list.length | four }}",
             "{{ nums.list | join: \",\" | size | four }}",
             "{% if nums.list[3] %}{% else %}{{ \"\" | check }}{% endif %}",
         ] {
-            if later.contains("join:") && ext == "njk" {
+            if later.contains("join:") && ext == "njk" || later.contains("ctx") && ext == "liquid" {
                 continue;
             }
             let page = format!("src/a.{ext}");
             wrong.extend(seen_wrong(&page, &format!("{up}{later}")));
         }
+        let page = format!("src/a.{ext}");
+        let of_a_page = "{{ collections.all | mark }}{{ collections.all | marked }}";
+        wrong.extend(seen_wrong(&page, of_a_page));
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -1860,26 +1867,25 @@ fn computed_text(
 
 const PLAIN_A1: &str = "---\ndate: 2020-01-01\n---\n[{{ mark }}]";
 
-/// The same in a computed text.
+/// The same in a computed text, where the second call is given nothing that the first changed.
 #[test]
 fn what_a_computed_text_changes_after_its_first_refused_call() {
     if !has_node() {
         return;
     }
-    for known in [true, false] {
-        let (w, err) = computed_text(
-            known,
-            r#"c.addFilter("m", (l) => { l[0].data.mark = "new"; return "k"; });
-  c.addFilter("m2", (l) => { l[1].data.mark = "new2"; return "k"; });"#,
-            "{{ collections.post | m }}{{ collections.post | m2 }}",
-            PLAIN_A1,
-            &["a/a1", "a/a2", "b/b2", "b/b3"],
-        );
-        let what = format!("{known}: {err}");
-        refused_or(&w[..2], &["[new]", "[new2]"], &what);
-        assert_eq!(w[2].as_deref(), Some("[]"), "{what}");
-        assert_eq!(w[3].as_deref(), Some("x"), "{what}");
-    }
+    let z = "---\neleventyComputed:\n  k: \"{{ nums.list | push9 }}{{ nums.rows | push9 }}\"\n---\n{{ k }}";
+    let (w, err) = posts(
+        &[
+            TWO_LISTS,
+            ("src/a.njk", "{{ nums.list }}"),
+            ("src/b.njk", "{{ nums.rows }}"),
+            ("src/d.njk", "{{ nums.free }}"),
+            ("src/z.njk", z),
+        ],
+        &["a", "b", "d"],
+    );
+    refused_or(&w[..2], &["3,1,2,9", "7,5,6,9"], &err);
+    assert_eq!(w[2].as_deref(), Some("9,8"), "{err}");
 }
 
 /// A filter in a computed text that is handed a list from a page's data, not the page.
