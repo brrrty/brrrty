@@ -122,20 +122,19 @@ impl Watch {
     }
 
     /// The build is over: keep what its check held for, if it passed.
-    pub fn finish(mut self, opts: &BuildOptions, report: &BuildReport) {
+    pub fn finish(self, opts: &BuildOptions, report: &BuildReport) {
         if order_check::skipped(&self.root) {
+            let mut kept = self.kept;
             // What the content made the site's code load wasn't there when the check ran.
-            let known = self.kept.as_ref().zip(report.js_loaded.as_ref());
+            let known = kept.as_ref().zip(report.js_loaded.as_ref());
             if !report.has_errors() && !known.is_some_and(|(r, loaded)| r.knows(&self.root, loaded))
             {
                 remove(&self.file);
-            } else if (self.kept.as_mut())
-                .is_some_and(|r| !report.has_errors() && !r.made.is_empty())
-            {
+            } else if (kept.as_mut()).is_some_and(|r| !report.has_errors() && !r.made.is_empty()) {
                 // This build wrote them again, and the next compares with that.
                 let again = |r: &mut Record| r.made_again(&self.root);
-                let holds = self.kept.as_mut().is_some_and(again);
-                let kept = self.kept.as_ref().filter(|_| holds);
+                let holds = kept.as_mut().is_some_and(again);
+                let kept = kept.as_ref().filter(|_| holds);
                 if kept.and_then(|r| r.save(&self.file)).is_none() {
                     remove(&self.file);
                 }
