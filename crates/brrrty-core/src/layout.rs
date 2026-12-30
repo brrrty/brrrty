@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
+use brrrty_js::runtime::LoadTime;
 
 use crate::data::{json_text, key_line};
 use crate::frontmatter::{Data, split_front_matter_js};
@@ -63,8 +64,8 @@ pub(crate) struct LayoutFile {
     pub body_line: usize,
     /// The file line of the front matter `layout` key.
     pub layout_line: Option<usize>,
-    /// See [`brrrty_js::runtime::LoadedTemplate::waits`].
-    pub waits: bool,
+    /// What loading a JavaScript one waits for.
+    pub load: LoadTime,
 }
 
 #[derive(Debug, Clone)]
@@ -125,8 +126,7 @@ pub(crate) struct JsLayout {
     /// Its instance's id.
     pub id: brrrty_js::runtime::TemplateId,
     pub data: Data,
-    /// See [`brrrty_js::runtime::LoadedTemplate::waits`].
-    pub waits: bool,
+    pub load: LoadTime,
 }
 
 /// The help for a JavaScript template or layout while JavaScript is off.
@@ -560,7 +560,7 @@ impl<'a> Layouts<'a> {
             || self.is_custom(&lower)
         {
             return match self.js.as_ref().and_then(|js| js.get(&real)) {
-                Some(Ok(JsLayout { id, data, waits })) => Ok(Arc::new(LayoutFile {
+                Some(Ok(JsLayout { id, data, load })) => Ok(Arc::new(LayoutFile {
                     shown,
                     real,
                     kind: Kind::Js(*id),
@@ -568,7 +568,7 @@ impl<'a> Layouts<'a> {
                     data: data.clone(),
                     body_line: 0,
                     layout_line: None,
-                    waits: *waits,
+                    load: *load,
                 })),
                 Some(Err(p)) => Err(Failure::File(p.clone())),
                 None if self.js.is_some() => Err(file(
@@ -643,7 +643,7 @@ impl<'a> Layouts<'a> {
         };
         Ok(Arc::new(LayoutFile {
             layout_line: key_line(&text, "layout"),
-            waits: false,
+            load: LoadTime::Known,
             shown,
             real,
             kind,

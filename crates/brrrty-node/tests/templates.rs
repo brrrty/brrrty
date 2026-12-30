@@ -5,7 +5,7 @@
 use std::fs;
 
 use brrrty_js::Value;
-use brrrty_js::runtime::{ExprMode, JsResult, JsRuntime, LoadedTemplate};
+use brrrty_js::runtime::{ExprMode, JsResult, JsRuntime, LoadTime, LoadedTemplate};
 use brrrty_node::{RunMode, Worker, find_node};
 
 mod watch;
@@ -575,63 +575,118 @@ fn a_layout_says_when_loading_it_waits_for_more_than_its_file() {
         return;
     }
     let cases = [
-        ("a.11ty.js", "module.exports = (d) => d.content;", false),
+        (
+            "a.11ty.js",
+            "module.exports = (d) => d.content;",
+            LoadTime::Known,
+        ),
         (
             "b.11ty.js",
             "const h = require('./h.cjs');\nmodule.exports = { data: () => ({ h }), render: () => 'x' };",
-            false,
+            LoadTime::Known,
         ),
         (
             "c.11ty.mjs",
             "export default async (d) => d.content;",
-            false,
+            LoadTime::Known,
         ),
         (
             "d.11ty.mjs",
             "const f = async () => { await 1; };\nexport default async (d) => { await f(); return (await import('./h.cjs')).default; };",
-            false,
+            LoadTime::Known,
         ),
         (
             "e.11ty.mjs",
             "import h from './h.cjs';\nexport default () => h;",
-            true,
+            LoadTime::Longer,
         ),
         (
             "f.11ty.mjs",
             "import fs from 'node:fs';\nexport default () => typeof fs;",
-            true,
+            LoadTime::Longer,
         ),
-        ("g.11ty.mjs", "export { default } from './i.mjs';", true),
+        (
+            "g.11ty.mjs",
+            "export { default } from './i.mjs';",
+            LoadTime::Longer,
+        ),
         (
             "h.11ty.mjs",
             "const h = await Promise.resolve('h');\nexport default () => h;",
-            true,
+            LoadTime::Outside,
         ),
         (
             "i.11ty.mjs",
             "for await (const x of [1]) x;\nexport default () => 'x';",
-            true,
+            LoadTime::Outside,
         ),
         (
             "j.11ty.js",
             "module.exports = { data: async () => ({ k: 1 }), render: () => 'x' };",
-            true,
+            LoadTime::Outside,
         ),
         (
             "k.11ty.js",
             "module.exports = { data: Promise.resolve({ k: 1 }), render: () => 'x' };",
-            true,
+            LoadTime::Outside,
+        ),
+        (
+            "l.11ty.mjs",
+            "import './slow.mjs';\nexport default () => 'x';",
+            LoadTime::Outside,
+        ),
+        (
+            "m.11ty.mjs",
+            "import './round.mjs';\nexport default () => 'x';",
+            LoadTime::Longer,
+        ),
+        (
+            "n.11ty.mjs",
+            "import './deep.mjs';\nexport default () => 'x';",
+            LoadTime::Outside,
+        ),
+        (
+            "o.11ty.mjs",
+            "import p from 'esm-package';\nexport default () => p;",
+            LoadTime::Longer,
+        ),
+        (
+            "p.11ty.mjs",
+            "import p from 'slow-package';\nexport default () => p;",
+            LoadTime::Outside,
         ),
     ];
     let mut files = vec![
         ("h.cjs", "module.exports = 'h';"),
         ("i.mjs", "export default () => 'i';"),
+        // A call in a script, but this is a module.
+        ("slow.mjs", "await (1);"),
+        ("round.mjs", "import './back.mjs';"),
+        ("back.mjs", "import './round.mjs';\nimport './h.cjs';"),
+        ("deep.mjs", "export * from './slow.mjs';"),
+        (
+            "node_modules/esm-package/package.json",
+            r#"{ "type": "module", "exports": "./main.js" }"#,
+        ),
+        ("node_modules/esm-package/main.js", "export default 'p';"),
+        (
+            "node_modules/slow-package/package.json",
+            r#"{ "exports": { "import": "./slow.mjs", "require": "./quick.cjs" } }"#,
+        ),
+        (
+            "node_modules/slow-package/slow.mjs",
+            "export default await 'p';",
+        ),
+        (
+            "node_modules/slow-package/quick.cjs",
+            "module.exports = 'p';",
+        ),
     ];
     files.extend(cases.iter().map(|(name, text, _)| (*name, *text)));
     let t = site(&files);
     let mut w = start(&t, &[]);
-    for (name, _, waits) in cases {
+    for (name, _, load) in cases {
         let loaded = ok(w.load_template(&t.path().join(name), true));
-        assert_eq!(loaded.waits, waits, "{name}");
+        assert_eq!(loaded.load, load, "{name}");
     }
 }

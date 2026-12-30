@@ -204,8 +204,23 @@ pub struct LoadedTemplate {
     pub data: Decoded,
     /// The instance turns into text its own way (`toString`, ...), not as `[object Object]`.
     pub own_text: bool,
-    /// Loading the file waits for more than the file itself: a module it imports, or a promise.
-    pub waits: bool,
+    /// For a layout: what loading it waits for.
+    pub load: LoadTime,
+}
+
+/// What loading a JavaScript layout waits for, which decides where 11ty adds its pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LoadTime {
+    /// Its own file only: a known number of microtasks.
+    #[default]
+    Known,
+    /// Modules it imports too, none of which awaits as it loads: more microtasks, but still no
+    /// wait for the disk or a timer.
+    Longer,
+    /// Maybe a timer, the disk or the network: a promise in its data, or a top-level `await` in it
+    /// or in a module it imports (or in one that can't be read). So it may also be done after what
+    /// waits for the disk.
+    Outside,
 }
 
 /// What `render_string` renders: a string or, for a permalink call on a page with no permalink,

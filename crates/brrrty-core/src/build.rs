@@ -53,6 +53,7 @@ use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
+use brrrty_js::runtime::LoadTime;
 use brrrty_js::traps::{self, FollowWrites, Outcome};
 
 /// What a build did.
@@ -1064,7 +1065,7 @@ fn load_js_templates(
                                 JsLayout {
                                     id: t.id,
                                     data,
-                                    waits: t.waits,
+                                    load: t.load,
                                 }
                             })
                         }
@@ -1077,7 +1078,7 @@ fn load_js_templates(
                         js_template_data(&t.data, &shown).map(|data| JsLayout {
                             id: t.id,
                             data,
-                            waits: t.waits,
+                            load: t.load,
                         })
                     }
                     JsTemplateLoad::Failed(p) => Err(p),
@@ -2486,7 +2487,7 @@ fn load_page_inner(
                 ),
                 engine: engine_of(shared, &layout.shown),
                 parent: parent.clone(),
-                may_take_longer: layout.waits,
+                load: layout.load,
             },
         ));
         name = parent;
@@ -8400,7 +8401,13 @@ fn unplace_js_layouts(
     if OrderUnknown::of(templates).pages.is_none() {
         let inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
         let timing = Timing::on_node(eleventy_major, node_major);
-        if crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing) {
+        // A JavaScript data file may wait for something outside too, and so may the layout: which
+        // is done first isn't known.
+        let clash = templates.iter().any(|t| !t.js_data.is_empty())
+            && layouts.values().any(|l| l.load == LoadTime::Outside);
+        if !clash
+            && crate::order::one_order_however_layouts_load(&inputs, layouts, input_dir, timing)
+        {
             return;
         }
     }
@@ -8409,7 +8416,7 @@ fn unplace_js_layouts(
         if t.order.unplaced.is_none()
             && let Some((_, first)) = own.next()
         {
-            let slow = first.may_take_longer || own.any(|(_, l)| l.may_take_longer);
+            let slow = first.load != LoadTime::Known || own.any(|(_, l)| l.load != LoadTime::Known);
             let why = if slow { JS_LAYOUT } else { JS_LAYOUT_TWICE };
             t.order.unplaced = Some(why.to_string());
             // Goes with the pages that wait.

@@ -392,6 +392,7 @@ pub(crate) fn any_orders(n: usize) -> Vec<Vec<usize>> {
 pub(crate) mod tests {
     use super::*;
     use crate::order::OrderEngine;
+    use brrrty_js::runtime::LoadTime;
     use std::path::PathBuf;
 
     /// A site of `pages` (path, layout), each folder a set, with the `layouts` (file, its layout).
@@ -420,7 +421,7 @@ pub(crate) mod tests {
                         normalized: file.to_string(),
                         engine: OrderEngine::of(file, &[]),
                         parent: some(parent),
-                        may_take_longer: false,
+                        load: LoadTime::Known,
                     };
                     (file.to_string(), layout)
                 })
@@ -743,7 +744,7 @@ pub(crate) mod tests {
                 normalized: "l.njk".to_string(),
                 engine: OrderEngine::Nunjucks,
                 parent: None,
-                may_take_longer: false,
+                load: LoadTime::Known,
             };
             site.layouts.insert("l.njk".to_string(), layout);
             site

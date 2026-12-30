@@ -41,7 +41,7 @@
 //!
 //! A JavaScript layout loads with `import()`, but Node reads the file without waiting for the
 //! disk, so that takes a fixed number of microtasks too ([`Timing::js_front_matter`]). What the
-//! layout itself waits for as it loads adds to them ([`OrderLayout::may_take_longer`]). 11ty keeps
+//! layout itself waits for as it loads adds to them ([`OrderLayout::load`]). 11ty keeps
 //! the import by its URL, which has the time in it: a layout named in two ways is imported once if
 //! both ask in the same millisecond, as they nearly always do.
 //!
@@ -66,6 +66,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
+
+use brrrty_js::runtime::LoadTime;
 
 use crate::options::CustomExtension;
 
@@ -328,9 +330,9 @@ pub(crate) struct OrderLayout {
     pub engine: OrderEngine,
     /// The `layout` its front matter names, as written.
     pub parent: Option<String>,
-    /// A JavaScript layout that waits for more than its own file as it loads: a module it imports,
-    /// or a promise. That takes at least the measured steps, and how many more isn't known.
-    pub may_take_longer: bool,
+    /// What loading a JavaScript one waits for. More than its own file takes at least the
+    /// measured steps, and how many more isn't known.
+    pub load: LoadTime,
 }
 
 /// The glob's order: shallowest first, then by path.
@@ -377,7 +379,7 @@ pub(crate) fn entry_order(
 }
 
 /// The names of the JavaScript layouts whose load can go in more than one way: those that
-/// [may take longer](OrderLayout::may_take_longer), and those with two names, which 11ty imports
+/// wait for more than their own file, and those with two names, which 11ty imports
 /// once or twice by the clock.
 pub(crate) fn unsteady_layouts(layouts: &HashMap<String, OrderLayout>) -> HashSet<String> {
     let twice = |l: &OrderLayout| {
@@ -390,22 +392,27 @@ pub(crate) fn unsteady_layouts(layouts: &HashMap<String, OrderLayout>) -> HashSe
     };
     layouts
         .iter()
-        .filter(|(_, l)| l.may_take_longer || twice(l))
+        .filter(|(_, l)| l.load != LoadTime::Known || twice(l))
         .map(|(name, _)| name.clone())
         .collect()
 }
 
 /// Whether the templates are added in one order however the [`unsteady_layouts`] load. With
-/// several that may take longer it isn't worked out: each may take its own time, so the answer is
-/// no.
+/// several that wait for more than their own file it isn't worked out: each may take its own time,
+/// so the answer is no. The same where one waits for something [outside](LoadTime::Outside) and
+/// a page for the disk: either may be done first.
 pub(crate) fn one_order_however_layouts_load(
     templates: &[OrderTemplate],
     layouts: &HashMap<String, OrderLayout>,
     input_dir: &str,
     timing: &'static Timing,
 ) -> bool {
-    let slow = layouts.values().filter(|l| l.may_take_longer).count();
-    if slow > 1 {
+    let slow = layouts
+        .values()
+        .filter(|l| l.load != LoadTime::Known)
+        .count();
+    let outside = layouts.values().any(|l| l.load == LoadTime::Outside);
+    if slow > 1 || (outside && templates.iter().any(|t| t.waits(timing))) {
         return false;
     }
     let mut every: Vec<&OrderTemplate> = templates.iter().collect();
@@ -440,8 +447,10 @@ pub(crate) fn one_order_however_layouts_load(
         ([first, last], sim.now)
     };
     let (order, rounds) = run(0, false);
-    // Past the end of all else the order stays the same. All else may end later than it did here
-    // when it has to load an engine itself that the layout asked for first.
+    // Past the end of all else the order stays the same: pages that wait for the disk come after
+    // any number of microtasks, and there are none beside a layout that waits for more. All else
+    // may end later than it did here when it has to load an engine itself that the layout asked
+    // for first.
     let engines = timing.markdown + timing.html + timing.nunjucks + timing.custom_class;
     let longest = if slow == 0 { 0 } else { rounds + engines };
     (0..=longest)
@@ -635,7 +644,7 @@ struct Sim<'a> {
     queue: VecDeque<(usize, Job)>,
     /// The round it is: how many microtasks one after another led here.
     now: usize,
-    /// How many more microtasks the layouts that may take longer do.
+    /// How many more microtasks the layouts take that wait for more than their own file.
     longer: usize,
     /// Whether each name of a JavaScript layout imports it anew.
     own_imports: bool,
@@ -721,7 +730,10 @@ impl<'a> Sim<'a> {
         let info = self.layouts.get(name)?.clone();
         let engine = self.engine_id(&info.engine);
         let i = self.instances.len();
-        let longer = if info.may_take_longer { self.longer } else { 0 };
+        let longer = match info.load {
+            LoadTime::Known => 0,
+            LoadTime::Longer | LoadTime::Outside => self.longer,
+        };
         self.instances.push(Instance {
             engine,
             parent: info.parent,
@@ -944,7 +956,7 @@ mod tests {
                 normalized: file.to_string(),
                 engine: OrderEngine::of(file, &[]),
                 parent: parent.map(str::to_string),
-                may_take_longer: false,
+                load: LoadTime::Known,
             };
             m.insert(file.to_string(), info.clone());
             let stem = file.split('.').next().unwrap_or(file);
@@ -1226,11 +1238,34 @@ mod tests {
         let late = [t("a.liquid", 0, slow), t("e.liquid", 0, Some("n.liquid"))];
         assert!(same(&late, &l), "no layout may take longer");
         l.retain(|name, _| name.contains('.'));
-        l.get_mut("j.11ty.js").unwrap().may_take_longer = true;
+        l.get_mut("j.11ty.js").unwrap().load = LoadTime::Longer;
         assert!(same(&early, &l));
         assert!(!same(&late, &l));
-        l.get_mut("i.11ty.js").unwrap().may_take_longer = true;
+        l.get_mut("i.11ty.js").unwrap().load = LoadTime::Longer;
         assert!(!same(&early, &l), "two may each take their own time");
+    }
+
+    /// A module's imports take microtasks, so a page that waits for the disk is still last. What a
+    /// top-level `await` waits for may take longer than the disk.
+    #[test]
+    fn a_layout_that_waits_for_something_outside_races_with_the_disk() {
+        let mut l = layouts(&[("j.11ty.js", None)]);
+        let mut ts = [t("a.liquid", 0, Some("j.11ty.js")), t("b.md", 0, None)];
+        for (load, date, on_3, on_4) in [
+            (LoadTime::Longer, DateSource::File, true, true),
+            (LoadTime::Longer, DateSource::Git, true, true),
+            (LoadTime::Outside, DateSource::Known, true, true),
+            // 4.x doesn't wait for a file's dates.
+            (LoadTime::Outside, DateSource::File, false, true),
+            (LoadTime::Outside, DateSource::Git, false, false),
+        ] {
+            l.get_mut("j.11ty.js").unwrap().load = load;
+            ts[1].date = date;
+            let same = |timing| one_order_however_layouts_load(&ts, &l, ".", timing);
+            assert_eq!(same(&ELEVENTY_3), on_3, "{load:?} {date:?} on 3.x");
+            assert_eq!(same(&ELEVENTY_3_NODE_22), on_3, "{load:?} {date:?} on 22");
+            assert_eq!(same(&ELEVENTY_4), on_4, "{load:?} {date:?} on 4.x");
+        }
     }
 
     /// Measured (seed 1, site 30 of `jslayouts`): the second name of a layout shares the first

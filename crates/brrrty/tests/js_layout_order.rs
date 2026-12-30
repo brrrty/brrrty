@@ -245,7 +245,8 @@ fn a_layout_that_waits_for_something_outside_is_refused_beside_undated_pages() {
     let through = "import h from \"../lib/g.mjs\";\nexport default (data) => h + data.content;\n";
     let effect = "import \"../lib/h.mjs\";\nexport default (data) => data.content;\n";
     let m = "j.11ty.mjs";
-    let cases: [(&str, &[(&str, &str)], &str); 8] = [
+    type Files<'a> = &'a [(&'a str, &'a str)];
+    let cases: [(&str, Files<'_>, &str); 8] = [
         ("a timer", &[(m, TIMER)], m),
         ("a file", &[(m, FILE)], m),
         ("data", &[("j.11ty.js", DATA)], "j.11ty.js"),
@@ -323,7 +324,8 @@ fn a_layout_that_only_imports_is_followed_beside_undated_pages() {
     );
 }
 
-/// 11ty adds pages with a JavaScript data file when the disk has given it, too.
+/// A JavaScript data file may wait for something too, and then its pages race with the layout's.
+/// One that doesn't changes nothing for a layout that doesn't either (11ty 3.1.8, 8 builds).
 #[test]
 fn a_layout_that_waits_is_refused_beside_a_javascript_data_file() {
     if !has_node() {
@@ -339,5 +341,5 @@ fn a_layout_that_waits_is_refused_beside_a_javascript_data_file() {
         "{out}"
     );
     let order = added(&[("j.11ty.js", J), data], &pages("j.11ty.js"));
-    assert_eq!(order.as_deref(), Ok("./d.md;./a.liquid;./e.md;"));
+    assert_eq!(order.as_deref(), Ok("./d.md;./e.md;./a.liquid;"));
 }
