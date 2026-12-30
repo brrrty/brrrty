@@ -1,6 +1,6 @@
-//! A computed function that keeps something in a variable of its own across a wait (brrrty#1246).
-//! 11ty starts every page's function at once, so all of them have run up to the wait before any
-//! goes on. The expected pages are real 11ty 3.1.8's (probes `1246-two`, `1246-one`, `1246-mixed`:
+//! A computed function that keeps something in a variable of its own across a wait (brrrty#1246),
+//! or for a page's next key (brrrty#1363). 11ty starts every page's function at once, so all of
+//! them have run up to the wait, or through their first key, before any goes on. The expected pages are real 11ty 3.1.8's (probes `1246-two`, `1246-one`, `1246-mixed`:
 //! https://github.com/brrrty/corpus/actions/runs/52400736551). Brrrty may refuse the build, but
 //! never writes anything else.
 
@@ -26,6 +26,23 @@ fn build_after(
     before: &str,
     body: &str,
 ) -> Option<Result<[String; 4], String>> {
+    let config = format!(
+        "{before}
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});"
+    );
+    build_config(data_files, &config, "{{ a }}")
+}
+
+/// [`build`] with `keys` in the config, where `last` is a variable of its own, and `post` as what
+/// each post has in it.
+fn build_config(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -35,11 +52,7 @@ fn build_after(
     let config = format!(
         "module.exports = (c) => {{
   let last;
-  {before}
-  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
-    if (!data.collections.all.length) return \"\";
-    {body}
-  }});
+  {keys}
   return {{ dir: {{ input: \"src\" }} }};
 }};
 "
@@ -59,7 +72,7 @@ fn build_after(
     files.extend(POSTS.iter().zip(1..).map(|(p, day)| {
         (
             format!("src/{p}.md"),
-            format!("---\ndate: 2020-01-0{day}\n---\n{{{{ a }}}}\n"),
+            format!("---\ndate: 2020-01-0{day}\n---\n{post}\n"),
         )
     }));
     for (rel, body) in files {
@@ -362,5 +375,43 @@ fn results_of_calls_made_at_once_come_one_by_one() {
         for bytes in largest {
             assert!((20_000..40_000).contains(&bytes), "{bytes} bytes");
         }
+    }
+}
+
+/// One page asks whether any page's function ran before its own, and keeps nothing across a wait.
+fn first_of(folder: &str) -> String {
+    format!(
+        "c.addGlobalData(\"eleventyComputed.a\", () => (data) => {{
+    if (!data.collections.all.length) return \"\";
+    const slug = data.page.fileSlug;
+    if (slug === \"{folder}1\") return last ? \"had\" : \"none\";
+    last = true;
+    return slug;
+  }});"
+    )
+}
+
+/// Which folder 11ty adds first changes from build to build, so what the first page of one finds
+/// does too: real 11ty 3.1.8 writes `none` or `had` (brrrty#1367; probe `1241s-first-var`:
+/// https://github.com/brrrty/corpus/actions/runs/52057782406).
+#[test]
+fn a_variable_only_the_first_page_of_a_folder_looks_at_is_refused() {
+    for folder in ["a", "b"] {
+        if let Some(built) = build_config(TWO, &first_of(folder), "{{ a }}") {
+            let err = built.expect_err(folder);
+            assert!(err.contains("run in another order"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn a_function_that_keeps_nothing_is_built_with_two_data_files() {
+    let keys = "c.addGlobalData(\"eleventyComputed.a\", () => (data) => {
+    if (!data.collections.all.length) return \"\";
+    return data.page.fileSlug + data.collections.post.length;
+  });";
+    if let Some(built) = build_config(TWO, keys, "{{ a }}") {
+        let want = ["a14", "a24", "b14", "b24"];
+        assert_eq!(built, Ok(want.map(String::from)));
     }
 }
