@@ -95,3 +95,141 @@ fn it_is_where_something_may_be_left_to_do() {
     let (err, _) = build("", FILTER, &[("NODE_OPTIONS", "--trace-exit")]);
     assert!(!err.contains(LEFT), "{err}");
 }
+
+/// Stands in for sharp's addon: `pipeline(options, done)` writes `ended.txt` on Node's thread pool,
+/// slowly and in two parts, or, where `options.fileOut` isn't set, only takes as long. Built from C,
+/// so that Node sees as little of the work as it does of sharp's.
+#[cfg(unix)]
+const ENCODER: &str = r#"
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+typedef struct napi_env__ *napi_env;
+typedef struct napi_value__ *napi_value;
+typedef struct napi_ref__ *napi_ref;
+typedef struct napi_async_work__ *napi_async_work;
+typedef struct napi_callback_info__ *napi_callback_info;
+typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
+extern int napi_get_cb_info(napi_env, napi_callback_info, size_t *, napi_value *, napi_value *, void **);
+extern int napi_has_named_property(napi_env, napi_value, const char *, _Bool *);
+extern int napi_typeof(napi_env, napi_value, int *);
+extern int napi_create_reference(napi_env, napi_value, unsigned, napi_ref *);
+extern int napi_get_reference_value(napi_env, napi_ref, napi_value *);
+extern int napi_get_global(napi_env, napi_value *);
+extern int napi_make_callback(napi_env, void *, napi_value, napi_value, size_t, const napi_value *, napi_value *);
+extern int napi_create_string_utf8(napi_env, const char *, size_t, napi_value *);
+extern int napi_create_async_work(napi_env, napi_value, napi_value, void (*)(napi_env, void *), void (*)(napi_env, int, void *), void *, napi_async_work *);
+extern int napi_queue_async_work(napi_env, napi_async_work);
+extern int napi_create_function(napi_env, const char *, size_t, napi_callback, void *, napi_value *);
+extern int napi_set_named_property(napi_env, napi_value, const char *, napi_value);
+
+struct job { _Bool writes; napi_ref done; napi_async_work work; };
+
+static void run(napi_env env, void *data) {
+  struct job *job = data;
+  struct timespec pause = { 0, 400000000 };
+  FILE *f = job->writes ? fopen("ended.txt", "w") : NULL;
+  if (f) { fputs("half", f); fflush(f); }
+  nanosleep(&pause, NULL);
+  if (f) { fputs("+rest", f); fclose(f); }
+}
+
+static void ran(napi_env env, int status, void *data) {
+  struct job *job = data;
+  napi_value global, done, result;
+  if (!job->done) return;
+  napi_get_global(env, &global);
+  napi_get_reference_value(env, job->done, &done);
+  napi_make_callback(env, NULL, global, done, 0, NULL, &result);
+}
+
+static napi_value pipeline(napi_env env, napi_callback_info info) {
+  size_t n = 2;
+  int type = 0;
+  napi_value args[2], name;
+  struct job *job = calloc(1, sizeof *job);
+  napi_get_cb_info(env, info, &n, args, NULL, NULL);
+  napi_has_named_property(env, args[0], "fileOut", &job->writes);
+  napi_typeof(env, args[1], &type);
+  if (type == 7) napi_create_reference(env, args[1], 1, &job->done);
+  napi_create_string_utf8(env, "encode", 6, &name);
+  napi_create_async_work(env, NULL, name, run, ran, job, &job->work);
+  napi_queue_async_work(env, job->work);
+  return NULL;
+}
+
+__attribute__((visibility("default"))) int node_api_module_get_api_version_v1(void) { return 8; }
+__attribute__((visibility("default"))) napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+  napi_value f;
+  napi_create_function(env, "pipeline", 8, pipeline, NULL, &f);
+  napi_set_named_property(env, exports, "pipeline", f);
+  return exports;
+}
+"#;
+
+/// The start of a config that has the stand-in as `enc`, built into `dir` where sharp's would be.
+#[cfg(unix)]
+fn encoder(dir: &std::path::Path) -> String {
+    let lib = dir.join("node_modules/sharp/lib");
+    fs::create_dir_all(&lib).unwrap();
+    let (source, addon) = (lib.join("enc.c"), lib.join("enc.node"));
+    fs::write(&source, ENCODER).unwrap();
+    let mut cc = Command::new("cc");
+    cc.args(["-shared", "-fPIC", "-o"]).arg(&addon).arg(&source);
+    if cfg!(target_os = "macos") {
+        cc.args(["-undefined", "dynamic_lookup"]);
+    }
+    let out = cc.output().expect("run cc, which Rust links with");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    format!("const enc = require({:?});", addon.to_str().unwrap())
+}
+
+/// sharp writes its files itself, and the site's code may not wait for it. Whether or not it is told
+/// when the file is there, and even where it starts as Node ends, the file is whole.
+#[test]
+#[cfg(unix)]
+fn a_file_sharp_is_writing_is_finished() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let enc = encoder(t.path());
+    // Loaded, and nothing under way: Node still isn't waited for.
+    let (err, ended) = build(&format!("{enc}\n{AT_EXIT}"), FILTER, &[]);
+    assert!(err.contains(LEFT), "{err}");
+    assert_eq!(ended, "yes");
+
+    let after = |call: &str| format!("{FILTER}\n  c.on(\"eleventy.after\", () => {{ {call} }});");
+    let (err, ended) = build(
+        &enc,
+        &after("enc.pipeline({ fileOut: \"x\" }, () => {});"),
+        &[],
+    );
+    assert_eq!(ended, "half+rest", "{err}");
+    let (err, ended) = build(&enc, &after("enc.pipeline({ fileOut: \"x\" });"), &[]);
+    assert_eq!(ended, "half+rest", "{err}");
+    assert!(!err.contains(LEFT), "{err}");
+    let at_exit = "process.on(\"exit\", () => enc.pipeline({ fileOut: \"x\" }, () => {}));";
+    let (err, ended) = build(&format!("{enc}\n{at_exit}"), FILTER, &[]);
+    assert_eq!(ended, "half+rest", "{err}");
+    assert!(!err.contains(LEFT), "{err}");
+}
+
+/// An image made in memory is handed to the site's code, which may write it.
+#[test]
+#[cfg(unix)]
+fn what_is_done_with_an_image_from_sharp_is_waited_for() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let enc = encoder(t.path());
+    let after = "  c.on(\"eleventy.after\", () => { enc.pipeline({}, () => fs.writeFile(\"ended.txt\", \"image\", () => {})); });";
+    let (err, ended) = build(&enc, &format!("{FILTER}\n{after}"), &[]);
+    assert_eq!(ended, "image", "{err}");
+}
