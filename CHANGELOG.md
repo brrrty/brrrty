@@ -8,6 +8,7 @@
 - Changes output: after a failed collection callback changes a date or tags, a later collection that would be sorted or filtered by the old ones is now refused (#1366, #1521).
 - Changes output: the order check now refuses a computed function that keeps a variable which only one page, or only one of three or more folders, shows. Before, the page could silently get a value 11ty doesn't have. Where the order of the pages can't be told, a function that would be the same in every order may be refused too (#1367, #1371, #1522, #1524).
 - Changes output: a computed function that returns a list or object and adds to it later no longer has pages written with the old value, where 11ty shows the change. A build where a page may show such a value is now refused (#1388, #1539).
+- Changes output: after a content edit, a list that a filter keeps and that only one page is given is no longer written in the old order. The order check now runs once when an edit is the first to call one of the config's functions (#1449, #1563).
 - Newly refused: the uses listed above, where Brrrty could not be sure of writing what 11ty writes.
 - Much faster builds where sharp makes images and the config has a Liquid tag or a shortcode that reads `this.ctx`: one test site went from 5.4 to 1.14 times 11ty's build time (#1546).
 - Faster builds with sharp: a picture already made is not made again, and pages no longer wait for the last layout when that can't help. The site above now builds in 0.94 times 11ty's time (#1433, #1560).
