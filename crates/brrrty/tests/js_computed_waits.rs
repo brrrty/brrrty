@@ -169,6 +169,41 @@ fn a_difference_that_only_one_order_shows_is_refused() {
     }
 }
 
+/// With three folders, two orders end with two of them: the third has to be tried as well, which
+/// costs no more loads of the data (brrrty#1371; 11ty 3.1.8 does start the middle folder last,
+/// probe `1350b-three-any`: https://github.com/brrrty/corpus/actions/runs/52426144440).
+#[test]
+fn a_difference_that_only_the_third_folder_shows_is_refused() {
+    for last in ["p00-0", "p01-0", "p02-0"] {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    globalThis.last = s;
+    await null;
+    return globalThis.last === \"{last}\" && s !== globalThis.last ? \"x\" : s;"
+        );
+        if let Some((written, err, loads)) = build_folders(3, 1, true, &body) {
+            assert_eq!(written, [], "{last}: {err}");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+            // What is found so is looked at once more with the data loaded afresh.
+            assert!(loads <= 8, "{last}: loaded {loads} times");
+        }
+    }
+}
+
+/// A function that changes what it is given each time it is called gives another result the next
+/// time in the same Node: a fresh one, as 11ty's is, has to say so before the build is refused.
+#[test]
+fn a_function_that_waits_and_changes_its_own_data_is_built() {
+    let body = "data.seen = (data.seen || \"\") + \"!\";
+    const s = data.page.fileSlug + data.seen;
+    await null;
+    return s;";
+    if let Some((written, err, _)) = build_folders(3, 1, true, body) {
+        let shown: Vec<&str> = written.iter().map(|(_, shown)| &**shown).collect();
+        assert_eq!(shown, ["p00-0!", "p01-0!", "p02-0!"], "{err}");
+    }
+}
+
 /// A page's later key reads its earlier one: 11ty starts the pages at once, not a page's keys.
 #[test]
 fn a_later_key_that_reads_an_earlier_one_across_a_wait_is_built() {
