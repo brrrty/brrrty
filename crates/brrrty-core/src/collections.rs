@@ -1104,7 +1104,9 @@ pub(crate) struct Written {
 }
 
 /// Keys a lost write leaves as they were: Brrrty reads these itself to place and render the page.
-const KEPT_ITEM_KEYS: [&str; 3] = ["inputPath", "data", "page"];
+/// `data` isn't one: it is lost where none of the item's data is known, and then the page isn't
+/// rendered.
+const KEPT_ITEM_KEYS: [&str; 2] = ["inputPath", "page"];
 const KEPT_DATA_KEYS: [&str; 6] = [
     "collections",
     "eleventyComputed",

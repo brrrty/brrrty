@@ -2252,7 +2252,7 @@ unwrapHook = unwrapProxy;
 function noteLost(target, key, followed = false) {
   const { lost, onto } = S();
   if (lost === null && onto === null) return;
-  const before = key === "data" && isItem(target) ? dataNow(target) : undefined;
+  const before = key === "data" && !utilTypes.isProxy(target) && isItem(target) ? dataNow(target) : undefined;
   const entry = { target, key, before, followed };
   lost?.log.push(entry);
   onto?.log.push(entry);
@@ -2269,7 +2269,7 @@ function wroteOnto({ own, sent, log }) {
     const known = new Set(items.map((o) => unwrapProxy(ownDescriptor(o, "data")?.value)));
     for (const data of objects) {
       const page = unwrapProxy(ownDescriptor(data, "page")?.value);
-      if (known.has(data) || isItem(data) || !isObject(page) || !hasOwn.call(page, "inputPath")) continue;
+      if (known.has(data) || isItem(data) || !isObject(page) || utilTypes.isProxy(page) || !hasOwn.call(page, "inputPath")) continue;
       items.push({ inputPath: page.inputPath, url: page.url, page, data });
     }
     return lostWrites({ items, log }, false).map(([i, inData, key]) => [...pageNames(items[i]), inData, key]);
@@ -2311,11 +2311,16 @@ function dataNow(item) {
   return data !== null && typeof data === "object" ? data : null;
 }
 
-// The keys that two objects, either of which may be `null`, don't hold the same value under.
+// Whether all that `data` gives is in its own keys. Not so for a `Proxy` of the site's own, whose
+// traps give what they like, and are the site's code: they must not run here.
+function isAllItsOwn(data) {
+  return data !== null && !utilTypes.isProxy(data) && isPlainObject11ty(data);
+}
+
+// The keys that two such objects don't hold the same value under.
 function keysThatDiffer(a, b) {
-  const keys = new Set([...(a === null ? [] : Reflect.ownKeys(a)), ...(b === null ? [] : Reflect.ownKeys(b))]);
-  return [...keys].filter((k) => {
-    const [x, y] = [a, b].map((o) => (o === null ? undefined : reflectOwnDescriptor(o, k)));
+  return [...new Set([...Reflect.ownKeys(a), ...Reflect.ownKeys(b)])].filter((k) => {
+    const [x, y] = [a, b].map((o) => reflectOwnDescriptor(o, k));
     if (typeof k !== "string") return false;
     if (x === undefined || y === undefined || !("value" in x) || !("value" in y)) return x?.get !== y?.get || x?.value !== y?.value;
     return !Object.is(unwrapProxy(x.value), unwrapProxy(y.value));
@@ -2325,6 +2330,8 @@ function keysThatDiffer(a, b) {
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
 // of the item or its `data`, or the key there whose value holds what was written to. Not the latter
 // when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
+//
+// The item's own key `data` stands for all of its data: what is there now can't be told by its keys.
 //
 // For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
 // each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
@@ -2357,15 +2364,19 @@ function lostWrites({ items, log, ended = false }, succeeded) {
     if (replaced.has(i)) continue;
     replaced.add(i);
     // The first one logged is what it had when the call began.
-    for (const k of keysThatDiffer(before, raws[i][1])) add(i, true, k);
+    const now = raws[i][1];
+    if (!isAllItsOwn(before) || !isAllItsOwn(now)) add(i, false, "data");
+    else for (const k of keysThatDiffer(before, now)) add(i, true, k);
   }
   // Each with the keys written, or `null` where one isn't known.
   const within = new Map();
   for (const { target, key } of log) {
     const at = places.get(target);
     // With no key (a list reordered, a date set), the change is somewhere inside `target`.
-    if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
-    else if (at === undefined) {
+    if (at !== undefined && typeof key === "string") {
+      // Told above, key by key.
+      if (at[1] || key !== "data") add(at[0], at[1], key);
+    } else if (at === undefined) {
       const keys = within.has(target) ? within.get(target) : new Set();
       within.set(target, keys === null || typeof key !== "string" ? null : keys.add(key));
     }
@@ -2389,7 +2400,7 @@ function lostWrites({ items, log, ended = false }, succeeded) {
     };
     raws.forEach(([item, data], i) => {
       for (const [from, inData] of [[item, false], [data, true]]) {
-        if (from === null) continue;
+        if (from === null || utilTypes.isProxy(from)) continue;
         for (const k of Reflect.ownKeys(from)) {
           if (typeof k !== "string" || (!inData && k === "data")) continue;
           const d = reflectOwnDescriptor(from, k);
@@ -2399,6 +2410,42 @@ function lostWrites({ items, log, ended = false }, succeeded) {
     });
   }
   return [...found.values()];
+}
+
+// The same where that can't be worked out: every key that was written, on each item, all of its data,
+// and each value of its own that something may have been written inside.
+function anyWrites(items, log) {
+  const written = new Set(["data"]);
+  for (const { key } of log) if (typeof key === "string") written.add(key);
+  return items.flatMap((item, i) => {
+    const raw = unwrapProxy(item);
+    const own = utilTypes.isProxy(raw) ? [] : Reflect.ownKeys(raw);
+    const holds = own.filter((k) => typeof k === "string" && isObject(reflectOwnDescriptor(raw, k).value));
+    return [...new Set([...written, ...holds])].map((key) => [i, false, toWellFormed(key)]);
+  });
+}
+
+// Adds what the call wrote to its `reply`. That looks at values the site's code made, so it may
+// fail, as on one nested too deep. The call is then refused, and all it may have written is unknown.
+function tellWrites(reply, lost, onto) {
+  try {
+    const wrote = !REPLAY_ROLE && onto !== null && onto.log.length ? wroteOnto(onto) : null;
+    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply)) : null;
+    if (wrote !== null) reply.wroteOnto = wrote;
+    if (lose !== null) reply.lost = lose;
+    return reply;
+  } catch {
+    const { okText, rawText, ...failed } = reply;
+    if (gaveValue(reply)) failed.refused = "a function writes onto the pages it is given in a way Brrrty can't work out, so it can't tell what 11ty has there";
+    if (lost !== null && lost.log.length) failed.lost = anyWrites(lost.items, lost.log);
+    if (!REPLAY_ROLE && onto !== null && onto.log.length) {
+      const items = onto.own === null ? onto.sent.filter((o) => isObject(o) && !Array.isArray(o) && isItem(o)) : [...collectionPages(onto.own).items.values()];
+      // On any page: which it was isn't known either.
+      const keys = new Set(anyWrites(items.length ? items : [{}], onto.log).map(([, , key]) => key));
+      failed.wroteOnto = [...keys].map((key) => [null, null, null, false, key]);
+    }
+    return failed;
+  }
 }
 
 const MAX_PATHS = 64;
@@ -2639,7 +2686,8 @@ function collectionPages(data) {
       if (!isObject(d)) continue;
       const theirs = unwrapProxy(d);
       pages.items.set(theirs, raw);
-      const which = dataKeyOf(theirs);
+      // One of the site's own, put there by a call: its traps are the site's code.
+      const which = utilTypes.isProxy(theirs) ? null : dataKeyOf(theirs);
       if (which !== null) pages.byPage.set(which, theirs);
       if (pageSlots.has(theirs)) pages.written.add(theirs);
     }
@@ -2653,13 +2701,13 @@ function writtenValues(items, by) {
   const followable = (v, inside = new Set()) => {
     if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
     v = unwrapProxy(v);
-    if (items.has(v)) return false;
+    if (items.has(v) || utilTypes.isProxy(v)) return false;
     if (isItem(v)) return true;
     // An object Brrrty sent, or a function returned, is in other data too, where a later change to
     // it wouldn't show.
     if (idOf.has(v) || sentObjects.hasReturned(v)) return false;
     if (isDateValue(v)) return true;
-    if (inside.has(v) || utilTypes.isProxy(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
+    if (inside.has(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
     inside.add(v);
     const ok = Reflect.ownKeys(v).every((k) => {
       const d = ownDescriptor(v, k);
@@ -3188,6 +3236,17 @@ function readThrough(t, k, r, see) {
   return see(v);
 }
 
+// Whether `follower` can follow a write. It looks at the value, and fails on one nested too deep:
+// the write isn't followed then, and is noted like any other.
+function canFollow(follower, t, k, v, r) {
+  if (follower === null) return false;
+  try {
+    return follower.follows(t, k, v, r);
+  } catch {
+    return false;
+  }
+}
+
 const membrane = {
   get: (t, k, r) => readThrough(t, k, r, watch),
   getOwnPropertyDescriptor(t, k) {
@@ -3197,7 +3256,7 @@ const membrane = {
   },
   set(t, k, v, r) {
     const follower = itemWrites ?? S().follower ?? S().drops;
-    const followed = follower !== null && follower.follows(t, k, unwrapProxy(v), r);
+    const followed = canFollow(follower, t, k, unwrapProxy(v), r);
     noteLost(t, k, followed);
     if (!followed) markWrote(t);
     else pageKeys.delete(t);
@@ -10467,7 +10526,6 @@ async function handle(req) {
       const helpers = withBundleShortcodes(filterFunctions(onOpenPage(() => page, (self) => self === scope)));
       if (local.webc && typeof local.webc === "object") local.webc.helpers = helpers;
       // The component's `webc:setup` data sits between its props (in `local`) and what was
-      // injected (the `webc:for` item, in `under`).
       const setupRun = req.setup === undefined || req.setup === null ? undefined : scopeSetup.get(req.sid)?.get(String(req.setup));
       const setup = setupRun === undefined ? {} : setupRun.declared;
       const readsBefore = setupRun === undefined ? 0 : setupRun.readCount;
@@ -11361,13 +11419,23 @@ function beginRequest(req, overlapped) {
   s.pageOwner = null;
   s.reached = new WeakSet();
   activeIds.add(req.id);
-  return { s, calling, overlapped, loadStart, savedFeed };
+  return { s, calling, overlapped, loadStart, savedFeed, sent: false };
 }
 
 // Sends the reply of a request and looks at what it left.
 const gaveValue = (reply) => reply.okText !== undefined || reply.rawText !== undefined;
 
+// Brrrty waits for it, so whatever fails before the reply is sent is the reply.
 function endRequest(req, run, reply) {
+  try {
+    finishRequest(req, run, reply);
+  } catch (e) {
+    if (run.sent) throw e;
+    frame("r", req.id, { protocol: `it failed at the end of \`${req.op}\`: ${(e && e.stack) || e}` }, null);
+  }
+}
+
+function finishRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
   if (req.op !== "call" && req.op !== "renderOver") codeRan++;
   if (watcher !== null) checkWatcher();
@@ -11378,15 +11446,11 @@ function endRequest(req, run, reply) {
   s.onto = null;
   const changed = lost?.changedLists?.();
   if (changed?.length) reply.changedLists = changed;
-  if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
-  if (lost !== null && lost.log.length) {
-    const succeeded = gaveValue(reply);
-    reply.lost = lostWrites(lost, succeeded);
-    if (!succeeded) {
-      // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
-      dropPersistent();
-      reply.dropShared = true;
-    }
+  reply = tellWrites(reply, lost, onto);
+  if (lost !== null && lost.log.length && !gaveValue(reply)) {
+    // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
+    dropPersistent();
+    reply.dropShared = true;
   }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;
@@ -11446,6 +11510,7 @@ function endRequest(req, run, reply) {
     for (const p of s.imageMisses) countMiss(kind === "i" ? fileMisses.images : fileMisses.counts, p);
     s.imageMisses = null;
   }
+  run.sent = true;
   frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
   if (afterReply !== null) {
     const after = afterReply;

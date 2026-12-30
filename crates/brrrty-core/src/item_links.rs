@@ -287,7 +287,10 @@ impl Remade {
         holders: &mut Holders,
     ) -> Option<(Value, Object, IndexMap<String, Value>)> {
         let now = object(old.versions.last()?)?;
-        let now_data = now.get("data").and_then(object)?;
+        // One whose data is lost ([`OldItem::lost_own`]) stays without.
+        let has_data = now.contains_key("data");
+        let none = Object::default();
+        let now_data = old.versions.iter().rev().find_map(data_of).unwrap_or(&none);
         let mut links = IndexMap::new();
         for (k, v) in old.data.as_ref().unwrap_or(now_data) {
             if k != "collections" && holders.holds_item(v) {
@@ -327,7 +330,9 @@ impl Remade {
             self.lacking.0.push(data.clone());
         }
         let mut item = now.as_ref().clone();
-        item.insert("data".to_string(), Value::Object(data.clone()));
+        if has_data {
+            item.insert("data".to_string(), Value::Object(data.clone()));
+        }
         item.extend(old.own.iter().map(|(k, v)| (k.clone(), v.clone())));
         if let Some(path) = &old.output_path {
             item.insert(

@@ -185,6 +185,9 @@ struct Prepared {
     /// Keys a failed collection callback wrote onto this page's item: left out of `data`, like the
     /// template's `withheld` ones, but for this page alone.
     lost: Vec<(String, Withheld)>,
+    /// Why none of `data` is what 11ty has: a call that failed replaced it whole. The page isn't
+    /// rendered.
+    unknown: Option<Withheld>,
     /// `pagination.pageNumber` of a generated page.
     page_number: Option<usize>,
     /// What placing it (its permalink and computed data) did that makes
@@ -223,6 +226,26 @@ impl Prepared {
     fn withheld_keys(&self) -> impl Iterator<Item = &String> {
         let all = self.source.withheld.iter().chain(&self.lost);
         all.map(|(k, _)| k)
+    }
+
+    /// Why this page can't be rendered whatever it reads (see [`Prepared::unknown`]).
+    fn unknown_problem(&self) -> Option<Problem> {
+        let (what, why, fix) = match self.unknown.as_ref()? {
+            Withheld::Callback(why) => (
+                "a collection callback may have replaced this page's data before it failed",
+                why,
+                "Fix the problem reported for that collection in the config file.",
+            ),
+            Withheld::Computed(why) => (
+                "a computed function may have replaced this page's data before one was refused",
+                why,
+                "Fix the problem reported for that computed function.",
+            ),
+            _ => return None,
+        };
+        let message = format!("{what}, so Brrrty doesn't have what 11ty has there: {why}");
+        let problem = Problem::error(codes::DATA_UNSUPPORTED, message);
+        Some(problem.with_path(&self.source.shown).following(fix))
     }
 
     /// The keys JavaScript can't read of this page's data, with why.
@@ -2592,6 +2615,7 @@ fn load_page_inner(
             data,
             page_number: None,
             lost: Vec::new(),
+            unknown: None,
             drawn,
             layouts,
             deferred,
@@ -2951,6 +2975,7 @@ impl Place<'_, '_> {
                     data,
                     page_number: Some(n),
                     lost: Vec::new(),
+                    unknown: None,
                     drawn,
                     layouts,
                     deferred,
@@ -3393,6 +3418,9 @@ impl Losses {
                     p.lost
                         .push((w.key.clone(), Withheld::Computed(why.to_string())));
                 } else {
+                    if w.key == "data" {
+                        p.unknown = Some(Withheld::Computed(why.to_string()));
+                    }
                     self.own.entry(i).or_default().push(w.key.clone());
                 }
             }
@@ -5841,6 +5869,8 @@ fn build_once(
                             p.data.shift_remove(key);
                             p.lost.push((key.clone(), Withheld::Callback(why.clone())));
                         }
+                        let whole = written.lost_own.get("data");
+                        p.unknown = whole.map(|why| Withheld::Callback(why.clone()));
                     }
                     for v in p.data.values_mut() {
                         remade.update(v);
@@ -6696,6 +6726,7 @@ fn build_once(
             page_number: p.page_number,
             item: page_item[i],
             places: p.places.as_ref(),
+            unknown: p.unknown_problem(),
             renderable: content::renderable(&p.data),
             placed: matches!(
                 engine_of(&shared, &p.source.shown),
