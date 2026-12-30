@@ -1,0 +1,5 @@
+---
+permalink: /inifsetall.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% set z %}{% asyncAll i in [1] %}1{% endall %}{% endset %}{% endif %}d{% endmacro %}[{{ m() }}]Z

@@ -1,0 +1,6 @@
+# An asynchronous call in a Nunjucks macro (#1430): a macro is a synchronous function, so it
+# gives back what it has written when the first asynchronous call in it starts. So does a
+# `{% set %}` block around a shortcode or an include. A page's own content waits.
+# Expected output from 11ty 3.1.8.
+node = true
+input = "src"

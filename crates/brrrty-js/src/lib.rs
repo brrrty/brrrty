@@ -6,6 +6,7 @@ mod collate;
 pub mod copies;
 mod eleventy;
 mod eleventy_tables;
+pub mod follow;
 pub mod functions;
 mod loader;
 pub mod locale;

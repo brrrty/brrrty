@@ -1,0 +1,5 @@
+---
+permalink: /nested.xml
+eleventyExcludeFromCollections: true
+---
+{% macro n() %}c{{ "x" | later }}d{% endmacro %}{% macro m() %}a{{ n() }}b{% endmacro %}[{{ m() }}]Z

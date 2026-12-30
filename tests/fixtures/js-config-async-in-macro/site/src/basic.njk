@@ -1,0 +1,5 @@
+---
+permalink: /basic.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m(s) %}<{{ s | later | safe }}>{% endmacro %}[{{ m("q") }}]

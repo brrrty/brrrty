@@ -1,0 +1,5 @@
+---
+permalink: /setifinclude.xml
+eleventyExcludeFromCollections: true
+---
+[{% set z %}a{% if true %}b{% include "inc.njk" %}c{% endif %}d{% endset %}{{ z }}]Z

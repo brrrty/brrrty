@@ -1,0 +1,5 @@
+---
+permalink: /inifsetasync.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% if false %}{% setAsync "q" %}1{% endsetAsync %}{% endif %}{% endif %}d{% endmacro %}[{{ m() }}]Z

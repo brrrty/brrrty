@@ -1,0 +1,5 @@
+---
+permalink: /inelifcond.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if false %}{% elif true %}b{% include "inc.njk" %}c{% elif "x" | later %}{% endif %}d{% endmacro %}[{{ m() }}]Z

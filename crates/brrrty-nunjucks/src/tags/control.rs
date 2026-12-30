@@ -22,7 +22,7 @@ use brrrty_js::Value;
 use crate::compile::{Callbacks, ForStmt, ForTargets};
 use crate::context::{Frame, Scope};
 use crate::jsops::{self, BinOp};
-use crate::render::{R, Renderer, too_many};
+use crate::render::{R, RenderErr, Renderer, too_many};
 use crate::value::Val;
 
 impl Renderer<'_> {
@@ -64,7 +64,7 @@ impl Renderer<'_> {
                         frame.set(name, v, false)?;
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         i += 1;
                         check_count(i, self.engine.item_limit)?;
                     }
@@ -89,7 +89,7 @@ impl Renderer<'_> {
                         let frame = tpl.frame();
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         i += 1;
                         check_count(i, self.engine.item_limit)?;
                     }
@@ -111,7 +111,7 @@ impl Renderer<'_> {
                         frame.set(&names[1], v, false)?;
                         self.loop_bindings(&frame, i, &len)?;
                         self.step()?;
-                        self.exec(&f.body, scope, out)?;
+                        self.arm(&f.body, scope, out)?;
                         check_count(i + 1, self.engine.item_limit)?;
                     }
                 }
@@ -169,6 +169,9 @@ impl Renderer<'_> {
         if waits {
             self.interleaved += 1;
         }
+        // `asyncAll` writes what its items gave only once all of them are done, so a cut
+        // inside one leaves nothing of the loop.
+        let start = out.len();
         let mut i = 0usize;
         loop {
             let values = match &pairs {
@@ -208,7 +211,12 @@ impl Renderer<'_> {
             }
             self.loop_bindings(&frame, i, &len)?;
             self.step()?;
-            self.exec(&f.body, scope, out)?;
+            if let Err(e) = self.arm(&f.body, scope, out) {
+                if callbacks.parallel && matches!(e, RenderErr::Cut) {
+                    out.truncate(start);
+                }
+                return Err(e);
+            }
             i += 1;
             check_count(i, self.engine.item_limit)?;
         }

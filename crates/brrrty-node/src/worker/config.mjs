@@ -1247,10 +1247,12 @@ function configRecorder() {
       const pure = kind === "filter" && flag !== null && typeof flag === "object" && flag.brrrtyPure === true;
       const called = kind === "transform" ? bufferTransform(fn) : method === "addNunjucksAsyncFilter" || (method === "addNunjucksFilter" && flag === true) ? withCallback(fn) : fn;
       if (pure) declaredPure.add(called);
+      // Nunjucks hands such a filter a callback, which it may call before it returns.
+      const callback = kind === "filter" && called !== fn ? { callback: true } : {};
       // 11ty keeps transforms in an object, and its `delayed` bundle swap is a plugin queued
       // before any of the config's, so a transform first added from the queue on runs after it.
       const late = kind === "transform" && pluginsStarted ? { afterDelayedBundles: true } : {};
-      const added = { kind, name: namespaced(name), engine, async: isAsync, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called };
+      const added = { kind, name: namespaced(name), engine, async: isAsync, ...callback, ...(pure ? { brrrtyPure: true } : {}), ...late, fn: called };
       // Where 11ty puts it: only `addFilter` looks at the function, only `addNunjucksFilter` at the flag.
       if (asyncFlag || (engine === "all" ? util.types.isAsyncFunction(fn) : engine === "nunjucks" && flag)) nunjucksAsync.add(added);
       (merged ? addedLate : functions).push(added);
@@ -2981,6 +2983,8 @@ function configRecorder() {
           const zone = values.liquidTimezoneOffset ?? values.dateTimeZone;
           // A preprocessor may put an object of its own in each page's data, after 11ty's merge.
           writesFollowed = major >= 3 && preprocessors === 0;
+          writesTracked = writesFollowed && (followAsked || liquidTags.some((t) => showsWrite(t.fn)) || functions.some((f) => ctxShortcodes.includes(f.name) && showsWrite(f.fn)));
+          if (writesTracked && process.env.BRRRTY_JS_TRACE) process.stderr.write("note: what renders read is tracked\n");
           functions.push({ kind: "liquidRunner", name: "liquid", fn: liquidRunner(lib, liquidTags, functions, directories, major, zone) });
         }
       }

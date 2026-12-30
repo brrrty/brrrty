@@ -1,0 +1,5 @@
+---
+permalink: /inifall.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if true %}b{% include "inc.njk" %}c{% if false %}{% asyncAll i in [1] %}1{% endall %}{% endif %}{% endif %}d{% endmacro %}[{{ m() }}]Z

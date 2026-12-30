@@ -22,6 +22,7 @@ mod parser;
 mod render;
 mod steady;
 mod symbols;
+mod sync_calls;
 mod tags;
 mod tests;
 mod value;

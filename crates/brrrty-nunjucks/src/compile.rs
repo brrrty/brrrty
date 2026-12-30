@@ -27,8 +27,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::ast::{self, BinaryOp, CompareOp, Expr, Literal, Node, Span, UnaryOp};
+use crate::engine::Engine;
 use crate::error::{ErrorKind, Fail};
 use crate::jsops::BinOp;
+use crate::parser::SHORTCODE_PREFIX;
 
 type CRes<T> = Result<T, Fail>;
 
@@ -63,6 +65,16 @@ pub(crate) struct MacroDef {
     pub slots: usize,
     /// A `caller`: it keeps the frame it is called from.
     pub keep_frame: bool,
+    /// Written in a `{% set %}` block (see [`Compiler::in_set`]).
+    pub in_set: bool,
+}
+
+/// The body of an `if`, `elif`, `else` or `for`.
+pub(crate) struct Arm {
+    pub body: Vec<Stmt>,
+    /// Nunjucks compiles the statement with a callback, so what follows it waits for an
+    /// asynchronous call in the body. Otherwise the call ends the body only.
+    pub waits: bool,
 }
 
 /// A JavaScript variable: `up` function scopes out, at `slot`.
@@ -80,8 +92,8 @@ pub(crate) enum Stmt {
     },
     If {
         span: Span,
-        branches: Vec<(E, Vec<Stmt>)>,
-        else_: Option<Vec<Stmt>>,
+        branches: Vec<(E, Arm)>,
+        else_: Option<Arm>,
     },
     For(Box<ForStmt>),
     Set {
@@ -158,7 +170,7 @@ pub(crate) struct ForStmt {
     /// The loop's `len` variable, which keeps its value between runs of
     /// the loop in one function call.
     pub len_slot: usize,
-    pub body: Vec<Stmt>,
+    pub body: Arm,
     pub else_: Option<Vec<Stmt>>,
     /// `Some` for a loop Nunjucks compiles with `_compileAsyncLoop`.
     pub callbacks: Option<Callbacks>,
@@ -310,7 +322,8 @@ const MAX_COMPARISONS: usize = 4096;
 /// The key the compiler binds `super()`'s result under. Not a valid name.
 const SUPER: &str = "\0super";
 
-struct Compiler {
+struct Compiler<'e> {
+    engine: &'e Engine,
     frames: Vec<CFrame>,
     cur: usize,
     /// Slots used by each function being compiled, innermost last.
@@ -318,16 +331,26 @@ struct Compiler {
     open: Vec<(u32, ScopeKind)>,
     next_scope: u32,
     in_block: bool,
+    /// In the body of a `{% set %}` block, which Nunjucks's transformer never sees: no `if` or
+    /// `for` in it is made asynchronous, and no asynchronous filter lifted.
+    in_set: bool,
 }
 
-pub(crate) fn compile(name: &str, path: Option<&str>, nodes: &[Node]) -> CRes<Program> {
+pub(crate) fn compile(
+    name: &str,
+    path: Option<&str>,
+    nodes: &[Node],
+    engine: &Engine,
+) -> CRes<Program> {
     let mut c = Compiler {
+        engine,
         frames: Vec::new(),
         cur: 0,
         fns: Vec::new(),
         open: Vec::new(),
         next_scope: 0,
         in_block: false,
+        in_set: false,
     };
     let mut blocks = Vec::new();
     collect_blocks(nodes, false, &mut blocks);
@@ -518,22 +541,32 @@ fn is_super_call(e: &Expr) -> bool {
 
 /// Whether a `super()` call is anywhere under `n`, nested blocks included.
 fn node_has_super(n: &Node) -> bool {
-    node_any(n, &|_| false, &is_super_call)
+    node_any(n, true, &|_| false, &is_super_call)
 }
 
-/// Whether an `{% asyncAll %}` is anywhere under `n`. Nunjucks's transformer then turns a
-/// `for` around it into `asyncEach` and an `if` into `ifAsync`.
+fn is_async_all(n: &Node) -> bool {
+    matches!(n, Node::For(f) if f.kind == ast::ForKind::AsyncAll)
+}
+
+/// Whether an `{% asyncAll %}` is under `n` where Nunjucks's transformer finds it. It then
+/// turns a `for` around it into `asyncEach` and an `if` into `ifAsync`.
 fn node_has_async_all(n: &Node) -> bool {
-    let is = |n: &Node| matches!(n, Node::For(f) if f.kind == ast::ForKind::AsyncAll);
-    node_any(n, &is, &|_| false)
+    node_any(n, false, &is_async_all, &|_| false)
 }
 
 /// Whether `node` holds of `n` or a statement under it, or `expr` of an expression in one.
-fn node_any(n: &Node, node: &dyn Fn(&Node) -> bool, expr: &dyn Fn(&Expr) -> bool) -> bool {
+/// Unless `all`, it leaves out what Nunjucks's transformer does: the body of a `{% set %}`
+/// block, the cases of a `switch`, and the expressions it lifts no filter out of.
+fn node_any(
+    n: &Node,
+    all: bool,
+    node: &dyn Fn(&Node) -> bool,
+    expr: &dyn Fn(&Expr) -> bool,
+) -> bool {
     if node(n) {
         return true;
     }
-    let nodes_have = |ns: &[Node]| ns.iter().any(|n| node_any(n, node, expr));
+    let nodes_have = |ns: &[Node]| ns.iter().any(|n| node_any(n, all, node, expr));
     let expr_has = |e: &Expr| {
         let mut found = false;
         for_each_child(e, &mut |x| {
@@ -554,33 +587,33 @@ fn node_any(n: &Node, node: &dyn Fn(&Node) -> bool, expr: &dyn Fn(&Expr) -> bool
         }
         Node::For(f) => {
             expr_has(&f.iter)
-                || f.targets.iter().any(expr_has)
+                || (all && f.targets.iter().any(expr_has))
                 || nodes_have(&f.body)
                 || f.else_body.as_deref().is_some_and(nodes_have)
         }
         Node::Set(s) => {
-            s.targets.iter().any(expr_has)
+            (all && s.targets.iter().any(expr_has))
                 || match &s.value {
                     ast::SetValue::Expr(e) => expr_has(e),
-                    ast::SetValue::Capture(c) => nodes_have(&c.body),
+                    ast::SetValue::Capture(c) => all && nodes_have(&c.body),
                 }
         }
         Node::Block(b) => nodes_have(&b.body),
-        Node::Extends(e) => expr_has(&e.template),
-        Node::Include(i) => expr_has(&i.template),
+        Node::Extends(e) => all && expr_has(&e.template),
+        Node::Include(i) => all && expr_has(&i.template),
         Node::Macro(m) => {
-            m.args.positional.iter().any(expr_has)
-                || m.args.keyword.iter().any(|p| expr_has(&p.value))
+            (all && (m.args.positional.iter().any(expr_has)
+                || m.args.keyword.iter().any(|p| expr_has(&p.value))))
                 || nodes_have(&m.body)
         }
-        Node::Import(i) => expr_has(&i.template),
-        Node::FromImport(f) => expr_has(&f.template),
+        Node::Import(i) => all && expr_has(&i.template),
+        Node::FromImport(f) => all && expr_has(&f.template),
         Node::SetAsync(s) => expr_has(&s.name) || nodes_have(&s.body.body),
         Node::Switch(s) => {
-            expr_has(&s.expr)
+            (all && (expr_has(&s.expr)
                 || s.cases
                     .iter()
-                    .any(|c| expr_has(&c.cond) || nodes_have(&c.body))
+                    .any(|c| expr_has(&c.cond) || nodes_have(&c.body))))
                 || s.default.as_deref().is_some_and(nodes_have)
         }
     })
@@ -851,7 +884,7 @@ fn read(toks: Vec<Tok>) -> E {
     r.level(0)
 }
 
-impl Compiler {
+impl Compiler<'_> {
     // ---- scopes and frames ----
 
     fn new_scope(&mut self, kind: ScopeKind) -> u32 {
@@ -995,6 +1028,64 @@ impl Compiler {
         self.region(kind, |c| c.stmts(nodes))
     }
 
+    fn arm(&mut self, kind: ScopeKind, nodes: &[Node], waits: bool) -> CRes<Arm> {
+        Ok(Arm {
+            body: self.body(kind, nodes)?,
+            waits,
+        })
+    }
+
+    /// Whether `n` has in it anything Nunjucks's transformer counts as asynchronous: a filter or shortcode that is, any paired shortcode, `setAsync` and
+    /// `asyncAll`. An include or an import isn't, whatever is in the file.
+    fn is_async_node(&self, n: &Node) -> bool {
+        node_any(
+            n,
+            false,
+            &|n| is_async_all(n) || matches!(n, Node::SetAsync(_)),
+            &|e| self.is_async_call(e),
+        )
+    }
+
+    fn is_async_call(&self, e: &Expr) -> bool {
+        let Expr::Filter { name, .. } = e else {
+            return false;
+        };
+        self.engine.async_calls.contains(name)
+            || name
+                .strip_prefix(SHORTCODE_PREFIX)
+                .and_then(|n| self.engine.shortcodes.get(n))
+                .is_some_and(|tag| tag.end.is_some())
+    }
+
+    fn has_async(&self, nodes: &[Node]) -> bool {
+        nodes.iter().any(|n| self.is_async_node(n))
+    }
+
+    /// Whether each branch of `i`, then its `else`, is in an `if` that Nunjucks makes
+    /// asynchronous. An `elif` is an `if` of its own in the `else` of the one before it, and
+    /// its condition is in that `else` too.
+    fn arms_wait(&self, i: &ast::If) -> Vec<bool> {
+        let mut waits = vec![false; i.branches.len() + 1];
+        if self.in_set {
+            return waits;
+        }
+        let mut later = i.else_body.as_deref().is_some_and(|e| self.has_async(e));
+        for (k, b) in i.branches.iter().enumerate().rev() {
+            later = later || self.has_async(&b.body);
+            waits[k] = later;
+            later = later || self.expr_has_async(&b.cond);
+        }
+        // The `else` belongs to the last `if`.
+        waits[i.branches.len()] = i.branches.len().checked_sub(1).is_some_and(|k| waits[k]);
+        waits
+    }
+
+    fn expr_has_async(&self, e: &Expr) -> bool {
+        let mut found = false;
+        for_each_child(e, &mut |x| found |= self.is_async_call(x));
+        found
+    }
+
     fn node(&mut self, n: &Node) -> CRes<Option<Stmt>> {
         Ok(Some(match n {
             Node::Text(t) if t.text.is_empty() => return Ok(None),
@@ -1009,19 +1100,20 @@ impl Compiler {
                 }
                 // `ifAsync`, around an `asyncAll`: the branches are in a function, and the
                 // rest of the region is in its callback.
-                let callbacks = node_has_async_all(n);
+                let callbacks = !self.in_set && node_has_async_all(n);
+                let waits = self.arms_wait(i);
                 let kind = if callbacks {
                     ScopeKind::Function
                 } else {
                     ScopeKind::Region
                 };
                 let mut branches = Vec::new();
-                for b in &i.branches {
+                for (b, waits) in i.branches.iter().zip(&waits) {
                     let cond = self.expr(&b.cond)?;
-                    branches.push((cond, self.body(kind, &b.body)?));
+                    branches.push((cond, self.arm(kind, &b.body, *waits)?));
                 }
                 let else_ = match &i.else_body {
-                    Some(e) => Some(self.body(kind, e)?),
+                    Some(e) => Some(self.arm(kind, e, waits[i.branches.len()])?),
                     None => None,
                 };
                 if callbacks {
@@ -1034,7 +1126,7 @@ impl Compiler {
                 }
             }
             Node::For(f) => {
-                let callbacks = node_has_async_all(n);
+                let callbacks = is_async_all(n) || (!self.in_set && node_has_async_all(n));
                 Stmt::For(Box::new(self.for_loop(f, callbacks)?))
             }
             Node::Set(s) => self.set(s)?,
@@ -1217,7 +1309,11 @@ impl Compiler {
             } else {
                 ScopeKind::Region
             };
-            let body = self.body(kind, &f.body)?;
+            let waits = callbacks
+                || (!self.in_set
+                    && (self.has_async(&f.body)
+                        || f.else_body.as_deref().is_some_and(|e| self.has_async(e))));
+            let body = self.arm(kind, &f.body, waits)?;
             let callbacks = callbacks.then(|| Callbacks {
                 parallel: f.kind == ast::ForKind::AsyncAll,
                 locals: first_local..*self.fns.last().expect("inside a function"),
@@ -1276,7 +1372,12 @@ impl Compiler {
         }
         let value = match &s.value {
             ast::SetValue::Expr(e) => SetValue::Expr(self.expr(e)?),
-            ast::SetValue::Capture(c) => SetValue::Capture(self.capture(&c.body)?),
+            ast::SetValue::Capture(c) => {
+                let outer = std::mem::replace(&mut self.in_set, true);
+                let body = self.capture(&c.body);
+                self.in_set = outer;
+                SetValue::Capture(body?)
+            }
         };
         Ok(Stmt::Set {
             span: s.span,
@@ -1350,6 +1451,7 @@ impl Compiler {
             body,
             slots: def.slots,
             keep_frame,
+            in_set: self.in_set,
         }))
     }
 

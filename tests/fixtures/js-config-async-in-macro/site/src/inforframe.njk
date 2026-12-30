@@ -1,0 +1,5 @@
+---
+permalink: /inforframe.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}{% for i in [1,2] %}{% if true %}{% set q = i %}{% include "inc.njk" %}{% endif %}{{ q }}{{ loop.index }}{% endfor %}{% endmacro %}[{{ m() }}]Z

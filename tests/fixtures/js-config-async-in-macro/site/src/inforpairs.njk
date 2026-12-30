@@ -1,0 +1,5 @@
+---
+permalink: /inforpairs.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% for k, v in {x: 1, y: 2} %}b{{ k }}{% include "inc.njk" %}c{% endfor %}d{% endmacro %}[{{ m() }}]Z

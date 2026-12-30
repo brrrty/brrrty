@@ -68,7 +68,9 @@ pub fn register_nunjucks_filters(
     for f in js {
         if f.engine != FilterEngine::Liquid {
             engine.register_js_filter(&f.name, shared(&f.name, f.run.clone(), true));
-            if f.is_async {
+            if f.takes_callback {
+                engine.mark_callback_filter(&f.name);
+            } else if f.is_async {
                 engine.mark_async_filter(&f.name);
             }
         }

@@ -1,0 +1,5 @@
+---
+permalink: /rt.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{{ "q" | renderTransforms(page) }}b{% endmacro %}[{{ m() }}]Z
