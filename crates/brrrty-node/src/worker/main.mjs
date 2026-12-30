@@ -6155,6 +6155,8 @@ let callsSince = 0;
 // own, and what it misses is found the same way.
 const COMPARE_SHARE = 0.02;
 let compareMs = 0;
+// The longest of them (`BRRRTY_JS_TRACE`): the last one may go over the limit by as much.
+let longestCompare = 0;
 // The calls since the last walk, and since the prototypes were last compared.
 let unwalked = { calls: [], more: false };
 let uncompared = { calls: [], more: false };
@@ -6226,7 +6228,9 @@ function checkAfterCall(labelOf, key) {
       return;
     }
     uncompared = { calls: [], more: false };
-    compareMs += rawNow() - now;
+    const took = rawNow() - now;
+    compareMs += took;
+    longestCompare = Math.max(longestCompare, took);
   }
   const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
   if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
@@ -10388,6 +10392,10 @@ async function handle(req) {
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
+        if (callsSince > 0) {
+          const us = (ms) => Math.ceil(ms * 1000);
+          process.stderr.write(`note: comparing them took ${us(compareMs)} us, ${us(longestCompare)} us at most at once, of the ${us(rawNow() - callsSince)} us since the first call\n`);
+        }
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);

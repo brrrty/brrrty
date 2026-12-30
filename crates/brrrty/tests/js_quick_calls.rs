@@ -92,9 +92,22 @@ fn the_built_in_prototypes_are_not_compared_after_every_call() {
     let (compared, calls) = counts(&all, "built-in prototypes were compared");
     assert!(calls >= 2000, "{all}");
     assert!(
-        compared * 2 <= calls,
+        compared < calls,
         "compared {compared} times for {calls} calls"
     );
+    // It may take 2% of the time. How many comparisons that is depends on how busy the machine is.
+    let line = all
+        .lines()
+        .find(|l| l.contains("comparing them took"))
+        .unwrap_or_else(|| panic!("no time of the comparisons in the trace:\n{all}"));
+    let us: Vec<u64> = line
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    let [took, longest, since] = us[..] else {
+        panic!("{line}");
+    };
+    assert!(took <= since / 50 + longest + 2, "{line}");
     assert!(page(t.path(), "a").ends_with("<i>1998</i><i>1999</i>"));
 }
 
