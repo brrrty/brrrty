@@ -305,3 +305,90 @@ fn doctor_calls_each_transform_as_often_as_the_build() {
         assert!(doctor.contains(&calls), "{calls}\n{doctor}");
     }
 }
+
+/// The most memory `brrrty build` with `args` had, in MB, on 400 pages of 200 KB that the config's
+/// last transform `t` makes short: 80 MB of text in all.
+#[cfg(target_os = "linux")]
+fn peak(t: &str, args: &[&str]) -> (u64, String) {
+    const PAGES: usize = 400;
+    let t = site(&format!(
+        r#"  eleventyConfig.addShortcode("mark", () => "");
+  eleventyConfig.addTransform("short", {t});"#
+    ));
+    for n in 0..PAGES {
+        let page = format!("---\nlayout: l.njk\nn: {n}\n---\nx");
+        fs::write(t.path().join(format!("src/p{n:02}.njk")), page).unwrap();
+    }
+    let long = "<p>a line the last transform takes out</p>\n".repeat(200 * 1024 / 43);
+    let layout = format!("{{% mark %}}<p>{{{{ n }}}}</p>{long}");
+    fs::write(t.path().join("src/_includes/l.njk"), layout).unwrap();
+    let log = fs::File::create(t.path().join("log")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .args(args)
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .expect("run brrrty");
+    let mut most = 0;
+    let status = loop {
+        let now = fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap_or_default();
+        let kb = now.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let kb = kb.and_then(|l| l.trim().trim_end_matches(" kB").parse::<u64>().ok());
+        most = most.max(kb.unwrap_or(0) / 1024);
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let all = fs::read_to_string(t.path().join("log")).unwrap();
+    assert!(status.success(), "{all}");
+    for n in 0..PAGES {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{n:02}/index.html"))).unwrap();
+        assert_eq!(page, format!("<p>{n}</p>"), "page {n}\n{all}");
+    }
+    (most, all)
+}
+
+/// Where the transforms aren't run ahead, no page waits for the others' layouts with its text (#1329).
+#[cfg(target_os = "linux")]
+#[test]
+fn pages_the_check_leaves_out_are_not_all_in_memory_at_once() {
+    if !has_node() {
+        return;
+    }
+    let short = "(content) => content.slice(0, content.indexOf(\"</p>\") + 4)";
+    let (without, _) = peak(short, &["--no-order-check"]);
+    let (with, all) = peak(short, &[]);
+    assert!(!all.contains(AHEAD), "{all}");
+    assert!(
+        with < without + 40,
+        "{with} MB, {without} MB without the check\n{all}"
+    );
+}
+
+/// Where they are, the replays aren't sent all the pages' texts at once, a copy for each (#1329).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_replays_are_not_sent_every_page_at_once() {
+    if !has_node() {
+        return;
+    }
+    let short = "(content) => {
+    const short = content.slice(0, content.indexOf(\"</p>\") + 4);
+    kept.set(short, true);
+    return short;
+  }";
+    let (without, _) = peak(short, &["--no-order-check"]);
+    let (with, all) = peak(short, &[]);
+    assert!(all.contains(AHEAD), "{all}");
+    assert!(!all.contains(AFRESH), "{all}");
+    println!("{with} MB, {without} MB without the check");
+    assert!(
+        with < without + 240,
+        "{with} MB, {without} MB without the check\n{all}"
+    );
+}
