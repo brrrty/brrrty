@@ -2202,8 +2202,7 @@ fn a_page_after_a_refused_read_of_collections_through_an_item_is_refused() {
         assert_eq!(page("b"), None, "{first}: {out}");
         assert_eq!(page("c").as_deref(), Some("3"), "{first}: {out}");
         assert!(
-            out.contains(&format!("src/{first} changed it"))
-                || out.contains(&format!("src/{first} may have changed")),
+            out.contains(&format!("src/{first} may have changed")),
             "{first}: {out}"
         );
     }

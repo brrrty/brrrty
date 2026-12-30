@@ -7691,48 +7691,54 @@ fn build_once(
                 .iter()
                 .filter(|c| c.page != i)
                 .find_map(|call| {
-                    // A reorder leaves the length, so a page that reads no more than that of a
-                    // list 11ty may have reordered is written.
-                    let past_length =
-                        |n: &str| content_reads(n) && !(call.unseen && only_the_length(i, n));
-                    let content = View {
-                        reads: &past_length,
-                        ..content
-                    };
                     let content = may_follow(i, call.page).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
-                    let what = views.find_map(|view| {
+                    let the_collection = |name: &str| {
+                        let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
+                        let how = if reads {
+                            "this page reads"
+                        } else {
+                            "the data of this page holds"
+                        };
+                        format!("{how} the collection `{name}`")
+                    };
+                    let changed = views.find_map(|view| {
                         let name = call.names.iter().find(|n| reach.shows_collection(view, n));
                         if let Some(name) = name {
-                            let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
-                            let how = if reads {
-                                "this page reads"
-                            } else {
-                                "the data of this page holds"
-                            };
-                            return Some(format!("{how} the collection `{name}`"));
+                            return Some(the_collection(name));
                         }
                         let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
                         list.then(|| "this page reads a list from another page's data".to_string())
+                    });
+                    if let Some(what) = changed {
+                        return Some((call, what, true));
+                    }
+                    // A reorder leaves the length, so a page that reads no more than that of a
+                    // list 11ty may have reordered is written.
+                    let past_length = |n: &str| content_reads(n) && !only_the_length(i, n);
+                    let content = content.map(|view| View {
+                        reads: &past_length,
+                        ..*view
+                    });
+                    let mut views = content.iter().chain(layouts.as_ref());
+                    let name = views.find_map(|view| {
+                        let mut names = call.may_have.iter();
+                        names.find(|n| reach.shows_collection(view, n))
                     })?;
-                    Some((call, what))
+                    Some((call, the_collection(name), false))
                 });
-            if let Some((call, what)) = hit {
+            if let Some((call, what, known)) = hit {
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
                         "{what}, and {} {} it with {} ({}), which 11ty then shows to the pages after it: {}",
                         prepared[call.page].source.shown.display(),
-                        if call.unseen {
-                            "may have changed"
-                        } else {
-                            "changed"
-                        },
+                        if known { "changed" } else { "may have changed" },
                         call.function.as_deref().unwrap_or("a function"),
-                        if call.unseen {
-                            "it was refused where 11ty hands it `collections`"
-                        } else {
+                        if known {
                             "it sorts or changes the list it is given"
+                        } else {
+                            "it was refused where 11ty hands it `collections`"
                         },
                         call.why
                     ),

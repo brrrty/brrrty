@@ -28,8 +28,9 @@ pub(crate) struct Change {
     pub lists: Vec<List>,
     /// It changed something that isn't known.
     pub anywhere: bool,
-    /// It was stopped before it could change anything in `names`, which 11ty's may have.
-    pub unseen: bool,
+    /// The collections 11ty's call may have gone on to change, where Brrrty stopped it. What it is
+    /// known to have changed is in `names`, whether or not it is here too.
+    pub may_have: BTreeSet<String>,
     /// The lists and objects it changed that pages may have in their data.
     pub values: Vec<Changed>,
     pub dates: Vec<ChangedDate>,
@@ -576,13 +577,13 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             names: BTreeSet::new(),
             lists: Vec::new(),
             anywhere: w.other,
-            unseen: w.every_collection,
+            may_have: BTreeSet::new(),
             values: Vec::new(),
             dates: Vec::new(),
         };
         if w.every_collection {
             let all = shared.collections.into_iter().flat_map(|c| c.keys());
-            change.names.extend(all.cloned());
+            change.may_have.extend(all.cloned());
         }
         for time in w.dates {
             let mut date = ChangedDate {
@@ -666,6 +667,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             || !c.values.is_empty()
             || !c.dates.is_empty()
             || !c.names.is_empty()
+            || !c.may_have.is_empty()
             || !c.lists.is_empty()
     });
     out
