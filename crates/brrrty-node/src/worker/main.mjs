@@ -11269,6 +11269,8 @@ function endRequest(req, run, reply) {
   const { lost, onto } = s;
   s.lost = null;
   s.onto = null;
+  const changed = lost?.changedLists?.();
+  if (changed?.length) reply.changedLists = changed;
   if (!REPLAY_ROLE && onto !== null && onto.log.length) reply.wroteOnto = wroteOnto(onto);
   if (lost !== null && lost.log.length) {
     const succeeded = gaveValue(reply);

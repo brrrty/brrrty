@@ -1491,7 +1491,9 @@ fn js_collection(
     stopped: Option<std::sync::Arc<brrrty_core::StoppedCallbacks>>,
 ) -> brrrty_core::CollectionFn {
     use brrrty_core::{CollectionError, CollectionFailure, codes};
-    use brrrty_js::functions::{Settle, This, note_lost_writes, take_lost_writes};
+    use brrrty_js::functions::{
+        Settle, This, note_lost_writes, take_changed_lists, take_lost_writes,
+    };
     let (name, shown) = (name.to_string(), shown.to_path_buf());
     let of = name.clone();
     /// Which call of the callback this is.
@@ -1706,31 +1708,43 @@ fn js_collection(
         let _collection = brrrty_js::functions::CollectionGuard::enter();
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
+        take_changed_lists();
         if let Some(s) = stopped.as_ref().filter(|s| s.learns(&of)) {
             // In the place of the call 11ty makes, so it finds what 11ty's does. No page is made of
             // this pass.
             let result = call(input, Call::Writes);
             let lost = take_lost_writes();
-            s.learned(&of, &lost);
-            return result.map_err(|why| CollectionError { why, lost });
+            let changed_lists = take_changed_lists();
+            s.learned(&of, &lost, &changed_lists);
+            return result.map_err(|why| CollectionError {
+                why,
+                lost,
+                changed_lists,
+            });
         }
         let mut was_stopped = false;
         let result = attempt(&call, input, &mut was_stopped);
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let mut lost = take_lost_writes();
+        // A result that is taken carries the new order of each list itself.
+        let mut changed_lists = take_changed_lists();
         // The callback didn't get to all it writes, and 11ty runs all of it.
         if let Some(s) = stopped.as_ref().filter(|_| was_stopped && result.is_err()) {
             lost.extend(s.stopped(&of, input.pages.len()));
+            changed_lists.extend(s.changed_lists(&of));
         }
         result.map_err(|why| CollectionError {
             why: match why {
                 // A call that lost writes did more than list pages.
-                CollectionFailure::OnlyTheList(p, _) if !lost.is_empty() => {
+                CollectionFailure::OnlyTheList(p, _)
+                    if !lost.is_empty() || !changed_lists.is_empty() =>
+                {
                     CollectionFailure::Failed(p)
                 }
                 why => why,
             },
             lost,
+            changed_lists,
         })
     };
     std::sync::Arc::new(run)
