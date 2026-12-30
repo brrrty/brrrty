@@ -1377,3 +1377,37 @@ fn the_sites_liquidjs_gets_the_filters_that_won() {
     assert!(ok, "{text}");
     assert_eq!(s.page("l/index.html"), "tag later:/a/ https://x.org/");
 }
+
+/// How many times a build of `s` told the worker a render was over, and what it said.
+fn renders_ended(s: &Site, modules: &Path) -> (bool, String) {
+    std::os::unix::fs::symlink(modules, s.0.path().join("node_modules")).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(s.0.path())
+        .args(["build", "--input", "src"])
+        .env_remove("BRRRTY_NODE")
+        .env_remove("SOURCE_DATE_EPOCH")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let text = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.success(), "{text}");
+    (text.contains("renderOver: "), text)
+}
+
+/// What a template rendered in Node gives back is Brrrty's own: no later call of the page can
+/// change anything in it, so there is nothing to compare when the render is over (#1161).
+#[test]
+fn a_template_rendered_in_node_costs_one_request() {
+    let Some(m) = packages() else { return };
+    let s = Site::new(
+        HI,
+        "",
+        &[
+            ("a.liquid", "<{% hi %}>"),
+            ("b.liquid", "<{% hi %}{% assign x = 1 %}>"),
+        ],
+    );
+    let (ended, text) = renders_ended(&s, &m);
+    assert!(!ended, "{text}");
+    assert_eq!(s.page("a/index.html"), "<HI>");
+}
