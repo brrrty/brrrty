@@ -395,6 +395,8 @@ pub struct ConfigOptions {
     pub js_events: Option<JsEvents>,
     /// Set where the config registered no handler as it loaded (`js_events` is `None`).
     pub js_late_events: Option<JsLateEvents>,
+    /// The JS config's collection callbacks that Brrrty stops.
+    pub js_stopped: std::sync::Arc<StoppedCallbacks>,
     /// The Node that loaded the JS config, when it did.
     pub js_started: Option<StartedJs>,
     /// The 11ty config file the JS config loaded, from the project folder.
@@ -1270,6 +1272,89 @@ impl std::fmt::Debug for ConfigCollection {
         f.debug_struct("ConfigCollection")
             .field("name", &self.name)
             .finish_non_exhaustive()
+    }
+}
+
+/// What the collection callbacks that Brrrty stops would have written onto the pages.
+///
+/// A callback that asks for a list Brrrty can't give is stopped there, and 11ty runs all of it. What
+/// it would have written is learned from a call 11ty doesn't make, and what that call leaves in the
+/// config's own variables must reach no other. So it is made in a pass of its own, which gives no
+/// pages: the build then starts over with the config loaded again, and only the keys are kept.
+///
+/// A build with such a callback has three passes, however many there are: one finds them, the next
+/// runs each of them to its end in the place 11ty calls it, and the last is the build.
+#[derive(Debug, Default)]
+pub struct StoppedCallbacks(std::sync::Mutex<Stopped>);
+
+#[derive(Debug, Default)]
+struct Stopped {
+    /// This pass is the one that runs them to their end.
+    learning: bool,
+    /// Those stopped whose writes aren't known yet.
+    found: std::collections::BTreeSet<String>,
+    /// The keys each writes, and whether each is one of the page's `data`.
+    keys: std::collections::BTreeMap<String, std::collections::BTreeSet<(bool, String)>>,
+}
+
+impl StoppedCallbacks {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Stopped> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A build begins: what an earlier one learned may not hold any more.
+    pub(crate) fn begin(&self) {
+        *self.lock() = Stopped::default();
+    }
+
+    /// Whether collection `name` is to be called only for what it writes.
+    pub fn learns(&self, name: &str) -> bool {
+        let s = self.lock();
+        s.learning && s.found.contains(name)
+    }
+
+    /// Collection `name`, called for what it writes, wrote these.
+    pub fn learned(&self, name: &str, wrote: &[brrrty_js::functions::LostWrite]) {
+        let mut s = self.lock();
+        let keys = s.keys.entry(name.to_string()).or_default();
+        keys.extend(wrote.iter().map(|w| (w.in_data, w.key.clone())));
+    }
+
+    /// Collection `name` was stopped, over so many `pages`: what it would have written, on each of
+    /// them, as Brrrty can't tell which pages a list it doesn't have holds, or where.
+    pub fn stopped(&self, name: &str, pages: usize) -> Vec<brrrty_js::functions::LostWrite> {
+        let mut s = self.lock();
+        let Some(keys) = s.keys.get(name) else {
+            s.found.insert(name.to_string());
+            return Vec::new();
+        };
+        let on = |page| {
+            keys.iter()
+                .map(move |(in_data, key)| brrrty_js::functions::LostWrite {
+                    page,
+                    in_data: *in_data,
+                    key: key.clone(),
+                    inside: Vec::new(),
+                })
+        };
+        (0..pages).flat_map(on).collect()
+    }
+
+    /// The collections are made. Whether the build has to start over: to learn what a callback
+    /// writes, or because this pass was for that. Each time but the first knows of more callbacks,
+    /// so this ends.
+    pub(crate) fn start_over(&self) -> bool {
+        let mut s = self.lock();
+        if s.learning {
+            s.learning = false;
+            // One that wasn't called this time writes nothing.
+            for name in std::mem::take(&mut s.found) {
+                s.keys.entry(name).or_default();
+            }
+            return true;
+        }
+        s.learning = !s.found.is_empty();
+        s.learning
     }
 }
 

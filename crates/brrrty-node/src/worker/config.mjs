@@ -1946,10 +1946,16 @@ function configRecorder() {
     // Notes what the collection returned, to see a later callback change a list in it.
     const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = []) {
+      // A call made only for what it writes, in a build that is thrown away (see `StoppedCallbacks`
+      // in Brrrty): the callback was stopped where it asked for a list Brrrty can't give, and 11ty
+      // runs all of it. It is given the list as it stands, so that what it writes is known (see
+      // `noteLost`), and fails at its end, so nothing of it is taken.
+      const forWrites = trial === "writes";
       // The refusal of a call whose answer Brrrty can't give: it is the callback's result even when
       // the callback catches it, or throws another error for it.
       let orderAsked = null;
       const refuseOrder = (why) => {
+        if (forWrites) return;
         orderAsked ??= new Error(why);
         throw orderAsked;
       };
@@ -2020,6 +2026,7 @@ function configRecorder() {
         failed(e);
       }
       const check = (value) => {
+        if (forWrites) failed(new Error("this call was made only for what it writes"));
         if (orderAsked) failed(orderAsked);
         // As 11ty's did, so what is noted is all it wrote.
         if (!trial && S().refusedInCall === null) S().lost.ended = true;
@@ -2137,7 +2144,7 @@ function configRecorder() {
       return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
-    functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn) });
+    functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn), mayWrite: mayWriteOntoPages(fn) });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
   // template; `compile(content, inputPath)` makes its render function. The extension is

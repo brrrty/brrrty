@@ -4280,8 +4280,11 @@ fn build_in_pool(
     let files = RerunFiles(opts.root_dir().ok());
     // Whether this run could begin: a later one starts with the config loaded again.
     let mut begun = Ok(());
+    let stopped = &opts.config.js_stopped;
+    stopped.begin();
     loop {
         let mut again = Vec::new();
+        let mut learns = false;
         // A build the replay check found order-dependent runs again with
         // one render thread, so the pages' calls come in 11ty's order.
         let serial = opts
@@ -4303,7 +4306,7 @@ fn build_in_pool(
                         mode,
                         &found,
                         &mut again,
-                        (&rerun, &begun),
+                        (&rerun, &begun, &mut learns),
                     )
                 }),
                 Err(_) => build_once(
@@ -4313,7 +4316,7 @@ fn build_in_pool(
                     mode,
                     &found,
                     &mut again,
-                    (&rerun, &begun),
+                    (&rerun, &begun, &mut learns),
                 ),
             }
         } else {
@@ -4324,9 +4327,18 @@ fn build_in_pool(
                 mode,
                 &found,
                 &mut again,
-                (&rerun, &begun),
+                (&rerun, &begun, &mut learns),
             )
         };
+        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`).
+        if learns {
+            crate::trace::note(|| {
+                "the build is made again: a collection callback that Brrrty stops may write onto pages"
+                    .into()
+            });
+            begun = files.again(opts);
+            continue;
+        }
         if reruns < MAX_RERUNS && rerun.swap(false, std::sync::atomic::Ordering::SeqCst) {
             reruns += 1;
             begun = files.again(opts);
@@ -4415,8 +4427,13 @@ fn build_once(
     mode: Mode,
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
-    // The runtime's ask for another pass, and whether this pass could begin.
-    (rerun, begun): (&Arc<std::sync::atomic::AtomicBool>, &Result<(), String>),
+    // The runtime's ask for another pass, whether this pass could begin, and what is set when it was
+    // only for what the config's collection callbacks write.
+    (rerun, begun, learns): (
+        &Arc<std::sync::atomic::AtomicBool>,
+        &Result<(), String>,
+        &mut bool,
+    ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
     brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
@@ -5793,6 +5810,11 @@ fn build_once(
                 Ok(items)
             },
         );
+        // The runtime's own ask for another pass comes first: it ended this one.
+        if !rerun.load(std::sync::atomic::Ordering::SeqCst) && opts.config.js_stopped.start_over() {
+            *learns = true;
+            return report;
+        }
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
         }
@@ -7006,6 +7028,7 @@ fn build_once(
                     why: why.to_string(),
                     function: None,
                     handed: Vec::new(),
+                    every_collection: false,
                     values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
                     dates: Vec::new(),
                     other: false,
@@ -7692,29 +7715,53 @@ fn build_once(
                 .find_map(|call| {
                     let content = may_follow(i, call.page).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
-                    let what = views.find_map(|view| {
+                    let the_collection = |name: &str| {
+                        let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
+                        let how = if reads {
+                            "this page reads"
+                        } else {
+                            "the data of this page holds"
+                        };
+                        format!("{how} the collection `{name}`")
+                    };
+                    let changed = views.find_map(|view| {
                         let name = call.names.iter().find(|n| reach.shows_collection(view, n));
                         if let Some(name) = name {
-                            let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
-                            let how = if reads {
-                                "this page reads"
-                            } else {
-                                "the data of this page holds"
-                            };
-                            return Some(format!("{how} the collection `{name}`"));
+                            return Some(the_collection(name));
                         }
                         let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
                         list.then(|| "this page reads a list from another page's data".to_string())
+                    });
+                    if let Some(what) = changed {
+                        return Some((call, what, true));
+                    }
+                    // A reorder leaves the length, so a page that reads no more than that of a
+                    // list 11ty may have reordered is written.
+                    let past_length = |n: &str| content_reads(n) && !only_the_length(i, n);
+                    let content = content.map(|view| View {
+                        reads: &past_length,
+                        ..*view
+                    });
+                    let mut views = content.iter().chain(layouts.as_ref());
+                    let name = views.find_map(|view| {
+                        let mut names = call.may_have.iter();
+                        names.find(|n| reach.shows_collection(view, n))
                     })?;
-                    Some((call, what))
+                    Some((call, the_collection(name), false))
                 });
-            if let Some((call, what)) = hit {
+            if let Some((call, what, known)) = hit {
                 let problem = Problem::error(
                     codes::DATA_UNSUPPORTED,
                     format!(
-                        "{what}, and {} changed it with {} (it sorts or changes the list it is given), which 11ty then shows to the pages after it: {}",
+                        "{what}, and {} {} it with {} ({}), which 11ty then shows to the pages after it: {}",
                         prepared[call.page].source.shown.display(),
+                        if known { "changed" } else { "may have changed" },
                         call.function.as_deref().unwrap_or("a function"),
+                        if known {
+                            "it sorts or changes the list it is given"
+                        } else {
+                            "it was refused where 11ty hands it `collections`"
+                        },
                         call.why
                     ),
                 )
