@@ -1258,6 +1258,84 @@ function givesNewList(fn) {
   return new RegExp(String.raw`^(?:(?:\( \$0 \)|\$0) => (?:${call}|${body})|function (?:\w+ )?\( \$0 \) ${body})$`).test(text);
 }
 
+// The members a collection callback may call and still write nothing onto its pages: each gives a new
+// list or a value, and changes nothing. `sort` and `reverse` change the list they are called on, so
+// that has to be a new one.
+const WRITES_NOTHING = new Set([
+  "getAll", "getAllSorted", "getFilteredByGlob", "getFilteredByTag", "getFilteredByTags", "getSortedByDate",
+  "filter", "map", "flatMap", "slice", "concat", "some", "every", "find", "findIndex", "forEach", "includes", "indexOf", "join",
+  "startsWith", "endsWith", "localeCompare", "toLowerCase", "toUpperCase", "trim", "split", "getTime", "valueOf", "getFullYear", "getMonth", "getDate",
+]);
+const GIVES_NEW_LIST = new Set(["getAll", "getAllSorted", "getFilteredByGlob", "getFilteredByTag", "getFilteredByTags", "getSortedByDate", "filter", "map", "flatMap", "slice", "concat", "split", "sort", "reverse"]);
+const TAKES_FUNCTION = new Set(["filter", "map", "flatMap", "some", "every", "find", "findIndex", "forEach", "sort"]);
+const TAKES_PARENS = new Set(["if", "for", "while", "switch", "return", "typeof", "in", "of", "case", "else", "function"]);
+
+// Whether a collection callback may write onto the pages it is given, as far as its text tells:
+// false only when it assigns to nothing but plain names, deletes nothing, and calls nothing but the
+// members above. (A getter of the site's that writes when it is read isn't looked for.)
+function mayWriteOntoPages(fn) {
+  if (typeof fn !== "function") return true;
+  const text = Function.prototype.toString.call(fn);
+  // A bound function's says nothing.
+  if (/\{\s*\[native code\]\s*\}$/.test(text)) return true;
+  const tokens = pureTokens(text);
+  if (tokens === null) return true;
+  const is = (k, v) => tokens[k] !== undefined && tokens[k].t === "p" && tokens[k].v === v;
+  const word = (k, ...vs) => tokens[k] !== undefined && tokens[k].t === "id" && !isMember(tokens, k) && vs.includes(tokens[k].v);
+  const plainName = (k) => tokens[k] !== undefined && tokens[k].t === "id" && !isMember(tokens, k);
+  // Whether the value that ends at `k` is a list nothing else holds.
+  const newList = (k) => {
+    const open = pureOpener(tokens, k);
+    if (open < 0) return false;
+    if (is(k, "]")) return !endsValue(tokens, open - 1);
+    return is(k, ")") && isMember(tokens, open - 1) && GIVES_NEW_LIST.has(tokens[open - 1].v);
+  };
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.t === "id") {
+      if (word(k, "delete", "eval", "import", "new", "with", "class", "super", "this", "arguments")) return true;
+      // A loop may assign what it goes over to anything.
+      if (word(k, "for") && !word(k + 2, "const", "let", "var")) return true;
+      continue;
+    }
+    // A template with a tag is a call.
+    if (t.t === "x") {
+      if (t.v === "s" && k > 0 && !is(k - 1, "+") && endsValue(tokens, k - 1) && !(plainName(k - 1) && TAKES_PARENS.has(tokens[k - 1].v))) return true;
+      continue;
+    }
+    if (ASSIGN_OPS.has(t.v)) {
+      // `++` may belong to what comes after it.
+      const steps = t.v === "++" || t.v === "--";
+      if (plainName(k - 1) && !(steps && tokens[k + 1]?.t === "id")) continue;
+      // The pattern of a declaration, unless a default or a member hides in it.
+      const open = t.v === "=" && k > 0 && isClose(tokens[k - 1]) ? pureOpener(tokens, k - 1) : -1;
+      if (open < 1 || !word(open - 1, "const", "let", "var")) return true;
+      continue;
+    }
+    if (t.v !== "(" || k === 0) continue;
+    // `a?.(b)`.
+    if (is(k - 1, "?.")) return true;
+    if (!endsValue(tokens, k - 1)) continue;
+    if (!isMember(tokens, k - 1)) {
+      if (tokens[k - 1].t === "id" && TAKES_PARENS.has(tokens[k - 1].v)) continue;
+      // The parameters of a named function.
+      if (word(k - 2, "function")) continue;
+      return true;
+    }
+    const method = tokens[k - 1].v;
+    if (isPatched(method)) return true;
+    if (method === "sort" || method === "reverse") {
+      if (!newList(k - 3)) return true;
+    } else if (!WRITES_NOTHING.has(method)) return true;
+    // A function that isn't written here is the site's, and gets the pages.
+    if (TAKES_FUNCTION.has(method) && !is(k + 1, ")") && !word(k + 1, "function")) {
+      const last = is(k + 1, "(") ? pureClose(tokens, k + 1) : k + 1;
+      if (last < 0 || !is(last + 1, "=>")) return true;
+    }
+  }
+  return false;
+}
+
 // What `onlyListsPages` lets a callback read of a page, all values Brrrty sets, besides its `data`.
 // Those that are a text (or `false`, or nothing) are told from `date`, an object.
 const PAGE_TEXTS = new Set(["url", "inputPath", "outputPath", "fileSlug", "filePathStem"]);
