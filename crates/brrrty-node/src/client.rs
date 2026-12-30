@@ -18,7 +18,7 @@ use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
     JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep, PathPart,
-    Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, Waited,
+    Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, ThisReads, Waited,
 };
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
@@ -4253,6 +4253,10 @@ impl Worker {
 impl Worker {
     /// The names the worker says `f` reads of `what`.
     fn names_read(&mut self, f: FnHandle, what: &str) -> Option<Vec<String>> {
+        texts(&self.what_read(f, what)?)
+    }
+
+    fn what_read(&mut self, f: FnHandle, what: &str) -> Option<Value> {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{},\"{what}\":true", f.0);
         });
@@ -4260,15 +4264,18 @@ impl Worker {
         else {
             return None;
         };
-        let Value::Array(names) = d.value else {
-            return None;
-        };
-        let name = |v: &Value| {
-            let Value::String(s) = v else { return None };
-            Some(s.to_string())
-        };
-        names.iter().map(name).collect()
+        Some(d.value)
     }
+}
+
+/// The texts of `v`, a list of them.
+fn texts(v: &Value) -> Option<Vec<String>> {
+    let Value::Array(texts) = v else { return None };
+    let text = |v: &Value| {
+        let Value::String(s) = v else { return None };
+        Some(s.to_string())
+    };
+    texts.iter().map(text).collect()
 }
 
 impl JsRuntime for Worker {
@@ -4494,8 +4501,27 @@ impl JsRuntime for Worker {
         self.order_check
     }
 
-    fn reads_of_this(&mut self, f: FnHandle) -> Option<Vec<String>> {
-        self.names_read(f, "ofThis")
+    fn reads_of_this(&mut self, f: FnHandle) -> Option<ThisReads> {
+        // The names alone, or with the arguments it takes keys from (see `repeatable` in pure.mjs).
+        let value = self.what_read(f, "ofThis")?;
+        let Value::Object(reads) = &value else {
+            return Some(ThisReads {
+                names: texts(&value)?,
+                ..ThisReads::default()
+            });
+        };
+        let Value::Array(keys) = reads.get("keys")? else {
+            return None;
+        };
+        let at = |v: &Value| {
+            let Value::Number(n) = v else { return None };
+            Some(*n as usize)
+        };
+        Some(ThisReads {
+            names: texts(reads.get("names")?)?,
+            keys: keys.iter().map(at).collect::<Option<_>>()?,
+            not: texts(reads.get("not")?)?.into_iter().collect(),
+        })
     }
 
     fn reads_of_ctx(&mut self, f: FnHandle) -> Option<Vec<String>> {
@@ -5647,19 +5673,19 @@ fn read_frames_to(
             None if !decode_ok && kind != "q" => {
                 parse_head(body.as_bytes()).map(|head| (head, None))
             }
-            None if let Some((head, ok)) = plain_reply(body.as_bytes()) => {
-                parse_reply(&head).map(|head| (head, Some(ok)))
-            }
-            None => parse_reply(body.as_bytes()).map(|mut head| {
-                let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-                let ok = match plain.take() {
-                    Some(text) => Some(Ok(plain_text(text))),
-                    None => value.as_ref().map(|v| {
-                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
-                    }),
-                };
-                (head, ok)
-            }),
+            None => match plain_reply(body.as_bytes()) {
+                Some((head, ok)) => parse_reply(&head).map(|head| (head, Some(ok))),
+                None => parse_reply(body.as_bytes()).map(|mut head| {
+                    let value = head.as_object_mut().and_then(|o| o.remove("ok"));
+                    let ok = match plain.take() {
+                        Some(text) => Some(Ok(plain_text(text))),
+                        None => value.as_ref().map(|v| {
+                            decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                        }),
+                    };
+                    (head, ok)
+                }),
+            },
         };
         if let (BodyAt::Here(_, Some(slot)), Ok((head, ok))) = (body_at, &read) {
             large.insert(slot, Large::new(&body, head, ok));

@@ -38,7 +38,8 @@ The fields of \`brrrty doctor --json\`, held by \`x.rs::y\`.
 
 ## Supported versions
 
-- **Node:** Node 18 or later.
+- **11ty:** 3.1.8. Also 2.0.1.
+- **Node:** Node 18 or later. The output promise is for the current releases of Node 22 and 24, which CI uses.
 - **Platforms:** \`linux-x64\`, \`darwin-arm64\`.
 `;
 
@@ -73,9 +74,9 @@ function repository(t, version = '1.2.3') {
   write('CHANGELOG.md', '# Changelog\n');
   commit('first');
   git('tag', `v${version}`);
-  const release = (next, lines) => {
+  const release = (next, lines, date = '2027-01-01') => {
     setVersion(next);
-    write('CHANGELOG.md', `# Changelog\n\n## ${next} - 2027-01-01\n\n${lines.join('\n')}\n\n## ${version} - 2026-01-01\n\n- Removed: old news (#7).\n`);
+    write('CHANGELOG.md', `# Changelog\n\n## ${next} - ${date}\n\n${lines.join('\n')}\n\n## ${version} - 2026-01-01\n\n- Removed: old news (#7).\n`);
     commit(`chore: release ${next} (#99)`);
   };
   const problems = (labelled = [], options = {}) =>
@@ -166,11 +167,83 @@ test('from 1.0 an interface only goes in a new major version', (t) => {
   assert.deepEqual(r.problems(), []);
 });
 
-test('from 1.0 a platform may go in any release that says so', (t) => {
+/** A release of `version` with `changelog` as what the tagged releases before it said. */
+function announced(t, changelog, version = '1.2.3') {
+  const r = repository(t, version);
+  r.write('CHANGELOG.md', `# Changelog\n\n## ${version} - 2026-01-01\n\n${changelog}\n`);
+  r.commit('docs: announce (#6)');
+  r.git('tag', '-f', `v${version}`);
+  return r;
+}
+
+for (const [what, page, name] of [
+  ['a platform', without(', `darwin-arm64`'), 'platform darwin-arm64'],
+  ['the oldest Node', PAGE.replace('Node 18 or', 'Node 20 or'), 'Node 18'],
+  ['a Node version of the output promise', PAGE.replace('Node 22 and 24', 'Node 24'), 'output on Node 22'],
+]) {
+  test(`from 1.0 ${what} goes in a minor release, announced before`, (t) => {
+    const lines = [`- Removed: \`${name}\` (#7).`];
+    const drop = (r, version) => {
+      r.write('site/docs/stability.md', page);
+      r.commit('feat: drop it (#7)');
+      // After the end of life of every Node version here.
+      r.release(version, lines, '2028-05-01');
+      return r.problems();
+    };
+    const early = `- Will remove: \`${name}\` (#6).`;
+    assert.deepEqual(drop(announced(t, early), '1.3.0'), []);
+    assert.deepEqual(drop(announced(t, early), '2.0.0'), []);
+    assert.deepEqual(drop(announced(t, early), '1.2.4'), [`${name} is gone, which the patch release 1.2.4 may not do`]);
+    assert.deepEqual(drop(announced(t, '- Nothing.'), '1.3.0'), [
+      `${name} is gone, and no release before 1.3.0 had a "- Will remove: " line naming \`${name}\``,
+    ]);
+  });
+}
+
+test('an announcement in the release that drops it is too late', (t) => {
   const r = repository(t);
   r.write('site/docs/stability.md', without(', `darwin-arm64`'));
   r.commit('feat: drop it (#7)');
-  r.release('1.2.4', ['- Removed: `platform darwin-arm64` (#7).']);
+  r.release('1.3.0', ['- Will remove: `platform darwin-arm64`.', '- Removed: `platform darwin-arm64` (#7).']);
+  assert.equal(r.problems().length, 1);
+});
+
+test('before 1.0 support ends in any release that says so', (t) => {
+  const r = repository(t, '0.2.3');
+  r.write('site/docs/stability.md', PAGE.replace('Node 18 or', 'Node 24 or').replace('3.1.8', '3.2.0'));
+  r.commit('feat!: drop it (#7)');
+  r.release('0.2.4', ['- Removed: `Node 18`.']);
+  assert.deepEqual(r.problems(), []);
+});
+
+test('from 1.0 a Node version stays until its end of life', (t) => {
+  const r = announced(t, '- Will remove: `Node 18`.');
+  r.write('site/docs/stability.md', PAGE.replace('Node 18 or', 'Node 23 or'));
+  r.commit('feat: drop it (#7)');
+  // Node 18 to 21 have ended, 22 has not.
+  r.release('1.3.0', ['- Removed: `Node 18`.'], '2027-04-29');
+  assert.deepEqual(r.problems(), ['Node 22 is dropped before its end of life, 2027-04-30']);
+  r.release('1.3.0', ['- Removed: `Node 18`.'], '2027-04-30');
+  assert.deepEqual(r.problems(), []);
+});
+
+test('a Node version with no known end of life is not dropped', (t) => {
+  const r = announced(t, '- Will remove: `Node 18`.');
+  r.write('site/docs/stability.md', PAGE.replace('Node 18 or', 'Node 99 or'));
+  r.commit('feat: drop it (#7)');
+  r.release('1.3.0', ['- Removed: `Node 18`.'], '2099-01-01');
+  assert.ok(r.problems().includes('Node 98 is dropped, and check-release.mjs has no end of life for it'));
+});
+
+test('from 1.0 another 11ty is a minor release that names both versions', (t) => {
+  const r = repository(t);
+  r.write('site/docs/stability.md', PAGE.replace('3.1.8', '3.2.0'));
+  r.commit('feat: newer 11ty (#7)');
+  r.release('1.2.4', ['- 11ty 3.2.0 replaces 3.1.8.']);
+  assert.deepEqual(r.problems(), ['11ty goes from 3.1.8 to 3.2.0, which the patch release 1.2.4 may not do']);
+  r.release('1.3.0', ['- 11ty 3.2.0 is what Brrrty matches.', '- 3.1.8 is not.']);
+  assert.deepEqual(r.problems(), ['11ty goes from 3.1.8 to 3.2.0, and no line of 1.3.0 names both']);
+  r.release('1.3.0', ['- Now matches 11ty 3.2.0, was 3.1.8.']);
   assert.deepEqual(r.problems(), []);
 });
 
@@ -205,7 +278,7 @@ test('a lower Node floor and a new page that is refused are no loss', (t) => {
 test("this repository's page and tests are read", () => {
   const read = (file) => fs.readFileSync(path.join(repo, file), 'utf8');
   const all = [...interfaces(read('site/docs/stability.md'), read('crates/brrrty/tests/stability.rs')).keys()];
-  for (const name of ['command build', 'flag serve --port', 'config.ignores.add', 'config.set_template_formats(array)', 'JSON field location.line', 'platform linux-x64']) {
+  for (const name of ['command build', 'flag serve --port', 'config.ignores.add', 'config.set_template_formats(array)', 'JSON field location.line', 'platform linux-x64', 'output on Node 22', 'output on Node 24']) {
     assert.ok(all.includes(name), name);
   }
 });
