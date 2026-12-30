@@ -569,28 +569,40 @@ impl Drop for OwnPageGuard {
 static NEXT_UNIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 thread_local! {
-    static COLLECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MOMENT: std::cell::Cell<Moment> = const { std::cell::Cell::new(Moment::Any) };
 }
 
-/// Marks the calls on this thread, until it drops, as a config collection's: 11ty runs each before
-/// any page renders, so the order check keeps them where the build made them.
-pub struct CollectionGuard(bool);
+/// Where in a build 11ty makes a call, as far as the order check must know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    /// It goes by the call's render.
+    Any,
+    /// A config collection's: before any page renders.
+    Collection,
+    /// The handlers of `eleventy.contentMap`: once every page's data is final, and before anything
+    /// that 11ty calls after that.
+    ContentMap,
+}
 
-impl CollectionGuard {
-    pub fn enter() -> CollectionGuard {
-        CollectionGuard(COLLECTION.replace(true))
+/// Marks the calls on this thread, until it drops, as made at a [`Moment`]: the order check keeps
+/// them where the build made them.
+pub struct MomentGuard(Moment);
+
+impl MomentGuard {
+    pub fn enter(moment: Moment) -> MomentGuard {
+        MomentGuard(MOMENT.replace(moment))
     }
 }
 
-impl Drop for CollectionGuard {
+impl Drop for MomentGuard {
     fn drop(&mut self) {
-        COLLECTION.set(self.0);
+        MOMENT.set(self.0);
     }
 }
 
-/// Whether a [`CollectionGuard`] holds on this thread.
-pub fn in_collection() -> bool {
-    COLLECTION.get()
+/// The [`Moment`] of the calls on this thread.
+pub fn moment() -> Moment {
+    MOMENT.get()
 }
 
 /// The render the calls on this thread belong to (a page's content, its
@@ -668,6 +680,14 @@ pub fn note_list(unsteady: &Arc<AtomicBool>) {
 }
 
 impl Unit {
+    /// Whose change to shared data a call of this render makes.
+    pub fn writer(&self) -> crate::traps::Writer {
+        match self.page {
+            Some(page) => crate::traps::Writer::Page(page),
+            None => crate::traps::Writer::Data,
+        }
+    }
+
     /// Note a call of this render, one the replay check makes again.
     pub fn note_call(&self) {
         if self.missed.load(Ordering::Relaxed) {

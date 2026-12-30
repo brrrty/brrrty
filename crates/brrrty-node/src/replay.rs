@@ -62,6 +62,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use brrrty_js::functions::Moment;
 use brrrty_js::runtime::{MOST_STARTS, RuntimeFailure};
 use serde_json::{Value as Json, json};
 
@@ -1433,6 +1434,7 @@ impl Calls {
             let phase = starts.partition_point(|at| *at <= r.stood) - 1;
             phases[phase].records.push(i);
         }
+        let phases = self.around_content_map(phases);
         let phases = self.renders_after_collections(phases);
         let Some(end) = self.contents_end else {
             return phases;
@@ -1454,6 +1456,29 @@ impl Calls {
         split
     }
 
+    /// `phases` with the call of the `eleventy.contentMap` handlers in one of its own: what was
+    /// called before it finds nothing the handlers keep, and what is called after it finds it all.
+    fn around_content_map(&self, phases: Vec<Phase>) -> Vec<Phase> {
+        let mut out = Vec::with_capacity(phases.len());
+        for mut phase in phases {
+            let event = |&i: &usize| self.records[i].moment == Moment::ContentMap;
+            if let Some(at) = phase.records.iter().position(event) {
+                let after = phase.records.split_off(at + 1);
+                let handlers = phase.records.split_off(at);
+                out.push(phase);
+                for records in [handlers, after] {
+                    out.push(Phase {
+                        lines: Vec::new(),
+                        records,
+                    });
+                }
+            } else {
+                out.push(phase);
+            }
+        }
+        out
+    }
+
     /// `phases` with the pages' renders that follow a config collection's call in ones of their
     /// own, so that no replay order takes a render's call ahead of it: 11ty runs every collection
     /// before any page renders. The other calls are still tried on both sides of it, as Brrrty
@@ -1462,7 +1487,9 @@ impl Calls {
         let mut out = Vec::with_capacity(phases.len());
         for mut phase in phases {
             let records = &mut phase.records;
-            let last = records.iter().rposition(|&i| self.records[i].collection);
+            let last = records
+                .iter()
+                .rposition(|&i| self.records[i].moment == Moment::Collection);
             let mut renders = Vec::new();
             if let Some(last) = last {
                 let after = records.split_off(last + 1);
@@ -2462,7 +2489,7 @@ mod difference_tests {
             images: false,
             link: Default::default(),
             lent: false,
-            collection: false,
+            moment: Moment::Any,
             left: Vec::new(),
             at: 0,
             stood: 0,

@@ -607,7 +607,7 @@ module.exports = (c) => {
   c.on("eleventy.before", () => {});
   c.on("afterBuild", () => {});
   c.on("eleventy.beforeWatch", () => {});
-  c.on("eleventy.contentMap", () => {});
+  c.on("eleventy.layouts", () => {});
   return {};
 };
 "#;
@@ -631,7 +631,7 @@ module.exports = (c) => {
         .iter()
         .map(|u| get(u, "method"))
         .collect();
-    assert_eq!(methods, vec![&s("on(eleventy.contentMap)")]);
+    assert_eq!(methods, vec![&s("on(eleventy.layouts)")]);
 }
 
 /// `eleventyConfig.resolvePlugin(name)` returns 11ty's own bundled plugin, so a plugin that

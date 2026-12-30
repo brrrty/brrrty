@@ -5533,7 +5533,11 @@ Math.random = function random() {
 // it. So:
 // - each value a data file gives is recorded in full when it loads
 //   ("complete": every own key, string or symbol, enumerable or not, each
-//   getter read again, prototypes);
+//   getter read again, prototypes). A hidden property or a symbol key of a
+//   plain object 11ty copies into its pages is kept apart: its copies have
+//   neither, so a change there counts only where a page can have the
+//   object itself: a function returned it, or a template's own data holds
+//   it (see `sameRecord`);
 // - once the global data files have loaded, any of their values changed
 //   since is sent again (`loadsChanged`), as 11ty's pages see it;
 // - at the start of the pages' calls, a value changed since (by a template
@@ -5544,7 +5548,7 @@ Math.random = function random() {
 //   gets the complete walk instead. Any change stops the build.
 // A property added with a symbol key by plain assignment, and removed
 // again before the end of the build, is seen only by the complete walk at
-// the end (`exportsFinal`); templates can't read symbol keys.
+// the end (`exportsFinal`).
 //
 // Freezing. The walk after each call costs as much as the data files'
 // values weigh, every call. Where the worker can vouch that every
@@ -6249,10 +6253,14 @@ function recordSurface(root, file) {
   return false;
 }
 
-// Record `root`, then encode it. Where even its surface is too large to
-// record, every read of it is refused.
-function encodeRoot(root, file, keepBuffers = false) {
-  if (recorded(root, file)) return encodeValue(root, register, keepBuffers);
+// Record a template's own data, then encode it. Where even its surface is
+// too large to record, every read of it is refused.
+//
+// Not under `asData`: 11ty copies a plain object in it only where the data
+// before it had nothing or another plain object under that key. In place
+// of a string or a list, the page gets the object itself.
+function encodeTemplateData(root, file) {
+  if (recorded(root, file)) return encodeValue(root, register, true);
   return { $x: TOO_LARGE_TEXT };
 }
 
@@ -6263,11 +6271,11 @@ function recorded(root, file) {
 // What to do once the reply in hand is sent, before anything else runs.
 let afterReply = null;
 
-// The text of a data file's value, recorded as `encodeRoot` does: as plain
+// The text of a data file's value, recorded as `encodeTemplateData` does: as plain
 // JSON where it is nothing else, which costs far less on both sides.
 function rootText(root, file, parts) {
   if (root === null || typeof root !== "object") return JSON.stringify(encodeValue(root, register));
-  const plain = plainText(root, parts);
+  const plain = asData(() => plainText(root, parts));
   if (plain !== undefined && plain.entries < RECORD_LIMIT) {
     // Its record can't be too large, and nothing reads it until the next
     // request: it is taken while Brrrty reads the reply.
@@ -6275,7 +6283,18 @@ function rootText(root, file, parts) {
     return plain.text;
   }
   if (!recorded(root, file)) return JSON.stringify({ $x: TOO_LARGE_TEXT });
-  return plain?.text ?? JSON.stringify(encodeValue(root, register));
+  return plain?.text ?? JSON.stringify(asData(() => encodeValue(root, register)));
+}
+
+// Run `encode`, which encodes values of global or directory data files: 11ty's pages get copies of
+// the plain objects in them (see `sameRecord`). Not for a template's own data.
+function asData(encode) {
+  sentObjects.asData = true;
+  try {
+    return encode();
+  } finally {
+    sentObjects.asData = false;
+  }
 }
 
 // A root's record again, for comparing with the one taken at load. A root
@@ -6305,10 +6324,18 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
   // The values still to record, and whether each was read through a getter.
   const stack = [v];
   const shapes = [byShape];
+  // Whether 11ty hands each to templates as it is, or copies it (see `enc`).
+  const shares = [byShape];
+  // Those met only where 11ty copies them so far.
+  const copied = new Set();
   const stopped = [];
+  // The hidden properties and symbol keys of objects 11ty copies, which its copies don't have.
+  const unseenOf = [];
+  const unseenParts = [];
   while (stack.length) {
     const x = stack.pop();
     const viaGetter = shapes.pop();
+    const shared = shares.pop();
     if (x === null || (typeof x !== "object" && typeof x !== "function")) {
       out[n++] = x;
       continue;
@@ -6318,15 +6345,21 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       if (surface) stopped.push(x);
       continue;
     }
-    if (seen.has(x)) {
+    const proto = Object.getPrototypeOf(x);
+    const byReference = shared || !(proto === objectPrototype || proto === null) || (objectIsFrozen(x) && !frozenByUs.has(x));
+    // One recorded as a copy is recorded again where a template gets the object itself.
+    if (seen.has(x) && !(byReference && copied.delete(x))) {
       out[n++] = seen.get(x);
       continue;
     }
-    seen.set(x, -1 - seen.size);
+    if (!seen.has(x)) {
+      seen.set(x, -1 - seen.size);
+      if (!byReference) copied.add(x);
+    }
     if (n > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
     out[n++] = viaGetter ? "object" : x;
-    out[n++] = Object.getPrototypeOf(x);
+    out[n++] = proto;
     if (surface && !crossesOpen(x)) {
       stopped.push(x);
       continue;
@@ -6340,16 +6373,25 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       for (let i = entries.length - 1; i >= 0; i--) {
         stack.push(entries[i]);
         shapes.push(viaGetter);
+        shares.push(true);
       }
     }
     // `Reflect.ownKeys`, as its two halves: V8 lists them far faster.
     const names = ownNames(x);
     const symbols = ownSymbols(x);
     const keys = symbols.length === 0 ? names : names.concat(symbols);
-    out[n++] = keys.length;
+    // How many of them are recorded here, once that is known.
+    const count = n++;
+    let recorded = 0;
     for (let i = keys.length - 1; i >= 0; i--) {
       const k = keys[i];
       const d = reflectOwnDescriptor(x, k);
+      if (!byReference && (typeof k === "symbol" ? !WELL_KNOWN.has(k) : !d.enumerable)) {
+        unseenOf.push(x);
+        unseenParts.push(x, k, d.enumerable, d.configurable, d.writable, d.get, d.set, "value" in d ? d.value : getterValue(x, d.get));
+        continue;
+      }
+      recorded++;
       out[n++] = k;
       // An ordinary property, as nearly all are, is its key and its value.
       if (d.writable === true && d.enumerable && d.configurable) {
@@ -6362,6 +6404,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
           out[n++] = LATER;
           stack.push(value);
           shapes.push(viaGetter);
+          shares.push(byReference);
         }
         continue;
       }
@@ -6372,18 +6415,35 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
         out[n++] = d.writable;
         stack.push(d.value);
         shapes.push(viaGetter);
+        shares.push(byReference);
       } else {
         out[n++] = d.get;
         out[n++] = d.set;
         stack.push(getterValue(x, d.get));
         shapes.push(true);
+        shares.push(byReference);
       }
     }
+    out[count] = recorded;
   }
   // Only a record that is whole marks anything.
   for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
   out.length = n;
+  // What is in there is reached only from the object itself, so all of it is recorded.
+  if (unseenOf.length > 0) out.unseen = { of: unseenOf, record: completeRecord(unseenParts, mark, true, surface) };
   return out;
+}
+
+// Whether two complete records of a value say that no template or function sees a change. What
+// 11ty's copies don't have (`unseen`) counts once the object itself crossed other than as part of
+// a data file's value: a function returned it, or a template's own data holds it, and a page can
+// read all of it there.
+function sameRecord(a, b) {
+  if (!sameList(a, b)) return false;
+  if (a.unseen === undefined && b.unseen === undefined) return true;
+  const crossed = (r) => r.unseen !== undefined && r.unseen.of.some((x) => sentObjects.hasCrossed(x));
+  if (!crossed(a) && !crossed(b)) return true;
+  return a.unseen !== undefined && b.unseen !== undefined && sameList(a.unseen.record, b.unseen.record);
 }
 
 // A Map's keys and values, in turn.
@@ -6718,7 +6778,7 @@ function walkData(complete) {
   const since = unwalked;
   unwalked = { calls: [], more: false };
   for (const [v, rec] of quickRecords) {
-    const changed = complete ? !sameList(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
+    const changed = complete ? !sameRecord(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
     if (changed) {
       const who = since.calls.length ? whoChanged(since, "a function from the data") : "a function from the data";
       exportChange = `${who} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
@@ -8001,7 +8061,7 @@ async function loadTemplate(req) {
   if (req.custom) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
-    const wire = encodeRoot(root, req.path, true);
+    const wire = encodeTemplateData(root, req.path);
     const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
@@ -8016,7 +8076,7 @@ async function loadTemplate(req) {
   }
   const { inst, data, waits } = made;
   const root = Object.assign({}, data);
-  const wire = encodeRoot(root, req.path, true);
+  const wire = encodeTemplateData(root, req.path);
   templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false });
   const reply = { template: templates.length - 1, okText: JSON.stringify(wire) };
   if (hasOwnText(inst)) reply.ownText = true;
@@ -9281,6 +9341,7 @@ function fnPlace(fn) {
 }
 
 // What messages call some functions, whole: "this template, or a tag, filter or shortcode it uses,".
+// Or a function that gives it, where that takes a while.
 const described = new WeakMap();
 
 // What messages call `fn`: "the function `money`". `fn` is left out where no place follows.
@@ -9288,7 +9349,7 @@ function fnNamed(fn) {
   // A wrapper the config made names the function the user wrote.
   if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
   const whole = described.get(fn);
-  if (whole !== undefined) return { name: whole };
+  if (whole !== undefined) return { name: typeof whole === "function" ? whole() : whole };
   return { name: `the function${fn && fn.name ? ` \`${toWellFormed(String(fn.name))}\`` : ""}`, fn };
 }
 
@@ -9499,7 +9560,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             ? JSON.stringify({ $url: href })
             : page !== null
               ? computedText(fn, result)
-              : JSON.stringify(encodeValue(result, register, false, safeString === "keep"));
+              : JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none"));
     } catch (e) {
       if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
@@ -9525,7 +9586,7 @@ const sendApart = (id, text) => out(`\x1eBRRRTY p ${id} 0 ${Buffer.byteLength(te
 // often the same on the next page: then it isn't encoded again.
 function computedText(fn, value) {
   let last = lastComputed.get(fn);
-  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart);
+  const wire = encodeValue(value, register, false, false, last?.wire ?? null, sendApart, "all");
   if (last === undefined || wire !== last.wire) {
     const text = JSON.stringify(wire);
     if (text.length < LARGE_REPLY || !standsAlone(text)) return text;
@@ -10259,6 +10320,45 @@ function stillHolds({ o, kind }, held) {
   return now.length === held.length && now.every((x, i) => isStillGotten(x, held[i]));
 }
 
+// What each of `values` holds now, to compare after code has run: gives a function that gives those
+// that are other than they were.
+function watchesGiven(values) {
+  const parts = [];
+  for (const o of values) {
+    // A page reads an instance of a class as its text, or in JavaScript, which has the object itself.
+    if (!crossesOpen(o)) parts.push({ o, text: classInstanceText(o) });
+    else if (utilTypes.isDate(o) || utilTypes.isMap(o) || !objectIsFrozen(o)) parts.push({ o, ...look(o) });
+  }
+  const same = (part) => (part.held === undefined ? classInstanceText(part.o) === part.text : stillHolds(part, part.held));
+  return () => new Set(parts.filter((part) => !same(part)).map((part) => part.o));
+}
+
+// Whether `value` is or holds one of `wanted`, by any way but through one of `closed`.
+function reachesAny(value, wanted, closed = new Set()) {
+  const seen = new Set();
+  const todo = [value];
+  while (todo.length) {
+    const v = unwrapProxy(todo.pop());
+    if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
+    if (wanted.has(v)) return true;
+    seen.add(v);
+    if (closed.has(v)) continue;
+    if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
+    else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
+    for (const k of Reflect.ownKeys(v)) {
+      const d = ownDescriptor(v, k);
+      if (d && "value" in d) todo.push(d.value);
+    }
+  }
+  return false;
+}
+
+// The computed key whose function returned something that holds one of `wanted`, or undefined.
+function computedHolding(wanted) {
+  for (const [o, gave] of returned) if (reachesAny(o, wanted)) return gave.keys().next().value;
+  return undefined;
+}
+
 // Results that are Brrrty's own and hold nothing the site's code has: nothing for a later call to
 // change in what the page was given.
 const ownResults = new WeakSet();
@@ -10710,7 +10810,7 @@ async function handle(req) {
         protoFile = relFile(req.path);
       }
       const root = rootValue(value);
-      // A root too large to record whole is recorded by its surface (see `encodeRoot`).
+      // A root too large to record whole is recorded by its surface (see `encodeTemplateData`).
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
@@ -11027,7 +11127,7 @@ async function handle(req) {
         const now = new Map();
         for (const [v, file] of loadedRoots) {
           now.set(v, recheckRecord(v, true));
-          if (!sameList(now.get(v), loadRecords.get(v))) changed.push(relFile(file));
+          if (!sameRecord(now.get(v), loadRecords.get(v))) changed.push(relFile(file));
         }
         protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
@@ -11082,12 +11182,12 @@ async function handle(req) {
         const now = recheckRecord(v);
         // A root that crossed before a too large one marked a function they
         // share crosses again, without it.
-        if (!sameList(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
+        if (!sameRecord(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
       }
-      return { okText: JSON.stringify(encodeValue(out, register)) };
+      return { okText: JSON.stringify(asData(() => encodeValue(out, register))) };
     }
     case "exportsFinal": {
       if (overScopes.length > 0) await findKept();
@@ -11143,7 +11243,7 @@ async function handle(req) {
       // What that walk can't see.
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
-        if (!sameList(recheckRecord(v), loadRecords.get(v))) {
+        if (!sameRecord(recheckRecord(v), loadRecords.get(v))) {
           return {
             refused: `a function from the data changes the data ${relFile(file)} gives (a property it defines, or one with a symbol key), which 11ty's templates then show changed; Brrrty's templates show the data as it loaded, so the pages would differ`,
             impure: true,

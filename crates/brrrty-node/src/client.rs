@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Link, Vars, VarsThis};
+use brrrty_js::functions::{Link, Moment, Vars, VarsThis};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
@@ -304,8 +304,8 @@ pub(crate) struct Record {
     pub link: Link,
     /// It took or gave a list the config keeps (see [`LentLists`]).
     pub lent: bool,
-    /// A config collection made it ([`brrrty_js::functions::CollectionGuard`]).
-    pub collection: bool,
+    /// Where 11ty makes it ([`brrrty_js::functions::MomentGuard`]).
+    pub moment: Moment,
     /// How it left the lists it reordered, where a replay gives them to it so once a render before
     /// it did the same (see [`left_lists`]). Empty for every other call.
     pub left: Vec<Json>,
@@ -2261,7 +2261,7 @@ impl Worker {
                             .iter()
                             .any(|key| f.head.get(key).is_some())
                     }),
-                    collection: brrrty_js::functions::in_collection(),
+                    moment: brrrty_js::functions::moment(),
                     left: Vec::new(),
                 }));
                 unchecked |= dropped;
@@ -2343,23 +2343,28 @@ impl Worker {
                 }
             }
             // The call changed data 11ty shares, and was refused: the pages that could show the
-            // change are refused too (see `build_once`). A computed function's call has no page
-            // here: its writes are followed, or refused, on their own.
+            // change are refused too (see `build_once`). A computed function (which isn't a `call`)
+            // and a collection's callback have no page here: their writes are followed, or refused,
+            // on their own.
             // So is a call stopped before a change 11ty's may go on to make.
             if let JsResult::Refused(Refusal { why, .. }) = &r
                 && let every_collection = crate::wire::stopped_at_collections(why)
                 && (wrote.is_some() || every_collection)
-                && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
+                && let Some(by) = brrrty_js::functions::unit().map(|u| u.writer())
+                && (by.page().is_some()
+                    || req.op == "call"
+                        && brrrty_js::functions::moment() == brrrty_js::functions::Moment::Any)
             {
                 let (values, dates, other) = match &wrote {
                     Some(wrote) => self.wrote_to(wrote),
                     None => (Vec::new(), Vec::new(), false),
                 };
                 brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
-                    page,
+                    by,
                     why: why.clone(),
                     function: brrrty_js::functions::calling().filter(|_| req.op != "render"),
                     handed: on_collection,
+                    collections: brrrty_js::traps::collections_among(&values),
                     values,
                     dates,
                     other,
@@ -5101,7 +5106,7 @@ impl JsRuntime for Worker {
                 images: false,
                 link: req.link,
                 lent: false,
-                collection: false,
+                moment: Moment::Any,
                 left: Vec::new(),
                 // After every call made.
                 at: self.next_id + 1,

@@ -1,0 +1,4 @@
+# Handlers of `eleventy.contentMap` that keep the maps for filters (brrrty#1460).
+# Expected output from real 11ty 3.1.8 (fixtures-refresh).
+node = true
+input = "src"

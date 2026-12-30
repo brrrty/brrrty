@@ -54,7 +54,7 @@ use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::LoadTime;
-use brrrty_js::traps::{self, FollowWrites, Outcome};
+use brrrty_js::traps::{self, FollowWrites, Outcome, Writer};
 
 /// What a build did.
 #[derive(Debug)]
@@ -6481,6 +6481,35 @@ fn build_once(
         let mut keep = refused.iter().map(|r| !r);
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
+    if let Some(handlers) = &opts.config.js_content_map {
+        // The build has failed already; what it still writes may lack the missing pages' URLs.
+        let in_a_page = |p: &Problem| {
+            p.severity == Severity::Error
+                && p.path.as_ref().is_some_and(|f| f.starts_with(&input_rel))
+        };
+        let lacks = !report.refused.is_empty() || report.problems.iter().any(in_a_page);
+        if !mode.survey && lacks {
+            report.problems.push(Problem::warning(
+                codes::CONFIG_ERROR,
+                "the config's `eleventy.contentMap` handler is given the URLs without those of the pages that failed, so what it makes of them may differ from 11ty's",
+            ));
+        }
+        let (templates, other) = content_map_of(
+            &template_inputs,
+            &template_order,
+            prepared.iter().zip(&page_template),
+            order_unknown
+                .pages
+                .is_some()
+                .then_some(add_orders.as_deref()),
+        );
+        if let Err(why) = (handlers.run)(templates, other) {
+            report
+                .problems
+                .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
+            return finish(report, strict, start);
+        }
+    }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
     if let Some(calls) = &js_calls {
@@ -7084,10 +7113,11 @@ fn build_once(
                 }
                 let why = "a layout of this page changes the data it is given (it sorts or reverses a list in place), which 11ty's other layouts then see changed; Brrrty can't follow that here";
                 traps::note_shared_write(traps::SharedWrite {
-                    page: i,
+                    by: Writer::Page(i),
                     why: why.to_string(),
                     function: None,
                     handed: Vec::new(),
+                    collections: Vec::new(),
                     every_collection: false,
                     values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
                     dates: Vec::new(),
@@ -7737,7 +7767,7 @@ fn build_once(
     let mut shared_writes = traps::shared_writes();
     if !shared_writes.is_empty() {
         let rendered: HashSet<usize> = ready.iter().flatten().map(|(i, ..)| *i).collect();
-        shared_writes.retain(|w| !rendered.contains(&w.page));
+        shared_writes.retain(|w| w.by.page().is_none_or(|page| !rendered.contains(&page)));
     }
     let content_paths = |i: usize| {
         let source = &prepared[i].source;
@@ -7759,7 +7789,14 @@ fn build_once(
             })
     };
     // Whether page `i` may render after `page`: any may where 11ty's order isn't known.
-    let may_follow = |i: usize, page: usize| i > page || order_unknown.pages.is_some() && i != page;
+    let may_follow = |i: usize, by: Writer| match by {
+        Writer::Data => true,
+        Writer::Page(page) => i > page || order_unknown.pages.is_some() && i != page,
+    };
+    let shown_of = |by: Writer| match by {
+        Writer::Data => "a computed value".to_string(),
+        Writer::Page(page) => prepared[page].source.shown.display().to_string(),
+    };
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
         &crate::shared_writes::Shared {
@@ -7802,9 +7839,9 @@ fn build_once(
             });
             let hit = shared_calls
                 .iter()
-                .filter(|c| c.page != i)
+                .filter(|c| c.by != Writer::Page(i))
                 .find_map(|call| {
-                    let content = may_follow(i, call.page).then_some(&content);
+                    let content = may_follow(i, call.by).then_some(&content);
                     let mut views = content.into_iter().chain(layouts.as_ref());
                     let the_collection = |name: &str| {
                         let reads = content_reads(name) || drawn.is_some_and(|l| l.shows(name));
@@ -7845,7 +7882,7 @@ fn build_once(
                     codes::DATA_UNSUPPORTED,
                     format!(
                         "{what}, and {} {} it with {} ({}), which 11ty then shows to the pages after it: {}",
-                        prepared[call.page].source.shown.display(),
+                        shown_of(call.by),
                         if known { "changed" } else { "may have changed" },
                         call.function.as_deref().unwrap_or("a function"),
                         if known {
@@ -7872,9 +7909,9 @@ fn build_once(
         if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
             continue;
         }
-        let source = &prepared[call.page].source;
+        let source = call.by.page().map(|page| &prepared[page].source);
         // `shared_calls` has the first page's first.
-        if !looked_for.insert((Arc::as_ptr(source), call.key())) {
+        if !looked_for.insert((source.map(Arc::as_ptr), call.key())) {
             continue;
         }
         let mut shows = |i: usize, layouts: bool| {
@@ -7917,12 +7954,12 @@ fn build_once(
                 || call.shown_by(&Rendering {
                     data: &page.data,
                     paths: paths.as_deref(),
-                    same_template: Arc::ptr_eq(source, &page.source),
+                    same_template: source.is_some_and(|s| Arc::ptr_eq(s, &page.source)),
                     item_reads: turns.is_some(),
                 })
         };
         let mut shown_in: Vec<bool> = (0..prepared.len())
-            .map(|i| may_follow(i, call.page) && shows(i, false))
+            .map(|i| may_follow(i, call.by) && shows(i, false))
             .collect();
         mark_readers(&mut shown_in);
         for r in ready.iter_mut() {
@@ -7936,7 +7973,7 @@ fn build_once(
             if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
                 continue;
             }
-            let by = prepared[call.page].source.shown.display();
+            let by = shown_of(call.by);
             let problem = Problem::error(
                 codes::DATA_UNSUPPORTED,
                 format!(
@@ -8219,6 +8256,56 @@ fn build_once(
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
+}
+
+/// What the `eleventy.contentMap` handlers get (see [`crate::options::ContentMapFn`]). `inputs`: every
+/// template's input path, with its place in 11ty's order in `order`. `pages`: each with its
+/// template's place, a template's own in their order. `unknown`: the order isn't known, with the
+/// orders there may be, if they can be told.
+fn content_map_of<'p>(
+    inputs: &[String],
+    order: &[usize],
+    pages: impl Iterator<Item = (&'p Prepared, &'p usize)>,
+    unknown: Option<Option<&collections::AddOrders>>,
+) -> (Vec<Value>, Option<Vec<usize>>) {
+    let list = |l: Vec<Value>| Value::Array(Arc::new(l));
+    // By the template's place.
+    let mut urls: Vec<Vec<Value>> = vec![Vec::new(); inputs.len()];
+    for (p, &place) in pages {
+        let url = match p.data.get("page").map(|page| page.get("url")) {
+            Some(Value::String(u)) => Value::String(u.clone()),
+            // value-wildcard-ok: a `permalink: false` page, whose URL is `false`.
+            _ => Value::Bool(false),
+        };
+        let first = match p.data.get("pagination").map(|p| p.get("items")) {
+            Some(Value::Array(items)) => items.first().cloned(),
+            // value-wildcard-ok: a page's pagination items are a list.
+            _ => None,
+        };
+        let group = first
+            .map(|item| item.get("eleventyPaginationGroupNumber").clone())
+            .filter(Value::js_truthy)
+            .unwrap_or(Value::Number(0.0));
+        urls[place].push(list(vec![url, group]));
+    }
+    let mut placed: Vec<usize> = (0..inputs.len()).collect();
+    placed.sort_by_key(|&i| order[i]);
+    let templates = placed
+        .iter()
+        .map(|&i| {
+            let urls = std::mem::take(&mut urls[order[i]]);
+            list(vec![Value::String(inputs[i].as_str().into()), list(urls)])
+        })
+        .collect();
+    let other = unknown.and_then(|orders| match orders {
+        Some(orders) => {
+            let every: Vec<usize> = (0..inputs.len()).collect();
+            let (other, _) = orders.other_page_order(&placed, &every)?;
+            Some(other.into_iter().map(|i| order[i]).collect())
+        }
+        None => Some((0..inputs.len()).rev().collect()),
+    });
+    (templates, other)
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its

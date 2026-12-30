@@ -251,17 +251,32 @@ class SentMark extends Given {
   #turn = 0;
   // Whether it is part of what a computed function returned (see `returnsWritten`).
   #returned = false;
+  // Whether it crossed other than in a data file's value (see `hasCrossed`).
+  #crossed = false;
   // Those that can't have the mark, where JavaScript doesn't add private fields to a frozen object.
   static #others = new WeakMap();
   static #othersReturned = new WeakSet();
+  static #othersCrossed = new WeakSet();
+  // While a global or directory data file's value is encoded (not a template's own data).
+  static asData = false;
 
   static add(o) {
-    if (#turn in o) return;
-    try {
-      new SentMark(o);
-    } catch {
-      if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+    if (!(#turn in o)) {
+      try {
+        new SentMark(o);
+      } catch {
+        if (!SentMark.#others.has(o)) SentMark.#others.set(o, 0);
+        if (!SentMark.asData) SentMark.#othersCrossed.add(o);
+        return;
+      }
     }
+    if (!SentMark.asData) o.#crossed = true;
+  }
+
+  // Whether `o` crossed in anything but a global or directory data file's value: from a function,
+  // or in a template's own data. There a page can have the object itself and not 11ty's copy.
+  static hasCrossed(o) {
+    return #turn in o ? o.#crossed : SentMark.#othersCrossed.has(o);
   }
 
   static has(o) {
@@ -292,6 +307,11 @@ class SentMark extends Given {
 }
 const sentObjects = SentMark;
 let comparisons = 0;
+
+// Each list and object that crossed as one 11ty's pages hold themselves and not a copy of, while
+// something may still change them before the pages render (`eleventy.contentMap` handlers, see
+// `watchesGiven`); null otherwise. Those a data file gave aren't here: `loadedRoots` has them.
+let heldByPages = null;
 
 // The lists only filters of an expression (`a | f | g`) gave, each as a whole result, to a number
 // of its own: the site's code may keep one, and Brrrty's copies of it are where Brrrty knows. One
@@ -396,7 +416,12 @@ function plainText(root, parts) {
 // site's class crosses with its own properties, for the template to read. `again`: an earlier
 // encoding that stands alone (see `standsAlone`), given back itself where `value` encodes to the
 // same. `sendApart`: sends the text of one of `givenValues` that `value` holds, which is named there.
-function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null) {
+// `holding`: which of its lists and objects 11ty's pages hold themselves (`heldByPages`): the `parts`
+// its merge of the data doesn't copy, `all` (what a function of the config gave the data), or `none`
+// (what a filter gave a template, which writes it as text).
+function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null, holding = "parts") {
+  const held = holding === "none" ? null : heldByPages;
+  const whole = holding === "all";
   const stack = [];
   const stackPaths = [];
   const path = [];
@@ -441,10 +466,12 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     if (rid >= 0) return wire.$R === rid;
     sentObjects.add(v);
     const proto = Object.getPrototypeOf(v);
+    if (proto === Date.prototype && held !== null) held.add(v);
     if (proto === Date.prototype) return wire.$d === Date.prototype.getTime.call(v) && Object.keys(v).length === 0;
     const list = proto === Array.prototype && Array.isArray(v);
     if ((!list && proto !== Object.prototype && proto !== null) || depth >= MAX_DEPTH) return false;
     const byReference = list || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
+    if (held !== null && (byReference || whole)) held.add(v);
     if (byReference && (comparison !== 0 ? sentObjects.metBefore(v, comparison) : seen.has(v))) return false;
     // Symbols, and what `Object.keys` doesn't list, make the two differ in length or order.
     const names = Reflect.ownKeys(v);
@@ -543,6 +570,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     const frozen = plainObject && objectIsFrozen(v) && !frozenByUs.has(v);
     if (frozen) frozenHook(v);
     const byReference = !plainObject || shared || frozen;
+    if (held !== null && (byReference || whole)) held.add(v);
     const before = byReference ? seen.get(v) : undefined;
     if (before) return { $i: before.id };
     const given = sendApart === null || stack.length === 0 ? undefined : givenValues.get(v);

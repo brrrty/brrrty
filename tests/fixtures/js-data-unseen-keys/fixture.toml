@@ -1,0 +1,5 @@
+# Filters that set a symbol key and a hidden property on the data while pages render, and change an
+# object behind a hidden property as eleventy-img does (brrrty#1461). 11ty copies these objects into
+# each page, and its copies have neither. Expected output from real 11ty 3.1.8.
+node = true
+input = "src"
