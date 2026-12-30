@@ -19,6 +19,7 @@
 //   sent apart     {"$P": <n>}  (in a computed function's result: a value of its own, whose encoding the
 //                   worker sent before under that number, in a frame of its own)
 //   refused        {"$x": "<what it is>"}
+//   plain data     {"$j": <the value as JSON>}  (a data file's whole value only: see `plainText`)
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
 //
@@ -31,6 +32,8 @@ import { types as utilTypes } from "node:util";
 // module wraps these functions for the site's code (see "Freezing" there).
 const ownDescriptor = Object.getOwnPropertyDescriptor;
 const ownDescriptors = Object.getOwnPropertyDescriptors;
+const ownNames = Object.getOwnPropertyNames;
+const ownSymbols = Object.getOwnPropertySymbols;
 // The worker's own code keeps the `Error` it started with: the site's
 // code may put something else in the global one's place, or delete it.
 // eslint-disable-next-line no-shadow-restricted-names, no-redeclare
@@ -321,6 +324,66 @@ let nextPiece = 0;
 // it, and nothing in it is a function or refused.
 function standsAlone(text) {
   return !/\{"\$(?:i|f|x|P)":/.test(text);
+}
+
+// The JSON text of `root` as `{"$j": root}` (`text`; `entries` is more than its record holds), where `root` is plain data: what its wire form would
+// say, with no wire form to build. Undefined for anything else (`encodeValue` says what it is).
+// Plain data is plain objects and lists of strings, booleans, null and finite numbers, each object
+// and list reached once, with nothing JavaScript or `JSON.stringify` would read differently, and no
+// key starting with `$` (so nothing in it reads as a wire form). It reads no getter and runs no code
+// of the site's.
+// `parts`, empty, gets every object and list of `root` where it is plain data, and is left empty
+// otherwise.
+function plainText(root, parts) {
+  if (root === null || typeof root !== "object") return undefined;
+  if (Object.prototype.toJSON !== undefined || Array.prototype.toJSON !== undefined) return undefined;
+  let entries = 0;
+  // What this walk met is marked with its number (see `metBefore`).
+  const turn = ++comparisons;
+  function plain(v, depth) {
+    switch (typeof v) {
+      case "string":
+        return wellFormed(v);
+      case "number":
+        return Number.isFinite(v) && !Object.is(v, -0);
+      case "boolean":
+        return true;
+      case "object":
+        break;
+      default:
+        return false;
+    }
+    if (v === null) return true;
+    if (depth >= MAX_DEPTH || unwrapHook(v) !== v || utilTypes.isProxy(v) || computedObjects.has(v) || refHook(v) >= 0) return false;
+    sentObjects.add(v);
+    if (sentObjects.metBefore(v, turn)) return false;
+    if (objectIsFrozen(v) && !frozenByUs.has(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    const names = ownNames(v);
+    if (ownSymbols(v).length) return false;
+    if (proto === Array.prototype && Array.isArray(v)) {
+      // Its indexes, every one, and `length`.
+      if (names.length !== v.length + 1 || lentLists.has(v)) return false;
+      for (let i = 0; i < v.length; i++) {
+        const d = ownDescriptor(v, i);
+        if (d === undefined || !d.enumerable || !("value" in d) || !plain(d.value, depth + 1)) return false;
+      }
+    } else if (proto === Object.prototype || proto === null) {
+      for (const key of names) {
+        if (key.charCodeAt(0) === 36 || key === "toJSON" || key === "eleventyComputed" || !wellFormed(key)) return false;
+        const d = ownDescriptor(v, key);
+        if (!d.enumerable || !("value" in d) || (useTraps.has(d.value) && TRAP_KEYS.has(key)) || !plain(d.value, depth + 1)) return false;
+      }
+    } else {
+      return false;
+    }
+    parts.push(v);
+    entries += 8 + 6 * names.length;
+    return true;
+  }
+  if (plain(root, 0)) return { text: `{"$j":${JSON.stringify(root)}}`, entries };
+  parts.length = 0;
+  return undefined;
 }
 
 // Encode `value`. `register(fn)` returns a handle for a function value.
