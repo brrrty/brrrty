@@ -327,6 +327,7 @@ impl SiteConfig {
             js_events: None,
             js_late_events: None,
             js_bundles: Vec::new(),
+            js_stopped: Default::default(),
             js_started: None,
             js_config_file: None,
             js_config_functions: Vec::new(),

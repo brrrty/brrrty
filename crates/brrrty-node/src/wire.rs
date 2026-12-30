@@ -92,6 +92,12 @@ fn trap_reason(key: &str) -> String {
     }
 }
 
+/// Whether a call was refused, as `why` says, for reading the `collections` of a collection item's
+/// `data`, which in 11ty is `collections` itself.
+pub(crate) fn stopped_at_collections(why: &str) -> bool {
+    why.ends_with(&trap_reason("collections"))
+}
+
 fn ptr_of(v: &Value) -> Option<usize> {
     match v {
         Value::Object(o) => Some(Arc::as_ptr(o) as usize),

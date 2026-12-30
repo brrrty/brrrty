@@ -4067,6 +4067,9 @@ function backToOrder(list, lent, render) {
   order.forEach((x, i) => (list[i] = x));
   lent.now = order;
   lent.version++;
+  // Something other than this render changed it, so the site keeps it. Nothing else may tell: the list
+  // is as it was again, and one that then goes to a loop is followed no more (`crossedLists`).
+  lent.kept = true;
 }
 
 // By render, the lists it has copies of, or that are known to be kept. Weakly: once nothing of the
@@ -5924,8 +5927,30 @@ function recordSurface(root, file) {
 // Record `root`, then encode it. Where even its surface is too large to
 // record, every read of it is refused.
 function encodeRoot(root, file, keepBuffers = false) {
-  if (loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file)) return encodeValue(root, register, keepBuffers);
+  if (recorded(root, file)) return encodeValue(root, register, keepBuffers);
   return { $x: TOO_LARGE_TEXT };
+}
+
+function recorded(root, file) {
+  return loadedRoots.has(root) || recordRoot(root, file) || recordSurface(root, file);
+}
+
+// What to do once the reply in hand is sent, before anything else runs.
+let afterReply = null;
+
+// The text of a data file's value, recorded as `encodeRoot` does: as plain
+// JSON where it is nothing else, which costs far less on both sides.
+function rootText(root, file, parts) {
+  if (root === null || typeof root !== "object") return JSON.stringify(encodeValue(root, register));
+  const plain = plainText(root, parts);
+  if (plain !== undefined && plain.entries < RECORD_LIMIT) {
+    // Its record can't be too large, and nothing reads it until the next
+    // request: it is taken while Brrrty reads the reply.
+    afterReply = () => recorded(root, file);
+    return plain.text;
+  }
+  if (!recorded(root, file)) return JSON.stringify({ $x: TOO_LARGE_TEXT });
+  return plain?.text ?? JSON.stringify(encodeValue(root, register));
 }
 
 // A root's record again, for comparing with the one taken at load. A root
@@ -5933,67 +5958,106 @@ function encodeRoot(root, file, keepBuffers = false) {
 // matches nothing, so it is reported as changed.
 function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.has(v)) {
   try {
-    return completeRecord(v, mark, byShape, surface);
+    return completeRecord(v, mark, byShape, surface, loadRecords.get(v)?.length);
   } catch (e) {
     if (!(e instanceof RecordTooLarge)) throw e;
     return [{}];
   }
 }
 
+// In a record, after a key: its value is recorded further on, or the property
+// isn't an ordinary one and its attributes follow.
+const LATER = Symbol("later");
+const UNUSUAL = Symbol("unusual");
+
 // With `surface`, it stops at each function and class instance, and marks it.
-function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v)) {
-  const out = [];
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0) {
+  // A record taken again is most often as long as before: room for it at the
+  // start saves growing the list.
+  const out = expected > 0 ? new Array(expected) : [];
+  let n = 0;
   const seen = new Map();
-  const stack = [[v, byShape]];
+  // The values still to record, and whether each was read through a getter.
+  const stack = [v];
+  const shapes = [byShape];
   const stopped = [];
   while (stack.length) {
-    const [x, viaGetter] = stack.pop();
+    const x = stack.pop();
+    const viaGetter = shapes.pop();
     if (x === null || (typeof x !== "object" && typeof x !== "function")) {
-      out.push(x);
+      out[n++] = x;
       continue;
     }
     if (typeof x === "function") {
-      out.push(x);
+      out[n++] = x;
       if (surface) stopped.push(x);
       continue;
     }
     if (seen.has(x)) {
-      out.push(seen.get(x));
+      out[n++] = seen.get(x);
       continue;
     }
     seen.set(x, -1 - seen.size);
-    if (out.length > RECORD_LIMIT) throw new RecordTooLarge();
+    if (n > RECORD_LIMIT) throw new RecordTooLarge();
     if (mark) watchedObjects.add(x);
-    out.push(viaGetter ? "object" : x, Object.getPrototypeOf(x));
+    out[n++] = viaGetter ? "object" : x;
+    out[n++] = Object.getPrototypeOf(x);
     if (surface && !crossesOpen(x)) {
       stopped.push(x);
       continue;
     }
-    if (x instanceof OriginalDate) out.push(OriginalDate.prototype.getTime.call(x));
+    if (x instanceof OriginalDate) out[n++] = OriginalDate.prototype.getTime.call(x);
     if (utilTypes.isProxy(x)) continue;
     // A Map's entries aren't properties, and templates read them.
     if (utilTypes.isMap(x)) {
       const entries = mapItems(x);
-      out.push(entries.length);
-      for (let i = entries.length - 1; i >= 0; i--) stack.push([entries[i], viaGetter]);
+      out[n++] = entries.length;
+      for (let i = entries.length - 1; i >= 0; i--) {
+        stack.push(entries[i]);
+        shapes.push(viaGetter);
+      }
     }
-    const keys = Reflect.ownKeys(x);
-    out.push(keys.length);
+    // `Reflect.ownKeys`, as its two halves: V8 lists them far faster.
+    const names = ownNames(x);
+    const symbols = ownSymbols(x);
+    const keys = symbols.length === 0 ? names : names.concat(symbols);
+    out[n++] = keys.length;
     for (let i = keys.length - 1; i >= 0; i--) {
       const k = keys[i];
       const d = reflectOwnDescriptor(x, k);
-      out.push(k, d.enumerable, d.configurable);
+      out[n++] = k;
+      // An ordinary property, as nearly all are, is its key and its value.
+      if (d.writable === true && d.enumerable && d.configurable) {
+        const value = d.value;
+        // A string, number or the like is recorded here: only what has parts
+        // of its own waits its turn.
+        if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+          out[n++] = value;
+        } else {
+          out[n++] = LATER;
+          stack.push(value);
+          shapes.push(viaGetter);
+        }
+        continue;
+      }
+      out[n++] = UNUSUAL;
+      out[n++] = d.enumerable;
+      out[n++] = d.configurable;
       if ("value" in d) {
-        out.push(d.writable);
-        stack.push([d.value, viaGetter]);
+        out[n++] = d.writable;
+        stack.push(d.value);
+        shapes.push(viaGetter);
       } else {
-        out.push(d.get, d.set);
-        stack.push([getterValue(x, d.get), true]);
+        out[n++] = d.get;
+        out[n++] = d.set;
+        stack.push(getterValue(x, d.get));
+        shapes.push(true);
       }
     }
   }
   // Only a record that is whole marks anything.
   for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
+  out.length = n;
   return out;
 }
 
@@ -6852,7 +6916,7 @@ const OWN_MIN = 4096;
 // a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
 // say all there is to the value, or is short.
 function ownText(text) {
-  if (text.length < OWN_MIN || /\{"\$(?![oun]")/.test(text)) return undefined;
+  if (text.length < OWN_MIN || /\{"\$(?![ounj]")/.test(text)) return undefined;
   heldTexts.set(`own ${ownTexts}`, text);
   return ownTexts++;
 }
@@ -7114,6 +7178,10 @@ function fromMarker(w, tag, def) {
       heldRanges.push(h);
       return h;
     }
+    case "$j":
+      // A data file's plain value: nothing in it is a marker, and its ids are taken in the same
+      // order (see `plainText`).
+      return decodeWire(w.$j, def);
     case "$u":
       return;
     case "$n":
@@ -7413,9 +7481,14 @@ async function waits(promise) {
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
 // first two: the templates it applies to then have none in common.
 const firstGiven = new Map();
-function madeAnew(file, value) {
+function madeAnew(file, value, parts) {
   const first = firstGiven.get(file);
   if (typeof first === "boolean") return first;
+  // The first call's are kept as they came: most files are loaded once.
+  if (first === undefined && parts.length > 0) {
+    firstGiven.set(file, parts);
+    return false;
+  }
   const seen = new Set();
   const todo = [value];
   while (todo.length > 0) {
@@ -7433,7 +7506,7 @@ function madeAnew(file, value) {
     return false;
   }
   let anew = true;
-  for (const v of seen) if (first.has(v)) anew = false;
+  for (const v of first) if (seen.has(v)) anew = false;
   firstGiven.set(file, anew);
   return anew;
 }
@@ -10223,12 +10296,14 @@ async function handle(req) {
       // A file loaded per template often gives the same data each time:
       // say so instead of sending it again.
       encodedLive = false;
-      const text = JSON.stringify(root !== null && typeof root === "object" ? encodeRoot(root, req.path) : encodeValue(root, register));
+      // Every list and object in `root`, where `rootText` went through them all.
+      const parts = [];
+      const text = rootText(root, req.path, parts);
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
       if (state.waited) fixed.waited = true;
-      if (state.called && madeAnew(req.path, root)) fixed.anew = true;
+      if (state.called && madeAnew(req.path, root, parts)) fixed.anew = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };
       lastSent.set(key, text);
@@ -10529,8 +10604,11 @@ async function handle(req) {
       const changed = [];
       let protos = false;
       if (!replaying) {
+        // What each is now, marked as watched.
+        const now = new Map();
         for (const [v, file] of loadedRoots) {
-          if (!sameList(recheckRecord(v), loadRecords.get(v))) changed.push(relFile(file));
+          now.set(v, recheckRecord(v, true));
+          if (!sameList(now.get(v), loadRecords.get(v))) changed.push(relFile(file));
         }
         protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
@@ -10548,9 +10626,16 @@ async function handle(req) {
             loadRecords.delete(v);
             continue;
           }
-          loadRecords.set(v, recheckRecord(v, true));
+          // Freezing changes what the record says of each property.
+          loadRecords.set(v, freezing ? recheckRecord(v, true) : now.get(v));
         }
-        if (!freezing) quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v)]));
+        if (!freezing) {
+          const take = () => (quickRecords = new Map([...loadedRoots.keys()].map((v) => [v, quickRecord(v)])));
+          // It runs none of the site's code where the data has no getter:
+          // it can be taken while Brrrty reads the reply.
+          if (getterKeys.size === 0) afterReply = take;
+          else take();
+        }
       } else if (req.plain === true) {
         // As the first run read its lists and items.
         if (unprovable === null && (await watching)) plainReads = true;
@@ -11314,6 +11399,11 @@ function endRequest(req, run, reply) {
     s.imageMisses = null;
   }
   frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
+  if (afterReply !== null) {
+    const after = afterReply;
+    afterReply = null;
+    after();
+  }
   if (calling) checkImageOptions();
   // What the call changed, checked once its reply is on its way.
   // `together` isn't here: only a replay is sent it, and a replay doesn't look at the data.

@@ -357,6 +357,9 @@ pub struct SharedWrite {
     pub dates: Vec<f64>,
     /// It changed something else too, and what isn't known.
     pub other: bool,
+    /// It was stopped where 11ty hands it `collections` itself, so what 11ty's goes on to change
+    /// may be in any collection.
+    pub every_collection: bool,
 }
 
 static SHARED_WRITES: std::sync::Mutex<Vec<SharedWrite>> = std::sync::Mutex::new(Vec::new());

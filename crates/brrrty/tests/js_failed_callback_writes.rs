@@ -28,6 +28,15 @@ fn built_with(
     callback: &str,
     files: &[(&str, &str)],
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    built_as(callback, files, &[])
+}
+
+/// The same, with `flags` for `brrrty build`.
+fn built_as(
+    callback: &str,
+    files: &[(&str, &str)],
+    flags: &[&str],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -58,6 +67,7 @@ fn built_with(
     }
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
+        .args(flags)
         .current_dir(t.path())
         .output()
         .unwrap();
@@ -701,4 +711,204 @@ fn what_two_failed_callbacks_set_inside_a_value_is_withheld() {
     let (page, out) = built_with("", &files);
     assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
     assert_eq!(page("slug").as_deref(), Some("[iso-100]"), "{out}");
+}
+
+/// Two posts with the same date, and a JavaScript template, so that the order `getAll()` and
+/// `getSortedByDate()` follow isn't known.
+const TIED: [(&str, &str); 3] = [
+    ("p/one.md", "---\ntags: post\ndate: 2020-01-01\n---\none\n"),
+    ("p/two.md", "---\ntags: post\ndate: 2020-01-01\n---\ntwo\n"),
+    (
+        "js.11ty.js",
+        "module.exports = class { data() { return { permalink: \"/js/\" }; } render() { return \"js\"; } };\n",
+    ),
+];
+
+/// Brrrty stops the callback where it asks for a list it can't give, before what it writes. 11ty
+/// runs it all (brrrty#1360).
+#[test]
+fn what_a_stopped_callback_would_have_written_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let z = (
+        "z.njk",
+        "{% for p in collections.post %}[{{ p.k }}]{% endfor %}",
+    );
+    for callback in [
+        "for (const p of api.getSortedByDate()) p.k = 1; return [];",
+        // The same, when it keeps the error to itself.
+        "let l; try { l = api.getSortedByDate(); } catch { return []; } for (const p of l) p.k = 1; return [];",
+        // After a wait.
+        "return Promise.resolve().then(() => { for (const p of api.getSortedByDate()) p.k = 1; return []; });",
+    ] {
+        let (page, out) = built_with(callback, &[TIED[0], TIED[1], TIED[2], z, URLS]);
+        assert_eq!(page("z"), None, "{callback}: {out}");
+        assert!(out.contains("z.njk"), "{callback}: {out}");
+        assert!(out.contains("collection `a`"), "{callback}: {out}");
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{callback}: {out}"
+        );
+    }
+}
+
+/// The same where it is stopped by a page Brrrty couldn't build, which the list would hold.
+#[test]
+fn what_a_callback_stopped_at_an_unbuilt_page_would_have_written_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  c.addCollection(\"bad\", () => { throw new Error(\"no\"); });
+  c.addCollection(\"a\", (api) => { for (const p of api.getFilteredByTag(\"post\")) p.k = 1; return []; });
+  return { dir: { input: \"src\" } };
+};\n";
+    let (page, out) = built(
+        "",
+        &[
+            ("../eleventy.config.js", config),
+            (
+                "bad.njk",
+                "---\ntags: post\npagination:\n  data: collections.bad\n  size: 1\n---\nx\n",
+            ),
+            ("p/one.md", "---\ntags: [post, other]\n---\none\n"),
+            (
+                "z.njk",
+                "{% for p in collections.other %}[{{ p.k }}]{% endfor %}",
+            ),
+        ],
+    );
+    assert_eq!(page("z"), None, "{out}");
+    assert!(out.contains("z.njk"), "{out}");
+    assert!(out.contains("collection `a`"), "{out}");
+}
+
+/// Learning what a stopped callback would have written takes a call 11ty doesn't make. What that
+/// call keeps must reach no other: here a list that lacks a page, or one in an order that isn't
+/// known, which collection `b` would take from it.
+#[test]
+fn what_a_stopped_callback_keeps_reaches_no_other_call() {
+    if !has_node() {
+        return;
+    }
+    let config = |asks: &str, more: &str| {
+        format!(
+            "let m;
+let calls = 0;
+const posts = (api) => {{ calls++; return (m ??= {asks}); }};
+module.exports = (c) => {{
+  {more}
+  c.addCollection(\"a\", (api) => posts(api));
+  c.addCollection(\"b\", (api) => posts(api).map((p) => p.url));
+  c.addShortcode(\"kept\", () => String(m === undefined));
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        )
+    };
+    let unbuilt = config(
+        "api.getFilteredByTag(\"post\")",
+        "c.addCollection(\"bad\", () => { throw new Error(\"no\"); });",
+    );
+    let tied = config("api.getSortedByDate()", "");
+    let paged = (
+        "paged.njk",
+        "---\ntags: post\npagination:\n  data: collections.bad\n  size: 1\n---\nx\n",
+    );
+    let z = ("z.njk", "{% for u in collections.b %}[{{ u }}]{% endfor %}");
+    let kept = ("kept.njk", "{% kept %}");
+    for (config, files) in [
+        (&unbuilt, vec![paged, z, kept]),
+        (&tied, vec![TIED[0], TIED[1], TIED[2], z, kept]),
+    ] {
+        for flags in [&[][..], &["--no-order-check"]] {
+            let mut files = files.clone();
+            files.push(("../eleventy.config.js", config));
+            let (page, out) = built_as("", &files, flags);
+            assert_eq!(page("z"), None, "{flags:?} {config}: {out}");
+            assert!(out.contains("z.njk"), "{flags:?} {config}: {out}");
+            // A shortcode reads the same variable.
+            assert_eq!(
+                page("kept").as_deref(),
+                Some("true"),
+                "{flags:?} {config}: {out}"
+            );
+            for post in ["p/one", "p/two"] {
+                assert!(page(post).is_some(), "{flags:?} {config}: {out}");
+            }
+        }
+    }
+}
+
+/// Which page is first in a list whose order isn't known isn't known either: what the callback
+/// writes onto it may be on any of them.
+#[test]
+fn what_a_stopped_callback_writes_onto_one_page_is_withheld_from_all() {
+    if !has_node() {
+        return;
+    }
+    let show = |name| {
+        format!(
+            "{{% for p in collections.post %}}{{% if p.fileSlug == \"{name}\" %}}[{{{{ p.k }}}}]{{% endif %}}{{% endfor %}}"
+        )
+    };
+    let (one, two) = (show("one"), show("two"));
+    let (page, out) = built_with(
+        "api.getSortedByDate()[0].k = 1; return [];",
+        &[
+            TIED[0],
+            TIED[1],
+            TIED[2],
+            ("n1.njk", &one),
+            ("n2.njk", &two),
+            URLS,
+        ],
+    );
+    assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
+    assert_eq!(page("y").as_deref(), Some("(/p/one/)(/p/two/)"), "{out}");
+}
+
+/// Learning what stopped callbacks write takes two more loads of the config however many there are,
+/// and none when their text shows that they write nothing.
+#[test]
+fn the_config_loads_again_only_for_a_stopped_callback_that_may_write() {
+    if !has_node() {
+        return;
+    }
+    let loads = |a: &str, b: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let log = t.path().join("loads");
+        let config = format!(
+            "require(\"fs\").appendFileSync({log:?}, \"x\");
+module.exports = (c) => {{
+  c.addCollection(\"a\", (api) => {{ {a} }});
+  c.addCollection(\"b\", (api) => {{ {b} }});
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+        );
+        let (page, out) = built_as(
+            "",
+            &[
+                ("../eleventy.config.js", &config),
+                TIED[0],
+                TIED[1],
+                TIED[2],
+                (
+                    "z.njk",
+                    "{% for p in collections.post %}[{{ p.k }}{{ p.l }}]{% endfor %}",
+                ),
+            ],
+            &["--no-order-check"],
+        );
+        (fs::read_to_string(&log).unwrap().len(), page("z"), out)
+    };
+    let (n, z, out) = loads(
+        "for (const p of api.getSortedByDate()) p.k = 1; return [];",
+        "for (const p of api.getSortedByDate()) p.l = 1; return [];",
+    );
+    assert_eq!((n, z), (3, None), "{out}");
+    let lists = "return api.getSortedByDate().map((p) => p.url);";
+    let (n, z, out) = loads(lists, lists);
+    assert_eq!((n, z.as_deref()), (1, Some("[][]")), "{out}");
 }

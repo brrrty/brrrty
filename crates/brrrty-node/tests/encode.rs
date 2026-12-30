@@ -488,3 +488,91 @@ fn an_unchanged_value_is_told_from_one_that_only_looks_like_it() {
         })
     );
 }
+
+/// `expr` as a data file's whole value crosses: the text Node sends for it,
+/// and that text decoded.
+fn through_load(expr: &str) -> Option<(String, Decoded)> {
+    watch::started();
+    let source = format!(
+        "{ENCODE_SOURCE}\nconst v = ({expr});\nprocess.stdout.write(plainText(v, [])?.text ?? JSON.stringify(encodeValue(v, () => 0)));\n"
+    );
+    let out = match Command::new("node")
+        .args(["--input-type=module", "--eval", &source])
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            if std::env::var_os("CI").is_some() {
+                panic!("CI needs Node for these tests: {e}");
+            }
+            eprintln!("skipped: no node on PATH ({e})");
+            return None;
+        }
+    };
+    assert!(
+        out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("UTF-8");
+    let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    let d = decode(&json).expect("decodes");
+    Some((text, d))
+}
+
+/// A wire form for every object of a large value takes longer to build and to
+/// read than the value takes to make.
+#[test]
+fn a_data_files_plain_value_crosses_as_json() {
+    let Some((text, d)) = through_load(
+        r#"[{"b":1,"a":[true,null,"é {\"$f\":1}",0.1],"2":{},"__x":[]}, {"n":-1e21}]"#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        text,
+        r#"{"$j":[{"2":{},"b":1,"a":[true,null,"é {\"$f\":1}",0.1],"__x":[]},{"n":-1e+21}]}"#
+    );
+    assert!(d.is_exact());
+    let Value::Array(items) = &d.value else {
+        panic!("{:?}", d.value)
+    };
+    assert_eq!(keys(&items[0]), ["2", "b", "a", "__x"]);
+    assert_eq!(get(&items[1], "n"), &Value::Number(-1e21));
+}
+
+/// Whatever JSON can't say, or says another way, crosses as before.
+#[test]
+fn only_plain_data_crosses_as_json() {
+    for expr in [
+        "{a: undefined}",
+        "{a: -0}",
+        "{a: NaN}",
+        "{a: 1 / 0}",
+        "{a: new Date(0)}",
+        "{a: new Map()}",
+        "{a: () => 1}",
+        "{a: 1n}",
+        "{a: '\\uD800'}",
+        "{['\\uD800']: 1}",
+        "{$f: 1}",
+        "{toJSON: 1}",
+        "{eleventyComputed: {}}",
+        "[, 1]",
+        "Object.assign([1], {total: 1})",
+        "[((x) => [x, x])({})]",
+        "(() => { const o = {}; o.o = o; return o; })()",
+        "{a: Object.freeze({})}",
+        "{get a() { return 1; }}",
+        "{a: Object.defineProperty({}, 'h', {value: 1})}",
+        "{a: {[Symbol.iterator]: 1}}",
+        "{a: new Proxy({}, {})}",
+        "{a: new (class A {})()}",
+        "(Object.prototype.toJSON = () => 2, {a: 1})",
+    ] {
+        let Some((text, _)) = through_load(expr) else {
+            return;
+        };
+        assert!(!text.starts_with(r#"{"$j":"#), "{expr}: {text}");
+    }
+}

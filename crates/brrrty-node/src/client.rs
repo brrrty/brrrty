@@ -23,7 +23,7 @@ use brrrty_js::runtime::{
 use brrrty_js::traps::FollowWrites;
 use serde_json::{Value as Json, json};
 
-use crate::decode::{Piece, Pieces, decode_with, own_copy, whole};
+use crate::decode::{Piece, Pieces, decode_with, own_copy, plain_reply, whole};
 use crate::find::NodeInfo;
 use crate::held::{self, Held};
 use crate::source_file::SourceFile;
@@ -2299,11 +2299,16 @@ impl Worker {
             // The call changed data 11ty shares, and was refused: the pages that could show the
             // change are refused too (see `build_once`). A computed function's call has no page
             // here: its writes are followed, or refused, on their own.
-            if let Some(wrote) = wrote
-                && let JsResult::Refused(Refusal { why, .. }) = &r
+            // So is a call stopped before a change 11ty's may go on to make.
+            if let JsResult::Refused(Refusal { why, .. }) = &r
+                && let every_collection = crate::wire::stopped_at_collections(why)
+                && (wrote.is_some() || every_collection)
                 && let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page)
             {
-                let (values, dates, other) = self.wrote_to(&wrote);
+                let (values, dates, other) = match &wrote {
+                    Some(wrote) => self.wrote_to(wrote),
+                    None => (Vec::new(), Vec::new(), false),
+                };
                 brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
                     page,
                     why: why.clone(),
@@ -2312,6 +2317,7 @@ impl Worker {
                     values,
                     dates,
                     other,
+                    every_collection,
                 });
             }
             let failed = matches!(r, JsResult::Failed(_));
@@ -5587,6 +5593,9 @@ fn read_frames_to(
             // A replay compares the text.
             None if !decode_ok && kind != "q" => {
                 parse_head(body.as_bytes()).map(|head| (head, None))
+            }
+            None if let Some((head, ok)) = plain_reply(body.as_bytes()) => {
+                parse_reply(&head).map(|head| (head, Some(ok)))
             }
             None => parse_reply(body.as_bytes()).map(|mut head| {
                 let value = head.as_object_mut().and_then(|o| o.remove("ok"));
