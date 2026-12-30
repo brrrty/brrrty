@@ -912,3 +912,50 @@ module.exports = (c) => {{
     let (n, z, out) = loads(lists, lists);
     assert_eq!((n, z.as_deref()), (1, Some("[][]")), "{out}");
 }
+
+/// Each post's `data` replaced by another object (brrrty#1365): a page that reads a key that
+/// differs through another way to the item is refused, and one that reads the others is written.
+#[test]
+fn what_differs_in_the_data_a_refused_callback_replaced_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    // Added.
+    refused("p.data = { ...p.data, dk: 1 };", "p.data.dk");
+    // Changed.
+    refused(
+        "p.data = Object.assign({}, p.data, { words: [\"new\"] });",
+        "p.data.words",
+    );
+    // Gone.
+    refused(
+        "const d = { ...p.data }; delete d.words; p.data = d;",
+        "p.data.words",
+    );
+    refused("p.data = {};", "p.data.meta.n");
+    // Written onto the new object, or onto the old one before it was copied.
+    refused("p.data = { ...p.data }; p.data.dk = 1;", "p.data.dk");
+    refused("p.data.dk = 1; p.data = { ...p.data };", "p.data.dk");
+    refused(
+        "const old = p.data; p.data = { ...old }; old.dk = 1;",
+        "p.data.dk",
+    );
+    refused(
+        "Object.defineProperty(p, \"data\", { value: { ...p.data, dk: 1 } });",
+        "p.data.dk",
+    );
+
+    // A copy is no change.
+    let (page, out) = built(
+        "p.data = { ...p.data, dk: 1 };",
+        &[(
+            "same.njk",
+            "{% for p in collections.post %}[{{ p.data.words | join(\",\") }}|{{ p.data.meta.n }}|{{ p.data.tags | join(\",\") }}]{% endfor %}",
+        )],
+    );
+    assert_eq!(
+        page("same").as_deref(),
+        Some("[a,b|0|post][a,b|0|post]"),
+        "{out}"
+    );
+}
