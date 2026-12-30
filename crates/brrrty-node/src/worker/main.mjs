@@ -5083,6 +5083,7 @@ function ownKey(top) {
 function lateWrite() {
   const wrote = takeWrote();
   if (wrote === null) return null;
+  sentMayBeOld = true;
   dropPersistent();
   return {
     wrote,
@@ -5128,6 +5129,49 @@ function dropPersistent() {
   pageKeys = new WeakMap();
   heldRanges = [];
   keptVars.clear();
+}
+
+// --- What a function keeps after a refused change. ---
+//
+// Brrrty sends them again as they were, without what a refused call changed, which 11ty kept. A
+// function that keeps one of these may show it in a later call that isn't handed it, so no page
+// shows that Brrrty knows of. Each read of what it may have kept refuses the call that reads.
+
+// Set once a change is refused. A build whose calls Brrrty follows never has it.
+let sentMayBeOld = false;
+
+const READS_KEPT = "reads a list or object that the config kept from an earlier call, which may lack what a refused function changed since";
+
+// Traps every property of what `fn` may keep of `args`, and forgets the values, so that a call that
+// is handed one again gets one with no traps.
+function watchKept(fn, args) {
+  const todo = args.filter((_, i) => !letsListsGo(fn, i)).map(unwrapProxy);
+  let watched = false;
+  while (todo.length) {
+    const o = todo.pop();
+    // Only what Brrrty sent, and each once: what is watched has no `value` left to walk.
+    if (!isObject(o) || !idOf.has(o) || !(Array.isArray(o) || isPlainObject11ty(o))) continue;
+    for (const key of Object.keys(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, key);
+      if (!("value" in d) || !d.configurable) continue;
+      let value = d.value;
+      todo.push(unwrapProxy(value));
+      const read = () => {
+        S().refusedInCall ??= READS_KEPT;
+      };
+      Object.defineProperty(o, key, {
+        enumerable: d.enumerable,
+        configurable: true,
+        get: () => (read(), value),
+        set: (v) => (read(), (value = v)),
+      });
+      watched = true;
+    }
+  }
+  if (watched) {
+    // Brrrty hears of it when a request names one (`Stale`), and sends them again.
+    dropPersistent();
+  }
 }
 
 // --- The clock, timers and random numbers. ---
@@ -8853,6 +8897,7 @@ function renderRefusal(inst, scope) {
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
   const wrote = bothWrote(kept, own);
+  if (kept !== null) sentMayBeOld = true;
   if (S().refusedInCall !== null) return { refused: `${refuserNamed(renderNamed(inst))} ${S().refusedInCall}`, wrote };
   if (kept === null) return null;
   dropPersistent();
@@ -9515,8 +9560,15 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     const result = unwrapProxy(value);
     // One the call took from the call before it in the expression is only passed on.
     if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
+    // After the result is encoded, which reads it. A replay runs only what the build didn't refuse.
+    const keeps = () => {
+      if (sentMayBeOld && !REPLAY_ROLE && page === null && ownedObj === null) watchKept(fn, args);
+    };
     // Text that isn't well formed goes on to the encoder, which refuses it.
-    if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
+    if (stays && typeof result === "string" && wellFormed(result)) {
+      keeps();
+      return { value: result };
+    }
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
     // holds none of it, nor does data the worker sent), and it isn't an argument. Decided before
     // the reply's own encoding covers it.
@@ -9571,7 +9623,11 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
+    // Encoding the result read what the function had kept.
+    if (S().refusedInCall !== null) return { ...callRefusal(fn), ...chained() };
     if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
+    // One kept for the next call of the expression may hold an argument, which that call reads.
+    if (!keepIt && !lend) keeps();
     return { okText: text, value: result, moved, ...chained() };
   }
 }
@@ -9628,7 +9684,10 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wrote = takeWrote();
-  if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined };
+  if (wrote !== null) sentMayBeOld = true;
+  // `readsKept`: a replay runs no refused call, so its values lack nothing and it has none to compare.
+  const readsKept = S().refusedInCall === READS_KEPT || undefined;
+  if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined, readsKept };
   if (wrote !== null) {
     // Kept values may be what it changed: Brrrty sends them again.
     dropPersistent();
@@ -10543,7 +10602,7 @@ function renderOver(req) {
 function callReply(r) {
   const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
   const lists = { took, resorted, outdated, mixed, changedGiven, noted };
-  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
+  if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, readsKept: r.readsKept, ...lists };
   // Text, and asked for as it is (`raw`).
   if (r.okText === undefined) return { rawText: r.value, ...lists };
   return r.moved ? { okText: r.okText, reordered: r.moved, ...lists } : { okText: r.okText, lent, ...lists };
@@ -10766,6 +10825,7 @@ async function handle(req) {
       return { ok: null };
     }
     case "load": {
+      sentMayBeOld = false;
       const state = { changed: false };
       let value;
       try {
@@ -11845,6 +11905,7 @@ function finishRequest(req, run, reply) {
   reply = tellWrites(reply, lost, onto);
   if (lost !== null && lost.log.length && !gaveValue(reply)) {
     // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
+    sentMayBeOld = true;
     dropPersistent();
     reply.dropShared = true;
   }
