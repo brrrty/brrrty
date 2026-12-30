@@ -24,7 +24,7 @@ import threads from "node:worker_threads";
 import v8 from "node:v8";
 import vm from "node:vm";
 import inspector from "node:inspector";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
