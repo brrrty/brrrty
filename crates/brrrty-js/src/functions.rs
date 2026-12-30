@@ -356,6 +356,9 @@ pub struct CallContext {
     /// The result is remembered for arguments that hold a `Date`, so it must not follow from the
     /// time zone changing.
     pub remembers_date: bool,
+    /// The function is proven to use only its arguments, and these are plain values without a
+    /// `Date`.
+    pub proven: bool,
 }
 
 static NEXT_LINK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -408,6 +411,11 @@ pub fn with_safe_args<T>(positions: Vec<usize>, f: impl FnOnce() -> T) -> T {
 /// Say whether the call being made has its result remembered for a `Date` among its arguments.
 pub fn set_remembers_date(yes: bool) {
     CONTEXT.with(|c| c.borrow_mut().remembers_date = yes);
+}
+
+/// Say whether the call being made is of a function proven to use only its arguments, all plain.
+pub fn set_proven(yes: bool) {
+    CONTEXT.with(|c| c.borrow_mut().proven = yes);
 }
 
 /// The context of the call being made, left in place. An operation reads it once, before

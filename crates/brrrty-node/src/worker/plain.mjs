@@ -42,6 +42,8 @@ function plainTree(fn) {
 
   // Names a plain object or text has without the site giving it any.
   const inherited = (name) => name in Object.prototype;
+  // The place of an item in a list, as the name it is read by.
+  const index = (node) => node.type === "Literal" && Number.isInteger(node.value) && node.value >= 0 && node.value < 4294967295;
   const text_ = (node) => node.type === "Literal" && typeof node.value === "string" && wellFormed(node.value);
 
   const expression = (node, scope) => {
@@ -57,7 +59,7 @@ function plainTree(fn) {
       case "ChainExpression":
         return ["chain", go(node.expression)];
       case "MemberExpression": {
-        const key = node.computed ? (text_(node.property) ? node.property.value : null) : node.property.type === "Identifier" ? node.property.name : null;
+        const key = node.computed ? (text_(node.property) || index(node.property) ? String(node.property.value) : null) : node.property.type === "Identifier" ? node.property.name : null;
         if (key === null || inherited(key)) return UNFOLLOWED;
         // Whether a text, a number and a boolean have nothing of that name.
         const bare = !/^\d+$/.test(key) && ![String, Number, Boolean].some((c) => key in c.prototype) && key !== "length";

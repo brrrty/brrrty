@@ -1817,6 +1817,9 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
         );
+        brrrty_js::functions::set_proven(
+            pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
+        );
         let sent = Instant::now();
         let relaxed = std::sync::atomic::Ordering::Relaxed;
         let before_it = self.waiting.fetch_add(1, relaxed);
