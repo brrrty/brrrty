@@ -1,0 +1,5 @@
+---
+permalink: /asyncall.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% asyncAll i in ["1","2"] %}b{{ i | later }}{% endall %}d{% endmacro %}[{{ m() }}]Z

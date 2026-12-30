@@ -1,0 +1,5 @@
+---
+permalink: /ifuntaken.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if false %}{{ "x" | later }}{% endif %}c{% endmacro %}[{{ m() }}]Z

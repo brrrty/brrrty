@@ -1,0 +1,5 @@
+---
+permalink: /if.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{% if "x" | later %}b{% endif %}c{% endmacro %}[{{ m() }}]Z

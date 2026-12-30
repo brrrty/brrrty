@@ -1,0 +1,5 @@
+---
+permalink: /inline.xml
+eleventyExcludeFromCollections: true
+---
+{% macro m() %}a{{ "y" if true else ("x" | later) }}c{% endmacro %}[{{ m() }}]Z

@@ -157,6 +157,12 @@ impl Engine {
         self.async_calls.insert(name.to_string());
     }
 
+    /// Says the filter `name` is one Nunjucks hands a callback, after registering it. It may
+    /// call that before it returns, or later.
+    pub fn mark_callback_filter(&mut self, name: &str) {
+        self.mark_async_filter(name);
+    }
+
     /// [`Engine::mark_async_filter`] for a shortcode.
     pub fn mark_async_shortcode(&mut self, name: &str) {
         self.async_calls
