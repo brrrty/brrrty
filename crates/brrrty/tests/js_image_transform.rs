@@ -211,6 +211,17 @@ fn build(dir: &Path, walk: bool) -> (Output, String) {
     (o, all)
 }
 
+/// Without the order check, which refuses what follows the pages' order.
+fn build_unchecked(dir: &Path) {
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(dir)
+        .args(["build", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// How many image transforms the order check left out.
 fn left_out(all: &str) -> usize {
     all.lines()
@@ -581,4 +592,119 @@ export default (c) => {
             found[0]
         );
     }
+}
+
+/// Every page shows `/logo.jpeg` too, and a feed runs the transforms on each page's content.
+fn site_with_repeats(options: &str, inside: &str) -> tempfile::TempDir {
+    let t = site("", options, inside);
+    let root = t.path();
+    write(root, "src/logo.jpeg", "80x99 jpeg");
+    for i in 0..PAGES {
+        write(
+            root,
+            &format!("src/p{i}.njk"),
+            format!(
+                "---\ntags: post\nlayout: l.njk\n---\n<img src=\"/i{i}.jpeg\" alt=\"{i}\"><img src=\"/logo.jpeg\" alt=\"logo {i}\">"
+            ),
+        );
+    }
+    write(
+        root,
+        "src/z.njk",
+        "---\npermalink: feed.xml\n---\n{% for p in collections.post %}{{ p.content | renderTransforms(p.data.page, \"https://example.com\") | safe }}\n{% endfor %}",
+    );
+    t
+}
+
+/// The package names what it made by its options, and writes the last image's `src` into those. So
+/// it encodes a picture again each time it is shown, to the same file (#1268).
+#[test]
+fn a_picture_shown_again_is_not_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    // With `imgAttributes` of the site's own, and with the package's.
+    for (options, widths) in [("", 2), ("widths: [80], htmlOptions: undefined", 1)] {
+        for walk in [false, true] {
+            let t = site_with_repeats(options, "");
+            let (o, all) = build(t.path(), walk);
+            assert!(o.status.success(), "{all}");
+            assert_eq!(
+                encoded(t.path()),
+                (PAGES + 1) * widths,
+                "{options}, walk: {walk}\n{all}"
+            );
+            assert_eq!(left_out(&all), PAGES * 2, "{options}\n{all}");
+            // Each still has what its own tag says.
+            let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+            for i in 0..PAGES {
+                let html =
+                    fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+                let img = &html[html.find("<img").unwrap()..];
+                assert!(img.contains(&format!("alt=\"{i}\"")), "{html}");
+                assert!(img.contains(&format!("alt=\"logo {i}\"")), "{html}");
+                assert!(img.contains("height=\"99\""), "{html}");
+                assert!(feed.contains(img.trim()), "{feed}\n{img}");
+            }
+        }
+    }
+}
+
+/// What the package would make anew, it still does: another width, a source or a made file that
+/// changed since, and any picture where the package or its options aren't as published.
+#[test]
+fn a_picture_that_may_differ_is_encoded_again() {
+    if !has_node() {
+        return;
+    }
+    let once = (PAGES + 1) * 2;
+    let after_p0 = |code: &str| {
+        format!(
+            "c.addTransform(\"t\", function (html) {{ if (this.page.url === \"/p0/\") {{ {code} }} return html; }});"
+        )
+    };
+    for (what, options, inside) in [
+        (
+            "a made file that changed",
+            "",
+            after_p0(
+                "for (const f of fs.readdirSync(\"_site/img\")) fs.appendFileSync(`_site/img/${f}`, \" \");",
+            ),
+        ),
+        (
+            "an option that is a function",
+            "filenameFormat: (id, src, width, format) => `${id}-${width}.${format}`",
+            String::new(),
+        ),
+    ] {
+        let t = site_with_repeats(options, &inside);
+        let (_, all) = build(t.path(), false);
+        // The feed's entries come one after another: the first changes what the others show.
+        assert!(
+            encoded(t.path()) > once,
+            "{what}: {}\n{all}",
+            encoded(t.path())
+        );
+    }
+    // The replays encode too, so for a source it is the feed that tells: its entries after the first
+    // show the new picture's height.
+    let t = site_with_repeats(
+        "",
+        &after_p0("fs.writeFileSync(\"src/logo.jpeg\", \"80x98 jpeg\");"),
+    );
+    build_unchecked(t.path());
+    let feed = fs::read_to_string(t.path().join("_site/feed.xml")).unwrap();
+    assert!(feed.contains("height=\"98\""), "{feed}");
+    // One page asks for a width of its own.
+    let t = site_with_repeats("", "");
+    write(
+        t.path(),
+        "src/w.njk",
+        "<img src=\"/logo.jpeg\" alt=\"\" width=\"20\">",
+    );
+    let (o, all) = build(t.path(), false);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(encoded(t.path()), once + 1, "{all}");
+    let html = fs::read_to_string(t.path().join("_site/w/index.html")).unwrap();
+    assert!(html.contains("width=\"20\""), "{html}");
 }
