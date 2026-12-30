@@ -4891,13 +4891,13 @@ fn files_that_make_a_function_are_not_parsed_where_another_file_settles_it() {
 }
 
 /// An order check's Node that hasn't run any of the site's code has no file half written: a build
-/// that has no more use for it stops it at once (#1490).
+/// that is made again stops it at once (#1490).
 #[test]
-fn an_order_check_that_only_looks_ahead_is_stopped_with_the_build() {
+fn an_order_check_that_only_looks_ahead_is_stopped_when_the_build_is_made_again() {
     if !has_node() || !node_freezes() {
         return;
     }
-    // Enough to look through that the build has failed long before a replay is done with it.
+    // Enough to look through that the build is sent back long before a replay is done with it.
     let body: String = (0..200)
         .map(|j| format!("exports.g{j} = function (a) {{ return [a, {j}].map(String); }};\n"))
         .collect();
@@ -4907,11 +4907,19 @@ fn an_order_check_that_only_looks_ahead_is_stopped_with_the_build() {
     let loads: String = (0..40)
         .map(|i| format!("require('./lib/m{i}.js');\n"))
         .collect();
+    // The value is frozen, and the write to it sends the build back.
     files.push((
         ".eleventy.js".into(),
-        format!("{loads}module.exports = (c) => {{\n  c.addFilter('boom', () => {{ throw new Error('boom'); }});\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"),
+        format!("'use strict';\n{loads}const info = require('./src/_data/info.js');\nmodule.exports = (c) => {{\n  c.addCollection('empty', () => {{ try {{ info.n = 1; }} catch {{}} return []; }});\n  return {{ dir: {{ input: 'src', output: '_site' }} }};\n}};\n"),
     ));
-    files.push(("src/index.njk".into(), "{{ 1 | boom }}".into()));
+    files.push((
+        "src/_data/info.js".into(),
+        "module.exports = { n: 1 };\n".into(),
+    ));
+    files.push((
+        "src/index.njk".into(),
+        "{{ info.n }}{{ collections.empty.length }}".into(),
+    ));
     let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
     let t = site(&files);
     let o = build(
@@ -4920,9 +4928,12 @@ fn an_order_check_that_only_looks_ahead_is_stopped_with_the_build() {
         &[TRACE, ("BRRRTY_JS_EXPORTS", "freeze")],
     );
     let out = text(&o);
-    assert!(!o.status.success(), "{out}");
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("10"), "{out}");
+    assert!(out.contains("the build is made again"), "{out}");
     let loaded = out.matches("note: the config's files loaded").count();
-    assert_eq!(loaded, 1, "{out}");
+    // The first build's Node, then the second's and the two of its order check.
+    assert_eq!(loaded, 4, "{out}");
 }
 
 /// A file that makes a function from text as it loads makes the build walk, and its text says
