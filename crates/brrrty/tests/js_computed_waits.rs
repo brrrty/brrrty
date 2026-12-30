@@ -1,6 +1,6 @@
-//! A computed function that keeps something in a variable of its own across a wait (brrrty#1246).
-//! 11ty starts every page's function at once, so all of them have run up to the wait before any
-//! goes on. The expected pages are real 11ty 3.1.8's (probes `1246-two`, `1246-one`, `1246-mixed`:
+//! A computed function that keeps something in a variable of its own across a wait (brrrty#1246),
+//! or for a page's next key (brrrty#1363). 11ty starts every page's function at once, so all of
+//! them have run up to the wait, or through their first key, before any goes on. The expected pages are real 11ty 3.1.8's (probes `1246-two`, `1246-one`, `1246-mixed`:
 //! https://github.com/brrrty/corpus/actions/runs/52400736551). Brrrty may refuse the build, but
 //! never writes anything else.
 
@@ -26,6 +26,23 @@ fn build_after(
     before: &str,
     body: &str,
 ) -> Option<Result<[String; 4], String>> {
+    let config = format!(
+        "{before}
+  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});"
+    );
+    build_config(data_files, &config, "{{ a }}")
+}
+
+/// [`build`] with `keys` in the config, where `last` is a variable of its own, and `post` as what
+/// each post has in it.
+fn build_config(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -35,11 +52,7 @@ fn build_after(
     let config = format!(
         "module.exports = (c) => {{
   let last;
-  {before}
-  c.addGlobalData(\"eleventyComputed.a\", () => async (data) => {{
-    if (!data.collections.all.length) return \"\";
-    {body}
-  }});
+  {keys}
   return {{ dir: {{ input: \"src\" }} }};
 }};
 "
@@ -59,7 +72,7 @@ fn build_after(
     files.extend(POSTS.iter().zip(1..).map(|(p, day)| {
         (
             format!("src/{p}.md"),
-            format!("---\ndate: 2020-01-0{day}\n---\n{{{{ a }}}}\n"),
+            format!("---\ndate: 2020-01-0{day}\n---\n{post}\n"),
         )
     }));
     for (rel, body) in files {
@@ -361,6 +374,56 @@ fn results_of_calls_made_at_once_come_one_by_one() {
         assert_eq!(largest.len(), 2, "the check's two replays: {err}");
         for bytes in largest {
             assert!((20_000..40_000).contains(&bytes), "{bytes} bytes");
+        }
+    }
+}
+
+/// Two computed keys, `a` and `b`, neither of which waits.
+fn two_keys(a: &str, b: &str) -> String {
+    [("a", a), ("b", b)]
+        .map(|(key, body)| {
+            format!(
+                "c.addGlobalData(\"eleventyComputed.{key}\", () => (data) => {{
+    if (!data.collections.all.length) return \"\";
+    {body}
+  }});"
+            )
+        })
+        .join("\n")
+}
+
+/// 11ty runs every page's first key before any page's second, so the second finds what the last
+/// page's first left (brrrty#1363; probes `1350-twokeys-sync-one` and `-two`:
+/// https://github.com/brrrty/corpus/actions/runs/52416762291).
+fn a_variable_two_keys_share(data_files: &[&str]) {
+    let keys = two_keys("last = data.page.fileSlug; return last;", "return last;");
+    match build_config(data_files, &keys, "{{ a }}|{{ b }}") {
+        Some(Ok(pages)) => assert_eq!(pages, ["a1|b2", "a2|b2", "b1|b2", "b2|b2"]),
+        Some(Err(err)) => assert!(err.contains("run in another order"), "{err}"),
+        None => {}
+    }
+}
+
+#[test]
+fn a_variable_two_keys_share_with_two_data_files() {
+    a_variable_two_keys_share(TWO);
+}
+
+#[test]
+fn a_variable_two_keys_share_with_one_data_file() {
+    a_variable_two_keys_share(ONE);
+}
+
+#[test]
+fn two_keys_that_share_nothing_are_built() {
+    let keys = two_keys(
+        "return data.page.fileSlug;",
+        "return data.a + \"!\" + data.collections.post.length;",
+    );
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build_config(data_files, &keys, "{{ a }}|{{ b }}") {
+            let want = ["a1|a1!4", "a2|a2!4", "b1|b1!4", "b2|b2!4"];
+            assert_eq!(built, Ok(want.map(String::from)));
         }
     }
 }
