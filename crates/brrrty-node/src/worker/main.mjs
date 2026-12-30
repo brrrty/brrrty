@@ -10906,7 +10906,11 @@ async function handle(req) {
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
       if (req.ofCtx === true) return { ok: readsOfCtx(getHandle(req.handle)) };
-      if (req.ofThis === true) return { ok: repeatable(getHandle(req.handle)) };
+      if (req.ofThis === true) {
+        const reads = repeatable(getHandle(req.handle));
+        // (An object crosses as its entries.)
+        return { ok: reads === null || Array.isArray(reads) ? reads : { $o: Object.entries(reads) } };
+      }
       // A transform runs once a page: there are no calls to save, and the check runs it again.
       if (req.transform === true) return { ok: isPureFunction(getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) === true };
       if (isPureFunction(getHandle(req.handle), req.prove === true) === UNPROVEN) return { ok: UNPROVEN };
