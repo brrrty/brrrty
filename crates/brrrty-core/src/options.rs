@@ -1160,8 +1160,8 @@ pub struct JsBundle {
     pub selector: Option<String>,
     /// `hoist` (default on).
     pub hoist: bool,
-    /// `delayed`: the swap moves after the config's own transforms (they see the placeholder). Without
-    /// it a selector's swap comes after the posthtml pass but before the transforms.
+    /// `delayed`, or a `selector` (which sets it): the swap moves after the config's own
+    /// transforms (they see the placeholder).
     pub delayed: bool,
     /// The bundle comes from eleventy-plugin-bundle 1.x, which never registers a bundle manager
     /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets
