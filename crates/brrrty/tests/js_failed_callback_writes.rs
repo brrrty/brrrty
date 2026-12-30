@@ -624,7 +624,17 @@ fn a_change_inside_a_value_computed_data_gave_two_pages_is_withheld_from_both() 
     const MADE: &str = "{ data: { settings: { iso: { slug: \"iso-100\" } }, title: \"T\" } }";
     for (made, given) in [
         // Remembered: one object for both.
-        (format!("const made = {{}};"), format!("(made.o ??= {MADE})")),
+        (
+            "const made = {};".to_string(),
+            format!("(made.o ??= {MADE})"),
+        ),
+        // Large, so it isn't sent again for the second page.
+        (
+            format!(
+                "const made = {MADE}; made.data.words = Array.from({{ length: 20000 }}, (_, i) => `w${{i}}`);"
+            ),
+            "made".to_string(),
+        ),
         // Made once, outside.
         (format!("const made = {MADE};"), "made".to_string()),
         // Each page's own, around one they share.
@@ -637,7 +647,10 @@ fn a_change_inside_a_value_computed_data_gave_two_pages_is_withheld_from_both() 
         let layout = |read: &str| {
             format!("<{{{{ origin.data.settings.iso.slug }}}}|{{{{ origin.data.{read} }}}}>")
         };
-        for (read, shown) in [("settings.iso.number", None), ("title", Some("<iso-100|T>"))] {
+        for (read, shown) in [
+            ("settings.iso.number", None),
+            ("title", Some("<iso-100|T>")),
+        ] {
             let layout = layout(read);
             let (page, out) = built_with(
                 "const list = api.getFilteredByTag(\"post\");
