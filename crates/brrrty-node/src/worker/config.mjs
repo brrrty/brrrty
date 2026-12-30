@@ -1773,6 +1773,34 @@ function configRecorder() {
       .map(([other, was]) => [other, [...was.lists.keys()].map((list) => [list, list.slice()])]);
     return () => before.filter(([, lists]) => lists.some(([list, order]) => !sameOrder(list, order))).map(([other]) => other);
   };
+  // Like `changedSince`, for what a callback that failed wrote inside: gives a function that names
+  // the earlier collections that hold one of the `stale` objects, or with `null` all of them. Not
+  // by way of the items or their data (`items`), which are made anew where they changed.
+  const heldSince = (name) => {
+    const before = [...returned].filter(([other]) => other !== name);
+    return (stale, items) => {
+      if (stale === null) return before.map(([other]) => other);
+      const holds = (value) => {
+        const seen = new Set();
+        const todo = [value];
+        while (todo.length) {
+          const v = unwrapProxy(todo.pop());
+          if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
+          if (stale.has(v)) return true;
+          seen.add(v);
+          if (items.has(v)) continue;
+          if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
+          else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
+          for (const k of Reflect.ownKeys(v)) {
+            const d = ownDescriptor(v, k);
+            if (d && "value" in d) todo.push(d.value);
+          }
+        }
+        return false;
+      };
+      return before.filter(([, was]) => holds(was.value)).map(([other]) => other);
+    };
+  };
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
@@ -2161,7 +2189,7 @@ function configRecorder() {
       return result;
     };
     const run = (orders, ...input) => {
-      S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)) };
+      S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)), heldSince: heldSince(String(name)) };
       return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });

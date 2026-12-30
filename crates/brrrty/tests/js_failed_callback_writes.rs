@@ -1435,7 +1435,10 @@ fn earlier_list_refused(held: &str, written: &str, files: &[(&str, &str)]) {
 }};\n"
     );
     let mut all = vec![
-        ("z.njk", "[{% for i in collections.c %}{{ i.n }}{% endfor %}]"),
+        (
+            "z.njk",
+            "[{% for i in collections.c %}{{ i.n }}{% endfor %}]",
+        ),
         (
             "y.njk",
             "{% for l in collections.d %}({{ l | join }}){% endfor %}",

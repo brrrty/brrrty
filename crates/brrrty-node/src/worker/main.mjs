@@ -2341,7 +2341,10 @@ function keysThatDiffer(a, b) {
 // For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
 // each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
 // 11ty's may write more there.
-function lostWrites({ items, log, ended = false }, succeeded, shared = false) {
+//
+// `heldSince`, for a failed callback, is given the objects that are now other than what was made of
+// them before it: those written inside, and what they are copies of (see `lostFromShared`).
+function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared = false, earlier = []) {
   const found = new Map();
   const add = (i, inData, key, inside = null) => {
     const id = `${i} ${inData} ${key}`;
@@ -2413,7 +2416,9 @@ function lostWrites({ items, log, ended = false }, succeeded, shared = false) {
         }
       }
     });
-    if (shared) lostFromShared(raws, within, holdsOne, ended, add);
+    const stale = new Set(within.keys());
+    if (shared) lostFromShared(raws, within, holdsOne, ended, add, stale);
+    if (heldSince !== undefined) earlier.push(...heldSince(stale, places));
   }
   return [...found.values()];
 }
@@ -2444,7 +2449,7 @@ function plainAt(v, key) {
 
 // Adds to `lostWrites` what other pages hold of the objects written to inside a computed value:
 // `within` has the items' copies, which are matched with what the functions returned.
-function lostFromShared(raws, within, holdsCopy, ended, add) {
+function lostFromShared(raws, within, holdsCopy, ended, add, stale) {
   const gaveTo = ([item]) =>
     [...(computedGave.get(computedPage(item.inputPath, item.url)) ?? [])].map(([set, v]) => [set, v instanceof WeakRef ? v.deref() : v]);
   const originals = new Map();
@@ -2465,6 +2470,20 @@ function lostFromShared(raws, within, holdsCopy, ended, add) {
     }
   }
   if (originals.size === 0) return;
+  // Each page's own copy of one is as stale as the one written to.
+  const paired = new Set();
+  const pair = (copy, original) => {
+    if (!isObject(copy) || !isObject(original) || utilTypes.isProxy(copy) || paired.has(copy)) return;
+    paired.add(copy);
+    if (originals.has(original)) {
+      stale.add(original);
+      stale.add(copy);
+    }
+    for (const k of Reflect.ownKeys(copy)) pair(plainAt(copy, k), plainAt(original, k));
+  };
+  for (const raw of raws) {
+    for (const [set, value] of gaveTo(raw)) pair(set.split(".").reduce(plainAt, raw[1]), value);
+  }
   const held = new Map();
   const holds = (v) => {
     v = unwrapProxy(v);
@@ -2505,14 +2524,20 @@ function anyWrites(items, log) {
 function tellWrites(reply, lost, onto) {
   try {
     const wrote = !REPLAY_ROLE && onto !== null && onto.log.length ? wroteOnto(onto) : null;
-    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true) : null;
+    const earlier = [];
+    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true, earlier) : null;
+    if (earlier.length) reply.changedLists = [...new Set([...(reply.changedLists ?? []), ...earlier])];
     if (wrote !== null) reply.wroteOnto = wrote;
     if (lose !== null) reply.lost = lose;
     return reply;
   } catch {
     const { okText, rawText, ...failed } = reply;
     if (gaveValue(reply)) failed.refused = "a function writes onto the pages it is given in a way Brrrty can't work out, so it can't tell what 11ty has there";
-    if (lost !== null && lost.log.length) failed.lost = anyWrites(lost.items, lost.log);
+    if (lost !== null && lost.log.length) {
+      failed.lost = anyWrites(lost.items, lost.log);
+      // Nor which of the earlier collections hold what it wrote to.
+      if (lost.heldSince !== undefined) failed.changedLists = [...new Set([...(failed.changedLists ?? []), ...lost.heldSince(null)])];
+    }
     if (!REPLAY_ROLE && onto !== null && onto.log.length) {
       const items = onto.own === null ? onto.sent.filter((o) => isObject(o) && !Array.isArray(o) && isItem(o)) : [...collectionPages(onto.own).items.values()];
       // On any page: which it was isn't known either.

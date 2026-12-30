@@ -273,12 +273,12 @@ thread_local! {
     static CHANGED_LISTS: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// Note earlier collections whose lists a callback changed in place.
+/// Note earlier collections with a list or object that a callback changed in place.
 pub fn note_changed_lists(names: impl IntoIterator<Item = String>) {
     CHANGED_LISTS.with_borrow_mut(|r| r.extend(names));
 }
 
-/// The collections whose lists the callbacks called on this thread changed since this was last
+/// The collections with a list or object that the callbacks called on this thread changed since this was last
 /// asked.
 pub fn take_changed_lists() -> BTreeSet<String> {
     CHANGED_LISTS.take()
