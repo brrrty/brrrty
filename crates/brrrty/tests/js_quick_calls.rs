@@ -59,7 +59,7 @@ fn counts(all: &str, what: &str) -> (u64, u64) {
         .split(|c: char| !c.is_ascii_digit())
         .filter_map(|w| w.parse().ok())
         .collect();
-    (n[0], n[1])
+    (n[0], n.get(1).copied().unwrap_or(0))
 }
 
 /// Not provably pure: each keeps what it made.
@@ -620,4 +620,105 @@ fn a_lookup_of_a_variable_that_cant_be_handed_over_is_still_refused() {
     let (o, all) = run(t.path(), &["build", "--no-order-check"]);
     assert!(!o.status.success(), "{all}");
     assert!(all.contains("can't hand to a function"), "{all}");
+}
+
+/// A function proven to use only its arguments can leave nothing behind, so nothing is looked at
+/// around its calls (#1313). What it gives, throws or can't hand over is as for any other: each
+/// filter here has a twin that isn't proven, as it reads a variable that may change.
+#[test]
+fn calls_of_a_proven_function_are_answered_at_once_and_give_the_same() {
+    if !has_node() {
+        return;
+    }
+    let bodies = [
+        "{ x: v.t.toUpperCase(), n: [v.n, -0, NaN, null] }",
+        "v.t + `<${v.n}>`",
+        "v.none",
+        "v.n / 0",
+        "v.tags",
+        "v.n % 2 ? v : v.tags",
+        "Object.keys(v).join()",
+        "v.t.length > 2 && v.tags.map((t) => t + '!')",
+    ];
+    let filters: String = bodies
+        .iter()
+        .enumerate()
+        .map(|(n, b)| {
+            format!(
+                "  c.addFilter(\"p{n}\", (v) => ({b}));\n  c.addFilter(\"q{n}\", (v) => (moves, {b}));\n"
+            )
+        })
+        .collect();
+    let config = format!("let moves = 0;\nmodule.exports = (c) => {{\n  moves++;\n{filters}}};\n");
+    let shown: String = (0..bodies.len())
+        .map(|n| format!("{{{{ v | p{n} | dump }}}} = {{{{ v | q{n} | dump }}}}\n"))
+        .collect();
+    let list: Vec<String> = (0..40)
+        .map(|n| format!("{{\"t\":\"t\u{e9}{n}\",\"n\":{n},\"tags\":[\"a{n}\",\"b\"]}}"))
+        .collect();
+    let list = format!("[{}]", list.join(","));
+    let page_text = format!("{{% for v in list %}}{shown}{{% endfor %}}");
+    let t = site(
+        &config,
+        &[("_data/list.json", &list), ("a.njk", &page_text)],
+    );
+    for args in [&["build", "--no-order-check"][..], &["build"]] {
+        let (o, all) = run(t.path(), args);
+        assert!(o.status.success(), "{all}");
+        let said = page(t.path(), "a");
+        let lines: Vec<&str> = said.lines().filter(|l| l.contains(" = ")).collect();
+        assert_eq!(lines.len(), 40 * bodies.len(), "{said}");
+        for (i, line) in lines.iter().enumerate() {
+            let (proven, other) = line.split_once(" = ").unwrap();
+            assert_eq!(proven, other, "{}", bodies[i % bodies.len()]);
+        }
+        let (at_once, _) = counts(&all, "calls of proven functions were answered at once");
+        assert!(at_once >= 200, "{all}");
+    }
+}
+
+#[test]
+fn a_proven_function_that_throws_is_named_as_any_other() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {\n  c.addFilter(\"first\", (v) => v.none.first);\n};\n";
+    let t = site(
+        config,
+        &[
+            ("_data/v.json", "{\"list\":[{\"a\":1}]}"),
+            ("a.njk", "{% for x in v.list %}{{ x | first }}{% endfor %}"),
+        ],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(
+        all.contains("Cannot read properties of undefined (reading 'first')"),
+        "{all}"
+    );
+    assert!(all.contains("eleventy.config.js:2"), "{all}");
+}
+
+/// What another function left running still stops the build, though only proven ones are called
+/// after it.
+#[test]
+fn a_late_write_is_seen_where_only_proven_functions_are_called_after_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addAsyncShortcode("wait", () => new Promise((r) => setTimeout(r, 60)));
+  c.addFilter("late", (v) => { setTimeout(() => { v[0].n = 9; }, 5); return ""; });
+  c.addFilter("show", (v) => v.n + "!");
+};
+"#;
+    let pages = [
+        ("_data/list.json", "[{\"n\":1},{\"n\":2}]"),
+        (
+            "a.njk",
+            "{{ list | late }}{% wait %}{% for v in list %}{{ v | show }}{% endfor %}",
+        ),
+    ];
+    let (o, all) = run(site(config, &pages).path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
 }
