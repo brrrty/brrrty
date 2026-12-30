@@ -7,8 +7,10 @@
 - Changes output: a page is no longer written with an item's old data after a refused collection callback replaced it. Such pages are now refused, and a deeply nested value no longer hangs the build (#1365, #1517, #1514).
 - Changes output: after a failed collection callback changes a date or tags, a later collection that would be sorted or filtered by the old ones is now refused (#1366, #1521).
 - Changes output: the order check now refuses a computed function that keeps a variable which only one page, or only one of three or more folders, shows. Before, the page could silently get a value 11ty doesn't have. Where the order of the pages can't be told, a function that would be the same in every order may be refused too (#1367, #1371, #1522, #1524).
+- Changes output: a computed function that returns a list or object and adds to it later no longer has pages written with the old value, where 11ty shows the change. A build where a page may show such a value is now refused (#1388, #1539).
 - Newly refused: the uses listed above, where Brrrty could not be sure of writing what 11ty writes.
 - Much faster builds where sharp makes images and the config has a Liquid tag or a shortcode that reads `this.ctx`: one test site went from 5.4 to 1.14 times 11ty's build time (#1546).
+- Faster builds with sharp: a picture already made is not made again, and pages no longer wait for the last layout when that can't help. The site above now builds in 0.94 times 11ty's time (#1433, #1560).
 - Faster builds with a Liquid tag added with `addLiquidTag` whose source shows no write: a 400-page test took 4.3 s where it took 7.4 s (#1398, #1542).
 - Faster builds where a filter sorts pages by a key it is given (#1406, #1540).
 - Slightly faster builds after a content edit: Node starts earlier and with a larger young heap (#1337, #1523).
