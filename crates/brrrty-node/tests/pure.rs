@@ -481,7 +481,7 @@ fn only_self_contained_functions_are_pure() {
         .map(|(src, _)| serde_json::to_string(src).unwrap())
         .collect();
     let script = format!(
-        "{}\nconst cases = [{}];\nconst out = cases.map((s) => isPureFunction(new Function(\"return (\" + s + \")\")()));\nconsole.log(JSON.stringify(out));\n",
+        "{}\nconst cases = [{}];\nconst out = cases.map((s) => isPureFunction(new Function(\"return (\" + s + \")\")(), true));\nconsole.log(JSON.stringify(out));\n",
         include_str!("../src/worker/pure.mjs"),
         cases.join(",")
     );

@@ -37,14 +37,22 @@ fn site(config: &str, pages: &[(String, String)]) -> tempfile::TempDir {
     t
 }
 
+/// A build that proves a filter as soon as a call of it is made again.
 fn build(dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_brrrty"))
-        .current_dir(dir)
-        .args(["build"])
-        .env("BRRRTY_JS_TRACE", "1")
-        .env_remove("BRRRTY_NODE")
+    command(dir)
+        .env("BRRRTY_JS_PROOF_MS", "0")
         .output()
         .expect("run brrrty")
+}
+
+fn command(dir: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_brrrty"));
+    c.current_dir(dir)
+        .args(["build"])
+        .env("BRRRTY_JS_TRACE", "1")
+        .env_remove("BRRRTY_JS_PROOF_MS")
+        .env_remove("BRRRTY_NODE");
+    c
 }
 
 fn text(o: &Output) -> String {
@@ -560,7 +568,7 @@ fn the_debugger_is_turned_on_once_for_the_filters_of_many_files() {
     let used: String = (0..files)
         .map(|i| format!("{{{{ \"x\" | f{i} }}}}"))
         .collect();
-    let t = site(&config, &many_pages(40, &used));
+    let t = site(&config, &many_pages(200, &used));
     fs::create_dir(t.path().join("filters")).unwrap();
     for i in 0..files {
         fs::write(
@@ -576,8 +584,54 @@ fn the_debugger_is_turned_on_once_for_the_filters_of_many_files() {
     assert!(o.status.success(), "{out}");
     // All of them were proven, each by its own script.
     for i in 0..files {
-        assert!(calls_of(&out, i) <= 10, "filter {i}\n{out}");
+        // (Pages that render side by side make a few calls before the proof is there.)
+        assert!(calls_of(&out, i) <= 50, "filter {i}\n{out}");
     }
     let times = out.matches("note: the debugger was turned on").count();
     assert_eq!(times, 1, "{out}");
+}
+
+const HELPERS: &str = r#"let n = 0;
+const count = (s) => s + ++n;
+const mark = (s) => s + "!";
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("mark", (s) => mark(s));
+  eleventyConfig.addFilter("count", (s) => (s === "never" ? count(s) : s));
+  return { dir: { input: "src" } };
+}
+"#;
+
+/// Proving a filter that uses names from around it takes V8's debugger and a parse of its file: tens
+/// of milliseconds, in the build's Node and in each of the order check's. A few calls cost less.
+#[test]
+fn a_filter_called_a_few_times_does_not_turn_the_debugger_on() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        HELPERS,
+        &many_pages(4, "{{ \"x\" | mark }}{{ \"x\" | count }}"),
+    );
+    let o = command(t.path()).output().expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let times = out.matches("note: the debugger was turned on").count();
+    assert_eq!(times, 0, "{out}");
+}
+
+/// Once the calls that were made before have taken as long as the proof does, it is made.
+#[test]
+fn a_filter_called_often_with_the_same_arguments_is_proven_after_a_while() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 20000) %}{{ \"x\" | mark }}{% endfor %}";
+    let t = site(HELPERS, &[("src/p.njk".to_string(), body.to_string())]);
+    let o = command(t.path()).output().expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let calls = calls_of(&out, 0);
+    assert!((2..10000).contains(&calls), "{calls} calls\n{out}");
+    let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    assert_eq!(html, "x!".repeat(20000));
 }
