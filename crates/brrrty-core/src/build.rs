@@ -8954,9 +8954,9 @@ const APART_FROM: usize = 64;
 const FIRST: usize = 16;
 
 /// `pages` after `lay_out` ran their layouts and `last` their last transforms. When nothing speaks
-/// against it (`plans`, for one: whether `plan` tells anything), `plan` tells the runtime of those first, so that the order check runs them at the
-/// same time. Only for that are the pages' texts all held until the last layout has run: else each
-/// page's transforms run right after its layouts (`lay_out` with `false`).
+/// against it, `plan` tells the runtime of those first, so that the order check runs them at the
+/// same time (where it can: `plans`). Only for that are the pages' texts all held until the last
+/// layout has run: else each page's transforms run right after its layouts (`lay_out` with `false`).
 fn last_transforms_of<R: Send + Sync, E: Send + Sync>(
     pages: &[usize],
     lay_out: impl Fn(&[usize], bool) -> Vec<Result<R, E>>,
