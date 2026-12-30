@@ -4072,6 +4072,22 @@ impl JsRuntime for Worker {
     }
 
     fn can_plan(&mut self, units: &[u64]) -> bool {
+        if trace() {
+            let mut by: HashMap<&'static str, (usize, usize, usize)> = HashMap::new();
+            for r in &self.call_log {
+                let e = by.entry(r.op).or_default();
+                e.0 += 1;
+                e.1 += r.text.len() / 1024;
+                e.2 += r.body.len() / 1024;
+            }
+            let lines: usize = self.table.lines.iter().map(|l| l.text.len()).sum();
+            let rss = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            let clean: Vec<String> = units.iter().map(|u| {
+                let last = self.call_log.iter().rev().find(|r| r.unit == *u);
+                format!("{}{}", self.ends_free.contains(u) as u8, last.map_or("-".into(), |r| format!("{}{}{}{}{}{}", r.op, r.images as u8, r.made as u8, r.names_made as u8, r.unchecked as u8, r.clock.is_some() as u8)))
+            }).collect();
+            eprintln!("note: progress MEMX units {} log(n,textKB,bodyKB) {by:?} lines {} KB, statm {} dropped {} seeded {} serial {} {:?}", units.len(), lines / 1024, rss.trim(), self.dropped, self.drew_seeded, self.serial, clean);
+        }
         let clean = |r: &Record| {
             !(r.images || r.made || r.names_made || r.unchecked)
                 && r.clock.is_none()
