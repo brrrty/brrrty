@@ -971,3 +971,59 @@ fn a_later_collection_is_refused_where_a_failed_callback_changed_tags() {
         later_collection_refused(body, "getFilteredByTags(\"post\", \"neu\")");
     }
 }
+
+/// A tag's collection that 11ty makes after the callback: `late`, one of whose pages imports `a`.
+/// 11ty sorts it by the dates as they are by then.
+#[test]
+fn a_later_tag_collection_is_refused_where_a_failed_callback_changed_a_date() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        "p.date = new Date(1e3);",
+        &[
+            ("o.md", "---\ntags: [post, late]\n---\no"),
+            (
+                "q.md",
+                "---\ntags: late\neleventyImport:\n  collections: [a]\n---\nq",
+            ),
+            (
+                "z.njk",
+                "<{% for p in collections.late %}{{ p.url }}{% endfor %}>",
+            ),
+            URLS,
+        ],
+    );
+    assert_eq!(page("z"), None, "{out}");
+    assert!(out.contains("collection `late` failed"), "{out}");
+    assert!(page("y").is_some(), "{out}");
+}
+
+#[test]
+fn a_later_collection_that_the_change_cant_move_is_written() {
+    if !has_node() {
+        return;
+    }
+    for (body, call) in [
+        // One page has no order.
+        (
+            "p.date = new Date(4e12);",
+            "getFilteredByGlob(\"**/p/one.md\")",
+        ),
+        // Tags don't order pages.
+        ("p.data.tags = [\"neu\"];", "getAllSorted()"),
+        // The added order doesn't follow the date.
+        ("p.date = new Date(4e12);", "getAll()"),
+    ] {
+        let config = format!(
+            "const list = api.getFilteredByTag(\"post\");
+    for (const p of list) {{ {body} }}
+    return list;
+  }});
+  c.addCollection(\"b\", (api) => {{
+    return api.{call}.map((p) => p.fileSlug);"
+        );
+        let (page, out) = built_with(&config, &[("z.njk", "<{{ collections.b }}>")]);
+        assert!(page("z").is_some(), "{body} {call}: {out}");
+    }
+}
