@@ -2265,3 +2265,32 @@ fn names_in_an_unknown_order_beside_a_getdata_page_left_out_of_collections_may_b
         "all,four,one,three,two".len().to_string()
     );
 }
+
+/// 11ty gives a custom engine's render none of the filters, so one named `render` is a filter like
+/// any other.
+#[test]
+fn a_filter_named_render_leaves_an_extensions_render_alone() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addTemplateFormats("up");
+  eleventyConfig.addFilter("render", () => "the filter's");
+  eleventyConfig.addExtension("up", {
+    compile: (text) => function () { return `${text.trim().toUpperCase()} ${Object.keys(this).join()}`; },
+  });
+};
+"#;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.up", "hello\n"),
+        ("src/b.njk", "{{ 1 | render }}"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |name: &str| {
+        fs::read_to_string(t.path().join("_site").join(name).join("index.html")).unwrap()
+    };
+    assert_eq!(page("a"), "HELLO defaultRenderer");
+    assert_eq!(page("b"), "the filter&#39;s");
+}

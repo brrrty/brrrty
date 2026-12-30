@@ -1295,6 +1295,8 @@ struct Stopped {
     found: std::collections::BTreeSet<String>,
     /// The keys each writes, and whether each is one of the page's `data`.
     keys: std::collections::BTreeMap<String, std::collections::BTreeSet<(bool, String)>>,
+    /// The earlier collections whose lists each changes.
+    lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 impl StoppedCallbacks {
@@ -1313,9 +1315,17 @@ impl StoppedCallbacks {
         s.learning && s.found.contains(name)
     }
 
-    /// Collection `name`, called for what it writes, wrote these.
-    pub fn learned(&self, name: &str, wrote: &[brrrty_js::functions::LostWrite]) {
+    /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
+    /// collections `changed`.
+    pub fn learned(
+        &self,
+        name: &str,
+        wrote: &[brrrty_js::functions::LostWrite],
+        changed: &std::collections::BTreeSet<String>,
+    ) {
         let mut s = self.lock();
+        let lists = s.lists.entry(name.to_string()).or_default();
+        lists.extend(changed.iter().cloned());
         let keys = s.keys.entry(name.to_string()).or_default();
         keys.extend(wrote.iter().map(|w| (w.in_data, w.key.clone())));
     }
@@ -1338,6 +1348,11 @@ impl StoppedCallbacks {
                 })
         };
         (0..pages).flat_map(on).collect()
+    }
+
+    /// The collections whose lists collection `name` would have changed, had it not been stopped.
+    pub fn changed_lists(&self, name: &str) -> std::collections::BTreeSet<String> {
+        self.lock().lists.get(name).cloned().unwrap_or_default()
     }
 
     /// The collections are made. Whether the build has to start over: to learn what a callback
@@ -1495,6 +1510,9 @@ pub struct CollectionError {
     /// What its function wrote onto its items, however it failed: Brrrty takes none of it, and
     /// refuses what reads it.
     pub lost: Vec<brrrty_js::functions::LostWrite>,
+    /// The earlier collections whose lists its function changed in place: 11ty shows the change in
+    /// them, and Brrrty has them as they were, so it refuses what reads one.
+    pub changed_lists: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]

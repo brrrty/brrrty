@@ -8,6 +8,8 @@
 
 use std::path::Path;
 
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
 use brrrty_core::{Problem, codes};
 
 use crate::CONFIG_FILE;
@@ -43,27 +45,173 @@ pub fn from_files(
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    version_of(PACKAGE, json(lock).as_ref(), installed, package)
+    let [locked] = locked(lock, &[PACKAGE]);
+    version_of(PACKAGE, locked, installed, package)
 }
 
 fn json(text: Option<&str>) -> Option<serde_json::Value> {
     serde_json::from_str(text?.trim_start_matches('\u{feff}')).ok()
 }
 
-/// [`from_files`] for the package `name`.
+/// The versions package-lock.json (`text`) has for the packages `names`. It may be megabytes long,
+/// and Node starts only once the config has run: what isn't asked for is skipped, not kept.
+fn locked<const N: usize>(text: Option<&str>, names: &[&str; N]) -> [Option<String>; N] {
+    let mut found = Locked {
+        names,
+        packages: vec![None; N],
+        dependencies: vec![None; N],
+    };
+    let whole = text.is_some_and(|text| {
+        let mut from = serde_json::Deserializer::from_str(text.trim_start_matches('\u{feff}'));
+        let read = At::Top.of(&mut found).deserialize(&mut from);
+        read.is_ok() && from.end().is_ok()
+    });
+    std::array::from_fn(|i| {
+        let version = found.packages[i].take();
+        version
+            .or_else(|| found.dependencies[i].take())
+            .filter(|_| whole)
+    })
+}
+
+/// The versions found so far, by the place of the name in `names`.
+struct Locked<'a> {
+    names: &'a [&'a str],
+    /// Of `packages`, which has the packages by their folders.
+    packages: Vec<Option<String>>,
+    /// Of `dependencies`, which has them by their names (before npm 7).
+    dependencies: Vec<Option<String>>,
+}
+
+/// A place in package-lock.json that a version is at or in.
+#[derive(Clone, Copy)]
+enum At {
+    Top,
+    Packages,
+    Dependencies,
+    /// The package `names` has there, in `packages` (`true`) or `dependencies`.
+    Package(bool, usize),
+    Version(bool, usize),
+}
+
+impl At {
+    fn of<'f, 'a>(self, found: &'f mut Locked<'a>) -> Reader<'f, 'a> {
+        Reader { at: self, found }
+    }
+
+    /// What the value of `key` here is, if it matters.
+    fn within(self, key: &str, names: &[&str]) -> Option<At> {
+        let place = |name: &str| names.iter().position(|n| *n == name);
+        match self {
+            At::Top if key == "packages" => Some(At::Packages),
+            At::Top if key == "dependencies" => Some(At::Dependencies),
+            At::Packages => Some(At::Package(
+                true,
+                place(key.strip_prefix("node_modules/")?)?,
+            )),
+            At::Dependencies => Some(At::Package(false, place(key)?)),
+            At::Package(folders, i) if key == "version" => Some(At::Version(folders, i)),
+            At::Top | At::Package(..) | At::Version(..) => None,
+        }
+    }
+}
+
+impl Locked<'_> {
+    /// Of two values with one key the last counts: what the one before had is gone.
+    fn forget(&mut self, at: At) {
+        match at {
+            At::Top => {}
+            At::Packages => self.packages.fill(None),
+            At::Dependencies => self.dependencies.fill(None),
+            At::Package(folders, i) | At::Version(folders, i) => *self.version(folders, i) = None,
+        }
+    }
+
+    fn version(&mut self, folders: bool, i: usize) -> &mut Option<String> {
+        if folders {
+            &mut self.packages[i]
+        } else {
+            &mut self.dependencies[i]
+        }
+    }
+}
+
+/// Reads the value at `at`, whatever it is.
+struct Reader<'f, 'a> {
+    at: At,
+    found: &'f mut Locked<'a>,
+}
+
+impl<'de> DeserializeSeed<'de> for Reader<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reader<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            match self.at.within(&key, self.found.names) {
+                Some(at) => {
+                    self.found.forget(at);
+                    map.next_value_seed(at.of(self.found))?;
+                }
+                None => drop(map.next_value::<IgnoredAny>()?),
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<(), E> {
+        if let At::Version(folders, i) = self.at {
+            *self.found.version(folders, i) = Some(text.to_string());
+        }
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<(), A::Error> {
+        while list.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+}
+
+/// [`from_files`] for the package `name`, whose version in package-lock.json is `locked`.
 fn version_of(
     name: &str,
-    lock: Option<&serde_json::Value>,
+    locked: Option<String>,
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    if let Some(lock) = lock {
-        let v = lock["packages"][format!("node_modules/{name}")]["version"]
-            .as_str()
-            .or_else(|| lock["dependencies"][name]["version"].as_str());
-        if let Some(v) = v {
-            return Some(v.to_string());
-        }
+    if locked.is_some() {
+        return locked;
     }
     if let Some(v) = json(installed).and_then(|i| i["version"].as_str().map(str::to_string)) {
         return Some(v);
@@ -109,13 +257,14 @@ pub(crate) fn installed_packages<const N: usize>(
     root: &Path,
     names: [&str; N],
 ) -> [Option<String>; N] {
-    let lock = json(read(root, "package-lock.json").as_deref());
+    let lock = read(root, "package-lock.json");
+    let mut locked = locked(lock.as_deref(), &names).into_iter();
     let package = read(root, "package.json");
     names.map(|name| {
         let installed = read(root, &format!("node_modules/{name}/package.json"));
         version_of(
             name,
-            lock.as_ref(),
+            locked.next().flatten(),
             installed.as_deref(),
             package.as_deref(),
         )
@@ -211,6 +360,83 @@ mod tests {
         };
         assert_eq!(reads("config.set_js_config(\"node\");"), (false, 0));
         assert_eq!(reads("config.add_plugin(\"syntaxhighlight\");"), (true, 1));
+    }
+
+    /// Only the versions asked for are taken from it: the rest, megabytes of it, is skipped.
+    #[test]
+    fn the_rest_of_the_lockfile_is_skipped() {
+        let lock = format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{"name":"site"}},"node_modules/other":{{"size":1e999}},"node_modules/{PACKAGE}":{{"requires":{{"version":"9.9.9"}},"version":"3.1.0"}}}}}}"#
+        );
+        assert_eq!(
+            from_files(Some(&lock), None, None).as_deref(),
+            Some("3.1.0")
+        );
+    }
+
+    #[test]
+    fn the_version_in_the_lockfile() {
+        let version = |lock: &str| {
+            let lock = lock.replace("PKG", PACKAGE);
+            from_files(Some(&lock), Some(r#"{"version":"0.0.1"}"#), None).unwrap()
+        };
+        let none = "0.0.1";
+        for (lock, expected) in [
+            (
+                "\u{feff}{\"packages\":{\"node_modules/PKG\":{\"version\":\"3.0.0\"}}}",
+                "3.0.0",
+            ),
+            // Before npm 7.
+            (r#"{"dependencies":{"PKG":{"version":"2.0.0"}}}"#, "2.0.0"),
+            // Both, in either order: `packages` counts.
+            (
+                r#"{"dependencies":{"PKG":{"version":"2.0.0"}},"packages":{"node_modules/PKG":{"version":"3.0.0"}}}"#,
+                "3.0.0",
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"link":true}},"dependencies":{"PKG":{"version":"2.0.0"}}}"#,
+                "2.0.0",
+            ),
+            // The last of two counts, as in `JSON.parse`.
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0","version":"3.0.0"}}}"#,
+                "3.0.0",
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0"}},"packages":{}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"1.0.0"},"node_modules/PKG":7}}"#,
+                none,
+            ),
+            // One inside another package isn't the site's.
+            (
+                r#"{"packages":{"node_modules/a/node_modules/PKG":{"version":"1.0.0"},"PKG":{"version":"1.0.0"}}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":["node_modules/PKG"],"dependencies":{"PKG":"1.0.0"}}"#,
+                none,
+            ),
+            (r#"{"packages":{"node_modules/PKG":{"version":3}}}"#, none),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":null}}}"#,
+                none,
+            ),
+            ("[]", none),
+            // Not whole.
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"3.0.0"}}"#,
+                none,
+            ),
+            (
+                r#"{"packages":{"node_modules/PKG":{"version":"3.0.0"}}} x"#,
+                none,
+            ),
+        ] {
+            assert_eq!(version(lock), expected, "{lock}");
+        }
     }
 
     #[test]
