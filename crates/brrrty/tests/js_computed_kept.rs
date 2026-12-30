@@ -103,8 +103,14 @@ const POST: &str = "{{ a | join: \",\" }}";
 /// The build writes `eleventy` on every page, or is refused for what was changed.
 #[track_caller]
 fn as_11ty_or_refused(data_files: &[&str], keys: &str, post: &str, eleventy: &str) {
+    pages_as_11ty_or_refused(data_files, keys, post, [eleventy; 4]);
+}
+
+/// The same, where 11ty's pages differ.
+#[track_caller]
+fn pages_as_11ty_or_refused(data_files: &[&str], keys: &str, post: &str, eleventy: [&str; 4]) {
     match build_config(data_files, keys, post) {
-        Some(Ok(pages)) => assert_eq!(pages, [eleventy; 4]),
+        Some(Ok(pages)) => assert_eq!(pages, eleventy),
         // Or the order check refuses it first, where the order isn't known.
         Some(Err(err)) => assert!(
             err.contains("changes it later") || err.contains("run in another order"),
@@ -163,6 +169,46 @@ fn a_returned_list_that_a_shortcode_changes() {
 fn a_list_shown_through_a_collection_is_refused() {
     let post = "{% for p in collections.post %}{{ p.data.a | join: \",\" }};{% endfor %}";
     as_11ty_or_refused(ONE, &keeps("", "list"), post, &format!("{ALL};").repeat(4));
+}
+
+/// What the object holds in the end is what the first call gave, but not what the second did: 11ty
+/// shows the last on every page (as in probe `r1539-toggle`,
+/// https://github.com/brrrty/corpus/actions/runs/52799845475). Within a page, the order of the
+/// calls is the same in every build.
+#[test]
+fn a_returned_object_that_changes_and_changes_back() {
+    let keys = "const o = {};
+  const set = (v) => () => { o.v = v; return o; };
+  c.addGlobalData(\"eleventyComputed\", { a: set(0), b: set(1), d: set(0) });";
+    as_11ty_or_refused(ONE, keys, "{{ b.v }}", "0");
+}
+
+/// The second page's call changes what the first returned and lets go of it (as in probe
+/// `r1539-released`, same run). The calls after that make enough garbage that nothing which isn't
+/// held is left.
+#[test]
+fn a_returned_object_that_changes_before_it_is_let_go_of() {
+    let keys = "let first = null, calls = 0;
+  c.addGlobalData(\"eleventyComputed.a\", () => (data) => {
+    if (!data.collections.all.length) return \"\";
+    const o = { next: \"none\" };
+    if (++calls === 1) first = o;
+    if (calls === 2) { first.next = data.page.fileSlug; first = null; }
+    const junk = [];
+    for (let i = 0; i < 1000000; i++) junk.push({ i });
+    return o;
+  });";
+    pages_as_11ty_or_refused(ONE, keys, "{{ a.next }}", ["a2", "none", "none", "none"]);
+}
+
+/// How many pages there are shows nothing of their data.
+#[test]
+fn a_page_that_shows_only_a_collections_length_is_built() {
+    let post = "{{ collections.post.length }}{{ collections.all.size }}";
+    let Some(built) = build_config(ONE, &keeps("", "list"), post) else {
+        return;
+    };
+    assert_eq!(built.unwrap(), ["44"; 4]);
 }
 
 #[test]
