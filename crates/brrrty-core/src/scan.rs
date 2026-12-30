@@ -272,6 +272,7 @@ impl<'a> Scanner<'a> {
 
     fn scan_file(&self, shown: &Path, real: &Path, lang: Lang, front: bool) -> FileScan {
         let mut out = FileScan::default();
+        brrrty_js::order_check::reads(real);
         let Ok(text) = fs::read_to_string(real) else {
             return out;
         };

@@ -570,6 +570,7 @@ fn finish_writes(w: &mut Worker) {
                 return;
             }
         } else if frame.id == id {
+            w.note_stamps(&frame);
             return;
         }
     }
