@@ -812,6 +812,11 @@ impl Writer<'_> {
     /// `name` is its key: on most pages it is the same as on the page before, which is seen without
     /// writing it.
     fn held(&mut self, name: &str, x: &Value, out: &mut String) -> Result<u8, String> {
+        // One the worker has already (a data file's, which the pages share) is referred to by its
+        // id: nothing of it is compared or written.
+        if ptr_of(x).is_some_and(|p| self.table.ids.contains_key(&p)) {
+            return self.value(x, Place::Definition, out);
+        }
         let ids = self.table.flags.len();
         let of = copies::original(x);
         if let Some(last) = self.table.last_held.get_mut(name)
