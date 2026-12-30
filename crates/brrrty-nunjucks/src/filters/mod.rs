@@ -134,9 +134,17 @@ pub(crate) fn run(
     scope: &Rc<Scope>,
 ) -> R<Val> {
     let javascript = matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name);
-    // These move, keep or count items, and the RSS plugin's reads their dates.
+    // These move, keep or count items. Of 11ty's and its RSS plugin's, one reads the items'
+    // dates and the others their paths.
     let items_as_they_are = javascript
-        || name == "getNewestCollectionItemDate"
+        || [
+            "getNewestCollectionItemDate",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+            "getCollectionItemIndex",
+        ]
+        .contains(&name)
         || matches!(filter, Filter::Builtin(_))
             && ["reverse", "first", "last", "slice", "batch", "random"].contains(&name);
     brrrty_js::functions::check_filter_args_live(
