@@ -6306,28 +6306,38 @@ fn build_once(
         // 11ty starts every page's function at once, so what one that waits finds afterwards, and
         // what a page's second finds, is what all of them left: the order check starts them so too.
         // Where they wrote, in each order 11ty may; else in two, which its replays take with no more
-        // loads, and then in one for each other page it may start last, in a Node already loaded.
+        // loads. The second also finds a variable that only the first page of one order looks at
+        // (brrrty#1367), so where the order isn't known it is tried whatever the functions did.
+        // Where they waited, or a page has two, one for each other page 11ty may start last comes
+        // after those, in a Node already loaded.
         let second_key = prepared.iter().any(|p| {
             let functions = p.deferred.iter().filter(|d| d.is_function());
             functions.count() > 1
         });
-        if !lost
-            && let Some(c) = js_calls
-                .as_ref()
-                .filter(|c| !added.is_empty() || second_key || c.computed_waited())
-        {
+        if !lost && let Some(c) = &js_calls {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();
+            let at_once = !added.is_empty() || second_key || c.computed_waited();
             match (&add_orders, &order_unknown.pages) {
                 (Some(orders), Some(_)) if added.is_empty() => {
-                    let (two, again) = orders.two_page_orders(pages, &page_entry);
-                    c.starts(two);
-                    c.starts_again(again);
+                    let other = orders.other_page_order(&pages, &page_entry);
+                    if at_once {
+                        let (other, further) = other.unzip();
+                        c.starts(std::iter::once(pages).chain(other).collect());
+                        c.starts_again(further.unwrap_or_default());
+                    } else if let Some((other, _)) = other {
+                        // The build's order has nothing to show here, as its calls were made in it
+                        // and none went on after another began: the pages' names give a third.
+                        let mut by_name = pages;
+                        by_name.sort_by_cached_key(|&i| prepared[i].label());
+                        c.starts(vec![by_name, other]);
+                    }
                 }
                 (Some(orders), Some(_)) => c.starts(orders.start_orders(&pages, &page_entry)),
                 // Known: these calls were made in it.
-                _ => c.starts(vec![pages]),
+                _ if at_once => c.starts(vec![pages]),
+                _ => {}
             }
         }
         // The keys of pages whose value changes from build to build.

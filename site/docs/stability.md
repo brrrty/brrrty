@@ -19,7 +19,7 @@ What 11ty itself writes differently from build to build, such as a [random filte
 Held by:
 
 - `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push, compares each fixture's build with files from real 11ty, and `crates/brrrty/tests/init.rs::ported_fixtures_match_eleventy` does the same with the configs `brrrty init` writes, where the whole config becomes Rhai. Only identical bytes pass: `crates/brrrty/tests/fixtures.rs::a_whitespace_difference_fails_the_comparison`. `crates/brrrty/tests/stability.rs::no_fixture_is_marked_as_written_by_hand` fails on a fixture that says its files came from anywhere else.
-- The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It reports differences; it doesn't block a release.
+- The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It fails when [a site stops being identical](#public-sites).
 
 ## Refusals
 
@@ -30,6 +30,12 @@ For what the test fixtures cover, a release refuses something the one before it 
 Held by `cargo xtask check-fixtures-kept`, which `ci.yml` runs on every pull request. When a page of a fixture becomes refused, a fixture's sources change, or a fixture or one of its expected files goes away, it fails until a commit message says why.
 
 Your site may use something no fixture does, so run your build before you take a new version.
+
+### Public sites
+
+Each full [corpus run](/docs/corpus/) on `main` is compared with the one before. It fails, naming the site, when a site that was byte-identical isn't now, when pages that built are refused, or when such a site has no result. A site 11ty itself didn't build that day is checked again in a later run.
+
+Held by the [corpus workflow](https://github.com/brrrty/corpus/blob/main/.github/workflows/corpus.yml) and [its tests](https://github.com/brrrty/corpus/blob/main/scripts/test_lost.py). This finds a loss after it is merged: it doesn't stop a pull request or a release, and a loss fails one run, not each one after it.
 
 ## Interfaces
 
@@ -87,7 +93,6 @@ Changing the platforms or the Node floor below fails `crates/brrrty/tests/stabil
 
 Nothing checks these, so they aren't promises until something does:
 
-- that [a public site](https://github.com/brrrty/brrrty/issues/1373) which built keeps building;
 - that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
 - [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
 - [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
