@@ -1350,6 +1350,31 @@ module.exports = (c) => {
     }
 }
 
+/// A call of a function that only reads its arguments is answered on a shorter way, but not each
+/// time: the first call of a build isn't. The record has the function either way, so it isn't new to
+/// the build after an edit (#1584).
+#[test]
+fn an_edit_that_calls_a_proven_filter_the_long_way_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = ['a'];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addFilter('month', (s) => { const [y, m] = s.split('-'); return `${m} of ${y}`; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let kept = "{% for p in [1] | early %}{{ p }}{% endfor %}";
+    let month = "{{ '2024-3' | month }}";
+    let s = keeps_a_list(&[&format!("{kept} {month}\n")]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    s.write("proj/src/q00.md", &format!("{month} {kept}\n"));
+    let text = shows_pages(&s, &["3 of 2024 a"]);
+    assert!(text.contains(SKIPPED), "nothing new is called:\n{text}");
+}
+
 /// One page is given a kept list by a filter, another page sorts the list, and only then does the
 /// first page's next filter take it: it is put back in the order the page left it in. Loops that are
 /// given it after that show that order too, and 11ty's show the sorted one.
