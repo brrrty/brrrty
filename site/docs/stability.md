@@ -107,10 +107,11 @@ The wording of messages, `BRRRTY_JS_TRACE` output, what is in the cache folder, 
 
 ## Supported versions
 
-Changing the platforms or the Node floor below fails `crates/brrrty/tests/stability.rs::the_platforms_and_versions_are_the_codes` until this page changes with it. The same test holds the 11ty version to the one the fixtures are built with.
+Changing the platforms or the Node floor below fails `crates/brrrty/tests/stability.rs::the_platforms_and_versions_are_the_codes` until this page changes with it. The same test holds the 11ty version to the one the fixtures are built with. `crates/brrrty/tests/stability.rs::ci_runs_the_oldest_node_and_rust` holds the two jobs below to the oldest versions.
 
 - **11ty:** 3.1.8. The fixtures' expected files come from it. A few fixtures, for the places where 2.x differs, come from 2.0.1; for 2.x the output promise reaches only what they cover. The corpus builds other versions too, without a promise.
-- **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
+- **Node,** only needed to run your site's JavaScript: Node 18 or later (`crates/brrrty-node/src/find.rs::an_old_node_is_too_old`). The `oldest-node` job of `ci.yml` builds some fixtures with JavaScript data and config on Node 18 and compares them with 11ty's files; the rest of the suite doesn't run there. The output promise is for the current releases of Node 22 and 24, which the corpus builds with. On other versions [some ordering can differ](https://github.com/brrrty/brrrty/issues/1013).
+- **Rust,** only needed for `cargo install brrrty`: Rust 1.89 or later. The `oldest-rust` job of `ci.yml` runs `cargo check` with it; the tests don't run on it.
 - **Platforms:** prebuilt binaries for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`, each started and checked by `release.yml` before it is published. The full test suite, and so the output promise, is held on Linux x64 (`ci.yml`) and on macOS on Apple silicon (`macos.yml`). A pull request waits for the Linux run; the macOS one runs on `main` after the merge, and daily.
 
 ### How support ends
@@ -138,7 +139,7 @@ Held by `.github/scripts/check-release.mjs`, which `ci.yml` runs on the pull req
 
 Nothing checks these, so they aren't promises until something does:
 
-- [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests.
+- [the whole test suite](https://github.com/brrrty/brrrty/issues/1538) passing on the oldest Node, and the tests running on the oldest Rust.
 
 ## Speed
 
