@@ -77,12 +77,8 @@ pub struct State {
     pub collections: IndexMap<String, (FnPtr, Position)>,
     /// `add_plugin("syntaxhighlight", ...)`.
     pub syntax_highlight: Option<brrrty_core::plugins::syntaxhighlight::SyntaxHighlight>,
-    /// The version of the syntax highlighting plugin the site installs.
-    pub syntax_highlight_version: Option<String>,
-    /// The installed `prismjs` and `@11ty/eleventy`, which old versions of the plugin
-    /// depend on.
-    pub syntax_highlight_prism: Option<String>,
-    pub syntax_highlight_eleventy: Option<String>,
+    /// The project's folder, for the versions of the packages a plugin needs to know.
+    pub root: std::path::PathBuf,
     /// `add_plugin("rss", ...)` feeds, in order.
     pub feeds: Vec<brrrty_core::plugins::rss::FeedOptions>,
     /// `add_plugin("rss", #{ feed: false })`: the plugin's filters, without a feed.
@@ -790,12 +786,16 @@ fn add_plugin(
                     pos,
                 ));
             }
-            let version = state.syntax_highlight_version.as_deref();
+            // Old versions of the plugin depend on the other two.
+            let [version, prism, eleventy] = crate::rss_version::installed_packages(
+                &state.root,
+                [crate::highlight::PACKAGE, "prismjs", "@11ty/eleventy"],
+            );
             let plugin = crate::highlight::syntax_highlight(
                 options.as_ref(),
-                version,
-                state.syntax_highlight_prism.as_deref(),
-                state.syntax_highlight_eleventy.as_deref(),
+                version.as_deref(),
+                prism.as_deref(),
+                eleventy.as_deref(),
             )
             .map_err(|why| invalid(why, pos))?;
             state.syntax_highlight = Some(plugin);

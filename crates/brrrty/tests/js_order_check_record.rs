@@ -128,11 +128,16 @@ impl Site {
 
     /// A build that passes; whether it skipped the check.
     fn skips(&self, args: &[&str]) -> bool {
+        self.built(args).contains(SKIPPED)
+    }
+
+    /// What a build that passes prints.
+    fn built(&self, args: &[&str]) -> String {
         let mut all = vec!["build"];
         all.extend(args);
         let (ok, text) = self.run(&mut self.command(&all));
         assert!(ok, "{text}");
-        text.contains(SKIPPED)
+        text
     }
 
     /// The `NODE_OPTIONS` that make Node one without module load hooks, as before 22.15.
@@ -977,7 +982,7 @@ module.exports = (c) => {
 /// The build passes, having checked, and the pages of [`keeps_a_list`] show `want`.
 #[track_caller]
 fn checks_and_shows(s: &Site, want: &[&str]) {
-    let skipped = s.skips(&[]);
+    let text = s.built(&[]);
     let shown: Vec<String> = (0..want.len())
         .map(|i| {
             let page = format!("proj/_site/q{i:02}/index.html");
@@ -988,7 +993,8 @@ fn checks_and_shows(s: &Site, want: &[&str]) {
                 .to_string()
         })
         .collect();
-    assert_eq!(shown, want);
+    assert_eq!(shown, want, "{text}");
+    let skipped = text.contains(SKIPPED);
     assert!(!skipped, "a list that is kept and changes needs the check");
 }
 
