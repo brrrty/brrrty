@@ -1481,8 +1481,17 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
     use brrrty_core::{CollectionError, CollectionFailure, codes};
     use brrrty_js::functions::{Settle, This, note_lost_writes, take_lost_writes};
     let (name, shown) = (name.to_string(), shown.to_path_buf());
+    /// Which call of the callback this is.
+    enum Call {
+        /// The one 11ty makes.
+        First,
+        /// In each of these orders the pages may have been added in.
+        Trial(Vec<Vec<usize>>),
+        /// Only for what it writes: its result is always a failure.
+        Writes,
+    }
     #[allow(clippy::result_large_err)]
-    let call = move |input: &brrrty_core::CollectionInput, orders: Option<Vec<Vec<usize>>>| {
+    let call = move |input: &brrrty_core::CollectionInput, kind: Call| {
         let failed = |why: String| {
             CollectionFailure::Failed(
                 Problem::error(
@@ -1554,12 +1563,16 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                 .collect(),
         );
         // The orders to try the callback in, when this is a trial.
-        let trial = orders.is_some();
-        let orders = orders.map_or(Value::Undefined, |orders| {
-            let numbers =
-                |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
-            list(orders.into_iter().map(numbers).collect())
-        });
+        let (orders, trial) = match kind {
+            Call::First => (Value::Undefined, Value::Bool(false)),
+            Call::Trial(orders) => {
+                let numbers =
+                    |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
+                let orders = list(orders.into_iter().map(numbers).collect());
+                (orders, Value::Bool(true))
+            }
+            Call::Writes => (Value::Undefined, Value::String("writes".into())),
+        };
         let this = Value::Undefined;
         caller
             .call(
@@ -1573,7 +1586,7 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
                     unordered,
                     by_date,
                     Value::Bool(input.tied_dates),
-                    Value::Bool(trial),
+                    trial,
                     undated_paths,
                     undated_tags,
                 ],
@@ -1612,12 +1625,14 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
             Err(CollectionFailure::Failed(p)) => Err(CollectionFailure::OnlyTheList(p, lists)),
             other => other,
         };
-        let first = call(input, None);
+        let first = call(input, Call::First);
         let asked_order = match (&first, &input.unordered) {
             (Err(CollectionFailure::Failed(p)), Some(why)) => p.message.contains(why.as_str()),
             _ => false,
         };
-        if !asked_order {
+        // Stopped by what Brrrty couldn't give it: the order, or a page it couldn't date.
+        let stopped = asked_order || matches!(first, Err(CollectionFailure::Undated(_)));
+        if !stopped {
             return first;
         }
         let first_wrote = take_lost_writes();
@@ -1626,45 +1641,57 @@ fn js_collection(h: brrrty_js::FnHandle, name: &str, shown: &Path) -> brrrty_cor
         // A trial lets `getAll()` through but keeps `getSortedByDate`'s refusal on tied dates
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
-        let Some(orders) = input.other_orders() else {
-            return first;
-        };
-        match call(input, Some(orders)) {
-            // It also writes onto its items, which no order it can be tried in makes safe: that
-            // is what to change, and the text says how.
-            Err(CollectionFailure::Failed(p))
-                if p.message.contains("onto the pages it is given") =>
-            {
+        let result = match input.other_orders().filter(|_| asked_order) {
+            None => first,
+            Some(orders) => match call(input, Call::Trial(orders)) {
+                // It also writes onto its items, which no order it can be tried in makes safe: that
+                // is what to change, and the text says how.
                 Err(CollectionFailure::Failed(p))
-            }
-            // The callback works in every order and does nothing but return a list that follows
-            // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
-            Err(CollectionFailure::Failed(p)) if p.message.contains("brrrty-only-the-result") => {
-                only_the_list(first, None)
-            }
-            Ok(tried) => match lists_in_orders(&tried.value) {
-                // Where the orders may miss one a page could show, those are made up that miss none.
-                // That takes a list that has the same pages in every order; else no page is tried.
-                Some((lists, same_pages)) => {
-                    let pages = lists.lists.iter().flatten().copied().collect();
-                    let lists = if !lists.by_order.is_empty() && input.orders_cover(&pages) {
-                        Some(lists)
-                    } else if same_pages {
-                        lists
-                            .lists
-                            .first()
-                            .and_then(|l| brrrty_core::ListInOrders::any(l))
-                    } else {
-                        None
-                    };
-                    only_the_list(first, lists)
+                    if p.message.contains("onto the pages it is given") =>
+                {
+                    Err(CollectionFailure::Failed(p))
                 }
-                // The first call is 11ty's, and what it wrote is lost.
-                None if wrote_first => first,
-                None => Ok(tried),
+                // The callback works in every order and does nothing but return a list that follows
+                // it (the worker's `inEveryOrder` proves that): the build tells whether that can show.
+                Err(CollectionFailure::Failed(p))
+                    if p.message.contains("brrrty-only-the-result") =>
+                {
+                    only_the_list(first, None)
+                }
+                Ok(tried) => match lists_in_orders(&tried.value) {
+                    // Where the orders may miss one a page could show, those are made up that miss none.
+                    // That takes a list that has the same pages in every order; else no page is tried.
+                    Some((lists, same_pages)) => {
+                        let pages = lists.lists.iter().flatten().copied().collect();
+                        let lists = if !lists.by_order.is_empty() && input.orders_cover(&pages) {
+                            Some(lists)
+                        } else if same_pages {
+                            lists
+                                .lists
+                                .first()
+                                .and_then(|l| brrrty_core::ListInOrders::any(l))
+                        } else {
+                            None
+                        };
+                        only_the_list(first, lists)
+                    }
+                    // The first call is 11ty's, and what it wrote is lost.
+                    None if wrote_first => first,
+                    None => Ok(tried),
+                },
+                Err(_) => first,
             },
-            Err(_) => first,
+        };
+        // The callback didn't get to all it writes, and 11ty runs all of it: one more call, only
+        // to learn that. It comes last, so what it keeps (a memo) can't make the trial's results
+        // agree.
+        if matches!(
+            result,
+            Err(CollectionFailure::Failed(_) | CollectionFailure::Undated(_))
+        ) {
+            let _ = call(input, Call::Writes);
         }
+        result
     };
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
