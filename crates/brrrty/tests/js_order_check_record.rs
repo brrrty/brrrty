@@ -748,7 +748,8 @@ fn another_node_behind_the_same_program_ends_it() {
     assert!(skips());
 }
 
-/// A file the site's code writes again in each build is no change; one that comes out different is.
+/// A file the site's code writes again in each build is no change. One that comes out different is
+/// none either, unless the code read it first.
 #[test]
 fn files_the_build_writes_are_compared_with_the_last_ones() {
     if !has_node() {
@@ -774,6 +775,13 @@ fn files_the_build_writes_are_compared_with_the_last_ones() {
     settle();
     assert!(s.skips(&[]));
     s.write("proj/eleventy.config.js", &config("String(Math.random())"));
+    assert!(!s.skips(&[]));
+    settle();
+    assert!(s.skips(&[]));
+    s.write(
+        "proj/eleventy.config.js",
+        &config("require('fs').readFileSync('made.txt', 'utf8').length + String(Math.random())"),
+    );
     for _ in 0..3 {
         assert!(!s.skips(&[]));
         settle();
@@ -1158,7 +1166,7 @@ fn an_index_a_data_file_writes_ends_nothing() {
     ] {
         let s = with_index(code);
         let got = builds(&s, 4);
-        assert_eq!(got[0], false, "{code}");
+        assert!(!got[0], "{code}");
         assert_eq!(got[2..], [true, true], "{code}");
         s.write("proj/src/post.md", "edited {{ 'post' | up }}\n");
         assert!(s.skips(&[]), "after an edit: {code}");
@@ -1176,7 +1184,7 @@ fn a_change_to_the_data_file_that_writes_an_index_runs_the_check() {
         return;
     }
     let s = with_index(WRITES);
-    assert_eq!(builds(&s, 3)[2], true);
+    assert!(builds(&s, 3)[2]);
     data_file(&s, &WRITES.replace("a: 1", "a: 2"));
     assert!(!s.skips(&[]));
     assert_eq!(builds(&s, 1), [true]);
@@ -1237,7 +1245,7 @@ fn a_build_that_stops_writing_the_index_ends_the_record() {
         "const on = fs.readFileSync(__dirname + '/on.json', 'utf8').includes('true');\nif (on) fs.writeFileSync(index, at());\nmodule.exports = 1;",
     );
     s.write("proj/src/_data/on.json", "true");
-    assert_eq!(builds(&s, 3)[2], true);
+    assert!(builds(&s, 3)[2]);
     s.write("proj/src/_data/on.json", "false");
     s.skips(&[]);
     assert_eq!(builds(&s, 1), [false]);
