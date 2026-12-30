@@ -2188,8 +2188,10 @@ unwrapHook = unwrapProxy;
 // refuses what reads a key they changed.
 //
 // `followed`: a computed function's write that Brrrty follows (see `pageWrites`).
+// Called before the write is made.
 function noteLost(target, key, followed = false) {
-  S().lost?.log.push([target, key]);
+  // With the `data` an item had, where it may be replaced: see `lostWrites`.
+  S().lost?.log.push(key === "data" && isItem(target) ? [target, key, dataNow(target)] : [target, key]);
   S().onto?.log.push([target, key, followed]);
 }
 
@@ -2238,6 +2240,24 @@ function wroteOnto({ own, sent, log }) {
   return [...out.values()];
 }
 
+// The object an item holds as `data`, or `null`.
+function dataNow(item) {
+  const d = reflectOwnDescriptor(item, "data");
+  const data = d && "value" in d ? unwrapProxy(d.value) : null;
+  return data !== null && typeof data === "object" ? data : null;
+}
+
+// The keys that two objects, either of which may be `null`, don't hold the same value under.
+function keysThatDiffer(a, b) {
+  const keys = new Set([...(a === null ? [] : Reflect.ownKeys(a)), ...(b === null ? [] : Reflect.ownKeys(b))]);
+  return [...keys].filter((k) => {
+    const [x, y] = [a, b].map((o) => (o === null ? undefined : reflectOwnDescriptor(o, k)));
+    if (typeof k !== "string") return false;
+    if (x === undefined || y === undefined || !("value" in x) || !("value" in y)) return x?.get !== y?.get || x?.value !== y?.value;
+    return !Object.is(unwrapProxy(x.value), unwrapProxy(y.value));
+  });
+}
+
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
 // of the item or its `data`, or the key there whose value holds what was written to. Not the latter
 // when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
@@ -2255,14 +2275,26 @@ function lostWrites({ items, log, ended = false }, succeeded) {
   };
   const raws = items.map((item) => {
     const raw = unwrapProxy(item);
-    const data = reflectOwnDescriptor(raw, "data");
-    return [raw, data && "value" in data ? unwrapProxy(data.value) : null];
+    return [raw, dataNow(raw)];
   });
   const places = new Map();
   raws.forEach(([item, data], i) => {
     places.set(item, [i, false]);
     if (data !== null) places.set(data, [i, true]);
   });
+  // An item's `data` replaced is each of its keys that differs written. What was written onto an
+  // object it had before counts too, as the new one may be a copy of it.
+  const replaced = new Set();
+  for (const [target, key, before] of log) {
+    const at = places.get(target);
+    if (key !== "data" || before === undefined || at === undefined || at[1]) continue;
+    const i = at[0];
+    if (before !== null && !places.has(before)) places.set(before, [i, true]);
+    if (replaced.has(i)) continue;
+    replaced.add(i);
+    // The first one logged is what it had when the call began.
+    for (const k of keysThatDiffer(before, raws[i][1])) add(i, true, k);
+  }
   // Each with the keys written, or `null` where one isn't known.
   const within = new Map();
   for (const [target, key] of log) {
