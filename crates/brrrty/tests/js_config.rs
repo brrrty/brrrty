@@ -15680,6 +15680,7 @@ fn plugin_filters_site(config: &str, files: &[(&str, &str)]) -> tempfile::TempDi
 eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin";
 function HtmlBasePlugin(c) { c.addFilter("addPathPrefixToFullUrl", (u) => u); }
 HtmlBasePlugin.eleventyPackage = "@11ty/eleventy/html-base-plugin";
+for (const p of [eleventyI18nPlugin, HtmlBasePlugin]) p.eleventyPluginOptions = { unique: true };
 module.exports = { I18nPlugin: eleventyI18nPlugin, HtmlBasePlugin };
 "#;
     let cfg = format!(
