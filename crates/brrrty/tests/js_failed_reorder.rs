@@ -15,6 +15,16 @@ fn has_node() -> bool {
 /// (as `kept`). Gives what `r.njk`, which reads `a`, and `y.njk`, which doesn't, say, and what the
 /// build printed.
 fn built(list: &str, body: &str, own: &str) -> (Option<String>, Option<String>, String) {
+    built_beside(list, body, own, &[])
+}
+
+/// The same, with `files` as further templates.
+fn built_beside(
+    list: &str,
+    body: &str,
+    own: &str,
+    files: &[(&str, &str)],
+) -> (Option<String>, Option<String>, String) {
     let t = tempfile::tempdir().unwrap();
     let write = |path: &str, text: &str| {
         let path = t.path().join(path);
@@ -48,6 +58,9 @@ fn built(list: &str, body: &str, own: &str) -> (Option<String>, Option<String>, 
         "src/y.njk",
         "{% for p in collections.post %}({{ p.url }}){% endfor %}",
     );
+    for (path, text) in files {
+        write(&format!("src/{path}"), text);
+    }
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .arg("build")
         .current_dir(t.path())
@@ -122,6 +135,27 @@ fn a_list_reordered_by_a_callback_whose_writes_are_refused_is_not_shown_in_the_o
         GLOB,
         "for (const p of kept) p.data.k = 1; kept.reverse(); return [];",
         "eleventyComputed:\n  k: \"{{ collections.post.length }}\"\n",
+    );
+    assert!(r.is_none() || r.as_deref() == Some(NEW), "{r:?} {out}");
+    assert!(out.contains("collection `b`"), "{out}");
+    assert_eq!(y.as_deref(), Some(OLD), "{out}");
+}
+
+/// Brrrty stops the callback where it asks for a list it can't give, before its reorder. 11ty runs
+/// it all.
+#[test]
+fn a_list_a_stopped_callback_would_have_reordered_is_not_shown_in_the_old_order() {
+    if !has_node() {
+        return;
+    }
+    let (r, y, out) = built_beside(
+        GLOB,
+        "api.getSortedByDate(); kept.reverse(); return [];",
+        "",
+        &[(
+            "js.11ty.js",
+            "module.exports = class { data() { return { permalink: \"/js/\" }; } render() { return \"js\"; } };\n",
+        )],
     );
     assert!(r.is_none() || r.as_deref() == Some(NEW), "{r:?} {out}");
     assert!(out.contains("collection `b`"), "{out}");
