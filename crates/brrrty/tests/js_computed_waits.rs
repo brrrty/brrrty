@@ -190,6 +190,46 @@ fn a_difference_that_only_the_third_folder_shows_is_refused() {
     }
 }
 
+/// With more folders the pages share out the further orders, and each folder still comes last in
+/// one.
+#[test]
+fn a_difference_that_only_one_of_five_folders_shows_is_refused() {
+    for last in 0..5 {
+        let body = format!(
+            "const s = data.page.fileSlug;
+    globalThis.last = s;
+    await null;
+    return globalThis.last === \"p{last:02}-0\" && s !== globalThis.last ? \"x\" : s;"
+        );
+        if let Some((written, err, _)) = build_folders(5, 1, true, &body) {
+            assert_eq!(written, [], "{last}: {err}");
+            assert!(err.contains("run in another order"), "{last}: {err}");
+        }
+    }
+}
+
+/// The build and its two replays call the function once for each page. However many folders there
+/// are, the further orders together add no more than once more for each, and one for each order: a
+/// call may take long.
+#[test]
+fn further_orders_call_the_function_about_once_more_for_each_page() {
+    let logs = tempfile::tempdir().unwrap();
+    let log = logs.path().join("calls");
+    let body = format!(
+        "const s = data.page.fileSlug;
+    require(\"fs\").appendFileSync({:?}, \"x\");
+    await null;
+    return s;",
+        log.to_str().unwrap()
+    );
+    if let Some((written, err, _)) = build_folders(20, 4, true, &body) {
+        assert_eq!(written.len(), 80, "{err}");
+        let calls = fs::read_to_string(&log).unwrap().len();
+        assert!(calls > 3 * 80, "no further order: {calls} calls");
+        assert!(calls <= 4 * 80 + 20, "{calls} calls");
+    }
+}
+
 /// A function that changes what it is given each time it is called gives another result the next
 /// time in the same Node: a fresh one, as 11ty's is, has to say so before the build is refused.
 #[test]
