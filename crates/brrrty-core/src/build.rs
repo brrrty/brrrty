@@ -6483,7 +6483,12 @@ fn build_once(
     }
     if let Some(handlers) = &opts.config.js_content_map {
         // The build has failed already; what it still writes may lack the missing pages' URLs.
-        if !mode.survey && (has_error(&report) || !report.refused.is_empty()) {
+        let in_a_page = |p: &Problem| {
+            p.severity == Severity::Error
+                && p.path.as_ref().is_some_and(|f| f.starts_with(&input_rel))
+        };
+        let lacks = !report.refused.is_empty() || report.problems.iter().any(in_a_page);
+        if !mode.survey && lacks {
             report.problems.push(Problem::warning(
                 codes::CONFIG_ERROR,
                 "the config's `eleventy.contentMap` handler is given the URLs without those of the pages that failed, so what it makes of them may differ from 11ty's",

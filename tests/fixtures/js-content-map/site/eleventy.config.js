@@ -28,7 +28,7 @@ module.exports = function (c) {
   c.addFilter("schemas", () => `${schemaSaw.length > 0} ${schemaSaw.every(Boolean)}`);
   let extensions;
   c.on("eleventy.extensionmap", (m) => { extensions = m; });
-  c.addExtension("foo", { key: "html" });
+  c.addExtension("foo", { compile: (text) => () => text });
   c.addFilter("bare", (paths) => paths.map((p) => extensions.removeTemplateExtension(p)).join("|"));
   c.addGlobalData("eleventyDataSchema", () => () => void schemaSaw.push(Boolean(maps)));
   c.addCollection("late", (api) => api.getFilteredByTag("post").reverse());
