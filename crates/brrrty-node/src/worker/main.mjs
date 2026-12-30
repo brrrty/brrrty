@@ -2622,13 +2622,69 @@ function wroteTo(targets) {
     if (id !== undefined) ids.add(id);
     else if (utilTypes.isDate(v) || forgotten.has(v)) other = true;
   }
-  return { ids: [...ids].sort((a, b) => a - b), dates: [...dates].sort((a, b) => a - b), other };
+  const required = (ids.size > 0 || dates.size > 0) && dataModuleRequired();
+  return { ids: [...ids].sort((a, b) => a - b), dates: [...dates].sort((a, b) => a - b), other, required };
+}
+
+// A `require` or `import` call: of a literal (its text is kept), or of anything else.
+const LOADS = /(?<![\w$.])(?:require|import)\s*\(\s*(?:(['"`])([^'"`$\n]*)\1\s*\)|[^)\s])/g;
+let requiredBy = { files: -1, is: false };
+
+// Whether the site's code may have what a data file's module gave from the module itself: a file
+// that isn't a data file's loads one, or a file one loads, with `require` or `import`. Told by the
+// files' text, so a `require` that a function has yet to run counts. So does one of a computed name.
+function dataModuleRequired() {
+  const files = [...new Set([...loadedModules, ...Object.keys(requireHere.cache)])].filter((f) => path.isAbsolute(f) && /\.[cm]?[jt]sx?$/.test(f) && !/[\\/]node_modules[\\/]/.test(f));
+  if (files.length === requiredBy.files) return requiredBy.is;
+  const real = (f) => {
+    try {
+      return fs.realpathSync(f);
+    } catch {
+      return f;
+    }
+  };
+  // The files `file` names, and whether it may load one it doesn't name.
+  const named = (file) => {
+    const to = [];
+    let computed = false;
+    let text;
+    try {
+      text = String(readFileRaw(file, "utf8"));
+    } catch {
+      return { to, computed: true };
+    }
+    const names = [...text.matchAll(IMPORTS)].map((m) => m[2]);
+    for (const m of text.matchAll(LOADS)) {
+      if (m[2] === undefined) computed = true;
+      else names.push(m[2]);
+    }
+    for (const name of names) {
+      for (const conditions of [undefined, importConditions()]) {
+        try {
+          to.push(real(resolveFrom(file, name, conditions)));
+        } catch {}
+      }
+    }
+    return { to, computed };
+  };
+  const data = new Set([...loadedRoots.values()].map(real));
+  // A `Set` also visits what is added to it on the way.
+  for (const file of data) {
+    for (const f of named(file).to) if (!/[\\/]node_modules[\\/]/.test(f)) data.add(f);
+  }
+  const is = files.map(real).some((file) => {
+    if (data.has(file)) return false;
+    const { to, computed } = named(file);
+    return computed || to.some((f) => data.has(f));
+  });
+  requiredBy = { files: files.length, is };
+  return is;
 }
 // The time each changed date had before the call.
 const dateBefore = new WeakMap();
 
 function bothWrote(a, b) {
-  return a === null ? b : { ids: [...a.ids, ...b.ids], dates: [...a.dates, ...b.dates], other: a.other || b.other };
+  return a === null ? b : { ids: [...a.ids, ...b.ids], dates: [...a.dates, ...b.dates], other: a.other || b.other, required: a.required || b.required };
 }
 
 // What takes the writes of the config collection callback that is running (see `addCollection`):

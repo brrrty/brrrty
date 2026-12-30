@@ -1751,3 +1751,35 @@ const list = () => nums.list;"#,
     );
     assert_eq!(w, [Some("3,1,2".to_string())], "{err}");
 }
+
+#[test]
+fn a_list_the_data_file_and_the_config_require() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const list = require("./lib/list.js");
+module.exports = function (c) {
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("shown", () => list.join());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (w, err) = build(
+        &[
+            ("eleventy.config.js", config),
+            ("lib/list.js", "module.exports = [3, 1, 2];"),
+            (
+                "src/_data/nums.js",
+                r#"module.exports = { list: require("../../lib/list.js") };"#,
+            ),
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "{{ 1 | shown }}"),
+            (
+                "src/c.11ty.js",
+                r#"module.exports = () => require("./_data/nums.js").list.join();"#,
+            ),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w, &["3,1,2,9", "3,1,2,9"], &err);
+}

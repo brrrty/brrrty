@@ -27,6 +27,9 @@ pub(crate) struct Change {
     pub lists: Vec<List>,
     /// It changed something that isn't known.
     pub anywhere: bool,
+    /// It changed something a JavaScript data file gave, and the site's code may load data files'
+    /// modules itself (`require`), so any of it that runs afterwards may show the change.
+    pub in_module: bool,
     /// The collections 11ty's call may have gone on to change, where Brrrty stopped it. What it is
     /// known to have changed is in `names`, whether or not it is here too.
     pub may_have: BTreeSet<String>,
@@ -241,7 +244,7 @@ impl ChangedDate {
 }
 
 /// See [`Change::key`].
-type Key = (bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
+type Key = (bool, bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 
 impl Change {
     /// The addresses of what it changed, or of what holds that, for what a page read of the
@@ -267,7 +270,7 @@ impl Change {
         });
         let mut dates: Vec<_> = dates.collect();
         dates.sort_unstable();
-        (self.anywhere, values, dates)
+        (self.anywhere, self.in_module, values, dates)
     }
 
     /// Whether a render shows what the call changed in the data of its page. (What it shows of a
@@ -580,6 +583,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             names: w.collections.into_iter().collect(),
             lists: Vec::new(),
             anywhere: w.other,
+            in_module: false,
             may_have: BTreeSet::new(),
             values: Vec::new(),
             dates: Vec::new(),
@@ -595,6 +599,10 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                 of: HashSet::new(),
             };
             date.holders = holders(&date, shared.global);
+            change.in_module |= w.required
+                && js
+                    .values()
+                    .any(|v| within(v).into_iter().any(|v| date.is(v)));
             date.of = items_of(&date, w.by, shared);
             for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
                 let mut without = HashSet::new();
@@ -614,6 +622,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             };
             let v = made.as_ref().unwrap_or(v);
             let Some(at) = address(v) else { continue };
+            change.in_module |= w.required && (js.contains_key(&at) || anew.all.contains(&at));
             // What a computed text wrote onto a page is told by its keys
             // (`brrrty_js::functions::WroteOnto`).
             let of_item =
@@ -677,6 +686,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
     }
     out.retain(|c| {
         c.anywhere
+            || c.in_module
             || !c.values.is_empty()
             || !c.dates.is_empty()
             || !c.names.is_empty()

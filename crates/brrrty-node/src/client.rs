@@ -2172,6 +2172,7 @@ impl Worker {
                 && let Some(u) = brrrty_js::functions::unit()
             {
                 u.note_call();
+                brrrty_js::traps::note_ran_js();
             }
             if self.seeded && self.phase == Phase::Calls && !left_out && logged(req.op) {
                 self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
@@ -2360,6 +2361,8 @@ impl Worker {
                     || req.op == "call"
                         && brrrty_js::functions::moment() == brrrty_js::functions::Moment::Any)
             {
+                let required = wrote.as_ref().and_then(|w| w.get("required"));
+                let required = required.and_then(Json::as_bool) == Some(true);
                 let (values, dates, other) = match &wrote {
                     Some(wrote) => self.wrote_to(wrote),
                     None => (Vec::new(), Vec::new(), false),
@@ -2373,6 +2376,7 @@ impl Worker {
                     values,
                     dates,
                     other,
+                    required,
                     every_collection,
                 });
             }
