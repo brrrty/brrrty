@@ -8266,11 +8266,12 @@ fn content_map_of<'p>(
     for (p, &place) in pages {
         let url = match p.data.get("page").map(|page| page.get("url")) {
             Some(Value::String(u)) => Value::String(u.clone()),
-            // A `permalink: false` page.
+            // value-wildcard-ok: a `permalink: false` page, whose URL is `false`.
             _ => Value::Bool(false),
         };
         let first = match p.data.get("pagination").map(|p| p.get("items")) {
             Some(Value::Array(items)) => items.first().cloned(),
+            // value-wildcard-ok: a page's pagination items are a list.
             _ => None,
         };
         let group = first
