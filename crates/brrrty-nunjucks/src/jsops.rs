@@ -1629,14 +1629,15 @@ pub(crate) fn to_fixed(x: f64, f: usize) -> String {
 /// Note that the method `name`, refused, would change data that isn't the template's own: 11ty keeps
 /// the change, so the build refuses the pages that could show it too.
 fn note_change(name: &str, why: &str, values: Vec<Value>, dates: Vec<f64>, other: bool) {
-    let Some(page) = brrrty_js::functions::unit().and_then(|u| u.page) else {
+    let Some(unit) = brrrty_js::functions::unit() else {
         return;
     };
     brrrty_js::traps::note_shared_write(brrrty_js::traps::SharedWrite {
-        page,
+        by: unit.writer(),
         why: why.to_string(),
         function: Some(format!("`{name}()`")),
         handed: Vec::new(),
+        collections: brrrty_js::traps::collections_among(&values),
         every_collection: false,
         values,
         dates,

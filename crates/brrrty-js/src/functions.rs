@@ -662,6 +662,14 @@ pub fn note_list(unsteady: &Arc<AtomicBool>) {
 }
 
 impl Unit {
+    /// Whose change to shared data a call of this render makes.
+    pub fn writer(&self) -> crate::traps::Writer {
+        match self.page {
+            Some(page) => crate::traps::Writer::Page(page),
+            None => crate::traps::Writer::Data,
+        }
+    }
+
     /// Note a call of this render, one the replay check makes again.
     pub fn note_call(&self) {
         if self.missed.load(Ordering::Relaxed) {

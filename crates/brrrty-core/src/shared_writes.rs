@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use brrrty_js::Value;
-use brrrty_js::traps::{self, SharedWrite};
+use brrrty_js::traps::{self, SharedWrite, Writer};
 
 use crate::data::json_text;
 use crate::frontmatter::Data;
@@ -17,8 +17,7 @@ use crate::reorders::{List, Names};
 
 /// A refused call, and where what it changed shows.
 pub(crate) struct Change {
-    /// The page whose render made the call: its place in the build's list.
-    pub page: usize,
+    pub by: Writer,
     pub why: String,
     pub function: Option<String>,
     /// The collections that are, or hold, what it changed.
@@ -421,10 +420,11 @@ fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
     out
 }
 
-/// The input paths of the items with `date` that the render of `page` may have it from. The date
-/// itself doesn't say: they are those in the page's data, and those of the collections it read. Any,
-/// where it is in none of these nor the page's own, or is in the data by itself.
-fn items_of(date: &ChangedDate, page: usize, shared: &Shared<'_>) -> HashSet<Arc<str>> {
+/// The input paths of the items with `date` that the call made `by` this may have it from. The date
+/// itself doesn't say: for a page they are those in its data, and those of the collections it read.
+/// Any item, where the date is in none of these nor the page's own, is in the data by itself, or no
+/// page made the call.
+fn items_of(date: &ChangedDate, by: Writer, shared: &Shared<'_>) -> HashSet<Arc<str>> {
     let path_of = |item: &Value| {
         let dated = date.is(&item.get("date")) || date.is(&item.get("page").get("date"));
         match item.get("inputPath") {
@@ -433,11 +433,12 @@ fn items_of(date: &ChangedDate, page: usize, shared: &Shared<'_>) -> HashSet<Arc
             _ => None,
         }
     };
-    let data = (shared.page_data)(page);
+    let data = by.page().map(shared.page_data);
     let mut read = HashSet::new();
     let mut seen = HashSet::new();
     let others = data
-        .iter()
+        .into_iter()
+        .flatten()
         .filter(|(k, _)| !["collections", "page"].contains(&k.as_str()));
     let mut todo: Vec<&Value> = others.map(|(_, v)| v).collect();
     // The date is in the data by itself: a computed function may have taken it from any item.
@@ -458,12 +459,14 @@ fn items_of(date: &ChangedDate, page: usize, shared: &Shared<'_>) -> HashSet<Arc
     let mut any = HashSet::new();
     for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
         let paths: Vec<_> = items_in(items).into_iter().filter_map(path_of).collect();
-        if (shared.reads)(page, name) {
+        if by.page().is_some_and(|page| (shared.reads)(page, name)) {
             read.extend(paths.iter().cloned());
         }
         any.extend(paths);
     }
-    let own = data.get("page").is_some_and(|p| date.is(&p.get("date")));
+    let own = data
+        .and_then(|d| d.get("page"))
+        .is_some_and(|p| date.is(&p.get("date")));
     if alone || read.is_empty() && !own {
         any
     } else {
@@ -611,10 +614,10 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
     let mut left: Vec<Left> = Vec::new();
     for w in writes {
         let mut change = Change {
-            page: w.page,
+            by: w.by,
             why: w.why,
             function: w.function,
-            names: BTreeSet::new(),
+            names: w.collections.into_iter().collect(),
             lists: Vec::new(),
             anywhere: w.other,
             may_have: BTreeSet::new(),
@@ -632,7 +635,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                 of: HashSet::new(),
             };
             date.holders = holders(&date, shared.global);
-            date.of = items_of(&date, w.page, shared);
+            date.of = items_of(&date, w.by, shared);
             for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
                 let mut without = HashSet::new();
                 let skip = |at| global.all.contains(&at);
@@ -651,6 +654,13 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             };
             let v = made.as_ref().unwrap_or(v);
             let Some(at) = address(v) else { continue };
+            // What a computed text wrote onto a page is told by its keys
+            // (`brrrty_js::functions::WroteOnto`).
+            let of_item =
+                |v: &Value| is_item(v) || matches!(v, Value::Object(o) if traps::is_item_data(o));
+            if w.by == Writer::Data && of_item(v) {
+                continue;
+            }
             let names = names_of(v);
             if !names.is_empty() {
                 change.names.extend(names);
@@ -664,8 +674,11 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                 // In a page's own data, and so in its collection item.
                 let wanted = HashSet::from([at]);
                 let mut without = HashSet::new();
-                let data = (shared.page_data)(w.page);
-                let of_page = || data.iter().filter(|(k, _)| *k != "collections");
+                let data = w.by.page().map(shared.page_data);
+                let of_page = || {
+                    let all = data.into_iter().flatten();
+                    all.filter(|(k, _)| *k != "collections")
+                };
                 let own = of_page().any(|(_, v)| {
                     let found = &mut HashSet::new();
                     !is_item(v) && found_in(v, &wanted, &global, &mut without, found)
