@@ -589,6 +589,14 @@ fn sloppy_code_in_disguise_never_runs_on_frozen_values() {
             "'use strict'\n.length;\nconst list = ['a'];\nmodule.exports = { list, add() { list[list.length] = 'b'; return ''; } };",
         ),
         (
+            "`in` after the string",
+            "'use strict'\nin { 'use strict': 1 };\nconst list = ['a'];\nmodule.exports = { list, add() { list[list.length] = 'b'; return ''; } };",
+        ),
+        (
+            "`instanceof` after the string and a comment",
+            "'use strict' /*\n*/ instanceof Object;\nconst list = ['a'];\nmodule.exports = { list, add() { list[list.length] = 'b'; return ''; } };",
+        ),
+        (
             "an empty statement first",
             ";'use strict';\nconst list = ['a'];\nmodule.exports = { list, add() { list[list.length] = 'b'; return ''; } };",
         ),

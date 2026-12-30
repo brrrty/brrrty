@@ -12,6 +12,7 @@
 - After a content edit, a list that a config filter keeps and reorders now runs the order check again, also when pages show it in a loop. Before, pages could be silently written in the wrong order (#1295, #1445).
 - An order check that is stopped early can no longer leave a file empty. A build that fails or is made again can take up to about 16 s longer while it waits for those writes (#1286, #1443).
 - Faster builds: images pass through posthtml plugins on more threads, the interlinker plugin makes no jsdom window for pages without links, and a filter that only uses its arguments is now remembered in a Nunjucks chain (`x | a | b`). One test site went from 1.32 to about 1.1 times 11ty's build time. Where two different images write the same file name, which one is kept may change, as it can in 11ty; Brrrty warns of each (#1268, #1312, #1437, #1455, #1467).
+- Faster builds: eleventy-img no longer encodes the same picture again each time a page shows it, which brings one test site level with 11ty's build time. A filter that calls a helper or reads a `const` table of its file can now be called once per set of arguments, and loading a config that makes a function from text starts faster (#1268, #1313, #1315, #1468, #1469, #1470).
 
 ## 0.2.207 - 2026-12-29
 

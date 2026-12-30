@@ -4896,6 +4896,54 @@ fn a_function_made_from_text_is_found_without_parsing_every_file() {
     assert!(parses <= 5, "{parses} parses: {out}");
 }
 
+/// `'use strict'` without a semicolon, as many packages write it, is known by the text for what it is
+/// when a word starts the next line: none of these files is parsed to learn that (brrrty#1318).
+#[test]
+fn a_directive_without_a_semicolon_is_known_without_parsing_the_file() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let starts = [
+        "'use strict'\n\n",
+        "'use strict' // so\n",
+        "\"use strict\"\n'more'\n",
+    ];
+    let mut files: Vec<(String, String)> = (0..40)
+        .map(|i| {
+            let start = starts[i % starts.len()];
+            (
+                format!("node_modules/strict/m{i}.js"),
+                format!("{start}exports.f{i} = function (s) {{ return s }}\n"),
+            )
+        })
+        .collect();
+    let loads: String = (0..40)
+        .map(|i| format!("const m{i} = require('./m{i}')\n"))
+        .collect();
+    files.push((
+        "node_modules/strict/index.js".into(),
+        format!("'use strict'\n{loads}const vm = require('vm')\nexports.mark = function (v) {{ return m0.f0(v) + 1 }}\n"),
+    ));
+    files.push((
+        ".eleventy.js".into(),
+        "const { mark } = require('strict');\nmodule.exports = (c) => {\n  c.addFilter('mark', (v) => mark(v));\n  return { dir: { input: 'src', output: '_site' } };\n};\n".into(),
+    ));
+    files.push(("src/index.njk".into(), "{{ 1 | mark }}".into()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (&**p, &**s)).collect();
+    let t = site(&files);
+    let o = build(
+        t.path(),
+        &["--js-config", "node", "--js-data", "node"],
+        &[TRACE],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
+    assert!(out.contains("the site's code loads node:vm"), "{out}");
+    let parses = parses(&out);
+    assert!(parses <= 5, "{parses} parses: {out}");
+}
+
 /// Only a function made as the file loads, from text the worker can't vouch for, settles it
 /// ahead: one in a function or a branch may never be made, and `Function("return this")` writes
 /// nothing.
