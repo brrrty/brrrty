@@ -295,6 +295,98 @@ async function filesQuiet() {
     if (process.getActiveResourcesInfo().some((r) => FILE_WORK.has(r))) turns = -1;
   }
 }
+// What the site's code did with files that may be an index it makes, for the record of the order
+// check: one that each build writes whole before anything can have read it follows from the site's
+// other files, whatever is in it.
+const INDEX = /\.(?:json|ya?ml|toml|csv|txt)$/i;
+const indexes = {
+  // Written whole first (`made`), and what each file was right after this Node's last write.
+  made: new Set(),
+  stamps: new Map(),
+  // Looked at in any way; and the files and folders something else was done with.
+  touched: new Set(),
+  trees: new Set(),
+  // Something that isn't followed here may have read any file: another program, a thread, an addon.
+  blind: false,
+  // Node's own code is running for a write: the `open` it calls isn't the site's.
+  writing: false,
+};
+const lstatRaw = fs.lstatSync.bind(fs);
+const statFollowed = fs.statSync.bind(fs);
+const realpathRaw = fs.realpathSync.bind(fs);
+const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// The whole path of what a call of `fs` was given; `null` for a descriptor, or what is no path.
+function pathGiven(p) {
+  try {
+    if (p instanceof URL) return p.protocol === "file:" ? fileURLToPath(p) : null;
+    if (Buffer.isBuffer(p)) p = p.toString("utf8");
+    if (typeof p !== "string") return null;
+    return p.startsWith("file:") ? fileURLToPath(p) : path.resolve(root, p);
+  } catch {
+    return null;
+  }
+}
+// These ask git's own files, not the site's.
+const ASKS_GIT = /^\s*git\s+(?:rev-parse|rev-list|log|describe|show|branch|config)\b(?!.*--(?:dirty|broken|no-index))[^|&;<>$`()\n\r]*$/;
+function programStarts([file, args]) {
+  const line = Array.isArray(args) ? [file, ...args].join(" ") : String(file);
+  if (!ASKS_GIT.test(line)) indexes.blind = true;
+}
+// A `writeFile` starts. What to call once it has ended, with whether it went well; `null` for a file
+// that isn't followed.
+function indexWritten(p, options) {
+  const file = pathGiven(p);
+  if (file === null || !INDEX.test(file)) return null;
+  const flag = typeof options === "object" && options !== null ? options.flag : undefined;
+  if ((flag ?? "w") !== "w") {
+    indexes.trees.add(file);
+    return null;
+  }
+  const unread = () => !indexes.blind && !indexes.touched.has(file) && ![...indexes.trees].some((t) => within(file, t));
+  const first = unread();
+  return (well) => {
+    if (!well) return void indexes.touched.add(file);
+    if (first && unread()) indexes.made.add(file);
+    try {
+      const now = lstatRaw(file, { bigint: true });
+      indexes.stamps.set(file, [String(now.mtimeNs), String(now.size)]);
+    } catch {
+      indexes.stamps.delete(file);
+    }
+  };
+}
+// Those written first that nothing read by another name either (a link to the file or its folder).
+function indexesMade() {
+  const made = new Set(indexes.made);
+  if (made.size === 0) return [];
+  const same = new Map();
+  for (const file of made) {
+    try {
+      const { dev, ino } = lstatRaw(file);
+      same.set(`${dev}:${ino}`, file);
+    } catch {
+      made.delete(file);
+    }
+  }
+  for (const p of indexes.touched) {
+    try {
+      const at = statFollowed(p, { throwIfNoEntry: false });
+      const file = at && same.get(`${at.dev}:${at.ino}`);
+      if (file !== undefined && file !== p) made.delete(file);
+    } catch {
+      // Nothing is read there.
+    }
+  }
+  for (const t of indexes.trees) {
+    try {
+      const real = realpathRaw(t);
+      for (const file of made) if (!within(file, t) && within(file, real)) made.delete(file);
+    } catch {
+      // It is gone.
+    }
+  }
+  return [...made];
+}
 const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
   const replay = process.env.BRRRTY_ROLE === "replay";
@@ -502,6 +594,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   threads.Worker = class Worker extends threads.Worker {
     constructor(...args) {
       leaving.beside ??= "a worker thread";
+      indexes.blind = true;
       changes("a worker thread");
       super(...args);
     }
@@ -512,6 +605,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     const out = dlopen.call(this, module, file, ...rest);
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
       leaving.beside ??= "a native addon";
+      indexes.blind = true;
     } else if (typeof module.exports?.pipeline === "function") {
       watchEncoder(module.exports, String(file), (what) => changes(what));
     }
@@ -540,6 +634,68 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     for (const [obj, name] of [[fs, "open"], [fs, "openSync"], [fs.promises, "open"]]) replace(obj, name, opens);
     for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) replace(childProcess, n, wrote);
   }
+  // Outside the wrappers above, which may not run the call at all.
+  for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
+    replace(childProcess, n, (real) => function (...args) {
+      programStarts(args);
+      return real.apply(this, args);
+    });
+  }
+  for (const n of [...FILE_CHANGES.filter((n) => n !== "writeFile"), "createWriteStream", "openAsBlob"]) {
+    const touches = (real) => function (...args) {
+      for (const p of args.slice(0, 2)) {
+        const file = pathGiven(p);
+        if (file !== null) indexes.trees.add(file);
+      }
+      return real.apply(this, args);
+    };
+    for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
+      if (typeof obj[name] === "function") replace(obj, name, touches);
+    }
+  }
+  const starts = (real, self, args) => {
+    const before = indexes.writing;
+    indexes.writing = true;
+    try {
+      return real.apply(self, args);
+    } finally {
+      indexes.writing = before;
+    }
+  };
+  replace(fs, "writeFileSync", (real) => function (...args) {
+    const ended = indexWritten(args[0], args[2]);
+    if (ended === null) return real.apply(this, args);
+    let well = false;
+    try {
+      const got = starts(real, this, args);
+      well = true;
+      return got;
+    } finally {
+      ended(well);
+    }
+  });
+  replace(fs, "writeFile", (real) => function (...args) {
+    const cb = args[args.length - 1];
+    const ended = typeof cb === "function" ? indexWritten(args[0], args[2]) : null;
+    if (ended === null) return real.apply(this, args);
+    args[args.length - 1] = function (...got) {
+      ended(!got[0]);
+      return cb.apply(this, got);
+    };
+    return starts(real, this, args);
+  });
+  replace(fs.promises, "writeFile", (real) => function (...args) {
+    const ended = indexWritten(args[0], args[2]);
+    if (ended === null) return real.apply(this, args);
+    // The promise given is the one that fails, so a failure nobody handles is still seen.
+    return starts(real, this, args).then((got) => {
+      ended(true);
+      return got;
+    }, (e) => {
+      ended(false);
+      return Promise.reject(e);
+    });
+  });
   replace(fs, "existsSync", (real) => function (p) {
     if (hidden(p)) return false;
     const found = real.call(this, p);
@@ -612,22 +768,10 @@ process.argv = [
 ];
 
 function note(p) {
-  try {
-    if (p instanceof URL) {
-      if (p.protocol === "file:") reads.add(fileURLToPath(p));
-      return;
-    }
-    if (Buffer.isBuffer(p)) p = p.toString("utf8");
-    if (typeof p === "string") {
-      if (p.startsWith("file:")) {
-        reads.add(fileURLToPath(p));
-      } else {
-        reads.add(path.resolve(root, p));
-      }
-    }
-  } catch {
-    // A path the site can't use either; nothing to watch.
-  }
+  const file = pathGiven(p);
+  if (file === null) return;
+  reads.add(file);
+  if (!indexes.writing) indexes.touched.add(file);
 }
 
 const loadHooks = typeof nodeModule.registerHooks === "function";
@@ -1778,6 +1922,7 @@ if (!walkOnly) {
       if (name === "dlopen" && typeof args[1] === "string" && VOUCHED_ADDONS.some((a) => a.test(args[1]))) {
         return original.apply(this, args);
       }
+      indexes.blind = true;
       sawStrict(name === "dlopen" ? "the site's code loads a native addon" : "the site's code reaches into Node's internals");
       return original.apply(this, args);
     }, original);
@@ -10076,7 +10221,7 @@ async function handle(req) {
     }
     case "filesWritten": {
       await filesWritten();
-      return { ok: null };
+      return { ok: null, made: indexesMade(), stamps: [...indexes.stamps].map(([p, at]) => [p, ...at]) };
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
