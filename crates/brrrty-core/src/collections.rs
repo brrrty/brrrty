@@ -1109,7 +1109,9 @@ pub(crate) struct Written {
 }
 
 /// Keys a lost write leaves as they were: Brrrty reads these itself to place and render the page.
-const KEPT_ITEM_KEYS: [&str; 3] = ["inputPath", "data", "page"];
+/// `data` isn't one: it is lost where none of the item's data is known, and then the page isn't
+/// rendered.
+const KEPT_ITEM_KEYS: [&str; 2] = ["inputPath", "page"];
 const KEPT_DATA_KEYS: [&str; 6] = [
     "collections",
     "eleventyComputed",
@@ -1355,7 +1357,8 @@ impl LostOrder {
     fn note(&mut self, w: &brrrty_js::functions::LostWrite, why: &str) {
         let (changed, what) = match (w.in_data, w.key.as_str()) {
             (false, "date") => (&mut self.dates, "date"),
-            (true, "tags") => (&mut self.tags, "tags"),
+            // All of its data is unknown, its tags too.
+            (true, "tags") | (false, "data") => (&mut self.tags, "tags"),
             _ => return,
         };
         changed.pages.insert(w.page);
