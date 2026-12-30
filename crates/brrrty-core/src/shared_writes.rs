@@ -5,7 +5,8 @@
 //! in the data pages share.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -13,7 +14,8 @@ use brrrty_js::traps::{self, SharedWrite, Writer};
 
 use crate::data::json_text;
 use crate::frontmatter::Data;
-use crate::reorders::{List, Names};
+use crate::reorders::{Addresses, List, Names};
+use crate::scan::Handed;
 
 /// A refused call, and where what it changed shows.
 pub(crate) struct Change {
@@ -24,7 +26,7 @@ pub(crate) struct Change {
     pub names: BTreeSet<String>,
     /// The lists it changed that are in a page's own data: another page shows one only where it
     /// reads it from that page's collection item.
-    pub lists: Vec<List>,
+    pub lists: Vec<Addresses>,
     /// It changed something that isn't known.
     pub anywhere: bool,
     /// The collections 11ty's call may have gone on to change, where Brrrty stopped it. What it is
@@ -41,16 +43,16 @@ pub(crate) struct ChangedDate {
     time: f64,
     /// The objects and lists of the global data that it is in, for what a page read of the
     /// collection items' data.
-    holders: Vec<usize>,
+    holders: Addresses,
     /// The input paths of the collection items it may be the date of: a page's `page.date` is its
     /// item's.
     of: HashSet<Arc<str>>,
 }
 
-/// A list or object a refused call changed.
+/// A list or object a refused call changed, or the lists its page's later calls may change.
 pub(crate) struct Changed {
     /// Its address, and those of what may be the same one in 11ty.
-    at: HashSet<usize>,
+    at: Addresses,
     /// It is in the global data.
     global: bool,
     /// Each template has one of its own in 11ty, where Brrrty has one for all.
@@ -161,11 +163,6 @@ fn holds_shared(v: &Value) -> bool {
 }
 
 impl Changed {
-    /// Its addresses (see [`Change::addresses`]).
-    fn addresses(&self) -> impl Iterator<Item = usize> {
-        self.at.iter().copied()
-    }
-
     fn shown_by(&self, r: &Rendering<'_>) -> bool {
         crate::trace::looked(1);
         if self.anew && !r.same_template {
@@ -247,9 +244,9 @@ type Key = (bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 impl Change {
     /// The addresses of what it changed, or of what holds that, for what a page read of the
     /// collection items' data.
-    pub fn addresses(&self) -> impl Iterator<Item = usize> {
-        let dates = self.dates.iter().flat_map(|d| d.holders.iter().copied());
-        self.values.iter().flat_map(Changed::addresses).chain(dates)
+    pub fn addresses(&self) -> impl Iterator<Item = &Addresses> {
+        let dates = self.dates.iter().map(|d| &d.holders);
+        self.values.iter().map(|v| &v.at).chain(dates)
     }
 
     /// What tells which pages show it, besides its own: of two that agree, the first is shown by all
@@ -295,6 +292,8 @@ pub(crate) struct Shared<'a> {
     /// The data of each JavaScript directory and template data file, with whether each template has
     /// its own in 11ty.
     pub folders: Vec<(&'a Data, bool)>,
+    /// What tells the template of a page.
+    pub template: &'a dyn Fn(usize) -> usize,
 }
 
 /// The lists and objects of the JavaScript data files, by address. Two files may export one, which
@@ -318,44 +317,109 @@ fn from_js<'a>(shared: &Shared<'a>) -> HashMap<usize, &'a Value> {
     all
 }
 
-/// The list that a call handed `path` of a page's data may change, with the lists inside it. Not
-/// those inside an object handed over (the refused call itself is one of those looked at, and what
-/// it changed is known), nor a collection, or every page a site's list of pages could be handed
-/// with would be refused.
-pub(crate) fn lists_at(data: &Data, path: &[String]) -> Vec<Value> {
-    let Some((key, rest)) = path.split_first() else {
-        return Vec::new();
-    };
-    if key == "collections" {
-        return Vec::new();
-    }
-    let mut at = data.get(key);
+/// A list that a refused page hands to its later calls.
+pub(crate) struct Later {
+    list: List,
+    /// Only the lists in it: the call has a copy of it.
+    copied: bool,
+}
+
+/// The value at `path` of a page's data.
+fn value_at<'a>(data: &'a Data, path: &[String]) -> Option<&'a Value> {
+    let (key, rest) = path.split_first()?;
+    let mut at = data.get(key)?;
     for k in rest {
         at = match at {
-            Some(Value::Object(o)) => o.get(k),
-            Some(Value::Array(l)) => k.parse::<usize>().ok().and_then(|i| l.get(i)),
+            Value::Object(o) => o.get(k)?,
+            Value::Array(l) => match k.as_str() {
+                // Liquid's.
+                "first" => l.first()?,
+                "last" => l.last()?,
+                k => l.get(k.parse::<usize>().ok()?)?,
+            },
             // value-wildcard-ok: nothing else has a list or object to read.
-            _ => None,
+            _ => return None,
         };
     }
-    let mut out = Vec::new();
-    let mut todo: Vec<&Value> = at
-        .filter(|v| matches!(v, Value::Array(_)))
-        .into_iter()
-        .collect();
-    while let Some(v) = todo.pop() {
-        if is_item(v) {
-            continue;
-        }
-        if let Value::Array(l) = v {
-            if !traps::collections_of(l).is_empty() {
-                continue;
-            }
-            out.push(v.clone());
-        }
-        todo.extend(within(v));
+    Some(at)
+}
+
+/// The list that a call may change where a template hands it over. Not what is inside an object,
+/// nor a collection, or every page a site's list of pages could be handed with would be refused.
+pub(crate) fn later(data: &Data, handed: &Handed) -> Option<Later> {
+    if handed.path.first().is_some_and(|k| k == "collections") {
+        return None;
     }
-    out
+    let on = handed.unless.as_ref().and_then(|on| value_at(data, on));
+    if matches!(on, Some(Value::Array(_) | Value::String(_))) {
+        return None;
+    }
+    match value_at(data, &handed.path) {
+        Some(Value::Array(list)) => Some(Later {
+            list: list.clone(),
+            copied: handed.copied,
+        }),
+        // value-wildcard-ok: only a list handed over is looked at.
+        _ => None,
+    }
+}
+
+/// The JavaScript data that equals a value, which may be the same one in 11ty.
+struct Twins<'a> {
+    js: HashMap<usize, &'a Value>,
+    /// The addresses of the lists, and the objects, of each length: as they are, and once asked
+    /// for, by a hash of their text.
+    by_len: HashMap<(bool, usize), Vec<usize>>,
+    by_text: HashMap<(bool, usize), HashMap<u64, Vec<usize>>>,
+}
+
+impl<'a> Twins<'a> {
+    fn new(js: HashMap<usize, &'a Value>) -> Twins<'a> {
+        let mut by_len: HashMap<_, Vec<usize>> = HashMap::new();
+        for (at, v) in &js {
+            if let Some(kind) = Self::kind(v) {
+                by_len.entry(kind).or_default().push(*at);
+            }
+        }
+        Twins {
+            js,
+            by_len,
+            by_text: HashMap::new(),
+        }
+    }
+
+    /// Whether it is a list, and its length.
+    fn kind(v: &Value) -> Option<(bool, usize)> {
+        match v {
+            Value::Array(l) => Some((true, l.len())),
+            Value::Object(o) => Some((false, o.len())),
+            // value-wildcard-ok: nothing else has an address.
+            _ => None,
+        }
+    }
+
+    fn text(v: &Value) -> u64 {
+        crate::trace::looked(1);
+        let mut hash = std::hash::DefaultHasher::new();
+        json_text(v).hash(&mut hash);
+        hash.finish()
+    }
+
+    /// Add those of `v`, at `at`, to `all`.
+    fn add(&mut self, v: &Value, at: usize, all: &mut HashSet<usize>) {
+        let Some(kind) = Self::kind(v).filter(|_| self.js.contains_key(&at)) else {
+            return;
+        };
+        let (js, by_len) = (&self.js, &self.by_len);
+        let texts = self.by_text.entry(kind).or_insert_with(|| {
+            let mut texts: HashMap<u64, Vec<usize>> = HashMap::new();
+            for at in by_len.get(&kind).into_iter().flatten() {
+                texts.entry(Self::text(js[at])).or_default().push(*at);
+            }
+            texts
+        });
+        all.extend(texts.get(&Self::text(v)).into_iter().flatten());
+    }
 }
 
 fn address(v: &Value) -> Option<usize> {
@@ -399,9 +463,9 @@ fn items_in(v: &Value) -> Vec<&Value> {
 }
 
 /// The lists and objects of the global data that have `date` directly in them.
-fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
+fn holders(date: &ChangedDate, global: &Data) -> Addresses {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
+    let mut out = HashSet::new();
     let mut todo: Vec<&Value> = global.values().collect();
     while let Some(v) = todo.pop() {
         let Some(at) = address(v).filter(|at| seen.insert(*at)) else {
@@ -414,11 +478,11 @@ fn holders(date: &ChangedDate, global: &Data) -> Vec<usize> {
             _ => false,
         };
         if here {
-            out.push(at);
+            out.insert(at);
         }
         todo.extend(within(v));
     }
-    out
+    Arc::new(out)
 }
 
 /// The input paths of the items with `date` that the call made `by` this may have it from. The date
@@ -577,30 +641,24 @@ struct Left {
 }
 
 /// Where what each of `writes` changed shows. One that changed only what no other page has is left
-/// out.
-pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Change> {
+/// out. `later`: by page, what its later calls may change; the first of its changes has that too.
+pub(crate) fn changes(
+    writes: Vec<SharedWrite>,
+    mut later: HashMap<usize, Vec<Later>>,
+    shared: &Shared<'_>,
+) -> Vec<Change> {
     if writes.is_empty() {
         return Vec::new();
     }
     let global = global_parts(shared.global.values());
-    let js = from_js(shared);
+    let mut twins = Twins::new(from_js(shared));
     let anew = shared.folders.iter().filter(|(_, anew)| *anew);
     let anew = global_parts(anew.flat_map(|(d, _)| d.values()));
-    let changed = |v: &Value, at: usize| {
+    let changed = |twins: &mut Twins<'_>, v: &Value, at: usize| {
         let mut all = HashSet::from([at]);
-        if js.contains_key(&at) {
-            let text = json_text(v);
-            crate::trace::looked(js.len());
-            let twins = js.iter().filter(|(_, w)| match (v, w) {
-                (Value::Array(a), Value::Array(b)) => a.len() == b.len() && json_text(w) == text,
-                (Value::Object(a), Value::Object(b)) => a.len() == b.len() && json_text(w) == text,
-                // value-wildcard-ok: a list and an object are never one.
-                _ => false,
-            });
-            all.extend(twins.map(|(at, _)| *at));
-        }
+        twins.add(v, at, &mut all);
         Changed {
-            at: all,
+            at: Arc::new(all),
             global: global.same.contains(&at),
             anew: anew.all.contains(&at),
             without: RefCell::default(),
@@ -614,6 +672,9 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
     let mut out = Vec::new();
     // What is still to look for in the collections' items.
     let mut left: Vec<Left> = Vec::new();
+    // The lists and objects that later calls were handed: the pages that show what the first page
+    // to hand one over changed are all that could show it.
+    let mut seen: HashSet<(usize, Option<usize>)> = HashSet::new();
     for w in writes {
         let mut change = Change {
             by: w.by,
@@ -633,7 +694,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
         for time in w.dates {
             let mut date = ChangedDate {
                 time,
-                holders: Vec::new(),
+                holders: Addresses::default(),
                 of: HashSet::new(),
             };
             date.holders = holders(&date, shared.global);
@@ -667,7 +728,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
             if !names.is_empty() {
                 change.names.extend(names);
             } else if global.same.contains(&at) {
-                change.values.push(changed(v, at));
+                change.values.push(changed(&mut twins, v, at));
             } else if
             // `collections` itself.
             within(v).into_iter().any(|v| !names_of(v).is_empty()) {
@@ -690,11 +751,13 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                 let copied =
                     global.all.contains(&at) || own && !global_parts(&mut parts).same.contains(&at);
                 if matches!(v, Value::Array(_)) || !copied {
-                    change.values.push(changed(v, at));
+                    change.values.push(changed(&mut twins, v, at));
                 }
                 let mut told = own;
                 if let Value::Array(l) = v {
-                    change.lists.push(l.clone());
+                    change
+                        .lists
+                        .push(Arc::new(HashSet::from([Arc::as_ptr(l) as usize])));
                     told |= shared.item_reads;
                 }
                 left.push(Left {
@@ -703,6 +766,53 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
                     handed: told.then(|| w.handed.clone()),
                 });
             }
+        }
+        // By whether they are in the global data, and whether each template has its own.
+        let mut groups: BTreeMap<(bool, bool), HashSet<usize>> = BTreeMap::new();
+        let page = w.by.page();
+        let template = page.map(shared.template);
+        for l in page.and_then(|p| later.remove(&p)).unwrap_or_default() {
+            let list = (shared.made)(&l.list).unwrap_or(l.list);
+            let mut todo = vec![(Value::Array(list), l.copied)];
+            while let Some((v, copied)) = todo.pop() {
+                let Some(at) = address(&v).filter(|_| !is_item(&v) && names_of(&v).is_empty())
+                else {
+                    continue;
+                };
+                let of_template = anew.all.contains(&at);
+                if !copied {
+                    if !seen.insert((at, template.filter(|_| of_template))) {
+                        continue;
+                    }
+                    if matches!(v, Value::Array(_)) {
+                        let group = groups
+                            .entry((global.same.contains(&at), of_template))
+                            .or_default();
+                        group.insert(at);
+                        twins.add(&v, at, group);
+                    }
+                }
+                todo.extend(within(&v).into_iter().map(|v| (v.clone(), false)));
+            }
+        }
+        for ((global, anew), at) in groups {
+            let at = Arc::new(at);
+            if !global {
+                change.lists.push(at.clone());
+                if !shared.item_reads {
+                    left.extend(at.iter().map(|at| Left {
+                        change: out.len(),
+                        at: *at,
+                        handed: None,
+                    }));
+                }
+            }
+            change.values.push(Changed {
+                at,
+                global,
+                anew,
+                without: RefCell::default(),
+            });
         }
         out.push(change);
     }

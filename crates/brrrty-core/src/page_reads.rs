@@ -10,26 +10,29 @@ use brrrty_js::Loader;
 
 use crate::layout::{Kind, LayoutFile};
 use crate::render::Engines;
-use crate::scan::{Handed, TextReads, text_reads};
-use crate::templates::{Compiled, Lang, Langs, has_tags, liquid_partial_names};
+use crate::scan::{Handed, Site, TextReads, text_reads};
+use crate::templates::{Compiled, Lang, has_tags, liquid_partial_names};
 
 /// Each variable read, with the properties read from it by a plain name.
 pub(crate) type Paths = Arc<BTreeSet<Vec<String>>>;
 
 pub(crate) struct PageReads<'a> {
-    langs: &'a Langs<'a>,
+    site: Site<'a>,
     /// By the address and length of the text, which outlives this.
     texts: HashMap<(Lang, usize, usize), Option<Paths>>,
     /// By the address of the first layout, which names the others.
     chains: HashMap<usize, Option<Paths>>,
+    /// What each text reads by itself, by the same.
+    own: HashMap<(Lang, usize, usize), Option<Arc<TextReads>>>,
     /// The partials, by the path they were loaded from.
     partials: HashMap<(Lang, String), Option<Arc<TextReads>>>,
 }
 
 impl<'a> PageReads<'a> {
-    pub fn new(langs: &'a Langs<'a>) -> PageReads<'a> {
+    pub fn new(site: Site<'a>) -> PageReads<'a> {
         PageReads {
-            langs,
+            site,
+            own: HashMap::new(),
             texts: HashMap::new(),
             chains: HashMap::new(),
             partials: HashMap::new(),
@@ -89,11 +92,11 @@ impl<'a> PageReads<'a> {
         &mut self,
         engines: &Engines,
         file: Option<&Path>,
-        body: &str,
-        chain: Option<&[Arc<LayoutFile>]>,
-    ) -> Handed {
-        let mut all = Handed::new();
-        let mut add = |reads: &mut Self, lang, file, text: &str| {
+        body: &'a str,
+        chain: Option<&'a [Arc<LayoutFile>]>,
+    ) -> BTreeSet<Handed> {
+        let mut all = BTreeSet::new();
+        let mut add = |reads: &mut Self, lang, file, text: &'a str| {
             reads.each_text(lang, file, text, &mut |r| {
                 all.extend(r.handed.iter().cloned());
             });
@@ -132,7 +135,7 @@ impl<'a> PageReads<'a> {
         paths
     }
 
-    fn with_partials(&mut self, lang: Lang, file: Option<&Path>, text: &str) -> Option<Paths> {
+    fn with_partials(&mut self, lang: Lang, file: Option<&Path>, text: &'a str) -> Option<Paths> {
         let mut paths = BTreeSet::new();
         self.each_text(lang, file, text, &mut |r| {
             paths.extend(r.paths.iter().cloned());
@@ -146,17 +149,21 @@ impl<'a> PageReads<'a> {
         &mut self,
         lang: Lang,
         file: Option<&Path>,
-        text: &str,
+        text: &'a str,
         visit: &mut dyn FnMut(&TextReads),
     ) -> bool {
         if !has_tags(lang, text) {
             return true;
         }
-        let Some(own) = text_reads(self.langs, lang, text) else {
+        let site = &self.site;
+        let own = (self.own)
+            .entry((lang, text.as_ptr() as usize, text.len()))
+            .or_insert_with(|| text_reads(site, lang, text).map(Arc::new));
+        let Some(own) = own.clone() else {
             return false;
         };
         let mut done = HashSet::new();
-        let mut todo = vec![(file.map(Path::to_path_buf), Arc::new(own))];
+        let mut todo = vec![(file.map(Path::to_path_buf), own)];
         let mut told = true;
         while let Some((from, reads)) = todo.pop() {
             visit(&reads);
@@ -168,11 +175,11 @@ impl<'a> PageReads<'a> {
                 if !done.insert(real.clone()) {
                     continue;
                 }
-                let langs = self.langs;
+                let site = &self.site;
                 let reads = self
                     .partials
                     .entry((lang, real.clone()))
-                    .or_insert_with(|| text_reads(langs, lang, &source).map(Arc::new))
+                    .or_insert_with(|| text_reads(site, lang, &source).map(Arc::new))
                     .clone();
                 match reads {
                     Some(reads) => todo.push((Some(real.into()), reads)),
@@ -188,12 +195,12 @@ impl<'a> PageReads<'a> {
         match lang {
             Lang::Liquid => liquid_partial_names(name)
                 .iter()
-                .find_map(|n| self.langs.liquid_loader.load(n).ok()),
+                .find_map(|n| self.site.langs.liquid_loader.load(n).ok()),
             Lang::Nunjucks if name.starts_with("./") || name.starts_with("../") => {
                 let at = from?.parent()?.join(name);
-                self.langs.nunjucks_loader.load(at.to_str()?).ok()
+                self.site.langs.nunjucks_loader.load(at.to_str()?).ok()
             }
-            Lang::Nunjucks => self.langs.nunjucks_loader.load(name).ok(),
+            Lang::Nunjucks => self.site.langs.nunjucks_loader.load(name).ok(),
             Lang::Webc => None,
         }
     }

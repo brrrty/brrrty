@@ -7459,7 +7459,18 @@ fn build_once(
         layout_drawn[*i] = Some(std::mem::take(d));
     }
     // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    let page_reads = std::cell::RefCell::new(PageReads::new(crate::scan::Site {
+        langs: &langs,
+        own: (opts.config.js_filters.iter().map(|f| f.name.clone()))
+            .chain(opts.config.js_shortcodes.iter().map(|s| s.name.clone()))
+            .chain(
+                opts.config
+                    .js_liquid_shortcodes
+                    .iter()
+                    .map(|s| s.name.clone()),
+            )
+            .collect(),
+    }));
     // A computed function's list or object that changed after its call has its old value here, so
     // the build stops where a page shows its key (brrrty#1388).
     if let Some(c) = &js_calls {
@@ -7800,37 +7811,28 @@ fn build_once(
     // 11ty goes on to the page's later calls, and they may change what they are handed. They
     // aren't run, which would give a function a value that is missing or old (brrrty#1440): the
     // templates are read instead.
-    {
-        let options = &opts.config;
-        let own: HashSet<&str> = (options.js_filters.iter().map(|f| f.name.as_str()))
-            .chain(options.js_shortcodes.iter().map(|s| s.name.as_str()))
-            .chain(options.js_liquid_shortcodes.iter().map(|s| s.name.as_str()))
-            .collect();
-        let mut looked = HashSet::new();
-        for w in shared_writes.iter_mut() {
-            let Some(i) = w.by.page().filter(|i| looked.insert(*i)) else {
-                continue;
-            };
+    let mut later = HashMap::new();
+    for i in shared_writes.iter().filter_map(|w| w.by.page()) {
+        later.entry(i).or_insert_with(|| {
             let p = &prepared[i];
             // With its content made, it was refused in its layouts.
             let chain = contents.random(i).is_some().then(|| p.layouts());
-            let handed = page_reads.borrow_mut().handed(
+            let mut reads = page_reads.borrow_mut();
+            let handed = reads.handed(
                 &p.source.engines,
                 p.source.real.as_deref(),
                 &p.source.body,
                 chain,
             );
-            let paths = handed
+            handed
                 .iter()
-                .filter(|(call, _)| call.starts_with('.') || own.contains(call.as_str()));
-            for (_, path) in paths {
-                w.values
-                    .extend(crate::shared_writes::lists_at(&p.data, path));
-            }
-        }
+                .filter_map(|h| crate::shared_writes::later(&p.data, h))
+                .collect()
+        });
     }
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
+        later,
         &crate::shared_writes::Shared {
             global: &shared.global,
             collections: page_collections.as_ref(),
@@ -7846,6 +7848,7 @@ fn build_once(
                 layouts || contents.shows(i, name) && !only_the_length(i, name)
             },
             folders: dir_data.ran_data().collect(),
+            template: &|i| Arc::as_ptr(&prepared[i].source) as usize,
         },
     );
     if !shared_calls.is_empty() {
@@ -7889,10 +7892,7 @@ fn build_once(
                         if let Some(name) = name {
                             return Some(the_collection(name));
                         }
-                        let list = call.lists.iter().any(|l| {
-                            crate::trace::looked(1);
-                            reach.shows_item_list(view, l)
-                        });
+                        let list = call.lists.iter().any(|l| reach.shows_in_items(view, l));
                         list.then(|| "this page reads a list from another page's data".to_string())
                     });
                     if let Some(what) = changed {
@@ -7983,10 +7983,7 @@ fn build_once(
                     reads: &|_| false,
                     through,
                 };
-                call.addresses().any(|v| {
-                    crate::trace::looked(1);
-                    reach.shows_in_items(&view, v)
-                })
+                call.addresses().any(|v| reach.shows_in_items(&view, v))
             });
             in_items
                 || call.shown_by(&Rendering {
