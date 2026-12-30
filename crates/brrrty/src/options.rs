@@ -49,6 +49,18 @@ pub fn recorded_options(
     options_for(root, flags, true)
 }
 
+/// Whether the build looks like one that runs the site's JavaScript: a flag says so, or the config
+/// names one of the calls that do.
+fn may_run_js(root: &Path, flags: &Flags) -> bool {
+    let on = |mode: Option<JsData>| mode == Some(JsData::Node);
+    let named = || {
+        let config = std::fs::read(root.join(brrrty_config::CONFIG_FILE)).unwrap_or_default();
+        let config = String::from_utf8_lossy(&config);
+        config.contains("set_js_config") || config.contains("set_js_data")
+    };
+    on(flags.js_config) || on(flags.js_data) || named()
+}
+
 fn options_for(
     root: &Path,
     flags: &Flags,
@@ -56,7 +68,16 @@ fn options_for(
 ) -> Result<(BuildOptions, Option<Watch>), Vec<Problem>> {
     let started = std::time::SystemTime::now();
     brrrty_js::order_check::begin(root);
-    let site = brrrty_config::load(root)?;
+    // A site that runs JavaScript looks over its files while its config is read: Node starts only
+    // once both are done. Which it does is known after the config has run, and only guessed here.
+    let looks = recorded && flags.order_check != Some(false) && may_run_js(root, flags);
+    let (site, looked) = std::thread::scope(|s| {
+        let look = || Watch::new(root, flags, started);
+        let looking = looks.then(|| std::thread::Builder::new().spawn_scoped(s, look).ok());
+        let site = brrrty_config::load(root);
+        (site, looking.flatten().and_then(|l| l.join().ok()))
+    });
+    let site = site?;
     brrrty_core::trace::phase("Brrrty's config read");
     let mut dir = site.as_ref().map(|s| s.dir.clone()).unwrap_or_default();
     let mut config = site.map(|s| s.build_options()).unwrap_or_default();
@@ -72,7 +93,7 @@ fn options_for(
     let runs_js = js_config == Some(JsData::Node)
         || flags.js_data.or(config.js_data.map(|(m, _)| m)) == Some(JsData::Node);
     let watch = (recorded && runs_js && order_check)
-        .then(|| Watch::new(root, flags, started))
+        .then(|| looked.unwrap_or_else(|| Watch::new(root, flags, started)))
         .flatten();
     if let Some(w) = watch.as_ref().filter(|_| asked.is_none()) {
         w.skip_check();
