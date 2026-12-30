@@ -702,3 +702,75 @@ fn what_two_failed_callbacks_set_inside_a_value_is_withheld() {
     assert_eq!((page("n1"), page("n2")), (None, None), "{out}");
     assert_eq!(page("slug").as_deref(), Some("[iso-100]"), "{out}");
 }
+
+/// Two posts with the same date, and a JavaScript template, so that the order `getAll()` and
+/// `getSortedByDate()` follow isn't known.
+const TIED: [(&str, &str); 3] = [
+    ("p/one.md", "---\ntags: post\ndate: 2020-01-01\n---\none\n"),
+    ("p/two.md", "---\ntags: post\ndate: 2020-01-01\n---\ntwo\n"),
+    (
+        "js.11ty.js",
+        "module.exports = class { data() { return { permalink: \"/js/\" }; } render() { return \"js\"; } };\n",
+    ),
+];
+
+/// Brrrty stops the callback where it asks for a list it can't give, before what it writes. 11ty
+/// runs it all (brrrty#1360).
+#[test]
+fn what_a_stopped_callback_would_have_written_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let z = (
+        "z.njk",
+        "{% for p in collections.post %}[{{ p.k }}]{% endfor %}",
+    );
+    for callback in [
+        "for (const p of api.getSortedByDate()) p.k = 1; return [];",
+        // The same, when it keeps the error to itself.
+        "let l; try { l = api.getSortedByDate(); } catch { return []; } for (const p of l) p.k = 1; return [];",
+        // After a wait.
+        "return Promise.resolve().then(() => { for (const p of api.getSortedByDate()) p.k = 1; return []; });",
+    ] {
+        let (page, out) = built_with(callback, &[TIED[0], TIED[1], TIED[2], z, URLS]);
+        assert_eq!(page("z"), None, "{callback}: {out}");
+        assert!(out.contains("z.njk"), "{callback}: {out}");
+        assert!(out.contains("collection `a`"), "{callback}: {out}");
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{callback}: {out}"
+        );
+    }
+}
+
+/// The same where it is stopped by a page Brrrty couldn't build, which the list would hold.
+#[test]
+fn what_a_callback_stopped_at_an_unbuilt_page_would_have_written_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  c.addCollection(\"bad\", () => { throw new Error(\"no\"); });
+  c.addCollection(\"a\", (api) => { for (const p of api.getFilteredByTag(\"post\")) p.k = 1; return []; });
+  return { dir: { input: \"src\" } };
+};\n";
+    let (page, out) = built(
+        "",
+        &[
+            ("../eleventy.config.js", config),
+            (
+                "bad.njk",
+                "---\ntags: post\npagination:\n  data: collections.bad\n  size: 1\n---\nx\n",
+            ),
+            ("p/one.md", "---\ntags: [post, other]\n---\none\n"),
+            (
+                "z.njk",
+                "{% for p in collections.other %}[{{ p.k }}]{% endfor %}",
+            ),
+        ],
+    );
+    assert_eq!(page("z"), None, "{out}");
+    assert!(out.contains("z.njk"), "{out}");
+    assert!(out.contains("collection `a`"), "{out}");
+}
