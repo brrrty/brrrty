@@ -28,6 +28,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Brrrty's own flag (`YOUNG_HEAP` in client.rs). A fork of the site's would get it too.
+if (process.execArgv[0] === "--min-semi-space-size=8") process.execArgv.shift();
+
 // Node keeps what it compiles in Brrrty's folder (see `start_waiting` in client.rs), which it was
 // told by the environment: the site's code, and the processes it starts, are to see none of that.
 // The order check's Nodes load the same files next. Node would write what it compiled only when it

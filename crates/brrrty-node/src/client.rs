@@ -1279,6 +1279,11 @@ pub(crate) struct Wait {
     exited_at: Option<Instant>,
 }
 
+/// V8 starts with half a megabyte or one for new objects and collects each time that is full, dozens
+/// of times while a site loads. It grows to this by itself, only later. The worker takes it out of
+/// `process.execArgv`, by this text.
+const YOUNG_HEAP: &str = "--min-semi-space-size=8";
+
 /// A Node that starts while Brrrty still finds out what its build is to do. It has been asked
 /// nothing, so none of the site's code has run.
 pub struct Waiting(Worker);
@@ -1409,6 +1414,14 @@ impl Worker {
         let source =
             SourceFile::new(&tempfile::env::temp_dir(), &worker_source()).map_err(cannot)?;
         let mut cmd = Command::new(node);
+        // Someone who sets the size keeps theirs.
+        let sized = std::env::var_os("NODE_OPTIONS").is_some_and(|o| {
+            let o = o.to_string_lossy().replace('_', "-");
+            o.contains("semi-space")
+        });
+        if !sized {
+            cmd.arg(YOUNG_HEAP);
+        }
         cmd.arg(source.path())
             .current_dir(root)
             .env("ELEVENTY_ROOT", root)
