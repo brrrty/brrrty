@@ -6305,11 +6305,13 @@ fn build_once(
         }
         // 11ty starts every page's function at once, so what one that waits finds afterwards is
         // what all of them left: the order check starts them so too. Where they wrote, in each order
-        // 11ty may; where they only waited, in two, which its replays take with no more loads.
+        // 11ty may; else in two, which its replays take with no more loads. Those two are also
+        // what finds a variable that only the first page of one order looks at (brrrty#1367), so
+        // where the order isn't known they are tried whether or not a function waited.
         if !lost
-            && let Some(c) = js_calls
-                .as_ref()
-                .filter(|c| !added.is_empty() || c.computed_waited())
+            && let Some(c) = js_calls.as_ref().filter(|c| {
+                !added.is_empty() || order_unknown.pages.is_some() || c.computed_waited()
+            })
         {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
