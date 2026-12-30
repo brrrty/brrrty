@@ -4190,7 +4190,13 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
     )
 }
 
+/// Held for a whole build: what a build notes as it goes (see [`brrrty_js::traps`]) is kept for
+/// the process, so two at once would read each other's.
+static ONE_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) -> BuildReport {
+    // A build that panicked leaves nothing the next one doesn't clear.
+    let _one = ONE_BUILD.lock().unwrap_or_else(|e| e.into_inner());
     let start = Instant::now();
     match rayon::ThreadPoolBuilder::new()
         .stack_size(RENDER_STACK)

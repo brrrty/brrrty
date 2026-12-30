@@ -27,11 +27,12 @@ fn build(files: &[(&str, &str)], pages: &[&str]) -> (Vec<Option<String>>, String
         "brrrty.config.rhai",
         "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
     );
-    let mut names = std::collections::HashSet::new();
+    let mut names = std::collections::HashMap::new();
     for (name, text) in files {
         // On a disk that ignores case, as macOS's does, one would replace the other.
+        let other = names.insert(name.to_lowercase(), name);
         assert!(
-            names.insert(name.to_lowercase()),
+            other.is_none_or(|other| other == name),
             "{name} differs from another file only in case"
         );
         write(name, text);
@@ -156,11 +157,11 @@ fn a_computed_value_that_is_a_collection() {
             ("src/b.njk", "{{ rel | titles }}"),
             ("src/b.11tydata.js", computed),
             // Before `a`: its layout renders after every page's content.
-            ("src/A.njk", "---\nlayout: l.njk\n---\n"),
-            ("src/A.11tydata.js", computed),
+            ("src/Z.njk", "---\nlayout: l.njk\n---\n"),
+            ("src/Z.11tydata.js", computed),
             ("src/_includes/l.njk", "{{ rel | titles }}"),
         ],
-        &["b", "A"],
+        &["b", "Z"],
     );
     refused_or(&w, &["two,three,one", "two,three,one"], &err);
 }
@@ -473,8 +474,8 @@ fn a_layout_or_an_include_that_does_not_read_the_data() {
                 "src/_includes/top.liquid",
                 "{% include 'foot.njk' %}{{ content }}",
             ),
-            ("src/A.njk", "---\ntitle: A\nlayout: p.njk\n---\nA"),
-            ("src/B.njk", "---\nlayout: s.njk\n---\nB"),
+            ("src/Z.njk", "---\ntitle: A\nlayout: p.njk\n---\nA"),
+            ("src/Y.njk", "---\nlayout: s.njk\n---\nB"),
             ("src/b.njk", "---\ntitle: b\nlayout: p.njk\n---\nb"),
             ("src/c.njk", "---\nlayout: l.njk\n---\nc"),
             ("src/d.njk", "---\nlayout: s.njk\n---\nd"),
@@ -488,8 +489,8 @@ fn a_layout_or_an_include_that_does_not_read_the_data() {
             ("src/j.liquid", "{% include 'deep.njk' %}"),
         ],
         &[
-            ("A", Some("<p>A</p>A")),
-            ("B", None),
+            ("Z", Some("<p>A</p>A")),
+            ("Y", None),
             ("b", Some("<p>b</p>b")),
             ("c", Some("<a href=\"/nums/\">nums</a>c")),
             ("d", None),
@@ -644,7 +645,7 @@ fn a_list_the_pages_of_a_folder_or_a_layout_share() {
         dir,
         ("src/_includes/s.njk", "{{ mine }}{{ content | safe }}"),
         ("src/_includes/p.njk", "{{ title }}{{ content | safe }}"),
-        ("src/d/A.njk", "---\nlayout: s.njk\n---\nA"),
+        ("src/d/Z.njk", "---\nlayout: s.njk\n---\nA"),
         ("src/d/b.njk", "{{ mine }}"),
         ("src/d/c.njk", "---\ntitle: t\nlayout: p.njk\n---\nc"),
         ("src/d/e/f.njk", "{{ mine }}"),
@@ -662,7 +663,7 @@ fn a_list_the_pages_of_a_folder_or_a_layout_share() {
         check(
             &files,
             &[
-                ("d/A", None),
+                ("d/Z", None),
                 ("d/b", None),
                 ("d/c", Some("tc")),
                 ("d/e/f", None),
@@ -759,11 +760,11 @@ fn the_content_of_a_page_that_shows_the_change() {
             ),
             ("src/c.njk", content),
             ("src/_includes/l.njk", content),
-            ("src/A.njk", "---\nlayout: l.njk\n---\nA"),
+            ("src/Z.njk", "---\nlayout: l.njk\n---\nA"),
             ("src/e.njk", "{{ collections.own[0].data.nums.list }}"),
             ("src/f.njk", "{{ collections.own[0].url }}f"),
         ],
-        &[("c", None), ("A", None), ("e", None), ("f", Some("falsef"))],
+        &[("c", None), ("Z", None), ("e", None), ("f", Some("falsef"))],
     );
 }
 

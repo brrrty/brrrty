@@ -267,11 +267,14 @@ struct Retired {
     path: PathBuf,
 }
 
-/// Whether `p` is the compile cache the JavaScript worker keeps, or in it: the folder
-/// `brrrty/node-compile-cache` in the user's cache folder, wherever that is.
-fn in_compile_cache(p: &Path) -> bool {
-    p.ancestors()
-        .any(|a| a.ends_with("brrrty/node-compile-cache"))
+/// Whether `p` is a folder Brrrty keeps in the user's cache folder, wherever that is, or in one
+/// (see [`brrrty_node::CACHE_FOLDERS`]).
+fn in_brrrty_cache(p: &Path) -> bool {
+    p.ancestors().any(|a| {
+        brrrty_node::CACHE_FOLDERS
+            .iter()
+            .any(|name| a.ends_with(Path::new("brrrty").join(name)))
+    })
 }
 
 /// A serve session: the watcher, the staging folder and the builds in it.
@@ -1128,9 +1131,9 @@ impl Session {
         if p.iter().any(brrrty_js::rerun::is_folder) {
             return false;
         }
-        // So are Node's into the compile cache, which can be in an input folder outside the
-        // project (one inside it is never used: see the worker's `outsideProject`).
-        if in_compile_cache(p) {
+        // So are those into Brrrty's cache, which can be in an input folder outside the
+        // project (one inside it is never used: see [`brrrty_node::cache_folder`]).
+        if in_brrrty_cache(p) {
             return false;
         }
         // A file a script read, one in a folder it listed, or a folder on the way to a file
@@ -1598,8 +1601,8 @@ mod cache_tests {
             "order-check",
         ] {
             let kept = Path::new("/content/.cache/brrrty").join(name).join("1bd5");
-            assert!(in_compile_cache(&kept), "{name}");
+            assert!(in_brrrty_cache(&kept), "{name}");
         }
-        assert!(!in_compile_cache(Path::new("/content/brrrty/post.md")));
+        assert!(!in_brrrty_cache(Path::new("/content/brrrty/post.md")));
     }
 }
