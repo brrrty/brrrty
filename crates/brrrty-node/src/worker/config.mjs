@@ -1780,25 +1780,7 @@ function configRecorder() {
     const before = [...returned].filter(([other]) => other !== name);
     return (stale, items) => {
       if (stale === null) return before.map(([other]) => other);
-      const holds = (value) => {
-        const seen = new Set();
-        const todo = [value];
-        while (todo.length) {
-          const v = unwrapProxy(todo.pop());
-          if (v === null || typeof v !== "object" || utilTypes.isProxy(v) || seen.has(v)) continue;
-          if (stale.has(v)) return true;
-          seen.add(v);
-          if (items.has(v)) continue;
-          if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => todo.push(k, x));
-          else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => todo.push(x));
-          for (const k of Reflect.ownKeys(v)) {
-            const d = ownDescriptor(v, k);
-            if (d && "value" in d) todo.push(d.value);
-          }
-        }
-        return false;
-      };
-      return before.filter(([, was]) => holds(was.value)).map(([other]) => other);
+      return before.filter(([, was]) => reachesAny(was.value, stale, items)).map(([other]) => other);
     };
   };
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
@@ -2599,6 +2581,15 @@ function configRecorder() {
         const custom = [...customExtensions.values()].filter((e) => e.key === k).map((e) => String(e.extension));
         return custom;
       },
+      // `path` without the first extension it ends with, in 11ty's order: 1.x and 2.x have more
+      // built-in ones.
+      removeTemplateExtension: (path) => {
+        const own = eleventyMajor() < 3 ? ["ejs", "md", "html", "hbs", "mustache", "haml", "pug", "njk", "liquid", "11ty.js", "11ty.cjs"] : Object.values(builtIns).flat();
+        for (const extension of [...own, ...[...customExtensions.values()].map((e) => String(e.extension))]) {
+          if (path === extension || path.endsWith(`.${extension}`)) return path.slice(0, Math.max(0, path.length - 1 - extension.length));
+        }
+        return path;
+      },
     });
     // Handlers may give these two to 11ty's own classes (`RenderPlugin.File(path, { templateConfig,
     // extensionMap })`), which only take real ones. A site that hasn't loaded 11ty has none of its
@@ -2645,6 +2636,7 @@ function configRecorder() {
       process.stderr.write(`warning: ${calls} called in an \`eleventy.config\`, \`eleventy.extensionmap\` or \`eleventy.directories\` handler does nothing: 11ty has made its config by then, so Brrrty ignores it too. Call it in the config function or a plugin.\n`);
     }
   };
+  const contentMapHandlers = [];
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
@@ -2664,6 +2656,10 @@ function configRecorder() {
         if (!handlers.has("beforeSurvey")) handlers.set("beforeSurvey", []);
         handlers.get("beforeSurvey").push(fn);
       }
+    } else if (event === "eleventy.contentMap" && eleventyMajor() !== 1) {
+      // Brrrty makes the maps only for a config that has a handler, which it is told with the rest.
+      if (sent) throw new Error("an `eleventy.contentMap` handler added after the config has loaded is not supported by Brrrty yet: add it in the config function or a plugin");
+      contentMapHandlers.push(fn);
     } else if (!NEVER_IN_A_BUILD.has(event)) {
       notedAt(`on(${String(event)})`);
     }
@@ -2734,6 +2730,55 @@ function configRecorder() {
       }
       return { ...result, content };
     });
+  // A throwing handler stops the build: report which event, what and where.
+  const handlerThrew = (event, e) => {
+    const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules") && !l.includes("brrrty-worker-source"));
+    const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
+    const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
+    return { failed: { event, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
+  };
+  // `eleventy.contentMap`, as TemplateMap.js emits it: all handlers get the same two objects, plain
+  // ones that they may keep and change. `templates` has every template in 11ty's order, each
+  // `[inputPath, [[url, groupNumber], ...]]`. Where that order changes from build to build, `other`
+  // is another it may be, by index: the order check's replays give the handlers that one, so what
+  // follows the order is found.
+  const runContentMap = async (templates, other) => {
+    let list = unwrapProxy(templates).map(unwrapProxy);
+    if (REPLAY_ROLE && other !== undefined) list = unwrapProxy(other).map((i) => list[i]);
+    const inputPathToUrl = {};
+    const urlToInputPath = {};
+    for (const [inputPath, sent] of list) {
+      const pages = unwrapProxy(sent).map(unwrapProxy);
+      inputPathToUrl[inputPath] = pages.map(([url]) => url);
+      for (const [url, groupNumber] of pages) urlToInputPath[url] = eleventyMajor() < 3 ? inputPath : { inputPath, groupNumber };
+    }
+    const arg = { inputPathToUrl, urlToInputPath };
+    // Brrrty has what the config gave as it was then, and 11ty's pages show it as the handlers leave it.
+    const changed = heldByPages === null ? null : watchesGiven(heldByPages);
+    heldByPages = null;
+    try {
+      await Promise.all(contentMapHandlers.map((fn) => fn.call(proxy, arg)));
+    } catch (e) {
+      return handlerThrew("eleventy.contentMap", e);
+    }
+    const stale = changed === null ? new Set() : changed();
+    if (stale.size > 0) {
+      return { refused: `${describeFn(runContentMap)} changes ${whatHolds(stale)}: 11ty's pages show the change, which Brrrty can't follow. Keep what the handler makes in a variable of the config's own, and read it in a filter or shortcode` };
+    }
+    return {};
+  };
+  described.set(runContentMap, () => {
+    const places = contentMapHandlers.map((fn) => placeText(fn).slice(2, -1)).filter(Boolean);
+    const at = places.length ? ` (${places.join(", ")})` : "";
+    return contentMapHandlers.length === 1 ? `the \`eleventy.contentMap\` handler${at}` : `one of the \`eleventy.contentMap\` handlers${at}`;
+  });
+  // Where the config gave one of the objects `stale`, for a message.
+  const whatHolds = (stale) => {
+    for (const [name, value] of Object.entries(values.globalData || {})) if (reachesAny(value, stale)) return `the global data \`${name}\``;
+    for (const [name, { value }] of returned) if (reachesAny(value, stale)) return `what the collection \`${name}\` returned`;
+    const key = computedHolding(stale);
+    return key === undefined ? "a list or object that the config gave the pages before" : `what the function of the computed data \`${key}\` returned`;
+  };
   // 11ty's `emit` for those two events: handlers get the same arguments, are all started at once
   // and awaited together (its default `parallel` handler mode), `beforeBuild` before
   // `eleventy.before`. `extra` is what Brrrty knows of the build (`runMode`, `outputMode`,
@@ -2766,11 +2811,7 @@ function configRecorder() {
         }
         else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
       } catch (e) {
-        // A throwing handler stops the build: report which event, what and where.
-        const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
-        const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
-        const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
-        return { failed: { event: name === "beforeSurvey" ? "eleventy.before" : name, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
+        return handlerThrew(name === "beforeSurvey" ? "eleventy.before" : name, e);
       }
     }
     return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
@@ -2987,6 +3028,11 @@ function configRecorder() {
       if (handlers.size > 0 || wrappedWrite) functions.push({ kind: "eventRunner", name: "events", fn: runEvents });
       else lateEvents = runEvents;
       if (urlTransforms.length > 0) functions.push({ kind: "urlTransformRunner", name: "urlTransforms", fn: runUrlTransforms });
+      if (contentMapHandlers.length > 0) {
+        functions.push({ kind: "contentMapRunner", name: "contentMap", fn: runContentMap });
+        // From here on, as the config's own values cross next. A replay makes the same calls.
+        if (!REPLAY_ROLE) heldByPages = new Set();
+      }
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {

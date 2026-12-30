@@ -1,0 +1,151 @@
+{
+ "urlToInputPath": {
+  "false": {
+   "inputPath": "./src/en/hidden.njk",
+   "groupNumber": 0
+  },
+  "/404.html": {
+   "inputPath": "./src/missing.liquid",
+   "groupNumber": 0
+  },
+  "/bare.txt": {
+   "inputPath": "./src/bare.njk",
+   "groupNumber": 0
+  },
+  "/maps.json": {
+   "inputPath": "./src/maps.njk",
+   "groupNumber": 0
+  },
+  "/p-no/": {
+   "inputPath": "./src/ready.njk",
+   "groupNumber": 0
+  },
+  "/en/rows/a/": {
+   "inputPath": "./src/en/rows.njk",
+   "groupNumber": 0
+  },
+  "/en/rows/b/": {
+   "inputPath": "./src/en/rows.njk",
+   "groupNumber": 0
+  },
+  "/en/rows/c/": {
+   "inputPath": "./src/en/rows.njk",
+   "groupNumber": 2
+  },
+  "/es/rows/a/": {
+   "inputPath": "./src/es/rows.njk",
+   "groupNumber": 0
+  },
+  "/es/rows/b/": {
+   "inputPath": "./src/es/rows.njk",
+   "groupNumber": 0
+  },
+  "/es/rows/c/": {
+   "inputPath": "./src/es/rows.njk",
+   "groupNumber": 2
+  },
+  "/en/alpha/": {
+   "inputPath": "./src/en/alpha.md",
+   "groupNumber": 0
+  },
+  "/en/zeta/": {
+   "inputPath": "./src/en/zeta.md",
+   "groupNumber": 0
+  },
+  "/es/alpha/": {
+   "inputPath": "./src/es/alpha.md",
+   "groupNumber": 0
+  },
+  "/es/zeta/": {
+   "inputPath": "./src/es/zeta.md",
+   "groupNumber": 0
+  },
+  "/late/zeta-0/": {
+   "inputPath": "./src/a-late.njk",
+   "groupNumber": 0
+  },
+  "/late/alpha-1/": {
+   "inputPath": "./src/a-late.njk",
+   "groupNumber": 0
+  },
+  "/late/zeta-2/": {
+   "inputPath": "./src/a-late.njk",
+   "groupNumber": 0
+  },
+  "/late/alpha-3/": {
+   "inputPath": "./src/a-late.njk",
+   "groupNumber": 0
+  },
+  "/all/0/": {
+   "inputPath": "./src/a-all.njk",
+   "groupNumber": 0
+  },
+  "/all/1/": {
+   "inputPath": "./src/a-all.njk",
+   "groupNumber": 0
+  },
+  "/all/2/": {
+   "inputPath": "./src/a-all.njk",
+   "groupNumber": 0
+  },
+  "/all/3/": {
+   "inputPath": "./src/a-all.njk",
+   "groupNumber": 0
+  }
+ },
+ "inputPathToUrl": {
+  "./src/aa-hidden.liquid": [
+   false
+  ],
+  "./src/missing.liquid": [
+   "/404.html"
+  ],
+  "./src/bare.njk": [
+   "/bare.txt"
+  ],
+  "./src/empty.njk": [],
+  "./src/maps.njk": [
+   "/maps.json"
+  ],
+  "./src/ready.njk": [
+   "/p-no/"
+  ],
+  "./src/en/hidden.njk": [
+   false
+  ],
+  "./src/en/rows.njk": [
+   "/en/rows/a/",
+   "/en/rows/b/",
+   "/en/rows/c/"
+  ],
+  "./src/es/rows.njk": [
+   "/es/rows/a/",
+   "/es/rows/b/",
+   "/es/rows/c/"
+  ],
+  "./src/en/alpha.md": [
+   "/en/alpha/"
+  ],
+  "./src/en/zeta.md": [
+   "/en/zeta/"
+  ],
+  "./src/es/alpha.md": [
+   "/es/alpha/"
+  ],
+  "./src/es/zeta.md": [
+   "/es/zeta/"
+  ],
+  "./src/a-late.njk": [
+   "/late/zeta-0/",
+   "/late/alpha-1/",
+   "/late/zeta-2/",
+   "/late/alpha-3/"
+  ],
+  "./src/a-all.njk": [
+   "/all/0/",
+   "/all/1/",
+   "/all/2/",
+   "/all/3/"
+  ]
+ }
+}

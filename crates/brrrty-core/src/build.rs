@@ -6481,6 +6481,35 @@ fn build_once(
         let mut keep = refused.iter().map(|r| !r);
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
     }
+    if let Some(handlers) = &opts.config.js_content_map {
+        // The build has failed already; what it still writes may lack the missing pages' URLs.
+        let in_a_page = |p: &Problem| {
+            p.severity == Severity::Error
+                && p.path.as_ref().is_some_and(|f| f.starts_with(&input_rel))
+        };
+        let lacks = !report.refused.is_empty() || report.problems.iter().any(in_a_page);
+        if !mode.survey && lacks {
+            report.problems.push(Problem::warning(
+                codes::CONFIG_ERROR,
+                "the config's `eleventy.contentMap` handler is given the URLs without those of the pages that failed, so what it makes of them may differ from 11ty's",
+            ));
+        }
+        let (templates, other) = content_map_of(
+            &template_inputs,
+            &template_order,
+            prepared.iter().zip(&page_template),
+            order_unknown
+                .pages
+                .is_some()
+                .then_some(add_orders.as_deref()),
+        );
+        if let Err(why) = (handlers.run)(templates, other) {
+            report
+                .problems
+                .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
+            return finish(report, strict, start);
+        }
+    }
     // 11ty runs each page's `eleventyDataSchema` once every page's data is
     // final, before any content renders; a throw stops the build.
     if let Some(calls) = &js_calls {
@@ -8219,6 +8248,56 @@ fn build_once(
         report.survey = Some(crate::survey::Survey { templates, js_keys });
     }
     report
+}
+
+/// What the `eleventy.contentMap` handlers get (see [`crate::options::ContentMapFn`]). `inputs`: every
+/// template's input path, with its place in 11ty's order in `order`. `pages`: each with its
+/// template's place, a template's own in their order. `unknown`: the order isn't known, with the
+/// orders there may be, if they can be told.
+fn content_map_of<'p>(
+    inputs: &[String],
+    order: &[usize],
+    pages: impl Iterator<Item = (&'p Prepared, &'p usize)>,
+    unknown: Option<Option<&collections::AddOrders>>,
+) -> (Vec<Value>, Option<Vec<usize>>) {
+    let list = |l: Vec<Value>| Value::Array(Arc::new(l));
+    // By the template's place.
+    let mut urls: Vec<Vec<Value>> = vec![Vec::new(); inputs.len()];
+    for (p, &place) in pages {
+        let url = match p.data.get("page").map(|page| page.get("url")) {
+            Some(Value::String(u)) => Value::String(u.clone()),
+            // value-wildcard-ok: a `permalink: false` page, whose URL is `false`.
+            _ => Value::Bool(false),
+        };
+        let first = match p.data.get("pagination").map(|p| p.get("items")) {
+            Some(Value::Array(items)) => items.first().cloned(),
+            // value-wildcard-ok: a page's pagination items are a list.
+            _ => None,
+        };
+        let group = first
+            .map(|item| item.get("eleventyPaginationGroupNumber").clone())
+            .filter(Value::js_truthy)
+            .unwrap_or(Value::Number(0.0));
+        urls[place].push(list(vec![url, group]));
+    }
+    let mut placed: Vec<usize> = (0..inputs.len()).collect();
+    placed.sort_by_key(|&i| order[i]);
+    let templates = placed
+        .iter()
+        .map(|&i| {
+            let urls = std::mem::take(&mut urls[order[i]]);
+            list(vec![Value::String(inputs[i].as_str().into()), list(urls)])
+        })
+        .collect();
+    let other = unknown.and_then(|orders| match orders {
+        Some(orders) => {
+            let every: Vec<usize> = (0..inputs.len()).collect();
+            let (other, _) = orders.other_page_order(&placed, &every)?;
+            Some(other.into_iter().map(|i| order[i]).collect())
+        }
+        None => Some((0..inputs.len()).rev().collect()),
+    });
+    (templates, other)
 }
 
 /// The `results` 11ty gives `eleventy.after` handlers: one object per page written, with its

@@ -1029,6 +1029,7 @@ fn add_filters(
     let mut njk_runner = None;
     let mut liquid_runner = None;
     let mut date_runner = None;
+    let mut content_map_runner = None;
     let mut url_runner = None;
     for f in fns.iter() {
         match text(get(f, "kind")).as_deref() {
@@ -1059,6 +1060,12 @@ fn add_filters(
             Some("dateParsingRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     date_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("contentMapRunner") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    content_map_runner = Some(*h);
                 }
                 continue;
             }
@@ -1462,6 +1469,11 @@ fn add_filters(
             run: events_run(runner, shown, run_mode),
         });
     }
+    if let Some(runner) = content_map_runner {
+        config.js_content_map = Some(brrrty_core::JsContentMap {
+            run: content_map_run(runner, shown),
+        });
+    }
     if let Some(&Value::Function(runner)) = get(v, "lateEvents") {
         config.js_late_events = Some(brrrty_core::JsLateEvents {
             added: late_events_added(runner),
@@ -1789,7 +1801,8 @@ fn js_collection(
     };
     #[allow(clippy::result_large_err)]
     let run = move |input: &brrrty_core::CollectionInput| {
-        let _collection = brrrty_js::functions::CollectionGuard::enter();
+        let _collection =
+            brrrty_js::functions::MomentGuard::enter(brrrty_js::functions::Moment::Collection);
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
         take_changed_lists();
@@ -2327,21 +2340,7 @@ fn events_run(
                 },
             }
             .map_err(fail)?;
-            // A handler that threw is reported in the reply, with the event and place.
-            if let Some(Value::Object(f)) = get(&reply, "failed") {
-                let field = |k: &str| text(f.get(k)).unwrap_or_default();
-                let at = field("at");
-                let at = if at.is_empty() {
-                    at
-                } else {
-                    format!(" ({at})")
-                };
-                return Err(format!(
-                    "{} handler threw {}{at}",
-                    field("event"),
-                    field("error")
-                ));
-            }
+            handler_threw(&reply)?;
             // They ran, and one reads what may be otherwise in 11ty.
             Ok(text(get(&reply, "unsure")).map(|what| {
                 format!(
@@ -2350,6 +2349,55 @@ fn events_run(
             }))
         },
     )
+}
+
+/// A handler that threw is reported in the runner's reply, with the event and place.
+fn handler_threw(reply: &Value) -> Result<(), String> {
+    let Some(Value::Object(f)) = get(reply, "failed") else {
+        return Ok(());
+    };
+    let field = |k: &str| text(f.get(k)).unwrap_or_default();
+    let at = field("at");
+    let at = if at.is_empty() {
+        at
+    } else {
+        format!(" ({at})")
+    };
+    Err(format!(
+        "{} handler threw {}{at}",
+        field("event"),
+        field("error")
+    ))
+}
+
+/// Call the config's `eleventy.contentMap` handlers (see `runContentMap` in the worker).
+fn content_map_run(runner: brrrty_js::FnHandle, shown: &Path) -> brrrty_core::ContentMapFn {
+    use brrrty_js::functions::{Moment, MomentGuard, Settle, This, UnitGuard};
+    let shown = shown.display().to_string();
+    std::sync::Arc::new(move |templates: Vec<Value>, other: Option<Vec<usize>>| {
+        let fail =
+            |why: String| format!("eleventy.contentMap handler (from {shown}) failed: {why}");
+        let caller = brrrty_js::functions::installed()
+            .ok_or_else(|| fail("Node isn't running".to_string()))?;
+        let list = |l: Vec<Value>| Value::Array(std::sync::Arc::new(l));
+        let other = other.map_or(Value::Undefined, |o| {
+            list(o.into_iter().map(|i| Value::Number(i as f64)).collect())
+        });
+        let _unit = UnitGuard::enter("5 eleventy.contentMap");
+        let _moment = MomentGuard::enter(Moment::ContentMap);
+        let reply = caller
+            .call(
+                runner,
+                This::Value(&Value::Undefined),
+                &[list(templates), other],
+                Settle::Await,
+            )
+            .map_err(fail)?;
+        if let Some(why) = text(get(&reply, "refused")) {
+            return Err(why);
+        }
+        handler_threw(&reply)
+    })
 }
 
 /// Ask the event runner whether an `after` handler has been added since the config loaded.

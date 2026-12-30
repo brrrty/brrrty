@@ -325,6 +325,7 @@ impl SiteConfig {
             js_date_parsing: None,
             js_url_transforms: None,
             js_events: None,
+            js_content_map: None,
             js_late_events: None,
             js_bundles: Vec::new(),
             js_stopped: Default::default(),
