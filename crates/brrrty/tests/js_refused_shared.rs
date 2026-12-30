@@ -1574,3 +1574,117 @@ fn the_computed_value_of_a_refused_page_on_its_item() {
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
     }
 }
+
+const TWO_LISTS: (&str, &str) = (
+    "src/_data/nums.json",
+    r#"{"list":[3,1,2],"rows":[7,5,6],"free":[9,8]}"#,
+);
+
+/// Posts in the folders `a` and `b`; `b1`'s computed `k` is this text.
+fn computed_text(
+    known: bool,
+    more: &str,
+    text: &str,
+    a1: &str,
+    pages: &[&str],
+) -> (Vec<Option<String>>, String) {
+    let b1 = format!("---\ndate: 2020-01-03\neleventyComputed:\n  k: \"{text}\"\n---\n{{{{ k }}}}");
+    let tags = "module.exports = { tags: \"post\" };\n";
+    let more = format!(
+        r#"{more}
+  c.addFilter("marks", (l) => l.map((p) => p.data.mark || "").join());"#
+    );
+    let mut files = vec![
+        ("src/a/a1.njk", a1),
+        ("src/a/a2.njk", "---\ndate: 2020-01-02\n---\n[{{ mark }}]"),
+        ("src/b/b1.njk", b1.as_str()),
+        ("src/b/b2.njk", "---\ndate: 2020-01-04\n---\n[{{ mark }}]"),
+        ("src/b/b3.njk", "---\ndate: 2020-01-05\n---\nx"),
+        (
+            "src/c.njk",
+            "---\ndate: 2020-01-06\ntags: []\n---\n{{ collections.post | marks }}",
+        ),
+        (
+            "src/d.njk",
+            "---\ndate: 2020-01-07\ntags: []\n---\n{{ collections.post[0].url }}",
+        ),
+    ];
+    if known {
+        files.push(("src/src.11tydata.js", tags));
+    } else {
+        files.extend([("src/a/a.11tydata.js", tags), ("src/b/b.11tydata.js", tags)]);
+    }
+    build_with(&more, &files, pages)
+}
+
+const PLAIN_A1: &str = "---\ndate: 2020-01-01\n---\n[{{ mark }}]";
+
+/// A filter in a computed text that is handed a list from a page's data, not the page.
+#[test]
+fn what_a_filter_in_a_computed_text_wrote_to_a_list_of_a_page() {
+    if !has_node() {
+        return;
+    }
+    for known in [true, false] {
+        let (w, err) = computed_text(
+            known,
+            r#"c.addFilter("m", (l) => { l.push("new"); return "k"; });"#,
+            "{{ collections.post[0].data.mark | m }}",
+            "---\ndate: 2020-01-01\nmark: [old]\n---\n[{{ mark }}]",
+            &["a/a1", "c", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        let c = if known { "old,new,,,," } else { "old,new,,," };
+        refused_or(&w[..1], &["[old,new]"], &what);
+        assert!(w[1].as_deref().is_none_or(|w| w.starts_with(c)), "{what}");
+        assert_eq!(w[2].as_deref(), Some("x"), "{what}");
+    }
+}
+
+/// A filter in a computed text that reorders a collection.
+#[test]
+fn a_collection_a_computed_text_reorders() {
+    if !has_node() {
+        return;
+    }
+    for known in [true, false] {
+        let (w, err) = computed_text(
+            known,
+            r#"c.addFilter("m", (l) => { l.reverse(); return "k"; });"#,
+            "{{ collections.post | m }}",
+            PLAIN_A1,
+            &["d", "b/b3"],
+        );
+        let what = format!("{known}: {err}");
+        let first = if known { "/d/" } else { "/b/b3/" };
+        refused_or(&w[..1], &[first], &what);
+        assert_eq!(w[1].as_deref(), Some("x"), "{what}");
+    }
+}
+
+/// A filter in a computed text that changes a data file's list. 11ty computes every page's data
+/// before any renders.
+#[test]
+fn a_data_files_list_a_computed_text_changes() {
+    if !has_node() {
+        return;
+    }
+    for text in [
+        "{{ nums.list | push9 }}",
+        "{{ nums.list | push9 }}{{ collections.all.length }}",
+    ] {
+        let z = format!("---\neleventyComputed:\n  k: \"{text}\"\n---\n{{{{ k }}}}");
+        let (w, err) = posts(
+            &[
+                TWO_LISTS,
+                ("src/a.njk", "{{ nums.list }}"),
+                ("src/b.njk", "{{ nums.rows }}"),
+                ("src/z.njk", &z),
+            ],
+            &["a", "b"],
+        );
+        let what = format!("{text}: {err}");
+        refused_or(&w[..1], &["3,1,2,9"], &what);
+        assert_eq!(w[1].as_deref(), Some("7,5,6"), "{what}");
+    }
+}

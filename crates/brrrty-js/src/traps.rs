@@ -340,17 +340,37 @@ fn touch(o: &IndexMap<String, Value>, key: Option<&str>) {
     }
 }
 
+/// What made a call that is refused for what it changed ([`SharedWrite`]). In 11ty's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Writer {
+    /// Something that runs before any page renders, such as a computed value's text.
+    Data,
+    /// The render of the page at this place in the build's list.
+    Page(usize),
+}
+
+impl Writer {
+    pub fn page(self) -> Option<usize> {
+        match self {
+            Writer::Data => None,
+            Writer::Page(page) => Some(page),
+        }
+    }
+}
+
 /// A call refused for changing data it didn't make, which 11ty keeps for what renders after it.
 #[derive(Clone)]
 pub struct SharedWrite {
-    /// The page whose render made the call: its place in the build's list.
-    pub page: usize,
+    pub by: Writer,
     /// The refusal's text.
     pub why: String,
     /// What the function is called (`the filter \`by_date\``), when known.
     pub function: Option<String>,
     /// The collections whose lists the call was handed. It may have changed none of them.
     pub handed: Vec<String>,
+    /// The collections whose lists it changed, as far as is known: those are made again after the
+    /// computed data.
+    pub collections: Vec<String>,
     /// The lists and objects it changed.
     pub values: Vec<Value>,
     /// The times of the dates it changed, as they were.
@@ -370,16 +390,16 @@ pub fn note_shared_write(write: SharedWrite) {
     }
 }
 
-/// What [`note_shared_write`] noted since [`clear_shared_writes`], earliest
-/// page first.
+/// What [`note_shared_write`] noted since [`clear_shared_writes`], in
+/// 11ty's order.
 pub fn shared_writes() -> Vec<SharedWrite> {
     let mut v = SHARED_WRITES.lock().map(|v| v.clone()).unwrap_or_default();
-    v.sort_by_key(|w| w.page);
+    v.sort_by_key(|w| w.by);
     v
 }
 
 /// What functions read of the data of the page they were called for (`this.ctx`), by the page (as
-/// [`SharedWrite::page`]) and whether a layout's render called them.
+/// [`Writer::Page`]) and whether a layout's render called them.
 static VARS_READ: LazyLock<RwLock<HashMap<(usize, bool), Reads>>> = LazyLock::new(RwLock::default);
 
 /// Note that a function the page being rendered calls read `key` of the page's data, or
@@ -902,6 +922,16 @@ pub fn collections_of(list: &Arc<Vec<Value>>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The names of the collections whose own lists are among `values`.
+pub fn collections_among(values: &[Value]) -> Vec<String> {
+    let lists = values.iter().filter_map(|v| match v {
+        Value::Array(l) => Some(collections_of(l)),
+        // value-wildcard-ok: a collection is a list.
+        _ => None,
+    });
+    lists.flatten().collect()
 }
 
 /// Register an object: reading a property it doesn't have is a trap.
