@@ -1487,6 +1487,23 @@ mod tests {
         }
     }
 
+    /// Pages that hold one list or object, as they hold what a data file gave: it crosses with the
+    /// first of them, and the others only refer to it, without looking through it (a large one
+    /// times many pages is the build).
+    #[test]
+    fn a_large_value_pages_share_crosses_once_and_is_not_looked_through_again() {
+        const PAGES: usize = 20;
+        let shared = value(graph());
+        let pages: Vec<Value> = (0..PAGES).map(|n| page_with(n, shared.clone())).collect();
+        COMPARED.with(|c| c.set(0));
+        let lines = sent(&mut Table::default(), &Value::Array(Arc::new(pages)));
+        assert_eq!(lines.len(), 2, "its text, then the list");
+        assert_eq!(lines.concat().matches("\"id\":39,").count(), 1);
+        assert_eq!(lines[1].matches("{\"$h\":[42,0]}").count(), 1);
+        assert_eq!(lines[1].matches("\"graph\":{\"$R\":").count(), PAGES - 1);
+        assert_eq!(COMPARED.with(|c| c.get()), 0);
+    }
+
     /// The reader of Node's replies knows which values are copies of one another.
     #[test]
     fn copies_of_one_large_value_are_not_compared_on_every_page() {
