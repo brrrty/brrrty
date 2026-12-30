@@ -339,13 +339,16 @@ fn used_helpers() -> BTreeSet<String> {
         }
     }
     used.remove("Fn");
-    used.insert("tokens.length".to_string());
+    // Properties of the token list, which no rule above tells apart by name.
+    for property in ["tokens.len", "tokens.length"] {
+        assert!(HELPERS.contains(&format!("{property};")), "{property}");
+        used.insert(property.to_string());
+    }
     used
 }
 
 #[test]
 fn every_form_of_the_listed_helpers_runs() {
-    assert!(HELPERS.contains("tokens.length;"));
     let section = section("Rhai helpers");
     let listed: BTreeSet<String> = code_spans(&section)
         .filter(|s| !s.contains("::") && !s.contains(".rhai"))
@@ -367,6 +370,9 @@ fn every_form_of_the_listed_helpers_runs() {
         "index.md",
         "---\ntags: t\n---\n{{ 1 | r }} {{ collections.c.size }}\n",
     );
+    for folder in [".git/objects", ".git/refs"] {
+        std::fs::create_dir_all(site.path().join(folder)).unwrap();
+    }
     let out = brrrty(site.path(), &["build"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");

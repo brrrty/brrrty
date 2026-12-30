@@ -68,6 +68,20 @@ The functions of the `config` object in `brrrty.config.rhai`, with the arguments
 
 `config.add_passthrough_copy`, `config.add_filter`, `config.add_random_filter`, `config.add_nondeterministic_filter`, `config.add_collection`, `config.add_global_data`, `config.add_layout_alias`, `config.add_plugin`, `config.add_template_formats`, `config.set_template_formats`, `config.set_front_matter_excerpt`, `config.set_use_gitignore`, `config.set_js_data`, `config.set_js_config`, `config.set_order_check`, `config.amend_library`, `config.ignores.add`, `config.ignores.delete`.
 
+### Rhai helpers
+
+The functions, methods and token fields Brrrty adds to Rhai, described in [Configuration](/docs/configuration/). `crates/brrrty/tests/stability.rs::every_form_of_the_listed_helpers_runs` calls each form, and `crates/brrrty/tests/stability.rs::every_registered_helper_is_listed` checks that none is left out. Rhai's own functions aren't Brrrty's to promise.
+
+- Dates: `now`, `date`, `year`, `get_time`, `date_to_utc_string`, `to_locale_date_string`, `to_iso_string`, `get_full_year`, `get_month`, `get_date`, `get_day`, `get_hours`, `get_minutes`, `get_seconds`, `get_milliseconds`, `get_timezone_offset`, `luxon_format`
+- JavaScript's behaviour: `to_fixed`, `to_locale_string`, `locale_compare`, `js_string`, `json_stringify`, `js_concat`, `js_div`, `js_round`, `truthy`, `js_sort`, `js_sort_by`, `random`, `null_value`
+- Text: `regex_replace`, `regex_split`, `regex_test`, `url_hostname`, `markdown`, `markdown_inline`
+- Files: `read_text`, `read_json`, `read_dir`, `file_exists`, `parse_csv`, `git_head`
+- Arrays: `sort`, `reverse`, `slice`, `map`, `filter`, `reduce`, `to_array`
+- Objects: `object`, `keys`, `values`, `entries`, `len`, `is_empty`, `contains`, `remove`
+- Collection API: `get_all`, `get_all_sorted`, `get_filtered_by_tag`, `get_filtered_by_tags`, `get_filtered_by_glob`
+- Markdown rules: `markdown_it`, `render`, `render_token`, `render_attrs`, `escape_html`, `attr_get`, `attr_set`, `attr_join`, `attr_index`, `attr_push`
+- Tokens: `tokens.len`, `tokens.length`, `token.type`, `token.tag`, `token.content`, `token.markup`, `token.info`, `token.nesting`, `token.level`, `token.block`, `token.hidden`, `token.attrs`, `token.children`, `token.map`, `token.meta`
+
 ### JSON output
 
 The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs::doctor_json_has_the_listed_fields`. `schema` is 1, and is raised when a field changes meaning.
@@ -76,6 +90,16 @@ The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs:
 - `pages`: `total`, `building`, `exact`
 - `group`: `cause`, `blocker`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks`, `locations`
 - `location`: `path`, `line`, `column`, `message`
+- `jsData`: `mode`, `source`, `node`, `files`
+- `node`: `path`, `version`, `tz`
+- `file`: `path`, `state`, `differsAt`
+- `jsConfig`: `mode`, `file`, `functions`, `unsupported`, `error`
+- `function`: `kind`, `name`, `calls`, `ms`
+- `unsupported`: `method`, `file`, `line`
+- `verify`: `eleventy`, `files`, `identical`, `different`, `random`, `missing`, `extra`, `eleventy_seconds`, `brrrty_seconds`, `byte_compatible`, `compared_identical`, `verdict`, `differences`, `error`
+- `difference`: `path`, `outcome`, `diff`
+
+`jsData.node` needs Node, `file.differsAt` is only on a port that differs, and `jsConfig.error` and `verify.error` only when the config or 11ty failed.
 
 ### Not covered
 
@@ -95,8 +119,7 @@ Nothing checks these, so they aren't promises until something does:
 
 - that [the changelog](https://github.com/brrrty/brrrty/issues/1374) names changed output, new refusals, and a dropped platform or Node version;
 - [how support ends](https://github.com/brrrty/brrrty/issues/1383) for an 11ty version, a Node version or a platform, which isn't decided;
-- [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests;
-- [the other Rhai functions and `doctor`'s `verify`, `jsData` and `jsConfig` fields](https://github.com/brrrty/brrrty/issues/1377).
+- [the oldest Node and Rust](https://github.com/brrrty/brrrty/issues/1376) passing the tests.
 
 ## Speed
 
