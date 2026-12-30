@@ -1013,7 +1013,7 @@ fn a_collection_with_too_many_orders_stays_refused() {
     assert_eq!(written(&t, "r/index.html"), None);
 }
 
-/// `marked` uses a name from around it, so it is proven only once that pays (#1504), which goes by
+/// `marked` uses a name from around it, so it is proven only once that pays (#1496), which goes by
 /// how long calls take. A page tried in several orders counts each call of an unproven function
 /// against its limit, so it has them proven at once, whatever they took (#1543).
 #[test]
