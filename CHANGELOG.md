@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.210 - 2026-12-30
+
+- Fixed pages silently written in the wrong order in a few builds (about 0.4% on a small fixture) after a content edit, where a list a filter keeps is sorted between two other filters (#1505, #1506).
+- After a collection callback is refused or fails, pages that could show what it would have changed are now refused: a list it reordered, a key it would have set, or a collection it may have changed by reading `item.data.collections`. Before, they could be silently written with the old order or without the value. A site with a callback that Brrrty stops and that writes onto pages now loads its config and data three times before it fails (#1346, #1360, #1361, #1507, #1508, #1512).
+- A filter, shortcode, template or collection callback that changes an Invalid Date now gets the page refused, where it was silently written differently from 11ty (#1364, #1515).
+- Two computed functions that share a variable are now refused where the order 11ty calls them in gives another value. Before, the page was silently written with the wrong one. This needs the order check (#1363, #1516).
+- A transform, filter, shortcode or other addition made in an `eleventy.config`, `eleventy.extensionmap`, `eleventy.directories` or `eleventy.before` handler is now ignored, with a warning, where 11ty ignores it. Before, it could silently change pages (#1148, #1491).
+- A filter named `render` no longer replaces the render of a custom template engine (#1511).
+- An image that an `eleventy.after` handler makes with sharp and writes without waiting is now written (#1511).
+- Faster builds after a content edit. One test site went from about 1.3 times 11ty's build time to about level, though runs vary (#1337, #1477, #1511).
+- Faster builds where filters get different values on nearly every call. One test site went from 1.37 to 1.15 times 11ty's build time without the order check (#1313, #1504).
+- A large plain value from a JavaScript data file now reaches Brrrty about twice as fast, and templates rendered in Node are faster where many pages share a large list (#1161, #1314, #1500, #1503, #1509).
+- With the order check, `doctor` and builds made again one page at a time use much less memory on sites with transforms: 128 MB where it was 790 MB, on a test of 300 large pages (#1329, #1502).
+
 ## 0.2.209 - 2026-12-30
 
 - Fixed a slowdown in 0.2.208, which took about 60 ms longer per build than 0.2.207 on nearly every site. One test site loses part of what 0.2.208 had gained: its first build was 8.7% faster than with 0.2.207, and is now 3.3% faster (#1490, #1496).

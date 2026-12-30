@@ -1414,6 +1414,22 @@ impl From<brrrty_js::Value> for CollectionOutput {
     }
 }
 
+/// What failed collection callbacks changed that pages are sorted and filtered by.
+#[derive(Clone, Default, Debug)]
+pub struct LostOrder {
+    /// The pages whose `date` is unknown.
+    pub dates: Changed,
+    /// The pages whose `data.tags` are unknown.
+    pub tags: Changed,
+}
+
+/// The pages, by index, and why a list that depends on them is refused.
+#[derive(Clone, Default, Debug)]
+pub struct Changed {
+    pub pages: std::collections::BTreeSet<usize>,
+    pub why: String,
+}
+
 /// The pages 11ty's `TemplateCollection` holds when it computes a config
 /// collection.
 #[derive(Debug, Clone, Default)]
@@ -1428,6 +1444,8 @@ pub struct CollectionInput {
     /// Two pages have the same date: `by_date` then depends on the order
     /// they were added in.
     pub tied_dates: bool,
+    /// What an earlier callback changed and failed: a list that depends on it isn't 11ty's.
+    pub lost_order: LostOrder,
     /// Pages 11ty has added that Brrrty can't place (no date it can read):
     /// a result that holds one can't be given.
     pub undated: Vec<UndatedPage>,
