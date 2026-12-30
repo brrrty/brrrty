@@ -2162,3 +2162,58 @@ fn a_filters_sort_is_followed_beside_a_template_of_a_custom_format() {
         }
     }
 }
+
+/// 11ty's `item.data.collections` is `collections` itself, so what a function does after reading it
+/// there (which Brrrty refuses) may reorder any collection for the pages after it.
+#[test]
+fn a_page_after_a_refused_read_of_collections_through_an_item_is_refused() {
+    if !has_node() {
+        return;
+    }
+    const REV: &str = "l[0].data.collections.post.reverse().length";
+    let engine = engine(
+        "",
+        &[
+            (
+                "rev",
+                &format!("(d) => {{ const l = d.collections.post; return String({REV}); }}"),
+            ),
+            SHOWS,
+            ("len", "(d) => String(d.collections.post.length)"),
+        ],
+    );
+    let filter = format!("c.addFilter(\"rev\", (l) => {REV});");
+    let template = format!(
+        "module.exports = (d) => {{ const l = d.collections.post; return String({REV}); }};"
+    );
+    for (config, first, a, b, reads, len) in [
+        (engine.as_str(), "a.tt", "rev", "b.tt", "shows", "len"),
+        (
+            filter.as_str(),
+            "a.njk",
+            "{{ collections.post | rev }}",
+            "b.njk",
+            READS,
+            "{{ collections.post.length }}",
+        ),
+        (
+            "",
+            "a.11ty.js",
+            template.as_str(),
+            "b.njk",
+            READS,
+            "{{ collections.post.length }}",
+        ),
+    ] {
+        let c = b.replace('b', "c");
+        let (page, out) = built(config, &[(first, a), (b, reads), (&c, len)]);
+        assert_eq!(page("a"), None, "{first}: {out}");
+        assert_eq!(page("b"), None, "{first}: {out}");
+        assert_eq!(page("c").as_deref(), Some("3"), "{first}: {out}");
+        assert!(
+            out.contains(&format!("src/{first} changed it"))
+                || out.contains(&format!("src/{first} may have changed")),
+            "{first}: {out}"
+        );
+    }
+}
