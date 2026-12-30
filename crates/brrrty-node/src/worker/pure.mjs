@@ -4,9 +4,12 @@
 // - a local: a parameter, a `const`, an inner function;
 // - a `const` from around it that holds a text, a number or the like (see outer.mjs): that is the same
 //   value in every call;
+// - a helper: a function from around it that is the same one for good, only to call it. It has to pass
+//   the same proof, with all it calls (see `isPureFunction`);
+// - a table: an object of plain values from around it that nothing changes, only to read a member;
 // - its own name, only to call itself;
 // - a built-in below, only in the forms listed there.
-// The last two of these are the same object in every call, so any other use of them (a member of its own
+// The last two of these, and a helper, are the same object in every call, so any other use of them (a member of its own
 // name, a built-in under another name) could reach state a call before left there. For the same
 // reason it writes only to its locals and to members of an object or array it made itself: any
 // other object could be a shared one (`text.trim` is). It never reads `this` or `arguments`. A
@@ -342,6 +345,25 @@ const isClose = (t) => t.t === "p" && (t.v === ")" || t.v === "]" || t.v === "}"
 // Whether the word at `k` is a member's name (`a.of`), not a word of its own.
 const isMember = (tokens, k) => k > 0 && tokens[k - 1].t === "p" && (tokens[k - 1].v === "." || tokens[k - 1].v === "?.");
 
+// Whether the key in `tokens[from..to]` is a number for certain, which names no member that every object
+// or list has: a number, or what `-`, `*`, `/` or `%` gives.
+function numberKey(tokens, from, to) {
+  if (to === from + 1) return tokens[from].t === "x" && tokens[from].v === "n";
+  let counts = false;
+  for (let k = from, depth = 0; k < to; k++) {
+    const t = tokens[k];
+    if (isOpen(t)) depth++;
+    if (depth === 0) {
+      if (t.t === "p" && ["-", "*", "/", "%"].includes(t.v)) counts = true;
+      else if (t.t === "p" && t.v !== "." && t.v !== "?.") return false;
+      else if (t.t === "id" && PURE_KEYWORDS.has(t.v)) return false;
+    }
+    if (isClose(t)) depth--;
+    if (t.t === "p" && t.v === "{") return false;
+  }
+  return counts;
+}
+
 // Whether a value can end with the token at `k`.
 function endsValue(tokens, k) {
   const t = tokens[k];
@@ -440,10 +462,12 @@ function blockEnd(tokens, k) {
 const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "async", "import", "class", "delete", "debugger", "static"];
 
 // `src` is its text. `member` is asked about each member it names, when it may be given objects.
-// `dates.safe` is set when the function may be given a `Date` as well: it can't change one.
-// `outer` gets the names it uses that nothing in it declares: the proof then holds only if each is a
-// constant. Without it, such a name ends the proof.
-function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer = undefined) {
+// `group` is one object for all the functions that are proven together, a function and its helpers: what
+// one makes or gets, another may be handed, so what no single one of them may do, they may not do
+// between them. `group.changesDates` is set unless they may be given a `Date` as well.
+// `outer` gets the names it uses that nothing in it declares, each with the ways it is used (see
+// `outerUse`): the proof then holds only if each is a constant. Without it, such a name ends the proof.
+function analyzePure(fn, src = undefined, member = undefined, group = {}, outer = undefined) {
   if (typeof fn !== "function") return false;
   try {
     src ??= Function.prototype.toString.call(fn);
@@ -665,6 +689,24 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
   let usesIntl = false;
   // Members read by a key only the call knows.
   let readsAnyKey = false;
+  // The same of a name from outside.
+  let looksUp = false;
+  // Whether the name at `k` is one from outside, which no built-in has either.
+  const isOuter = (k) => {
+    const { t, v } = tokens[k];
+    return outer !== undefined && t === "id" && !isMember(tokens, k) && !PURE_KEYWORDS.has(v) && !NEVER.includes(v) && v !== "of" && !unplaced.has(v) && !decls.some((d) => d.name === v) && !(v in globalThis);
+  };
+  // How the name from outside at `k` is used: "call" for `name(`, ".key" for `name.key`, "[number]" and
+  // "[key]" for a member by such a key, "value" for anything else.
+  const outerUse = (k) => {
+    const next = tokens[k + 1];
+    const before = tokens[k - 1];
+    if (next === undefined || next.t !== "p") return "value";
+    if (next.v === "(") return before && before.t === "id" && before.v === "new" && !isMember(tokens, k - 1) ? "value" : "call";
+    if ((next.v === "." || next.v === "?.") && tokens[k + 2].t === "id") return `.${tokens[k + 2].v}`;
+    if (next.v === "[") return numberKey(tokens, k + 2, pureClose(tokens, k + 1)) ? "[number]" : "[key]";
+    return "value";
+  };
   let writesMember = false;
   let passesBuiltIn = false;
   // Whether what ends at `end` may be written to: a local, or a member of an object made here.
@@ -702,6 +744,13 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
         // `made[p.data.lang] = ...`: only a write, to an object made here. The key is read as any
         // other member is.
         const written = tokens[close + 1];
+        // `TABLE[any.key]`: the key is followed as all else is.
+        if (close > k + 1 && isOuter(k - 1)) {
+          if (numberKey(tokens, k + 1, close)) continue;
+          looksUp = true;
+          if (written && written.t === "p" && ["[", "(", "?."].includes(written.v)) return false;
+          continue;
+        }
         if (close > k + 2 && isMade(k - 1) && written && written.t === "p" && written.v === "=" && next.t === "id" && isDeclared(next.v, k + 1) && tokens.slice(k + 2, close).every((u, i) => (i % 2 === 0 ? u.t === "p" && (u.v === "." || u.v === "?.") : u.t === "id")) && tokens[close - 1].t === "id") continue;
         if (close !== k + 2) return false;
         const numeric = next.t === "x" && next.v === "n";
@@ -756,8 +805,9 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
     if (allowed === undefined) {
       // A name declared anywhere in it may be that one here (`var`), so only one that isn't is taken
       // to be from outside.
-      if (outer === undefined || unplaced.has(t.v) || decls.some((d) => d.name === t.v) || t.v in globalThis) return false;
-      outer.add(t.v);
+      if (!isOuter(k)) return false;
+      if (!outer.has(t.v)) outer.set(t.v, new Set());
+      outer.get(t.v).add(outerUse(k));
       continue;
     }
     if (allowed.value) continue;
@@ -779,17 +829,30 @@ function analyzePure(fn, src = undefined, member = undefined, dates = {}, outer 
     if (!(prev && prev.t === "p" && prev.v === "(" && method && method.t === "id" && CALLBACK_METHODS.has(method.v) && isMember(tokens, k - 2))) return false;
     passesBuiltIn = true;
   }
-  // An object made here could have its own `map`, which would get the built-in to do as it likes.
-  if (passesBuiltIn && writesMember) return false;
-  if (usesIntl) {
-    if (readsAnyKey || decls.some((d) => d.name === "Date")) return false;
-    // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
-    if (!members.every((k) => !FORMATS_A_DATE.has(tokens[k].v) || givenDate(k))) return false;
-  }
   const zoneHeld = process.env.TZ === startTimeZone;
-  if ((usesDate || usesIntl) && !zoneHeld) return false;
-  dates.safe = zoneHeld && !readsAnyKey && !members.some((k) => /^(?:set[A-Z].*|call|apply|bind)$/.test(tokens[k].v));
-  if (usesDate || usesIntl) timeZoneCounts = true;
+  const usesZone = usesDate || usesIntl;
+  if (usesZone && !zoneHeld) return false;
+  const handsOver = (k) => /^(?:call|apply|bind)$/.test(tokens[k].v);
+  const here = {
+    passesBuiltIn,
+    writesMember,
+    usesIntl,
+    usesZone,
+    readsAnyKey,
+    looksUp,
+    namesDate: decls.some((d) => d.name === "Date"),
+    // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
+    formatsAnything: members.some((k) => FORMATS_A_DATE.has(tokens[k].v) && !givenDate(k)),
+    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v) || handsOver(k)),
+    changesAnything: outer !== undefined && members.some((k) => handsOver(k) || !harmlessMember(tokens, k, isMade)),
+  };
+  for (const [what, does] of Object.entries(here)) group[what] ||= does;
+  // An object made here could have its own `map`, which would get the built-in to do as it likes.
+  if (group.passesBuiltIn && group.writesMember) return false;
+  if (group.usesIntl && (group.readsAnyKey || group.namesDate || group.formatsAnything)) return false;
+  // `TABLE[key]` may give what every object has under that name, such as `constructor`: an object that
+  // all code shares, which may be returned or looked at, but not changed or used to get at more.
+  if (group.looksUp && (group.readsAnyKey || group.changesAnything)) return false;
   return true;
 }
 
@@ -815,9 +878,10 @@ function isPatched(name) {
 
 const pureCache = new WeakMap();
 
-// Whether each of these names is, for this function, a `const` around it that holds a primitive value:
-// `areConstants` of outer.mjs, which main.mjs puts here.
-let areConstants = () => false;
+// Whether each of these names is, for this function, a constant around it, given how it uses them: then
+// the helpers among them, which have to be proven too, and null when one isn't. `helpersAround` of
+// outer.mjs, which main.mjs puts here. `top` is the function the proof is for.
+let outerHelpers = (_fn, _names, _top) => null;
 
 // The functions of `pureCache` that may be given a `Date`.
 const dateSafe = new WeakSet();
@@ -853,10 +917,21 @@ function isPureFunction(fn) {
   let known = pureCache.get(fn);
   if (known === undefined) {
     try {
-      const dates = {};
-      const outer = new Set();
-      known = analyzePure(fn, undefined, undefined, dates, outer) && (outer.size === 0 || areConstants(fn, outer));
-      if (known && dates.safe) dateSafe.add(fn);
+      const group = {};
+      // The function, then the helpers it calls, and theirs.
+      const all = new Set([fn]);
+      known = true;
+      for (const one of all) {
+        const outer = new Map();
+        const helpers = !one.brrrtyUserFn && analyzePure(one, undefined, undefined, group, outer) ? (outer.size === 0 ? [] : outerHelpers(one, outer, fn)) : null;
+        if (helpers === null) {
+          known = false;
+          break;
+        }
+        for (const helper of helpers) all.add(helper);
+      }
+      if (known && !group.changesDates) dateSafe.add(fn);
+      if (known && group.usesZone) timeZoneCounts = true;
     } catch {
       known = false;
     }

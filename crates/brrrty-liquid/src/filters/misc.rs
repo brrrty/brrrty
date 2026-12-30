@@ -1,6 +1,6 @@
 //! `default`, `json` and the other filters that fit nowhere else.
 
-use brrrty_js::Value;
+use brrrty_js::{Value, traps};
 use indexmap::IndexMap;
 
 use super::{Args, Out, json, string, throw};
@@ -23,13 +23,11 @@ pub(super) fn default(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     if value == Value::Bool(false) && allow_false(r, a.get(1..).unwrap_or(&[]))? {
         return Ok(Value::Bool(false));
     }
-    Ok(
-        if matches!(value, Value::Bool(false) | Value::Null | Value::Undefined) {
-            fallback
-        } else {
-            value
-        },
-    )
+    Ok(if r.truthy(&Val::V(value.clone())) {
+        value
+    } else {
+        fallback
+    })
 }
 
 /// `new Map(args).get('allow_false')`, which throws for an argument that is
@@ -44,8 +42,8 @@ fn allow_false(r: &Renderer<'_>, args: &[Val]) -> Result<bool, crate::render::Re
                 pair.get(1).cloned().unwrap_or(Value::Undefined),
             ),
             Value::Object(o) => (
-                o.get("0").cloned().unwrap_or(Value::Undefined),
-                o.get("1").cloned().unwrap_or(Value::Undefined),
+                traps::get(o, "0").unwrap_or(Value::Undefined),
+                traps::get(o, "1").unwrap_or(Value::Undefined),
             ),
             Value::Date(_) => (Value::Undefined, Value::Undefined),
             other => {

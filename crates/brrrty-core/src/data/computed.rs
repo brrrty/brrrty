@@ -137,6 +137,27 @@ impl Hiding<'_> {
     }
 }
 
+/// Marks among the traps Node gets with a page's data, for what 11ty 2.x hides (see [`hides`]):
+/// a hidden key is there, but not enumerable, so `{ ...data }` and `Object.keys` leave it out.
+const HIDDEN_MARK: &str = "\0hidden";
+/// A key a computed function may yet hide: Node does so when it sets a new value there.
+const UNDER_MARK: &str = "\0under";
+
+/// `traps` with the marks for the keys `hidden` and `under`.
+pub(crate) fn marked<'a>(
+    traps: Cow<'a, brrrty_js::Lacks>,
+    hidden: &[String],
+    under: &[String],
+) -> Cow<'a, brrrty_js::Lacks> {
+    if hidden.is_empty() && under.is_empty() {
+        return traps;
+    }
+    let mut traps = traps.into_owned();
+    traps.extend(hidden.iter().map(|k| (k.clone(), HIDDEN_MARK.to_string())));
+    traps.extend(under.iter().map(|k| (k.clone(), UNDER_MARK.to_string())));
+    Cow::Owned(traps)
+}
+
 /// `data` as Nunjucks gets it: without the keys in `hidden`.
 pub(crate) fn without_hidden<'a>(data: &'a Data, hidden: &[String]) -> Cow<'a, Data> {
     let mut seen = Cow::Borrowed(data);
@@ -171,6 +192,11 @@ enum Late {
 }
 
 impl AfterCollections {
+    /// The dotted path it sets, in parts.
+    pub(crate) fn path(&self) -> &[String] {
+        &self.path
+    }
+
     /// The top-level data key it sets.
     pub(crate) fn root(&self) -> &str {
         &self.path[0]
@@ -331,9 +357,14 @@ pub(crate) fn run_deferred(
         }
         if page.is_none() {
             let calls = calls.as_ref().expect("has functions");
+            let under: Vec<String> = deferred[from..]
+                .iter()
+                .filter(|d| d.clashes)
+                .map(|d| d.key.clone())
+                .collect();
             let (p, _) = calls.page_with_vars(
                 &Value::Object(Arc::new(data.clone())),
-                traps,
+                &marked(Cow::Borrowed(traps), hidden, &under),
                 &[],
                 &[],
                 shown,
@@ -376,11 +407,12 @@ struct NodePage<'a> {
 }
 
 impl<'a> NodePage<'a> {
-    fn opened(&mut self) -> Result<&mut super::JsPage<'a>, Problem> {
+    fn opened(&mut self, hiding: &Hiding<'_>) -> Result<&mut super::JsPage<'a>, Problem> {
         if self.open.is_none() {
+            let traps = self.traps(hiding);
             let (mut p, _) = self.calls.page_with_vars(
                 &Value::Object(Arc::new(self.base.clone())),
-                self.locator.traps,
+                &traps,
                 &self.keys,
                 &[],
                 self.shown,
@@ -391,6 +423,21 @@ impl<'a> NodePage<'a> {
             self.open = Some(p);
         }
         Ok(self.open.as_mut().expect("just made"))
+    }
+
+    /// The page's traps, with what is hidden so far and what may yet be. A key set before the
+    /// data is sent is decided already.
+    fn traps(&self, hiding: &Hiding<'_>) -> Cow<'a, brrrty_js::Lacks> {
+        let under: Vec<String> = self
+            .keys
+            .iter()
+            .filter(|k| {
+                hiding.under.is_some_and(|u| u.contains_key(k.as_str()))
+                    && !self.set.iter().any(|(set, _)| set == *k)
+            })
+            .cloned()
+            .collect();
+        marked(Cow::Borrowed(self.locator.traps), &hiding.keys, &under)
     }
 
     /// Set a dotted key of the page's data, wherever it is.
@@ -427,6 +474,41 @@ fn unsupported(message: String, help: String) -> Problem {
 }
 
 impl Plan {
+    /// The keys set inside a list or object `under` has. 11ty 2.x writes those into the one
+    /// that every page of a pagination shares (see [`shared_between_pages`]).
+    fn nested_under<'a>(&'a self, under: &'a Data) -> impl Iterator<Item = &'a [String]> {
+        self.leaves.iter().filter_map(move |leaf| {
+            let [root, _, ..] = leaf.path.as_slice() else {
+                return None;
+            };
+            matches!(under.get(root), Some(Value::Object(_) | Value::Array(_)))
+                .then_some(leaf.path.as_slice())
+        })
+    }
+
+    /// The first key the pages of a pagination share on 11ty 2.x, and don't all set to the same
+    /// value, so that all but the last would show another page's. `under` is the template's data;
+    /// each page is its data with the computed values, and what it still has to compute.
+    pub(crate) fn shared_between_pages<'a>(
+        &self,
+        under: &Data,
+        pages: impl Iterator<Item = (&'a Data, &'a [AfterCollections])> + Clone,
+    ) -> Option<String> {
+        // One page shares with no other.
+        pages.clone().nth(1)?;
+        self.nested_under(under)
+            .find(|path| {
+                // A value made after the collections isn't known yet.
+                let unknown = pages
+                    .clone()
+                    .any(|(_, later)| later.iter().any(|d| d.path() == *path));
+                let mut values = pages.clone().map(|(data, _)| lodash_get(data, path));
+                let first = values.next();
+                unknown || values.any(|v| Some(v) != first)
+            })
+            .map(|path| path.join("."))
+    }
+
     /// Whether an entry sets `root` at the top level of the data.
     pub fn sets_root(&self, root: &str) -> bool {
         self.leaves
@@ -739,9 +821,10 @@ impl Plan {
                 }
                 if !asked.is_empty() {
                     let functions: Vec<_> = asked.iter().map(|(_, f)| *f).collect();
+                    let traps = page.traps(&hiding);
                     let (p, found) = page.calls.page_with_vars(
                         &Value::Object(Arc::new(base.clone())),
-                        locator.traps,
+                        &traps,
                         &page.keys,
                         &functions,
                         shown,
@@ -758,9 +841,10 @@ impl Plan {
                 let reads_now = |i: &usize| reads[*i].iter().any(|r| r == "collections");
                 if locator.collections.is_some() && now.iter().any(reads_now) {
                     let data = scope_with(base, locator.collections);
+                    let traps = page.traps(&hiding);
                     let (p, _) =
                         page.calls
-                            .page_with_vars(&data, locator.traps, &page.keys, &[], shown)?;
+                            .page_with_vars(&data, &traps, &page.keys, &[], shown)?;
                     page.open = Some(p);
                 }
                 now
@@ -814,16 +898,16 @@ impl Plan {
                         None => PageStep::Call(*f, Some(key)),
                     })
                     .collect();
-                let values = p
-                    .opened()?
-                    .run_steps(&steps)
-                    .map_err(|(which, e)| match which {
-                        Some(n) => Problem {
-                            message: format!("{} (computing `{}`)", e.message, run[n].1),
-                            ..e
-                        },
-                        None => e,
-                    })?;
+                let values =
+                    p.opened(&hiding)?
+                        .run_steps(&steps)
+                        .map_err(|(which, e)| match which {
+                            Some(n) => Problem {
+                                message: format!("{} (computing `{}`)", e.message, run[n].1),
+                                ..e
+                            },
+                            None => e,
+                        })?;
                 for ((i, _, _, known), gave) in run.iter().zip(values) {
                     if known.is_none() {
                         let path = &self.leaves[*i].path;
@@ -862,7 +946,7 @@ impl Plan {
                     &seen,
                     undefined,
                     match page.as_mut() {
-                        Some(p) if in_node => Some(p.opened()?),
+                        Some(p) if in_node => Some(p.opened(&hiding)?),
                         Some(p) => p.open.as_mut(),
                         None => None,
                     },

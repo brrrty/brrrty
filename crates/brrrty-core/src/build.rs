@@ -2950,6 +2950,19 @@ impl Place<'_, '_> {
             out.extend(page);
         }
         self.check_undefined(&undefined)?;
+        if let (Some(plan), Some(under)) = (self.plan, &fallback)
+            && let Some(key) = plan
+                .shared_between_pages(under, out.iter().map(|p| (&p.data, p.deferred.as_slice())))
+        {
+            return Err(Problem::error(
+                codes::COMPUTED_UNSUPPORTED,
+                format!(
+                    "computed key `{key}` is inside data every page of this pagination shares on 11ty 2.x, so 11ty shows one page's value on all of them"
+                ),
+            )
+            .with_path(&self.source.shown)
+            .with_help("Compute a key the template's data doesn't have already, or upgrade the site to 11ty 3, which gives each page its own."));
+        }
         // 11ty keeps one write flag for all of a template's pages
         // (`Template.behavior`, which pagination's clones share): a page
         // whose permalink function gives `false` (or `{ build: false }`)
@@ -3785,7 +3798,8 @@ fn unread_data_problem(
     let through_items: Vec<(String, Withheld)> = undefined
         .iter()
         .filter_map(|n| n.strip_prefix(traps::WITHHELD_PREFIX))
-        .filter(|k| !undefined.contains(*k))
+        // One the page lacks too is told of below. A name it only has no value for isn't.
+        .filter(|k| !(undefined.contains(*k) && withheld.iter().any(|(w, _)| w == k)))
         .map(|k| {
             let why = withheld
                 .iter()
@@ -4047,6 +4061,33 @@ fn remove_serve_staging(out: &Path) -> Option<Problem> {
 /// Stack for each render thread. Deeply nested Markdown and Liquid recurse
 /// deeply; the default 2 MiB is not enough for 10,000 nested blockquotes.
 const RENDER_STACK: usize = 16 * 1024 * 1024;
+
+/// How many pages are on their way for each render thread where their calls into Node may wait.
+const WAITING: usize = 4;
+
+/// Collect `pages`, whose calls into Node may wait, on more threads than the cores have work for.
+/// 11ty has all of them on their way at once: with a thread for each core, few would wait at a time.
+/// Where the pages must come one after another, or the threads can't start, the render threads do it.
+fn collect_waiting<T: Send>(
+    pages: impl ParallelIterator<Item = T>,
+    calls: Option<Arc<JsCalls>>,
+) -> Vec<T> {
+    let threads = rayon::current_num_threads();
+    let pool = (threads > 1).then(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads * WAITING)
+            .stack_size(RENDER_STACK)
+            .build()
+    });
+    let Some(Ok(pool)) = pool else {
+        return pages.collect();
+    };
+    pool.broadcast(|_| JsCalls::install_here(calls.clone()));
+    let out = pool.install(|| pages.collect());
+    // The threads end by themselves, some time later: none may still hold the runtime then.
+    pool.broadcast(|_| JsCalls::install_here(None));
+    out
+}
 
 /// Build the site described by `opts`.
 /// The local time zone can't be used: `TZ` names no zone in the bundled
@@ -4550,6 +4591,7 @@ fn build_once(
         timezone: Tz::Local,
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
+    engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
     engine.set_default_zone(
         opts.config
             .date_time_zone
@@ -6849,7 +6891,7 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    let ready: Vec<Ready<'_>> = (0..prepared.len())
+    let layouts = (0..prepared.len())
         .into_par_iter()
         .filter(|&i| writes(&prepared[i]))
         .map(|i| -> Ready<'_> {
@@ -7124,8 +7166,13 @@ fn build_once(
             })
             .map_err(|f| transform_failed(f, shown))?;
             Ok((i, dest, html, shown.as_path(), layout_drawn))
-        })
-        .collect();
+        });
+    // A posthtml plugin may wait (eleventy-img's transform does, for its images).
+    let ready: Vec<Ready<'_>> = if opts.config.js_posthtml.is_some() {
+        collect_waiting(layouts, js_calls.clone())
+    } else {
+        layouts.collect()
+    };
     let ready = if apart {
         // The page after its last transforms, called when it is their turn.
         let last = |r, turn: Option<Turn>| {
@@ -7944,11 +7991,17 @@ fn build_once(
     if let Some(e) = events {
         if !report.has_errors() {
             let results = event_results(&report.pages, &out, &root, &shared.output_shown);
-            if let Err(why) = (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
-                report.problems.push(
+            match (e.run)(&["afterBuild", "eleventy.after"], Some(results), None) {
+                Ok(None) => {}
+                Ok(Some(unsure)) => report.problems.push(
+                    Problem::warning(codes::CONFIG_ERROR, unsure).with_help(
+                        "If the handler writes this to a file, the file's order may not be 11ty's. A sorted copy (`[...list].sort()`) is the same in any order and doesn't give this warning.",
+                    ),
+                ),
+                Err(why) => report.problems.push(
                     Problem::error(codes::CONFIG_ERROR, why)
                         .with_help("The pages were written before the handler failed."),
-                );
+                ),
             }
             // The handlers may read what the pages' tags wrote, and got it as it was before.
             for (i, keys) in &inside_writes {

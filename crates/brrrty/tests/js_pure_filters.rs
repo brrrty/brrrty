@@ -178,9 +178,9 @@ fn a_filter_that_keeps_state_on_itself_runs_once_per_call() {
     }
 }
 
-/// Nothing in this filter's text can be proven (it calls a helper outside itself, and takes a
-/// `Date`): `brrrtyPure` is the site's word that only its arguments count (#533).
-const NICE_DATE: &str = r#"const format = (d) => d.toISOString().slice(0, 10);
+/// This filter can't be proven to use only its arguments (it calls a helper that a `let` holds, which
+/// could be set again): `brrrtyPure` is the site's word that only its arguments count (#533).
+const NICE_DATE: &str = r#"let format = (d) => d.toISOString().slice(0, 10);
 export default function (eleventyConfig) {
   eleventyConfig.addFilter("niceDate", (d) => format(d) OPT);
   return { dir: { input: "src" } };
@@ -442,4 +442,142 @@ export default function (eleventyConfig) {
     assert!(o.status.success(), "{}", text(&o));
     let got = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
     assert_eq!(got.trim(), "200 200 200");
+}
+
+/// Filters that follow one another in a chain (`x | a | b`).
+const CHAIN: &str = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("late", (s) => s + "?");
+  eleventyConfig.addFilter("link", (u) => u.trim());
+  eleventyConfig.addFilter("parts", (s) => s.split(","));
+  eleventyConfig.addFilter("sorted", (l) => l.sort());
+  eleventyConfig.addFilter("year", (d) => new Date(d).getUTCFullYear());
+  return { dir: { input: "src" } };
+}
+"#;
+
+/// Build pages with `chain` 50 times on each, all of which are to give `want`: what the trace says.
+fn build_chain(chain: &str, want: &str) -> String {
+    let body = format!("{{% for n in range(0, 50) %}}{{{{ {chain} }}}};{{% endfor %}}");
+    let t = site(CHAIN, &many_pages(20, &body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{chain}\n{}", text(&o));
+    for i in 0..20 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page.trim(), format!("{want};").repeat(50), "{chain}");
+    }
+    text(&o)
+}
+
+/// 20 pages x 50 uses = 1,000 calls of one input.
+#[test]
+fn a_pure_filter_after_a_built_in_one_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    for (chain, f, want) in [
+        ("'a b' | slug | late", 0, "a-b?"),
+        ("'a b' | slug | link", 1, "a-b"),
+    ] {
+        let out = build_chain(chain, want);
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls in `{chain}`\n{out}");
+    }
+}
+
+#[test]
+fn pure_filters_in_a_chain_are_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let out = build_chain("'a' | late | link", "a?");
+    for f in [0, 1] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls of #{f}\n{out}");
+    }
+    let out = build_chain("'2024-05-06' | year | late", "2024?");
+    for f in [4, 0] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 40, "{calls} calls of #{f}\n{out}");
+    }
+}
+
+/// The list the first filter gives is the one the second sorts, not a remembered copy, also where
+/// the same call was remembered outside a chain.
+#[test]
+fn a_list_a_pure_filter_gives_is_still_sorted_in_place_by_the_next() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% set l = 'c,a,b' | parts %}{{ l | join }} {% for n in range(0, 50) %}\
+                {{ 'c,a,b' | parts | sorted | join }};{% endfor %} {{ l | join }}";
+    let t = site(CHAIN, &many_pages(20, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert_eq!(page.trim(), format!("cab {} cab", "abc;".repeat(50)));
+    let calls = calls_of(&text(&o), 3);
+    assert!(calls >= 1000, "{calls} calls of a filter that sorts");
+}
+
+/// A filter that counts its calls is still called each time, whatever comes before or after it.
+#[test]
+fn a_filter_that_keeps_state_in_a_chain_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let count = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("late", (s) => s + "?");
+  eleventyConfig.addFilter("tick", (u) => { count++; return u; });
+  eleventyConfig.addFilter("total", (u) => u + count);
+  return { dir: { input: "src" } };
+}
+"#;
+    let body = "{% for n in range(0, 5) %}{{ 'a' | late | tick | late }}{% endfor %}{{ '' | total | late }}";
+    let t = site(config, &many_pages(1, body));
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p0/index.html")).unwrap();
+    assert_eq!(page.trim(), format!("{}5?", "a??".repeat(5)));
+}
+
+/// To see whether a filter's helper is always the same, the worker reads the script's text, for which
+/// it has to turn V8's debugger on. That goes over every script Node has loaded, so it is done once and
+/// not once for each file with filters.
+#[test]
+fn the_debugger_is_turned_on_once_for_the_filters_of_many_files() {
+    if !has_node() {
+        return;
+    }
+    let files = 6;
+    let imports: String = (0..files)
+        .map(|i| format!("import f{i} from \"./filters/f{i}.js\";\n"))
+        .collect();
+    let calls: String = (0..files).map(|i| format!("  f{i}(c);\n")).collect();
+    let config = format!(
+        "{imports}export default function (c) {{\n{calls}  return {{ dir: {{ input: \"src\" }} }};\n}}\n"
+    );
+    let used: String = (0..files)
+        .map(|i| format!("{{{{ \"x\" | f{i} }}}}"))
+        .collect();
+    let t = site(&config, &many_pages(40, &used));
+    fs::create_dir(t.path().join("filters")).unwrap();
+    for i in 0..files {
+        fs::write(
+            t.path().join(format!("filters/f{i}.js")),
+            format!(
+                "const mark = (s) => s + \"{i}\";\nexport default (c) => c.addFilter(\"f{i}\", (s) => mark(s));\n"
+            ),
+        )
+        .unwrap();
+    }
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // All of them were proven, each by its own script.
+    for i in 0..files {
+        assert!(calls_of(&out, i) <= 10, "filter {i}\n{out}");
+    }
+    let times = out.matches("note: the debugger was turned on").count();
+    assert_eq!(times, 1, "{out}");
 }

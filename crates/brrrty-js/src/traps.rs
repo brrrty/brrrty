@@ -43,6 +43,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock, RwLockReadGuard};
 use indexmap::IndexMap;
 
 use crate::by_address::{ByAddress, PtrMap, address};
+use crate::functions::Reader;
 use crate::{FnHandle, Value};
 
 /// Properties that are traps when they hold `undefined`.
@@ -63,14 +64,27 @@ pub const UNPREPROCESSED: &str = "$unpreprocessed";
 pub const FRONT_MATTER: &str = "$frontMatter";
 
 /// How many keys `o` shows: its length, without the hidden keys a collection item carries for
-/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]).
+/// the worker ([`UNPREPROCESSED`], [`FRONT_MATTER`]). A withholding object may show more than it
+/// has, so counting it is a trap, whoever counts.
 pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
     note_item_listed(o);
+    list_withheld(o);
     o.len()
         - [UNPREPROCESSED, FRONT_MATTER]
             .iter()
             .filter(|k| o.contains_key(**k))
             .count()
+}
+
+/// Whether `o` has no keys. One that looks empty may lack a withheld key, so that is counted as
+/// [`visible_len`] does; one with a key isn't empty whatever else it lacks.
+pub fn is_empty(o: &IndexMap<String, Value>) -> bool {
+    o.is_empty() && visible_len(o) == 0
+}
+
+/// The property `key` of `o`, read as [`read`] does.
+pub fn get(o: &IndexMap<String, Value>, key: &str) -> Option<Value> {
+    read(o, key, o.get(key).cloned())
 }
 
 /// The properties that hold a collection item's rendered content.
@@ -1782,6 +1796,13 @@ pub fn ready_since(from: usize) -> Vec<usize> {
     })
 }
 
+fn note_item_read(id: usize, outcome: Outcome, by: Reader) {
+    if matches!(outcome, Outcome::Pending) {
+        crate::functions::note_missed(by);
+    }
+    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+}
+
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
 /// the worker lacks reads as not rendered yet: the page renders again, now
@@ -1796,7 +1817,7 @@ pub fn note_function_read(id: usize, filled: bool) {
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };
-    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+    note_item_read(id, outcome, Reader::Function);
 }
 
 /// The content of `o`, an item, under `key`, when the installed source
@@ -1809,7 +1830,7 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };
-    ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
+    note_item_read(id, outcome, Reader::Template);
     Some(content)
 }
 
@@ -1958,11 +1979,19 @@ pub fn read_top(data: &Value, key: &str, found: Option<Value>) -> Option<Value> 
     link.or(found)
 }
 
+/// The property `key` of `data`, read as [`read_top`] does.
+pub fn get_top(data: &Value, key: &str) -> Option<Value> {
+    let Value::Object(o) = data else {
+        return None;
+    };
+    read_top(data, key, o.get(key).cloned())
+}
+
 /// A top-level lookup of `key` in `item`, the data of a sub-evaluation,
 /// that gave `undefined`.
 pub fn read_item(item: &Value, key: &str) {
     if let Value::Object(o) = item {
-        read(o, key, o.get(key).cloned());
+        get(o, key);
     }
 }
 

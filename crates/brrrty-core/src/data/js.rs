@@ -651,6 +651,15 @@ fn same_value(v: &Value) -> Option<SameValue> {
     }
 }
 
+/// Whether `v` is something JavaScript tells from another that holds the same: anything but a
+/// text, a number, a boolean, `null` and `undefined`.
+fn has_identity(v: &Value) -> bool {
+    !matches!(
+        v,
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)
+    )
+}
+
 /// A plain argument as a key: numbers by their bits, so `-0` and `NaN` stay themselves.
 #[derive(Hash, PartialEq, Eq)]
 enum PlainArg {
@@ -1646,23 +1655,31 @@ impl Caller for JsCalls {
             return Err("this render lacks a collection and is made again".to_string());
         }
         // A pure function called with plain arguments gives the same result every time.
-        // Not when the call is one end of a link to another call, or hands a `SafeString` over:
-        // the request carries that, and a call skipped would leave the link broken.
+        // Not when it hands a `SafeString` over: the request carries that. In a chain (`x | a | b`)
+        // a list or an object is handed on as the very one the filter before made, so those calls
+        // are all made. A text or a number has no such identity: the runtime keeps nothing for it.
         let context = brrrty_js::functions::peek_context();
-        let plain = context.link == Default::default() && context.safe_args.is_empty();
+        let linked = context.link != Default::default();
+        let takes_one = context.link.owned.is_some() && args.first().is_some_and(has_identity);
+        let plain = !takes_one && context.safe_args.is_empty();
         let purity = if plain {
             self.purity(f, args)
         } else {
             Purity::Unknown
         };
         let (key, dates) = self.pure_call(f, purity, this, args, settle);
-        // The answer follows these arguments alone.
-        let pure = key.is_some();
         if let Some(key) = &key
             && let Some(d) = lock(&self.pure).results.get(key)
+            && !(linked && has_identity(&d.value))
         {
+            // As the call does when it takes its request.
+            drop(brrrty_js::functions::take_context());
             return Ok(d.value.clone());
         }
+        // The answer follows these arguments alone, and is remembered. In a chain that shows only
+        // once the call is made: until then it is one like any other.
+        let remembers = key.is_some();
+        let pure = remembers && !linked;
         // One of several renders of a page, all but one of which are only compared. A function known
         // to keep nothing gives the same call on the very same values the same answer, whatever was
         // called in between. The render that is kept makes all of its calls, so the order check sees
@@ -1738,7 +1755,7 @@ impl Caller for JsCalls {
         let reorders = traps::reorders_noted();
         // (A site's own promise isn't a proof: it answers for the time zone itself.)
         brrrty_js::functions::set_remembers_date(
-            pure && purity == Purity::ProvenDates && dates > 0,
+            remembers && purity == Purity::ProvenDates && dates > 0,
         );
         let (mut results, _) = self.send(Op::Call {
             f,
@@ -1761,16 +1778,10 @@ impl Caller for JsCalls {
         // A call that reordered a list does so again each time: its result isn't all it gives.
         let reordered = reorders != traps::reorders_noted();
         let exact = d.is_exact() && !d.buffer && !reordered && before == traps::recorded();
-        if keeps {
-            traps::note_asked(noted.filter(|_| exact).map(|asked| Noted {
-                asked,
-                answer: d.value.clone(),
-                safe: d.safe,
-            }));
-        }
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
+        let mut remembered = false;
         if !reordered && let Some(key) = key {
             let mut pure = lock(&self.pure);
             // A variable that isn't set is looked up as `undefined`, and that is the answer.
@@ -1778,9 +1789,19 @@ impl Caller for JsCalls {
                 purity == Purity::LooksUp && d.is_exact() && matches!(d.value, Value::Undefined);
             // Looking a variable up may meet a trap, which each call has to say.
             let trapped = purity == Purity::LooksUp && before != traps::recorded();
-            if !trapped && (unset || plain_result(&d, &mut pure.looks)) {
+            let kept_apart = linked && (has_identity(&d.value) || !exact);
+            if !trapped && !kept_apart && (unset || plain_result(&d, &mut pure.looks)) {
                 pure.results.insert(key, d.clone());
+                remembered = true;
             }
+        }
+        // A render that follows this one finds a remembered answer there, and doesn't ask.
+        if keeps && !remembered {
+            traps::note_asked(noted.filter(|_| exact).map(|asked| Noted {
+                asked,
+                answer: d.value.clone(),
+                safe: d.safe,
+            }));
         }
         // A call that read a page's content, or met a trap, says so again each time. The first of
         // two pages to make a call gives both their value, so that what they hand it to next is

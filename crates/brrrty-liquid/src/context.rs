@@ -62,11 +62,6 @@ impl Val {
         }
     }
 
-    /// Liquid truthiness: only `false`, null and undefined are falsy.
-    pub fn truthy(&self) -> bool {
-        self.to_value().liquid_truthy()
-    }
-
     /// JavaScript truthiness of the value as it is, so every drop is
     /// truthy. This is what `||` sees in LiquidJS's tag code.
     pub fn js_truthy(&self) -> bool {
@@ -338,12 +333,14 @@ impl<'a> Context<'a> {
 
     /// An own property of the data, after `increment` and `decrement`.
     pub fn data_get(&self, key: &str) -> Option<Value> {
+        // The counters are Liquid's own, not the site's data: they lack nothing.
+        #[allow(clippy::disallowed_methods)]
         if let Some(v) = self.env.get(key) {
             return Some(v.clone());
         }
         match self.data {
             // A sub-evaluation over a collection item reads its content.
-            Value::Object(o) => brrrty_js::traps::read_top(self.data, key, o.get(key).cloned()),
+            Value::Object(_) => brrrty_js::traps::get_top(self.data, key),
             // A filter can use a string or an array as the data, as
             // LiquidJS's `Object(value)` does: `length` and indexes are
             // its own properties.

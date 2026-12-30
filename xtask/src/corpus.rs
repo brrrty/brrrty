@@ -1735,11 +1735,35 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         copy_node_modules(&image, d, &host_root, &r.slug, left(deadline));
     }
 
+    // `init` adds Brrrty to `package.json`, which a site can print. 11ty read the
+    // site's own, so Brrrty's build gets that back: the same file, as a second link
+    // to it, which `init` replaces and doesn't write into.
+    let (package, kept) = (host.join("package.json"), d.work.join("package.json.site"));
+    let _ = fs::remove_file(&kept);
+    let had_package = package.symlink_metadata().is_ok();
+    if had_package && let Err(e) = fs::hard_link(&package, &kept) {
+        r.init = Some(failed(format!("cannot keep the site's package.json: {e}")));
+        return;
+    }
     let step = step_as_project(d, &host_root, |p| {
         let mut c = Command::new(&ctx.brrrty);
         c.args(["init", "--yes", "--dir"]).arg(p.root.join(&d.sub));
         p.run(&mut c, left(deadline), &d.logs.join("init.log"), None)
     });
+    let restored = if had_package {
+        // A rename onto the same file, when `init` left it alone, does nothing.
+        fs::rename(&kept, &package)
+    } else if package.exists() {
+        fs::remove_file(&package)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = restored {
+        r.init = Some(failed(format!(
+            "cannot restore the site's package.json: {e}"
+        )));
+        return;
+    }
     keep_going(r, "init", &step);
     r.init = Some(step);
     if let Ok(cfg) = fs::read_to_string(host.join("brrrty.config.rhai")) {
@@ -2454,6 +2478,11 @@ mod tests {
             format!(
                 r#"#!/bin/sh
 case "$1" in
+  init)
+    # As `brrrty init` does: a new package.json over the site's, and its config.
+    echo '{{"devDependencies":{{"brrrty":"0.0.0"}}}}' > "$4/package.json.new"
+    mv "$4/package.json.new" "$4/package.json"
+    : > "$4/brrrty.config.rhai" ;;
   doctor) echo '{{"verdict":"ok","builds":true,"pages_total":1,"pages_building":1,"groups":[]}}' ;;
   build)
     while [ "$1" != --output ]; do shift; done
@@ -2509,6 +2538,20 @@ esac
         );
         let wrote = |name: &str| fs::read_to_string(out.join(name).join("where.txt")).unwrap();
         assert_eq!(wrote("_ref"), wrote("_brrrty"));
+    }
+
+    /// A site can print its `package.json`, which `brrrty init` adds Brrrty to.
+    #[test]
+    fn both_builds_read_the_sites_own_package_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = stand_in_run(
+            dir.path(),
+            "fs.copyFileSync('package.json', `${out}/register.js`);",
+            r#"test -f brrrty.config.rhai && cp package.json "$2/register.js""#,
+            &[],
+        );
+        let wrote = |name: &str| fs::read_to_string(out.join(name).join("register.js")).unwrap();
+        assert_eq!(wrote("_brrrty"), wrote("_ref"));
     }
 
     #[test]

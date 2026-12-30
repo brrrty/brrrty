@@ -251,6 +251,9 @@ pub struct LostWrite {
     /// A key of the item's `data`, not of the item.
     pub in_data: bool,
     pub key: String,
+    /// The path, from the key's value, of each key inside it that was written, in the order their
+    /// object lists them, when the rest of the value is as it was. Empty: the value isn't known.
+    pub inside: Vec<Vec<String>>,
 }
 
 thread_local! {
@@ -657,6 +660,10 @@ pub struct Unit {
     pub lists: GivenLists,
     /// Whether the runtime follows what it was given, until [`render_over`].
     given: Arc<AtomicBool>,
+    /// It read content that isn't there yet, where 11ty stops the template.
+    missed: Arc<AtomicBool>,
+    /// It may not have stopped there: it made a call after that, or a function did the reading.
+    ran_past: Arc<AtomicBool>,
 }
 
 impl Unit {
@@ -716,6 +723,19 @@ pub fn note_list(unsteady: &Arc<AtomicBool>) {
 }
 
 impl Unit {
+    /// Note a call of this render, one the replay check makes again.
+    pub fn note_call(&self) {
+        if self.missed.load(Ordering::Relaxed) {
+            self.ran_past.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether its calls may not be those of 11ty, which stops at content that isn't there: it made
+    /// one after [`note_missed`], or a function read the content ([`Reader::Function`]).
+    pub fn ran_past(&self) -> bool {
+        self.ran_past.load(Ordering::Relaxed)
+    }
+
     /// Calls named `label` that are made in several goes (see [`UnitGuard::resume`]).
     pub fn new(label: impl Into<Arc<str>>) -> Unit {
         Unit {
@@ -725,6 +745,8 @@ impl Unit {
             layouts: false,
             lists: GivenLists::default(),
             given: Arc::default(),
+            missed: Arc::default(),
+            ran_past: Arc::default(),
         }
     }
 }
@@ -786,6 +808,43 @@ pub fn supersede(unit: u64) {
 /// Whether [`supersede`] was told of `unit`.
 pub fn is_superseded(unit: u64) -> bool {
     SUPERSEDED.lock().is_ok_and(|s| s.contains(&unit))
+}
+
+/// What read an item's content.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// A template: 11ty stops it at content that isn't there, and renders it again.
+    Template,
+    /// A JavaScript function. It may catch 11ty's error, and the worker may lack content that is
+    /// there, so the calls of this try say nothing about 11ty's.
+    Function,
+}
+
+/// Note that the render this thread is in read content that isn't there yet.
+pub fn note_missed(by: Reader) {
+    UNIT.with(|u| {
+        if let Some(u) = &*u.borrow() {
+            u.missed.store(true, Ordering::Relaxed);
+            if by == Reader::Function {
+                u.ran_past.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+}
+
+static RETRIES: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
+
+/// Note that the render `unit` ([`Unit::id`]) is the second try at its page, which 11ty makes after
+/// every other page's first: the first one stopped, as 11ty's does, at content that wasn't there.
+pub fn note_retry(unit: u64) {
+    if let Ok(mut s) = RETRIES.lock() {
+        s.insert(unit);
+    }
+}
+
+/// Whether [`note_retry`] was told of `unit`.
+pub fn is_retry(unit: u64) -> bool {
+    RETRIES.lock().is_ok_and(|s| s.contains(&unit))
 }
 
 static BESIDE_CONTENT: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());

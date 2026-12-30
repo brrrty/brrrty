@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.208 - 2026-12-29
+
+- With 11ty 4.0.0-alpha.5 and later, Liquid now treats `""`, `0` and `NaN` as false, as 11ty does. Before, they were true, and pages were silently written differently. One test site is now byte-identical (#1423, #1450).
+- A Liquid filter can now read the page's data from `this.context.environments`. Other members of `this.context` are refused by name. A Nunjucks function that reads data through `this.ctx` that can't cross from JavaScript is now refused, where before it could be silently given something else (#1351, #1420).
+- A page that shows a later page's content and calls a function that keeps state now builds as in 11ty, where the whole site was refused (#1282, #1444).
+- An `eleventy.after` handler now always runs. Where it reads something the renders changed, and the order of the renders may show in it, one warning names the handler and the variable (#1269, #1464).
+- After a function's change to shared data is refused, other pages that could show the change are refused in more cases, among them a page whose `layout` it wrote and a computed function that runs later. Before, they were written with the old value (#1168, #1435).
+- A page that reads beside a key a failed collection callback added deep inside an item's data is now written, not refused. One test site has its 179 missing files back. Liquid's `size`, `first`, `last`, `default`, `== empty` and `== blank` refuse the page when they would miss that key (#1386, #1446).
+- With 11ty 2.x, JavaScript no longer lists a computed key set over existing data, as in 11ty. A nested computed key that a pagination's pages share is now refused where they would set different values. Before, both could be silently written differently (#1304, #1305, #1456, #1459).
+- After a content edit, a list that a config filter keeps and reorders now runs the order check again, also when pages show it in a loop. Before, pages could be silently written in the wrong order (#1295, #1445).
+- An order check that is stopped early can no longer leave a file empty. A build that fails or is made again can take up to about 16 s longer while it waits for those writes (#1286, #1443).
+- Faster builds: images pass through posthtml plugins on more threads, the interlinker plugin makes no jsdom window for pages without links, and a filter that only uses its arguments is now remembered in a Nunjucks chain (`x | a | b`). One test site went from 1.32 to about 1.1 times 11ty's build time. Where two different images write the same file name, which one is kept may change, as it can in 11ty; Brrrty warns of each (#1268, #1312, #1437, #1455, #1467).
+- Faster builds: eleventy-img no longer encodes the same picture again each time a page shows it, which brings one test site level with 11ty's build time. A filter that calls a helper or reads a `const` table of its file can now be called once per set of arguments, and loading a config that makes a function from text starts faster (#1268, #1313, #1315, #1468, #1469, #1470).
+
 ## 0.2.207 - 2026-12-29
 
 - A JavaScript layout that calls `this.locale_url` on pages that render at once now builds when every language in the site's URLs would give the same answer. One test site is now byte-identical (#1355, #1428).

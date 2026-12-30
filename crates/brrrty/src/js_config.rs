@@ -2004,7 +2004,10 @@ impl PlainCache {
         }
         let plain = match v {
             Value::Array(a) => a.iter().all(|x| self.walk(x, seen)),
-            Value::Object(o) => o.values().all(|x| self.walk(x, seen)),
+            Value::Object(o) => {
+                brrrty_js::traps::withheld_keys(o).is_none()
+                    && o.values().all(|x| self.walk(x, seen))
+            }
             // value-wildcard-ok: every other kind was answered above
             _ => true,
         };
@@ -2161,7 +2164,12 @@ fn events_run(
                     field("error")
                 ));
             }
-            Ok(())
+            // They ran, and one reads what may be otherwise in 11ty.
+            Ok(text(get(&reply, "unsure")).map(|what| {
+                format!(
+                    "{what}, which the pages' renders change: pages render in another order than in 11ty, so it may not hold what it does there"
+                )
+            }))
         },
     )
 }

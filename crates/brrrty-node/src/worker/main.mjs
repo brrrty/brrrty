@@ -272,11 +272,16 @@ const leaving = { on: false, why: null, beside: null };
 const Thread = threads.Worker;
 // The changes to files the site's code started that haven't ended, whether it waits for them or not.
 const filesChanging = new Set();
+// How long one is waited for. (The tests can't wait as long.)
+const FILES_WAIT = Number(process.env.BRRRTY_JS_FILES_WAIT_MS) || 15000;
 // Until there are none. A write empties its file first, so before that a file may be read empty.
-// Bounded, as `settled` is: one may write what never ends.
+// Bounded, as `settled` is: one may write what never ends. What was given up on is forgotten, so
+// that the next wait doesn't wait for it again.
 async function filesWritten() {
-  const until = rawNow() + 15000;
+  const before = [...filesChanging];
+  const until = rawNow() + FILES_WAIT;
   while (filesChanging.size > 0 && rawNow() < until) await new Promise((r) => realSetTimeout(r, 1));
+  if (filesChanging.size > 0) for (const change of before) filesChanging.delete(change);
 }
 // Until the file work that the site's code started, and what it goes on to, has ended: none is left
 // for a few turns. 11ty has work of its own between loading the config and its first event, in which
@@ -289,6 +294,98 @@ async function filesQuiet() {
     await new Promise((r) => realSetImmediate(r));
     if (process.getActiveResourcesInfo().some((r) => FILE_WORK.has(r))) turns = -1;
   }
+}
+// What the site's code did with files that may be an index it makes, for the record of the order
+// check: one that each build writes whole before anything can have read it follows from the site's
+// other files, whatever is in it.
+const INDEX = /\.(?:json|ya?ml|toml|csv|txt)$/i;
+const indexes = {
+  // Written whole first (`made`), and what each file was right after this Node's last write.
+  made: new Set(),
+  stamps: new Map(),
+  // Looked at in any way; and the files and folders something else was done with.
+  touched: new Set(),
+  trees: new Set(),
+  // Something that isn't followed here may have read any file: another program, a thread, an addon.
+  blind: false,
+  // Node's own code is running for a write: the `open` it calls isn't the site's.
+  writing: false,
+};
+const lstatRaw = fs.lstatSync.bind(fs);
+const statFollowed = fs.statSync.bind(fs);
+const realpathRaw = fs.realpathSync.bind(fs);
+const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// The whole path of what a call of `fs` was given; `null` for a descriptor, or what is no path.
+function pathGiven(p) {
+  try {
+    if (p instanceof URL) return p.protocol === "file:" ? fileURLToPath(p) : null;
+    if (Buffer.isBuffer(p)) p = p.toString("utf8");
+    if (typeof p !== "string") return null;
+    return p.startsWith("file:") ? fileURLToPath(p) : path.resolve(root, p);
+  } catch {
+    return null;
+  }
+}
+// These ask git's own files, not the site's.
+const ASKS_GIT = /^\s*git\s+(?:rev-parse|rev-list|log|describe|show|branch|config)\b(?!.*--(?:dirty|broken|no-index))[^|&;<>$`()\n\r]*$/;
+function programStarts([file, args]) {
+  const line = Array.isArray(args) ? [file, ...args].join(" ") : String(file);
+  if (!ASKS_GIT.test(line)) indexes.blind = true;
+}
+// A `writeFile` starts. What to call once it has ended, with whether it went well; `null` for a file
+// that isn't followed.
+function indexWritten(p, options) {
+  const file = pathGiven(p);
+  if (file === null || !INDEX.test(file)) return null;
+  const flag = typeof options === "object" && options !== null ? options.flag : undefined;
+  if ((flag ?? "w") !== "w") {
+    indexes.trees.add(file);
+    return null;
+  }
+  const unread = () => !indexes.blind && !indexes.touched.has(file) && ![...indexes.trees].some((t) => within(file, t));
+  const first = unread();
+  return (well) => {
+    if (!well) return void indexes.touched.add(file);
+    if (first && unread()) indexes.made.add(file);
+    try {
+      const now = lstatRaw(file, { bigint: true });
+      indexes.stamps.set(file, [String(now.mtimeNs), String(now.size)]);
+    } catch {
+      indexes.stamps.delete(file);
+    }
+  };
+}
+// Those written first that nothing read by another name either (a link to the file or its folder).
+function indexesMade() {
+  const made = new Set(indexes.made);
+  if (made.size === 0) return [];
+  const same = new Map();
+  for (const file of made) {
+    try {
+      const { dev, ino } = lstatRaw(file);
+      same.set(`${dev}:${ino}`, file);
+    } catch {
+      made.delete(file);
+    }
+  }
+  for (const p of indexes.touched) {
+    try {
+      const at = statFollowed(p, { throwIfNoEntry: false });
+      const file = at && same.get(`${at.dev}:${at.ino}`);
+      if (file !== undefined && file !== p) made.delete(file);
+    } catch {
+      // Nothing is read there.
+    }
+  }
+  for (const t of indexes.trees) {
+    try {
+      const real = realpathRaw(t);
+      for (const file of made) if (!within(file, t) && within(file, real)) made.delete(file);
+    } catch {
+      // It is gone.
+    }
+  }
+  return [...made];
 }
 const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdir", "copyFile", "cp", "truncate", "symlink", "link"];
 {
@@ -497,6 +594,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
   threads.Worker = class Worker extends threads.Worker {
     constructor(...args) {
       leaving.beside ??= "a worker thread";
+      indexes.blind = true;
       changes("a worker thread");
       super(...args);
     }
@@ -507,6 +605,7 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     const out = dlopen.call(this, module, file, ...rest);
     if (!VOUCHED_ADDONS.some((a) => a.test(String(file)))) {
       leaving.beside ??= "a native addon";
+      indexes.blind = true;
     } else if (typeof module.exports?.pipeline === "function") {
       watchEncoder(module.exports, String(file), (what) => changes(what));
     }
@@ -535,6 +634,68 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
     for (const [obj, name] of [[fs, "open"], [fs, "openSync"], [fs.promises, "open"]]) replace(obj, name, opens);
     for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) replace(childProcess, n, wrote);
   }
+  // Outside the wrappers above, which may not run the call at all.
+  for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
+    replace(childProcess, n, (real) => function (...args) {
+      programStarts(args);
+      return real.apply(this, args);
+    });
+  }
+  for (const n of [...FILE_CHANGES.filter((n) => n !== "writeFile"), "createWriteStream", "openAsBlob"]) {
+    const touches = (real) => function (...args) {
+      for (const p of args.slice(0, 2)) {
+        const file = pathGiven(p);
+        if (file !== null) indexes.trees.add(file);
+      }
+      return real.apply(this, args);
+    };
+    for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) {
+      if (typeof obj[name] === "function") replace(obj, name, touches);
+    }
+  }
+  const starts = (real, self, args) => {
+    const before = indexes.writing;
+    indexes.writing = true;
+    try {
+      return real.apply(self, args);
+    } finally {
+      indexes.writing = before;
+    }
+  };
+  replace(fs, "writeFileSync", (real) => function (...args) {
+    const ended = indexWritten(args[0], args[2]);
+    if (ended === null) return real.apply(this, args);
+    let well = false;
+    try {
+      const got = starts(real, this, args);
+      well = true;
+      return got;
+    } finally {
+      ended(well);
+    }
+  });
+  replace(fs, "writeFile", (real) => function (...args) {
+    const cb = args[args.length - 1];
+    const ended = typeof cb === "function" ? indexWritten(args[0], args[2]) : null;
+    if (ended === null) return real.apply(this, args);
+    args[args.length - 1] = function (...got) {
+      ended(!got[0]);
+      return cb.apply(this, got);
+    };
+    return starts(real, this, args);
+  });
+  replace(fs.promises, "writeFile", (real) => function (...args) {
+    const ended = indexWritten(args[0], args[2]);
+    if (ended === null) return real.apply(this, args);
+    // The promise given is the one that fails, so a failure nobody handles is still seen.
+    return starts(real, this, args).then((got) => {
+      ended(true);
+      return got;
+    }, (e) => {
+      ended(false);
+      return Promise.reject(e);
+    });
+  });
   replace(fs, "existsSync", (real) => function (p) {
     if (hidden(p)) return false;
     const found = real.call(this, p);
@@ -607,22 +768,10 @@ process.argv = [
 ];
 
 function note(p) {
-  try {
-    if (p instanceof URL) {
-      if (p.protocol === "file:") reads.add(fileURLToPath(p));
-      return;
-    }
-    if (Buffer.isBuffer(p)) p = p.toString("utf8");
-    if (typeof p === "string") {
-      if (p.startsWith("file:")) {
-        reads.add(fileURLToPath(p));
-      } else {
-        reads.add(path.resolve(root, p));
-      }
-    }
-  } catch {
-    // A path the site can't use either; nothing to watch.
-  }
+  const file = pathGiven(p);
+  if (file === null) return;
+  reads.add(file);
+  if (!indexes.writing) indexes.touched.add(file);
 }
 
 const loadHooks = typeof nodeModule.registerHooks === "function";
@@ -801,10 +950,12 @@ if (/(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-
 // Whether CommonJS source text (or a function body) is strict as a whole:
 // its directive prologue has "use strict". The common spellings are read
 // from the text: nothing before the first statement but white space and
-// comments, then plain strings each closed by `;`. Anything else that
-// starts with a string is decided by the parser, since whether a string
-// is a directive depends on what follows it (`"use strict"\n,0;` is an
-// expression).
+// comments, then plain strings each closed by `;`, or by the end of the line
+// where the next one starts with a word or a string, which can't go on with an
+// expression (but for `in` and `instanceof`). Anything else that starts with a
+// string is decided by the parser, since whether a string is a directive depends
+// on what follows it (`"use strict"\n,0;` is an expression).
+const NEXT_STATEMENT = /(?!in(?:stanceof)?(?![\w$]))[A-Za-z_$'"]/y;
 function isStrictSource(text) {
   const quick = strictByText(text);
   return quick === null ? strictByTree(text) : quick;
@@ -851,9 +1002,14 @@ function strictByText(text) {
     }
     if (end >= text.length) return null;
     const after = skipBlank(text, end + 1);
-    if (after === -1 || text.charCodeAt(after) !== 59) return null;
+    if (after === -1) return null;
+    const closed = text.charCodeAt(after) === 59;
+    if (!closed) {
+      NEXT_STATEMENT.lastIndex = after;
+      if (!/[\n\r\u2028\u2029]/.test(text.slice(end + 1, after)) || !NEXT_STATEMENT.test(text)) return null;
+    }
     if (text.slice(i + 1, end) === "use strict") return true;
-    i = after + 1;
+    i = closed ? after + 1 : after;
   }
 }
 
@@ -1172,7 +1328,7 @@ function pathHash(file) {
 // Only for the functions the config gave as it loaded, before there was a page. One made later may
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
-areConstants = (fn, names) => handleOf.get(fn) < configHandles && areOuterConstants(fn, names);
+outerHelpers = (fn, names, top) => (handleOf.get(top) < configHandles ? helpersAround(fn, names) : null);
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
@@ -1236,27 +1392,17 @@ function asStrict(source, file) {
 // name, a data file) is seen as it loads.
 const MOST_LOOKED_AT = 2000;
 
-// The files a syntax tree is sure to load, in order: each `import` and
-// `export ... from`, and each `require("...")` that runs whenever the file
-// does (not in a function, a branch or a loop).
-function sureLoads(tree) {
-  const found = [];
+// Ask `see` about each node of a syntax tree that runs whenever its file does (not one in a
+// function, a branch or a loop). Where it says true, nothing inside the node is asked about.
+function eachSure(tree, see) {
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
     if (Array.isArray(node)) {
       for (const n of node) visit(n);
       return;
     }
-    if (typeof node.type !== "string") return;
+    if (typeof node.type !== "string" || see(node)) return;
     switch (node.type) {
-      case "ImportDeclaration":
-      case "ExportAllDeclaration":
-        found.push(node.source.value);
-        return;
-      case "ExportNamedDeclaration":
-        if (node.source) found.push(node.source.value);
-        else visit(node.declaration);
-        return;
       case "FunctionDeclaration":
       case "FunctionExpression":
       case "ArrowFunctionExpression":
@@ -1282,20 +1428,56 @@ function sureLoads(tree) {
       case "TryStatement":
         visit(node.block);
         return;
-      case "CallExpression": {
-        const [arg] = node.arguments;
-        if (node.callee.type === "Identifier" && node.callee.name === "require" && arg && arg.type === "Literal" && typeof arg.value === "string") {
-          found.push(arg.value);
-          return;
-        }
-        break;
-      }
       default:
         break;
     }
     for (const k of Object.keys(node)) visit(node[k]);
   };
   visit(tree.body);
+}
+
+// The files a syntax tree is sure to load, in order: each `import` and `export ... from`, and
+// each `require("...")` that always runs.
+function sureLoads(tree) {
+  const found = [];
+  eachSure(tree, (node) => {
+    switch (node.type) {
+      case "ImportDeclaration":
+      case "ExportAllDeclaration":
+        found.push(node.source.value);
+        return true;
+      case "ExportNamedDeclaration":
+        if (!node.source) return false;
+        found.push(node.source.value);
+        return true;
+      case "CallExpression": {
+        const [arg] = node.arguments;
+        if (node.callee.type !== "Identifier" || node.callee.name !== "require" || !arg || arg.type !== "Literal" || typeof arg.value !== "string") return false;
+        found.push(arg.value);
+        return true;
+      }
+      default:
+        return false;
+    }
+  });
+  return found;
+}
+
+// Text that may make a function from text.
+const MAKES_FUNCTION = /\bFunction\s*\(/;
+
+// Whether a syntax tree is sure to make a function from text that the worker can't vouch for (see
+// `harmlessBody`): it has parameters, or a body that says neither.
+function sureFunction(tree) {
+  let found = false;
+  eachSure(tree, (node) => {
+    if ((node.type === "NewExpression" || node.type === "CallExpression") && node.callee.type === "Identifier" && node.callee.name === "Function") {
+      const args = node.arguments;
+      if (args.some((a) => a.type === "SpreadElement")) return found;
+      if (args.length > 1 || (args.length === 1 && typeof args[0].value === "string" && !harmlessBody(args[0].value))) found = true;
+    }
+    return found;
+  });
   return found;
 }
 
@@ -1356,8 +1538,17 @@ const PACKAGE_FILE = /[\\/]node_modules[\\/]/;
 function tooLarge(source, file) {
   return source.length > LARGE && typeof file === "string" && PACKAGE_FILE.test(file) && MAY_DIFFER.test(source);
 }
-// `REQUIRES` for a file that isn't strict: these often load several files in one `var`.
-const SLOPPY_REQUIRES = /(?:^|[;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?require\(\s*(['"])([^'"\n]+)\1\s*\)/gm;
+// `REQUIRES` for a file that isn't strict: these often load several files in one `var`. The calls are
+// found first, then what is before each on its line: one pattern for both takes twenty times as long.
+const CALLS_REQUIRE = /require\(\s*(['"])([^'"\n]+)\1\s*\)/g;
+const BEFORE_REQUIRE = /(?:^|[\n;,])[ \t]*(?:(?:const|let|var)\s+)?(?:[^=\n;,(]*=\s*)?(?:[\w$.]+\()?$/;
+function sloppyRequires(source) {
+  const names = [];
+  for (const m of source.matchAll(CALLS_REQUIRE)) {
+    if (BEFORE_REQUIRE.test(source.slice(Math.max(0, m.index - 200), m.index))) names.push(m[2]);
+  }
+  return names;
+}
 
 function lookAhead(config) {
   if (walkOnly || noStrictify || unprovable !== null || launched === null || acornParser() === null) return;
@@ -1368,19 +1559,34 @@ function lookAhead(config) {
     if (text === undefined) texts.set(file, (text = readFileRaw(file, "utf8")));
     return text;
   };
-  const treeOf = (file, source) => {
+  const treeOf = (file, source, module = false) => {
     let tree = trees.get(file);
-    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, SCRIPT)));
+    if (tree === undefined) trees.set(file, (tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT)));
     return tree;
   };
   const rulesOut = (step, why = "has code that strict mode changes") => {
     if (isSure(step)) cantVouch(`${relFile(step.file)} is not in strict mode, and ${why}`);
     return [];
   };
-  // First by the text, which takes a small part of the time parsing does. Most sites that walk have
-  // a file whose text shows why, and then nothing the other files hold matters.
+  // A file that makes a function from text makes the build walk, and only one whose text has
+  // `Function(` can: those are looked for before any other file is parsed.
+  followLoads(
+    config,
+    textOf,
+    (step, source) => sloppyRequires(source),
+    (step, source) => {
+      if (!MAKES_FUNCTION.test(source) || (source.length > LARGE && PACKAGE_FILE.test(step.file))) return;
+      try {
+        if (sureFunction(treeOf(step.file, source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+      } catch {
+        // It doesn't parse: what it loads is still looked at.
+      }
+    },
+  );
+  // Then by the text alone, which takes a small part of the time parsing does. Most sites that walk
+  // have a file whose text shows why, and then nothing the other files hold matters.
   followLoads(config, textOf, (step, source) => {
-    const names = Array.from(source.matchAll(SLOPPY_REQUIRES), (m) => m[2]);
+    const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
     if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
     const ast = treeOf(step.file, source);
@@ -1405,8 +1611,9 @@ function lookAhead(config) {
 }
 
 // Go through the files the config is sure to load, in the order they load, until one rules out
-// freezing. `sloppy` is asked about each that isn't strict as written: what it loads.
-function followLoads(config, textOf, sloppy) {
+// freezing. `sloppy` is asked about each that isn't strict as written: what it loads. `each`, where
+// given, is told of every file first.
+function followLoads(config, textOf, sloppy, each) {
   // What an `import` finds may be another file than what a `require` does:
   // older Nodes can't be asked.
   const asksConditions = String(nodeModule._resolveFilename).includes("conditions");
@@ -1436,6 +1643,7 @@ function followLoads(config, textOf, sloppy) {
       step.source = source;
       step.module = ext === ".mjs" || (ext === ".js" && moduleFolder(path.dirname(file)));
       step.parsed = false;
+      each?.(step, source);
       if (step.module) {
         names = Array.from(source.matchAll(IMPORTS), (m) => m[2]);
       } else if (isStrictSource(source)) {
@@ -1666,6 +1874,14 @@ function functionFromText(args) {
   return disguise(made, real);
 }
 
+// Why, when a function made from text makes the build walk.
+const FUNCTION_FROM_TEXT = "the site's code makes a function from text (`new Function`)";
+
+// Whether a function's body, made from text with no parameters, is one the worker vouches for.
+function harmlessBody(body) {
+  return /^\s*return this;?\s*$/.test(body) || isStrictSource(body);
+}
+
 // `eval` and the function constructors make code from text. Under the
 // walk only `new Function` has a stand-in.
 if (!walkOnly) {
@@ -1686,23 +1902,18 @@ if (!walkOnly) {
   // strict. Either only when the body is all there is: parameters are
   // code too (`Function("a = sloppy()", "return this")`). The body is
   // made text once, here, so what is checked is what is compiled.
-  const harmless = (args) => {
-    if (args.length === 0) return true;
-    if (args.length !== 1) return false;
-    const body = args[0];
-    return /^\s*return this;?\s*$/.test(body) || isStrictSource(body);
-  };
+  const harmless = (args) => args.length === 0 || (args.length === 1 && harmlessBody(args[0]));
   const asText = (args) => (args.length === 1 ? [`${args[0]}`] : args);
   const guard = (ctor) => {
     const standIn = new Proxy(ctor, {
       apply(t, self, args) {
         args = asText(args);
-        if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
+        if (!harmless(args)) cantVouch(FUNCTION_FROM_TEXT);
         return Reflect.apply(t, self, args);
       },
       construct(t, args, newTarget) {
         args = asText(args);
-        if (!harmless(args)) cantVouch("the site's code makes a function from text (`new Function`)");
+        if (!harmless(args)) cantVouch(FUNCTION_FROM_TEXT);
         return t === RawFunction && newTarget === standIn ? functionFromText(args) : Reflect.construct(t, args, newTarget);
       },
     });
@@ -1727,6 +1938,7 @@ if (!walkOnly) {
       if (name === "dlopen" && typeof args[1] === "string" && VOUCHED_ADDONS.some((a) => a.test(args[1]))) {
         return original.apply(this, args);
       }
+      indexes.blind = true;
       sawStrict(name === "dlopen" ? "the site's code loads a native addon" : "the site's code reaches into Node's internals");
       return original.apply(this, args);
     }, original);
@@ -1979,9 +2191,18 @@ function wroteOnto({ own, sent, log }) {
 // `[index, in data, key]` for each key of the items that the writes of a failed callback changed:
 // of the item or its `data`, or the key there whose value holds what was written to. Not the latter
 // when the call `succeeded`: a write inside a value that Brrrty can't follow is refused here.
-function lostWrites({ items, log }, succeeded) {
+//
+// For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
+// each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
+// 11ty's may write more there.
+function lostWrites({ items, log, ended = false }, succeeded) {
   const found = new Map();
-  const add = (i, inData, key) => found.set(`${i} ${inData} ${key}`, [i, inData, toWellFormed(key)]);
+  const add = (i, inData, key, inside = null) => {
+    const id = `${i} ${inData} ${key}`;
+    // One written itself is unknown whole.
+    if (inside === null) found.set(id, [i, inData, toWellFormed(key)]);
+    else if (!found.has(id)) found.set(id, [i, inData, toWellFormed(key), inside]);
+  };
   const raws = items.map((item) => {
     const raw = unwrapProxy(item);
     const data = reflectOwnDescriptor(raw, "data");
@@ -1992,12 +2213,16 @@ function lostWrites({ items, log }, succeeded) {
     places.set(item, [i, false]);
     if (data !== null) places.set(data, [i, true]);
   });
-  const within = new Set();
+  // Each with the keys written, or `null` where one isn't known.
+  const within = new Map();
   for (const [target, key] of log) {
     const at = places.get(target);
     // With no key (a list reordered, a date set), the change is somewhere inside `target`.
     if (at !== undefined && typeof key === "string") add(at[0], at[1], key);
-    else if (at === undefined) within.add(target);
+    else if (at === undefined) {
+      const keys = within.has(target) ? within.get(target) : new Set();
+      within.set(target, keys === null || typeof key !== "string" ? null : keys.add(key));
+    }
   }
   if (within.size && !succeeded) {
     const seen = new Map();
@@ -2022,12 +2247,46 @@ function lostWrites({ items, log }, succeeded) {
         for (const k of Reflect.ownKeys(from)) {
           if (typeof k !== "string" || (!inData && k === "data")) continue;
           const d = reflectOwnDescriptor(from, k);
-          if (d !== undefined && "value" in d && holdsOne(d.value)) add(i, inData, k);
+          if (d !== undefined && "value" in d && holdsOne(d.value)) add(i, inData, k, inData && ended ? pathsWritten(d.value, within, holdsOne) : null);
         }
       }
     });
   }
   return [...found.values()];
+}
+
+const MAX_PATHS = 64;
+
+// The path from `value` of each key written inside it, in the order its object lists them, where all
+// that leads to them is plain objects. `null`: they can't all be told that way, or one is gone.
+// `within`: the keys written, by object.
+function pathsWritten(value, within, holdsOne) {
+  const paths = [];
+  const path = [];
+  const above = new Set();
+  const walk = (v) => {
+    v = unwrapProxy(v);
+    const proto = Array.isArray(v) || utilTypes.isProxy(v) ? undefined : Object.getPrototypeOf(v);
+    if (proto === undefined || (proto !== null && Object.getPrototypeOf(proto) !== null) || above.has(v)) return false;
+    if (within.has(v)) {
+      const keys = within.get(v);
+      if (keys === null || ![...keys].every((k) => reflectOwnDescriptor(v, k)?.enumerable)) return false;
+      for (const k of Reflect.ownKeys(v).filter((k) => keys.has(k))) paths.push([...path, k].map(toWellFormed));
+    }
+    if (paths.length > MAX_PATHS) return false;
+    above.add(v);
+    for (const k of Reflect.ownKeys(v)) {
+      const d = reflectOwnDescriptor(v, k);
+      if (d === undefined || !("value" in d) || !holdsOne(d.value)) continue;
+      if (typeof k !== "string") return false;
+      path.push(k);
+      if (!walk(d.value)) return false;
+      path.pop();
+    }
+    above.delete(v);
+    return true;
+  };
+  return walk(value) ? paths : null;
 }
 
 function noteWrite(target, key) {
@@ -3829,6 +4088,28 @@ function withUnsteadyLists(renders) {
     return lent !== undefined && ((lent.kept && lent.version > 0) || !sameOrder(list, lent.now));
   };
   return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
+}
+
+// Every list a function gave, with the order it was in then, and those it gave again, which the
+// config keeps. A page may show one in a loop, with no link for `lentCall` to follow it by.
+const listsGivenOnce = new WeakMap();
+const listsGivenAgain = new Map();
+let listsGivenChanged = false;
+
+function noteListGiven(list) {
+  const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
+  if (order === undefined) {
+    listsGivenOnce.set(list, list.slice());
+    return;
+  }
+  listsGivenChanged ||= !sameOrder(list, order);
+  listsGivenAgain.set(list, order);
+}
+
+// Whether a list the config keeps has changed, as far as the orders it was given in and is in now
+// show.
+function keptListChanged() {
+  return listsGivenChanged || [...listsGivenAgain].some(([list, order]) => !sameOrder(list, order));
 }
 
 // The object itself, not a copy: what the call writes to it lands where 11ty's writes land,
@@ -8512,6 +8793,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
+    // One the call took from the call before it in the expression is only passed on.
+    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -9449,11 +9732,41 @@ function callReply(r) {
 
 // --- The request loop. ---
 
+// The traps Brrrty sent for `data`, and its marks for what 11ty 2.x hides: a paginated page's key
+// that computed data set over the template's is made non-enumerable (see `computed::HIDDEN_MARK`).
+// Gives the keys that a new value set there would hide.
+function setTraps(data, traps) {
+  let under = null;
+  for (const [k, why] of traps || []) {
+    if (why === "\0hidden") hideKey(data, k);
+    else if (why === "\0under") (under ??= new Set()).add(k);
+    else trapKey(data, k, why);
+  }
+  return under;
+}
+
+function hideKey(data, k) {
+  if (hasOwn.call(data, k)) defineProperty(data, k, { enumerable: false });
+}
+
+// A computed value, set on the page's data. `lodash.set` leaves a value that is equal where it is,
+// which hides nothing.
+function setOnPage(p, key, value) {
+  const under = p.under?.has(key) === true;
+  const held = under ? ownDescriptor(p.data, key) : undefined;
+  ownPath(p.data, key);
+  lodashSet(p.data, key, value);
+  if (!under) return;
+  const next = unwrapProxy(value);
+  const old = held !== undefined && "value" in held ? unwrapProxy(held.value) : held;
+  if (old !== next && !(Number.isNaN(old) && Number.isNaN(next))) hideKey(p.data, key);
+}
+
 // The steps of a page with computed data. None waits where the site's function gives nothing to
 // wait for, so that `quickCall` answers them in one turn.
 function pageOpen(req) {
   const data = fromWire(req.data);
-  for (const [k, why] of req.traps || []) trapKey(data, k, why);
+  const under = setTraps(data, req.traps);
   // The computed names the template's data doesn't have: on a
   // paginated page their values are the values themselves.
   const same = [];
@@ -9469,15 +9782,14 @@ function pageOpen(req) {
     }
   }
   // Brrrty numbers the pages, so a replay's are the first run's.
-  pages.set(req.page, { data, view: rootView(data, (req.defaults || []).length ? same : null) });
+  pages.set(req.page, { data, under, view: rootView(data, (req.defaults || []).length ? same : null) });
   return { ok: null };
 }
 
 function pageSet(req) {
   const p = getPage(req.page);
   if (throughList(p.data, req.key)) return { refused: `computed key \`${req.key}\` would be set inside a list, which Brrrty doesn't do` };
-  ownPath(p.data, req.key);
-  lodashSet(p.data, req.key, fromWire(req.value));
+  setOnPage(p, req.key, fromWire(req.value));
   return { ok: null };
 }
 
@@ -9615,8 +9927,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     const held = ownDescriptor(p.data, req.set);
     if (isObject(r.value) && held !== undefined && "value" in held && unwrapProxy(held.value) === r.value) kept = true;
     if (throughList(p.data, req.set)) return without({ refused: `computed key \`${req.set}\` would be set inside a list, which Brrrty doesn't do` });
-    ownPath(p.data, req.set);
-    lodashSet(p.data, req.set, r.value);
+    setOnPage(p, req.set, r.value);
   }
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
@@ -9926,7 +10237,7 @@ async function handle(req) {
     }
     case "filesWritten": {
       await filesWritten();
-      return { ok: null };
+      return { ok: null, made: indexesMade(), stamps: [...indexes.stamps].map(([p, at]) => [p, ...at]) };
     }
     case "hideFiles": {
       fileMisses.hide = new Map(req.missed);
@@ -9986,6 +10297,7 @@ async function handle(req) {
       }
       if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: ${strictified.size} files run as strict (${replaying ? "replay" : "worker"})\n`);
       loadHandles = handles.length;
+      if (req.compares === true) noteBeforeRenders();
       beginImages();
       return { ok: null, handles: handles.length, changed, protos, protoFile, exports: exportsMode, walks: unprovable };
     }
@@ -10109,8 +10421,15 @@ async function handle(req) {
       dropSeen(req.why);
       return { okText: "null" };
     }
+    case "noted":
+      return { ok: await notedNow(req.of) };
+    case "unsureAfter":
+      unsureAfter(req.of);
+      return { ok: null };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
+    case "keptListsChange":
+      return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
@@ -10179,7 +10498,7 @@ async function handle(req) {
       const t = templates[req.template];
       if (!t) throw new Error(`no template ${req.template}`);
       const data = fromWire(req.data);
-      for (const [k, why] of req.traps || []) trapKey(data, k, why);
+      setTraps(data, req.traps);
       const first = req.first === undefined ? undefined : fromWire(req.first);
       return renderTemplate(t, data, first, req.follows === true, req.left);
     }
@@ -10266,6 +10585,29 @@ function handleLine(line) {
 // A line that brings a value to hold as text: the text isn't read.
 const HELD_LINE = /^\{"op":"held","key":(\d+),"v":/;
 
+// The replay check needs nothing more (`Worker::over`): the lines not yet run are left out. What
+// runs goes on to its end, as it may be writing a file.
+function leaveOut() {
+  lines = [];
+  nextLine = 0;
+  queued = 0;
+}
+
+// The replay check sends its requests ahead of their replies. Those that never wait would run one
+// after another without a look at stdin, where Brrrty may say that they are of no use any more. So
+// from time to time Node takes a turn between two of them, as the build's own does after each.
+const TURN_MS = 20;
+let turnedAt = 0;
+function turnIsDue() {
+  return REPLAY_ROLE && rawNow() - turnedAt > TURN_MS;
+}
+function takeTurn() {
+  realSetImmediate(() => {
+    turnedAt = rawNow();
+    runNext();
+  });
+}
+
 // Runs the next line. Each has a turn of its own, after everything the one before it left ready
 // to run has run: a request that runs beside others has then started.
 function runNext() {
@@ -10273,6 +10615,10 @@ function runNext() {
     lines = [];
     nextLine = 0;
     running = false;
+    return;
+  }
+  if (turnIsDue()) {
+    takeTurn();
     return;
   }
   const line = lines[nextLine];
@@ -10676,6 +11022,7 @@ recordImageBuiltIns();
       from = nl + 1;
       // An answer is for a request that is running: it doesn't queue.
       if (line.startsWith('{"op":"answer",')) takeLaterAnswer(line);
+      else if (line === '{"op":"over"}') leaveOut();
       else if (line.length) handleLine(line);
     }
     if (from < chunk.length) pieces.push(from === 0 ? chunk : chunk.subarray(from));

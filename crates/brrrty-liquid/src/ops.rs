@@ -68,7 +68,7 @@ fn empty_equals(other: &Val) -> bool {
     match other.to_value() {
         Value::String(s) => s.is_empty(),
         Value::Array(a) => a.is_empty(),
-        Value::Object(o) => o.is_empty(),
+        Value::Object(o) => brrrty_js::traps::is_empty(&o),
         // `Object.keys(map)` is empty.
         Value::Map(_) => true,
         // `Object.keys(date)` is empty, and so is a function's.
@@ -292,10 +292,7 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
         });
     }
     let name = key.to_js_string();
-    let mut own = own_property(v, &name);
-    if let Value::Object(o) = v {
-        own = brrrty_js::traps::read(o, &name, own);
-    }
+    let own = own_property(v, &name);
     // LiquidJS calls a function it reads, with the object as `this`, and
     // awaits what it returns.
     if let Some(Value::Function(h)) = own {
@@ -336,7 +333,7 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
                 Some(Value::String(String::from_utf16_lossy(&[unit]).into()))
             }
         },
-        Value::Object(o) => o.get(key).cloned(),
+        Value::Object(o) => brrrty_js::traps::get(o, key),
         // A function's own `name` and `length`: JavaScript's to say.
         Value::Function(_) => {
             brrrty_js::functions::used_as_value("reads a property of");
