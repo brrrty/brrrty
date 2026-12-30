@@ -3535,14 +3535,21 @@ fn a_computed_function_reads_the_collections_after_they_are_built() {
     assert_eq!(written(&t, "b/index.html").as_deref(), Some("b"));
 }
 
+/// Before what [`refused_computed`] maps the notes to: has the function wait first.
+const TIMER: &str = "/* waits */";
+
 /// A refused build: exit 1, no page, and the refusal text names `want`.
 fn refused_computed(body: &str, want: &str) {
+    let (wait, body) = match body.strip_prefix(TIMER) {
+        Some(body) => ("await new Promise((r) => setTimeout(r, 1)); ", body),
+        None => ("", body),
+    };
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
             "src/_data/eleventyComputed.js",
             &format!(
-                "module.exports = {{ graph: async (data) => JSON.stringify(data.collections.note.map(v => {body})) }};"
+                "module.exports = {{ graph: async (data) => {{ {wait}return JSON.stringify(data.collections.note.map(v => {body})); }} }};"
             ),
         ),
         ("src/a.njk", "---\ntags: note\n---\n{{ graph }}"),
@@ -3609,8 +3616,9 @@ fn a_computed_function_copying_or_reading_a_late_key_of_an_items_data_is_refused
     if !has_node() {
         return;
     }
-    // A late key's value is one Brrrty doesn't have: reading, copying or
-    // listing it refuses, as before.
+    // Once the function has waited for a timer, the late key's value is one
+    // Brrrty doesn't have: reading, copying or listing it refuses. (Before
+    // that it is `""`: see `js_late_keys.rs`.)
     let late = "reads `graph` of another page's `data`";
     for body in [
         "!!v.data.graph",
@@ -3628,7 +3636,7 @@ fn a_computed_function_copying_or_reading_a_late_key_of_an_items_data_is_refused
         "(() => { const r = []; for (const k in v.data) if (k === 'graph') r.push(!!v.data[k]); return r; })()",
         "Object.keys(v.data).filter(k => k === 'graph').map(k => !!v.data[k])",
     ] {
-        refused_computed(body, late);
+        refused_computed(&format!("{TIMER}{body}"), late);
     }
 }
 
@@ -3663,7 +3671,7 @@ fn a_computed_function_reading_another_pages_late_value_is_refused() {
         ("brrrty.config.rhai", ON),
         (
             "src/_data/eleventyComputed.js",
-            "module.exports = { n: (data) => (data.collections.note || []).map(i => i.data.n).join() };",
+            "module.exports = { n: async (data) => { await new Promise((r) => setTimeout(r, 1)); return (data.collections.note || []).map(i => i.data.n).join(); } };",
         ),
         ("src/a.njk", "---\ntags: note\n---\n{{ n }}"),
         ("src/b.njk", "---\ntags: note\n---\nb"),
