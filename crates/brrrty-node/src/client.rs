@@ -5691,19 +5691,19 @@ fn read_frames_to(
             None if !decode_ok && kind != "q" => {
                 parse_head(body.as_bytes()).map(|head| (head, None))
             }
-            None if let Some((head, ok)) = plain_reply(body.as_bytes()) => {
-                parse_reply(&head).map(|head| (head, Some(ok)))
-            }
-            None => parse_reply(body.as_bytes()).map(|mut head| {
-                let value = head.as_object_mut().and_then(|o| o.remove("ok"));
-                let ok = match plain.take() {
-                    Some(text) => Some(Ok(plain_text(text))),
-                    None => value.as_ref().map(|v| {
-                        decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
-                    }),
-                };
-                (head, ok)
-            }),
+            None => match plain_reply(body.as_bytes()) {
+                Some((head, ok)) => parse_reply(&head).map(|head| (head, Some(ok))),
+                None => parse_reply(body.as_bytes()).map(|mut head| {
+                    let value = head.as_object_mut().and_then(|o| o.remove("ok"));
+                    let ok = match plain.take() {
+                        Some(text) => Some(Ok(plain_text(text))),
+                        None => value.as_ref().map(|v| {
+                            decode_with(v, &refs.read().unwrap_or_else(|e| e.into_inner()), &pieces)
+                        }),
+                    };
+                    (head, ok)
+                }),
+            },
         };
         if let (BodyAt::Here(_, Some(slot)), Ok((head, ok))) = (body_at, &read) {
             large.insert(slot, Large::new(&body, head, ok));

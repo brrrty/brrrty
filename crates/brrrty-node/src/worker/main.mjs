@@ -3484,6 +3484,23 @@ function noteDataPassed(values) {
   if ( values.some((v) => isObject(v) && (rootOfData.has(unwrapProxy(v)) || walkObjects(v, isItem)))) S().itemKeys.add("\0every");
 }
 
+// Whether `o` is a typed array (an image's bytes, say) with nothing on it but its numbers. Listing its
+// keys makes a text of each index, a second for each megabyte, so what Node prints of it tells:
+// with a property of the site's on it, that isn't what a new one of the same bytes gives.
+const inspectBytes = util.inspect;
+const BYTES_ONLY = { customInspect: false, showHidden: true, maxArrayLength: 0, depth: 0 };
+const MANY_BYTES = 1024;
+function onlyBytes(o) {
+  if (!utilTypes.isTypedArray(o) || o.length < MANY_BYTES) return false;
+  try {
+    const { buffer, byteOffset, length } = o;
+    const bare = Buffer.isBuffer(o) ? Buffer.from(buffer, byteOffset, length) : new o.constructor(buffer, byteOffset, length);
+    return Object.getPrototypeOf(bare) === Object.getPrototypeOf(o) && inspectBytes(o, BYTES_ONLY) === inspectBytes(bare, BYTES_ONLY);
+  } catch {
+    return false;
+  }
+}
+
 // What is in `v`, itself first, not going into collection items. `each` may return true to stop.
 function walkObjects(v, each) {
   const seen = new Set();
@@ -3493,7 +3510,7 @@ function walkObjects(v, each) {
     if (!isObject(o) || seen.has(o) || utilTypes.isProxy(o)) continue;
     seen.add(o);
     if (each(o) === true) return true;
-    if (isItem(o)) continue;
+    if (isItem(o) || onlyBytes(o)) continue;
     for (const k of Reflect.ownKeys(o)) {
       const d = openDescriptor(o, k);
       if (d !== undefined && "value" in d && isObject(d.value)) todo.push(d.value);
