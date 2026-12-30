@@ -43,20 +43,21 @@ pub fn from_files(
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    version_of(PACKAGE, lock, installed, package)
+    version_of(PACKAGE, json(lock).as_ref(), installed, package)
+}
+
+fn json(text: Option<&str>) -> Option<serde_json::Value> {
+    serde_json::from_str(text?.trim_start_matches('\u{feff}')).ok()
 }
 
 /// [`from_files`] for the package `name`.
 fn version_of(
     name: &str,
-    lock: Option<&str>,
+    lock: Option<&serde_json::Value>,
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    let json = |t: Option<&str>| -> Option<serde_json::Value> {
-        serde_json::from_str(t?.trim_start_matches('\u{feff}')).ok()
-    };
-    if let Some(lock) = json(lock) {
+    if let Some(lock) = lock {
         let v = lock["packages"][format!("node_modules/{name}")]["version"]
             .as_str()
             .or_else(|| lock["dependencies"][name]["version"].as_str());
@@ -98,17 +99,27 @@ fn read(root: &Path, name: &str) -> Option<String> {
 
 /// The version the site in `root` installs, as far as its files say.
 pub fn installed(root: &Path) -> Option<String> {
-    installed_package(root, PACKAGE)
+    let [version] = installed_packages(root, [PACKAGE]);
+    version
 }
 
-/// [`installed`] for the package `name`.
-pub(crate) fn installed_package(root: &Path, name: &str) -> Option<String> {
-    version_of(
-        name,
-        read(root, "package-lock.json").as_deref(),
-        read(root, &format!("node_modules/{name}/package.json")).as_deref(),
-        read(root, "package.json").as_deref(),
-    )
+/// [`installed`] for each of the packages `names`. The lockfile, which may take milliseconds to
+/// parse, is read once.
+pub(crate) fn installed_packages<const N: usize>(
+    root: &Path,
+    names: [&str; N],
+) -> [Option<String>; N] {
+    let lock = json(read(root, "package-lock.json").as_deref());
+    let package = read(root, "package.json");
+    names.map(|name| {
+        let installed = read(root, &format!("node_modules/{name}/package.json"));
+        version_of(
+            name,
+            lock.as_ref(),
+            installed.as_deref(),
+            package.as_deref(),
+        )
+    })
 }
 
 /// The version `brrrty init` recorded in the config `src`, and its line.
