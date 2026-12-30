@@ -8143,7 +8143,7 @@ function addExportsToBundles(inst, url) {
     const key = managers[name].getBundleExportKey?.();
     if (!key || !inst[key]) continue;
     const value = inst[key];
-    const add = (code, bucket) => askFilter(`bundle:${name}`, [code, bucket, url]);
+    const add = (code, bucket) => managers[name].addToPage(url, code, bucket);
     if (typeof value === "string") {
       add(value, undefined);
     } else if (typeof value === "object") {

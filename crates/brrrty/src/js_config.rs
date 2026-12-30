@@ -348,10 +348,13 @@ pub fn apply(
                 .is_some_and(|o| matches!(get(o, key), Some(Value::Bool(true))))
         };
         bundle.v1 = flag("v1");
-        bundle.manager_unread = flag("unread");
-        bundle.tag_unread = flag("tagUnread");
+        bundle.reads = match (flag("unread"), flag("tagUnread")) {
+            (false, _) => brrrty_core::BundleReads::All,
+            (true, false) => brrrty_core::BundleReads::Tag,
+            (true, true) => brrrty_core::BundleReads::Nothing,
+        };
         // Read from bundle 1.x's lists, the manager's `transforms` never run.
-        if !bundle.manager_unread {
+        if bundle.reads == brrrty_core::BundleReads::All {
             bundle.transform = bundle_transform(v, &name, &shown, config);
         }
         config.js_bundles.push(bundle);

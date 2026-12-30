@@ -18,7 +18,7 @@
 //!
 //! Bundle 1.x (eleventy-plugin-webc 0.11 adds it) keeps lists of its own, and its `getBundle` and
 //! tags replace those of the config's `addBundle`, which then only turns the pruning on: see
-//! `JsBundle::manager_unread`.
+//! [`BundleReads`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use brrrty_js::{FilterFn, Value};
 use brrrty_nunjucks::Engine;
 use sha2::{Digest, Sha256};
 
-use crate::options::{BundleTransform, JsBundle};
+use crate::options::{BundleReads, BundleTransform, JsBundle};
 
 use super::rss::posthtml::{self, Element, Node, js_space};
 
@@ -189,7 +189,7 @@ pub enum Swap {
 
 impl Swap {
     fn of(b: &JsBundle) -> Swap {
-        if b.manager_unread {
+        if b.reads != BundleReads::All {
             // What is printed is bundle 1.x's, swapped before the posthtml pass.
             Swap::Now
         } else if b.delayed {
@@ -212,9 +212,7 @@ struct Spec {
     swap: Swap,
     /// From eleventy-plugin-bundle 1.x (see `JsBundle::v1`).
     v1: bool,
-    /// See `JsBundle::manager_unread` and `JsBundle::tag_unread`.
-    manager_unread: bool,
-    tag_unread: bool,
+    reads: BundleReads,
     transform: Option<BundleTransform>,
 }
 
@@ -227,6 +225,47 @@ enum Part<'h, 's> {
         buckets: &'h str,
         code: String,
     },
+}
+
+/// Who adds code to a bundle: 11ty may keep the two apart (see [`BundleReads`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// The bundle's paired tag, called by a template or from JavaScript.
+    Tag,
+    /// 11ty's bundle manager: `addToPage`, a selector's elements, a template's `bundle` export.
+    Manager,
+}
+
+/// A bundle's lists, open to one [`Source`] that `getBundle` prints. Only
+/// [`Bundles::open`] makes one, and it is the only way to add code.
+struct Lists<'b> {
+    bundles: &'b Bundles,
+    name: &'b str,
+}
+
+impl Lists<'_> {
+    /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim. Blank code
+    /// still makes the page's bucket, so a bundle's file then runs its transforms; no code at
+    /// all (an empty string) doesn't.
+    fn add(&self, url: &str, bucket: &str, code: &str) {
+        if !code.is_empty() {
+            self.add_all(url, buckets(bucket), &[code.trim().to_string()]);
+        }
+    }
+
+    /// Adds each of `codes`, trimmed already, to each of `buckets`.
+    fn add_all(&self, url: &str, buckets: Vec<String>, codes: &[String]) {
+        let by = self.bundles.adder(url);
+        let mut pages = self.bundles.pages.lock().unwrap();
+        let page = pages.entry(url.to_string()).or_default();
+        for bucket in buckets {
+            let list = page.entry((self.name.to_string(), bucket)).or_default();
+            list.add("", by);
+            for code in codes {
+                list.add(code, by);
+            }
+        }
+    }
 }
 
 /// The code the pages being rendered have collected, by page url, then bundle and bucket.
@@ -534,8 +573,7 @@ impl Bundles {
                         .unwrap_or_default(),
                     swap: Swap::of(b),
                     v1: b.v1,
-                    manager_unread: b.manager_unread,
-                    tag_unread: b.tag_unread,
+                    reads: b.reads,
                     transform: b.transform.clone(),
                 })
                 .collect(),
@@ -632,6 +670,28 @@ impl Bundles {
         self.specs.iter().find(|s| s.name == name)
     }
 
+    /// The lists of the bundle `name`, for `source` to add to. `None` when `getBundle` never
+    /// prints what `source` adds (or there is no such bundle): the code is to be dropped.
+    fn open(&self, name: &str, source: Source) -> Option<Lists<'_>> {
+        let spec = self.spec(name)?;
+        let read = match spec.reads {
+            BundleReads::All => true,
+            BundleReads::Tag => source == Source::Tag,
+            BundleReads::Nothing => false,
+        };
+        read.then_some(Lists {
+            bundles: self,
+            name: &spec.name,
+        })
+    }
+
+    /// The bundle's paired tag ran, with `code` in it.
+    fn add_tag(&self, url: &str, name: &str, bucket: &str, code: &str) {
+        if let Some(lists) = self.open(name, Source::Tag) {
+            lists.add(url, bucket, code);
+        }
+    }
+
     /// Whether any bundle swaps later than `stage`.
     fn waits_after(&self, stage: Swap) -> bool {
         self.specs.iter().any(|s| s.swap > stage)
@@ -648,7 +708,7 @@ impl Bundles {
                     Value::String(s) => s.to_string(),
                     other => other.to_js_string(),
                 };
-                me.add(url, &n, &bucket, code);
+                me.add_tag(&url, &n, &bucket, &code);
                 Ok(Value::String("".into()))
             });
             engine.register_shortcode(&spec.name, true, f);
@@ -678,7 +738,7 @@ impl Bundles {
                     None => String::new(),
                 };
                 let bucket = bucket(args.get(1..).unwrap_or(&[]), true, &format!("{{% {n} %}}"))?;
-                me.add(url, &n, &bucket, code);
+                me.add_tag(&url, &n, &bucket, &code);
                 Ok(Value::String("".into()))
             });
             engine.register_shortcode(&spec.name, true, f);
@@ -712,12 +772,12 @@ impl Bundles {
         }
         for (name, default, named) in [("css", &r.css, "css"), ("js", &r.js, "js")] {
             for code in default {
-                self.add(url.to_string(), name, "default", code.clone());
+                self.add_tag(url, name, "default", code);
             }
             if let Some(buckets) = r.buckets.get(named) {
                 for (bucket, codes) in buckets {
                     for code in codes {
-                        self.add(url.to_string(), name, bucket, code.clone());
+                        self.add_tag(url, name, bucket, code);
                     }
                 }
             }
@@ -745,12 +805,12 @@ impl Bundles {
                 "`{name}` needs the page's URL as its third argument"
             ));
         };
-        self.add(url.to_string(), name, &bucket, code);
+        self.add_tag(url, name, &bucket, &code);
         Ok(())
     }
 
     /// `getBundleManagers()[name].addToPage(url, code, bucket)` called from the site's
-    /// JavaScript; the worker has already made `codes` and `buckets` lists, as 11ty's
+    /// JavaScript, or for a template's `bundle` export; the worker has already made `codes` and `buckets` lists, as 11ty's
     /// `CodeManager` does. Only for the page being rendered: pages render in parallel, so code
     /// for another one could arrive after it is written.
     pub fn add_to_page(&self, name: &str, args: &[Value]) -> Result<(), String> {
@@ -763,10 +823,9 @@ impl Bundles {
         let Value::String(url) = url else {
             return Ok(());
         };
-        // Nothing prints this manager's lists: see `JsBundle::manager_unread`.
-        if self.spec(name).is_some_and(|s| s.manager_unread) {
+        let Some(lists) = self.open(name, Source::Manager) else {
             return Ok(());
-        }
+        };
         let current = ADDING
             .with(|a| a.borrow().clone())
             .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
@@ -780,38 +839,9 @@ impl Bundles {
                 "calls `getBundleManagers().{name}.addToPage()` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
             ));
         }
-        let by = self.adder(url);
-        let mut pages = self.pages.lock().unwrap();
-        let page = pages.entry(url.to_string()).or_default();
-        for bucket in buckets.iter() {
-            let list = page
-                .entry((name.to_string(), bucket.to_js_string()))
-                .or_default();
-            list.add("", by);
-            for code in codes.iter() {
-                list.add(&code.to_js_string(), by);
-            }
-        }
+        let texts = |list: &[Value]| list.iter().map(Value::to_js_string).collect::<Vec<_>>();
+        lists.add_all(url, texts(buckets), &texts(codes));
         Ok(())
-    }
-
-    /// 11ty trims on add, drops what's left empty, and de-duplicates on the trim. Blank code
-    /// still makes the page's bucket (`addToPage`), so a bundle's file then runs its transforms.
-    fn add(&self, url: String, name: &str, bucket: &str, code: String) {
-        if self.spec(name).is_some_and(|s| s.tag_unread) {
-            return;
-        }
-        if code.is_empty() {
-            return;
-        }
-        let code = code.trim().to_string();
-        let by = self.adder(&url);
-        let mut pages = self.pages.lock().unwrap();
-        let page = pages.entry(url).or_default();
-        for b in buckets(bucket) {
-            let list = page.entry((name.to_string(), b)).or_default();
-            list.add(&code, by);
-        }
     }
 
     fn placeholder(&self, file: bool, kind: &str, bucket: &str) -> Result<Value, String> {
@@ -922,9 +952,11 @@ impl Bundles {
                     }
                     PluckOf::Moves => {
                         let bucket = attr(e, "eleventy:bucket").unwrap_or("default").to_string();
-                        for c in e.content.iter().filter(|_| !spec.manager_unread) {
-                            if let Node::Text(t) = c {
-                                self.add(url.to_string(), &spec.name, &bucket, t.clone());
+                        if let Some(lists) = self.open(&spec.name, Source::Manager) {
+                            for c in &e.content {
+                                if let Node::Text(t) = c {
+                                    lists.add(url, &bucket, t);
+                                }
                             }
                         }
                         return false;

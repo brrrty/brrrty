@@ -1148,6 +1148,18 @@ impl std::fmt::Debug for JsPosthtml {
     }
 }
 
+/// Which code added to a bundle `getBundle` prints. Not all of it where 11ty has two sets of lists
+/// of one name: a manager's (`addBundle`), and those of bundle 1.x, which `getBundle` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleReads {
+    All,
+    /// The `{% name %}` tag's, which is 1.x's. What the manager collects (its `selector`,
+    /// `addToPage`, a template's `bundle` export) is never printed.
+    Tag,
+    /// Nothing: the tag was added after 1.x's, so it collects into the manager too.
+    Nothing,
+}
+
 /// A bundle the JS config added with `addBundle(name, options)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsBundle {
@@ -1167,12 +1179,8 @@ pub struct JsBundle {
     /// with 11ty: nothing is pruned or plucked for it, and a page with only these bundles gets
     /// no posthtml pass of the bundles'.
     pub v1: bool,
-    /// `getBundle` reads bundle 1.x's lists, though 11ty also has a manager of this name (from
-    /// `addBundle`): what the manager's `selector` or `addToPage` collects is never printed.
-    pub manager_unread: bool,
-    /// The same, for the `{% name %}` tag: it was added after 1.x's, so it collects into the
-    /// manager that nothing prints.
-    pub tag_unread: bool,
+    /// Whose code `getBundle` prints.
+    pub reads: BundleReads,
     /// `transforms`: run over the bundle's code each time it is printed or written to a file.
     pub transform: Option<BundleTransform>,
 }
@@ -1210,8 +1218,7 @@ impl JsBundle {
             hoist: true,
             delayed: false,
             v1: false,
-            manager_unread: false,
-            tag_unread: false,
+            reads: BundleReads::All,
             transform: None,
         }
     }
