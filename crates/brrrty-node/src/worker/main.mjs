@@ -46,8 +46,12 @@ if (process.env.BRRRTY_COMPILE_CACHE) {
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
 // serves every request that runs alone, and the worker's own code outside any.
+let turns = 0;
 function freshState() {
   return {
+    // Tells the calls Brrrty makes apart, where the state object doesn't: requests that run alone
+    // share the base one, and each gets a number of its own (see `beginRequest`).
+    turn: ++turns,
     mentionedMade: false,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
@@ -4465,50 +4469,44 @@ function withUnsteadyLists(renders) {
   return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
 }
 
-// Every list a function gave, with the order it was in then, and those it gave again, which the
-// config keeps. A page may show one in a loop, with no link for `lentCall` to follow it by.
+// Every list a function gave, with the order it was in then and the call Brrrty made that it was
+// given in, and those that another call gave again, which the config keeps. A page may show one in
+// a loop, with no link for `lentCall` to follow it by.
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
 let listsWereGiven = false;
 
-function noteListGiven(list) {
+// Notes a list that a function of the config, or one of a page, gave: the only place that says what
+// "given again" means. One call may give a new list several times: a filter gives it to the computed
+// function that called it, which returns it. `passedIn`: the caller had the list already.
+function noteListGiven(list, passedIn = false) {
   listsWereGiven = true;
-  const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
-  if (order === undefined) {
-    listsGivenOnce.set(list, list.slice());
+  const { turn } = S();
+  const first = listsGivenOnce.get(list);
+  if (first === undefined) {
+    // The config may keep one that was passed in too, from here on.
+    listsGivenOnce.set(list, { order: list.slice(), turn });
     return;
   }
+  const again = listsGivenAgain.get(list);
+  if (passedIn || (again === undefined && first.turn === turn)) return;
+  const order = again ?? first.order;
   listsGivenChanged ||= !sameOrder(list, order);
   listsGivenAgain.set(list, order);
 }
 
-// The lists the config's functions gave since the outermost one now running was called by site code.
-let givenInside = null;
-
 // A `.11ty.js` template (or a permalink or computed function) calls the config's functions itself,
-// outside `runOnce`: the list one gives is noted the same way (#1448). Not given again: a list the
-// caller passed in, and one that another function called inside this one has just given.
+// outside `runOnce`: the list one gives is noted the same way (#1448).
 //
 // A promise is handed on as it is, and the list it gives isn't noted: one derived from it would be
 // another object, settling later, and a `then` on the side would hide a rejection that nothing
 // waits for.
 function callNotingList(fn, self, args) {
-  const outermost = givenInside === null;
-  if (outermost) givenInside = new Set();
-  try {
-    const result = fn.apply(self, args);
-    const list = unwrapProxy(result);
-    if (Array.isArray(list) && !Object.isFrozen(list) && !givenInside.has(list)) {
-      givenInside.add(list);
-      if (!args.some((a) => unwrapProxy(a) === list)) noteListGiven(list);
-      // The config may keep it from here on: this is the order it was first seen in.
-      else if (!listsGivenOnce.has(list)) listsGivenOnce.set(list, list.slice());
-    }
-    return result;
-  } finally {
-    if (outermost) givenInside = null;
-  }
+  const result = fn.apply(self, args);
+  const list = unwrapProxy(result);
+  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+  return result;
 }
 
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
@@ -11683,6 +11681,7 @@ function beginRequest(req, overlapped) {
   if (!calling) clockSeal = loadStart;
   const savedFeed = s.clockFeed;
   if (!calling && Array.isArray(req.feed)) s.clockFeed = feedOf(req.feed);
+  s.turn = ++turns;
   s.mentionedMade = false;
   s.stateFree = false;
   s.imagePass = false;
