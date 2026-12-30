@@ -417,6 +417,65 @@ fn a_kept_date_that_is_only_read_builds() {
     assert_eq!(page(t.path(), "a"), "2024;".repeat(3));
 }
 
+/// An Invalid Date is the same one in every call in 11ty too: a change to it shows in later reads
+/// (`NaN 1970`), whether the call was handed it or kept it from an earlier one.
+#[test]
+fn a_change_to_an_invalid_date_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (filters, body) in [
+        (
+            r#"
+  c.addFilter("mk", () => new Date(NaN));
+  c.addFilter("f", (d) => { const y = d.getUTCFullYear(); d.setTime(0); return y; });
+"#,
+            "{% set z = 'x' | mk %}{{ z | f }} {{ z | f }}",
+        ),
+        (
+            r#"
+  let kept;
+  c.addFilter("mk", () => new Date(NaN));
+  c.addFilter("f", (d) => { if (kept) kept.setTime(0); kept = d; return d.getUTCFullYear(); });
+"#,
+            "{% set z = 'x' | mk %}{% set w = 'y' | mk %}{{ z | f }} {{ w | f }} {{ z | f }}",
+        ),
+        (
+            r#"
+  let kept;
+  c.addFilter("f", function (name) { const d = this.ctx[name]; if (kept) kept.setTime(0); kept = d; return d.getUTCFullYear(); });
+"#,
+            "---\nwhen: !!js/undefined ''\n---\n{{ 'bad' | f }} {{ 'bad' | f }}",
+        ),
+    ] {
+        let t = site(&config(filters), &[("a.njk", body)]);
+        let (o, all) = run(t.path(), &["build"]);
+        assert!(!o.status.success(), "{body}: {all}");
+        assert!(
+            all.contains("changes the data it is given"),
+            "{body}: {all}"
+        );
+    }
+}
+
+/// Reading an Invalid Date changes nothing, and neither does setting it to an invalid time again.
+#[test]
+fn an_invalid_date_that_is_only_read_builds() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"
+  let kept;
+  c.addFilter("mk", () => new Date(NaN));
+  c.addFilter("f", (d) => { if (kept) kept.setTime(NaN); kept = d; return d.getUTCFullYear(); });
+"#;
+    let body = "{% set z = 'x' | mk %}{{ z | f }} {{ z | f }} {{ z | f }}";
+    let t = site(&config(more), &[("a.njk", body)]);
+    let (o, all) = run(t.path(), &["build"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(page(t.path(), "a"), "NaN NaN NaN");
+}
+
 /// How many calls reached Node, and the page, for a page that makes `calls`.
 fn calls_of(config: &str, page_text: &str) -> (u64, String) {
     let t = site(config, &[("a.njk", page_text)]);
