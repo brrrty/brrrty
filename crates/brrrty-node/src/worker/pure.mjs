@@ -660,6 +660,23 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     const t = tokens[k];
     return t !== undefined && t.t === "id" && !isMember(tokens, k) && isOnly(t.v, k, "made");
   };
+  // Which argument `name` is, when it can only be what the call was given there: a plain parameter of
+  // the function, which nothing declares again or assigns. -1 otherwise.
+  group.argumentAt = (name) => {
+    if (decls.filter((d) => d.name === name).length !== 1 || unplaced.has(name) || reassigned.has(name)) return -1;
+    let open = 0;
+    if (first.v === "function") while (tokens[open].v !== "(") open++;
+    else if (first.v !== "(") return first.v === name ? 0 : -1;
+    const close = pureClose(tokens, open);
+    for (let k = open + 1, at = 0, depth = 0; k < close; k++) {
+      const t = tokens[k];
+      if (isOpen(t)) depth++;
+      else if (isClose(t)) depth--;
+      else if (depth === 0 && t.v === "," && t.t === "p") at++;
+      else if (depth === 0 && t.t === "id" && t.v === name && ["(", ","].includes(tokens[k - 1].v)) return at;
+    }
+    return -1;
+  };
   // Whether the `Date` or `Intl` at `k` is used in a form that never reads the clock:
   // `new Date(value)`, `Date.UTC(...)`, `value instanceof Date`, `new Intl.DateTimeFormat(...)`.
   const datesFrom = (k) => {
@@ -1070,7 +1087,9 @@ function harmlessMember(tokens, k, isMade) {
 }
 
 // Whether a call of `fn` may be answered with what the same call gave before, though others came
-// between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not.
+// between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not. Where
+// that depends on the keys it is given, `{ names, keys, not }`: it may only when each argument at
+// `keys` is a text that isn't in `not`.
 // Nothing it does may depend on another call, or be seen by one, so it is asked for the proof of
 // `isPureFunction`. That is about plain arguments; this one is given pages, which hold the site's own
 // objects: none may have code of the site's under a name the function uses.
@@ -1081,15 +1100,28 @@ function repeatable(fn) {
   if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return null;
   try {
     const src = Function.prototype.toString.call(fn).replace(/\bthis\.page\.[A-Za-z_$][\w$]*/g, "0");
+    const group = {};
+    if (!analyzePure(fn, src, harmlessMember, group)) return null;
     // A function in the data is reached by its name, or by going over an object's keys.
-    if (codeKeys.size > 0) {
-      const tokens = pureTokens(src);
-      if (tokens === null || tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+    if (codeKeys.size === 0) return names;
+    const tokens = pureTokens(src);
+    if (tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+    // The arguments it reads a member by.
+    const keys = new Set();
+    for (let k = 1; k < tokens.length; k++) {
+      const [before, t] = [tokens[k - 1], tokens[k]];
+      if (t.t !== "p" || t.v !== "[") continue;
+      if (!(before.t === "x" || (before.t === "id" && !PURE_KEYWORDS.has(before.v)) || (before.t === "p" && (isClose(before) || before.v === "?.")))) continue;
       // (`made[key] = value` only writes.)
-      const writes = (k) => { const after = tokens[pureClose(tokens, k) + 1]; return after !== undefined && after.t === "p" && after.v === "="; };
-      if (tokens.some((t, k) => t.t === "p" && t.v === "[" && k > 0 && !writes(k) && (tokens[k - 1].t === "x" || (tokens[k - 1].t === "id" && !PURE_KEYWORDS.has(tokens[k - 1].v)) || (tokens[k - 1].t === "p" && (isClose(tokens[k - 1]) || tokens[k - 1].v === "?."))))) return null;
+      const close = pureClose(tokens, k);
+      const after = tokens[close + 1];
+      if (after !== undefined && after.t === "p" && after.v === "=") continue;
+      const at = close === k + 2 && tokens[k + 1].t === "id" ? group.argumentAt(tokens[k + 1].v) : -1;
+      if (at < 0) return null;
+      keys.add(at);
     }
-    return analyzePure(fn, src, harmlessMember) ? names : null;
+    if (keys.size === 0) return names;
+    return { names, keys: [...keys], not: [...codeKeys, ...Object.getOwnPropertyNames(Object.prototype), "prototype"] };
   } catch {
     return null;
   }

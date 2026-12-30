@@ -12,7 +12,7 @@ use brrrty_js::by_address::{ByAddress, LARGE, address};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, VarsThis, in_turn};
 use brrrty_js::runtime::{
     Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
-    PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, path_text,
+    PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, ThisReads, path_text,
 };
 use brrrty_js::traps::{Asked, Noted, Trying};
 use brrrty_js::{FnHandle, Value, traps};
@@ -590,7 +590,7 @@ struct PureMemo {
     /// The ids the keys name the large values among the arguments by.
     ids: ContentIds,
     /// What each function asked about reads of its `this` (see [`JsRuntime::reads_of_this`]).
-    of_this: HashMap<FnHandle, Option<Vec<String>>>,
+    of_this: HashMap<FnHandle, Option<Arc<ThisReads>>>,
     /// Which of a template's variables each function asked about reads (see
     /// [`JsRuntime::reads_of_ctx`]).
     of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
@@ -2081,7 +2081,8 @@ impl JsCalls {
         let reads = known.unwrap_or_else(|| {
             let reads = lock(&self.runtime)
                 .as_mut()
-                .and_then(|r| r.reads_of_this(f));
+                .and_then(|r| r.reads_of_this(f))
+                .map(Arc::new);
             lock(&self.pure).of_this.insert(f, reads.clone());
             reads
         });
@@ -2090,7 +2091,17 @@ impl JsCalls {
         };
         let page = base.get("page");
         let of_page = |name: &String| page.map_or(Value::Undefined, |p| p.get(name));
-        let seen: Vec<(String, Value)> = reads?.iter().map(|n| (n.clone(), of_page(n))).collect();
+        let reads = reads?;
+        // A key that could name code of the site's, or be something else than it looks.
+        let named = |&at: &usize| matches!(args.get(at), Some(Value::String(k)) if !reads.not.contains(&**k));
+        if !reads.keys.iter().all(named) {
+            return None;
+        }
+        let seen: Vec<(String, Value)> = reads
+            .names
+            .iter()
+            .map(|n| (n.clone(), of_page(n)))
+            .collect();
         let mut held = args.to_vec();
         held.extend(seen.iter().map(|(_, v)| v.clone()));
         let this = seen
