@@ -180,3 +180,223 @@ fn url_transforms_a_handler_adds_apply() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(page(&t, "index.html"), "/changed/");
 }
+
+const INIT_EVENTS: [&str; 3] = [
+    "eleventy.config",
+    "eleventy.extensionmap",
+    "eleventy.directories",
+];
+
+/// A site whose config runs `early`, then `late` in a handler of `event`.
+fn late(
+    event: &str,
+    early: &str,
+    late: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        "module.exports = (c) => {{\n{early}\nc.on(\"{event}\", () => {{\n{late}\n}});\n}};"
+    );
+    let mut all = vec![("eleventy.config.js", config.as_str())];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = build(t.path());
+    (t, o)
+}
+
+/// 11ty keeps `dataExtensions` as the same `Map`.
+#[test]
+fn a_data_extension_an_init_handler_adds_is_read() {
+    if !has_node() {
+        return;
+    }
+    for event in INIT_EVENTS {
+        let (t, o) = late(
+            event,
+            "",
+            r#"c.addDataExtension("txt2", (s) => ({ v: s.trim() }));"#,
+            &[("_data/d.txt2", "value\n"), ("index.njk", "[{{ d.v }}]")],
+        );
+        assert!(o.status.success(), "{event}: {}", text(&o));
+        assert_eq!(page(&t, "index.html"), "[value]", "{event}");
+        assert!(!text(&o).contains("does nothing"), "{}", text(&o));
+    }
+}
+
+/// 11ty keeps `extensionMap` as the same `Set`, and reads it once, between the first two events.
+#[test]
+fn an_extension_is_a_template_only_when_the_eleventy_config_handler_adds_it() {
+    if !has_node() {
+        return;
+    }
+    let add = r#"c.addExtension("foo", { compile: (s) => () => "foo " + s });"#;
+    let formats = r#"c.setTemplateFormats(["njk", "foo"]);"#;
+    let files = [("f.foo", "body"), ("index.njk", "i")];
+    for event in INIT_EVENTS.iter().chain(&["eleventy.before"]) {
+        let (t, o) = late(event, formats, add, &files);
+        assert!(o.status.success(), "{event}: {}", text(&o));
+        let init = *event != "eleventy.before";
+        if *event == "eleventy.config" {
+            assert_eq!(page(&t, "f/index.html"), "foo body");
+            assert!(!text(&o).contains("does nothing"), "{}", text(&o));
+        } else {
+            assert_eq!(page(&t, "f.foo"), "body", "{event}");
+            assert!(!t.path().join("_site/f/index.html").exists(), "{event}");
+            assert_eq!(text(&o).contains("`addExtension`"), init, "{}", text(&o));
+        }
+    }
+    // The format itself is not read any more.
+    let both = format!("{add} c.addTemplateFormats(\"foo\");");
+    let (t, o) = late("eleventy.config", "", &both, &files);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!t.path().join("_site/f/index.html").exists());
+    assert!(!t.path().join("_site/f.foo").exists());
+}
+
+/// 11ty reads the `Set` again for the engine of a format it already has, so there a late one
+/// does replace it, which Brrrty doesn't do at any time.
+#[test]
+fn a_built_in_format_replaced_late_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for event in ["eleventy.extensionmap", "eleventy.before"] {
+        let (_t, o) = late(
+            event,
+            "",
+            r#"c.addExtension("njk", { compile: (s) => () => "over " + s });"#,
+            &[("index.njk", "i")],
+        );
+        assert!(!o.status.success(), "{event}: {}", text(&o));
+        assert!(text(&o).contains("addExtension"), "{event}: {}", text(&o));
+    }
+}
+
+/// 11ty keeps the list of an engine's amendments when the config made one.
+#[test]
+fn a_late_amendment_runs_only_after_an_earlier_one() {
+    if !has_node() {
+        return;
+    }
+    let library = r#"const lib = { disable() {}, set() {}, tag: "", render(s) { return this.tag + s; } };
+c.setLibrary("md", lib);"#;
+    let amended = format!("{library}\nc.amendLibrary(\"md\", (l) => {{ l.tag += \"early \"; }});");
+    let add = r#"c.amendLibrary("MD", (l) => { l.tag += "late "; });"#;
+    let files = [("index.md", "x")];
+    for event in INIT_EVENTS.iter().chain(&["eleventy.before"]) {
+        let (t, o) = late(event, &amended, add, &files);
+        assert!(o.status.success(), "{event}: {}", text(&o));
+        assert_eq!(page(&t, "index.html"), "early late x", "{event}");
+        assert!(!text(&o).contains("does nothing"), "{}", text(&o));
+    }
+    let (t, o) = late("eleventy.config", library, &format!("{add}\n{add}"), &files);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "x");
+    assert!(text(&o).contains("`amendLibrary`"), "{}", text(&o));
+    // With no library of its own, the site needs no `markdown-it` for an amendment 11ty ignores.
+    let (t, o) = late("eleventy.config", "", add, &files);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html").trim(), "<p>x</p>");
+}
+
+/// What decides is when the method is called, not when the config took it.
+#[test]
+fn a_method_the_config_took_before_is_late_when_called_late() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = late(
+        "eleventy.config",
+        r#"const add = c.addTransform.bind(c);
+const { addFilter } = c;
+addFilter("uni", () => "early");"#,
+        r#"add("late", (h) => h + "[late]"); addFilter("uni", () => "late");"#,
+        &[("index.njk", "{{ 1 | uni }}")],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "early");
+    let out = text(&o);
+    assert!(out.contains("`addTransform`, `addFilter`"), "{out}");
+}
+
+/// 11ty 3 queues a late plugin and never runs it, but an `immediate` one; 11ty 2 runs both.
+#[test]
+fn a_late_plugin_runs_when_11ty_runs_it() {
+    if !has_node() {
+        return;
+    }
+    let add = r#"c.addPlugin((p) => { p.addCollection("q", () => [1, 2]); });"#;
+    let now = r#"c.addPlugin((p) => { p.addCollection("a", () => [1, 2]); p.addTransform("t", (h) => h + "[t]"); }, { immediate: true });"#;
+    let body = "{{ collections.a.length }}[{{ collections.q.length }}]";
+    let (t, o) = late(
+        "eleventy.config",
+        "",
+        &format!("{now}{add}"),
+        &[("index.njk", body)],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "2[]");
+    assert!(
+        text(&o).contains("`addTransform`, `addPlugin`"),
+        "{}",
+        text(&o)
+    );
+    let (t, o) = late("eleventy.config", "", now, &[("index.njk", body)]);
+    assert_eq!(page(&t, "index.html"), "2[]");
+    assert!(!text(&o).contains("`addPlugin`"), "{}", text(&o));
+    let installed = (
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{"version":"2.0.1"}"#,
+    );
+    let (t, o) = late(
+        "eleventy.config",
+        "",
+        &format!("{now}{add}"),
+        &[("index.njk", body), installed],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "2[2]");
+    assert!(!text(&o).contains("`addPlugin`"), "{}", text(&o));
+}
+
+/// 11ty skips a bundle it has. A new one it half adds: its shortcode is unknown, and a page's
+/// `bundle` export fills it.
+#[test]
+fn a_late_bundle_is_ignored_when_the_config_has_it_and_refused_when_new() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = late(
+        "eleventy.config",
+        r#"c.addBundle("css");"#,
+        r#"c.addBundle("css", { transforms: [() => "late"] });"#,
+        &[(
+            "index.njk",
+            "{% css %}a{}{% endcss %}<style>{% getBundle \"css\" %}</style>",
+        )],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "<style>a{}</style>");
+    for event in ["eleventy.config", "eleventy.before"] {
+        let (_t, o) = late(event, "", r#"c.addBundle("new");"#, &[("index.njk", "x")]);
+        assert!(!o.status.success(), "{event}: {}", text(&o));
+        assert!(text(&o).contains("addBundle"), "{event}: {}", text(&o));
+    }
+}
+
+/// A method Brrrty doesn't know is refused by name, late as well.
+#[test]
+fn a_late_call_brrrty_does_not_know_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for event in ["eleventy.config", "eleventy.before"] {
+        let (_t, o) = late(event, "", "c.addSomethingNew(1);", &[("index.njk", "x")]);
+        assert!(!o.status.success(), "{event}: {}", text(&o));
+        assert!(
+            text(&o).contains("addSomethingNew"),
+            "{event}: {}",
+            text(&o)
+        );
+    }
+}
