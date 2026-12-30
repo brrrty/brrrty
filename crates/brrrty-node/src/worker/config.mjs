@@ -2571,6 +2571,15 @@ function configRecorder() {
         const custom = [...customExtensions.values()].filter((e) => e.key === k).map((e) => String(e.extension));
         return custom;
       },
+      // `path` without the first extension it ends with, in 11ty's order: 1.x and 2.x have more
+      // built-in ones.
+      removeTemplateExtension: (path) => {
+        const own = eleventyMajor() < 3 ? ["ejs", "md", "html", "hbs", "mustache", "haml", "pug", "njk", "liquid", "11ty.js", "11ty.cjs"] : Object.values(builtIns).flat();
+        for (const extension of [...own, ...[...customExtensions.values()].map((e) => String(e.extension))]) {
+          if (path === extension || path.endsWith(`.${extension}`)) return path.slice(0, Math.max(0, path.length - 1 - extension.length));
+        }
+        return path;
+      },
     });
     // Handlers may give these two to 11ty's own classes (`RenderPlugin.File(path, { templateConfig,
     // extensionMap })`), which only take real ones. A site that hasn't loaded 11ty has none of its
@@ -2713,7 +2722,7 @@ function configRecorder() {
     });
   // A throwing handler stops the build: report which event, what and where.
   const handlerThrew = (event, e) => {
-    const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules"));
+    const frame = String(e?.stack || "").split("\n").slice(1).find((l) => !l.includes("node:") && !l.includes("node_modules") && !l.includes("brrrty-worker-source"));
     const at = frame?.match(/([^\s()]+:\d+:\d+)\)?\s*$/)?.[1]?.replace(/^file:\/\//, "");
     const shown = at && at.startsWith(process.cwd() + "/") ? at.slice(process.cwd().length + 1) : at;
     return { failed: { event, error: e instanceof Error ? `${e.name}: ${e.message}` : String(e), at: shown ?? "" } };
