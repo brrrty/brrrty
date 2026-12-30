@@ -1762,6 +1762,15 @@ function configRecorder() {
     }
     return out;
   };
+  // Looks at the lists the collections other than `name` returned, and gives a function that names
+  // those changed since. A callback that fails gives Brrrty no result to carry a new order, so
+  // Brrrty must know which earlier collections it no longer has as 11ty does.
+  const changedSince = (name) => {
+    const before = [...returned]
+      .filter(([other]) => other !== name)
+      .map(([other, was]) => [other, [...was.lists.keys()].map((list) => [list, list.slice()])]);
+    return () => before.filter(([, lists]) => lists.some(([list, order]) => !sameOrder(list, order))).map(([other]) => other);
+  };
   // The lists and objects callbacks wrote onto items, with their text when last sent: they stay the
   // callback's own, so a later callback may change one where it is.
   const writtenObjects = new Map();
@@ -2150,7 +2159,7 @@ function configRecorder() {
       return result;
     };
     const run = (orders, ...input) => {
-      S().lost = { items: input[0], log: [], ended: false };
+      S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)) };
       return orders ? inEveryOrder(orders, ...input) : once(...input);
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });

@@ -3176,6 +3176,10 @@ impl Worker {
             let lost: Vec<_> = lost.collect();
             brrrty_js::functions::note_lost_writes(lost);
         }
+        if let Some(names) = reply.get("changedLists").and_then(Json::as_array) {
+            let names = names.iter().filter_map(|n| Some(n.as_str()?.to_string()));
+            brrrty_js::functions::note_changed_lists(names);
+        }
         if let Some(wrote) = reply.get("wroteOnto").and_then(Json::as_array) {
             // What the item lacks came as `null`.
             let name = |v: &Json| match v {

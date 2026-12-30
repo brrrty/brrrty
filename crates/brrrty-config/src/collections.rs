@@ -223,6 +223,7 @@ fn run(
     let no_writes = |why| CollectionError {
         why,
         lost: Vec::new(),
+        changed_lists: Default::default(),
     };
     crate::api::start_clock();
     crate::object::clear_premature();
