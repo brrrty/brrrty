@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use brrrty_js::Value;
 use brrrty_js::runtime::PageStep;
-use brrrty_js::traps::FollowWrites;
+use brrrty_js::traps::{FollowWrites, LateReads};
 use indexmap::IndexMap;
 
 use super::js::Gave;
@@ -180,6 +180,9 @@ pub(crate) struct AfterCollections {
     clashes: bool,
     /// Until it runs, the key holds `""` in 11ty: see [`AfterCollections::is_empty_until_run`].
     empty: bool,
+    /// The page computes something with a function: 11ty runs those on the page's data first, and
+    /// sets every computed key it lacks to `""` for that (`ComputedDataProxy.getProxyData`).
+    beside_function: bool,
 }
 
 /// What a deferred entry is.
@@ -208,6 +211,12 @@ impl AfterCollections {
     /// a list is `""` in one 11ty and its unrendered parts in another.
     pub(crate) fn is_empty_until_run(&self) -> bool {
         self.empty
+    }
+
+    /// Whether that `""` is in the page's data, rather than nothing, which a collection callback's
+    /// reader can't tell apart but by `typeof` and the like.
+    pub(crate) fn is_set_empty(&self) -> bool {
+        self.empty && self.beside_function
     }
 
     /// Whether it is a JavaScript function, which gets the page's data itself.
@@ -281,6 +290,7 @@ pub(crate) fn run_deferred(
     langs: &Langs<'_>,
     shown: &Path,
     follow: FollowWrites,
+    late_reads: LateReads,
     writes: &mut Option<Vec<PageWrite>>,
     hidden: &mut Vec<String>,
 ) -> Result<BTreeSet<String>, Problem> {
@@ -373,7 +383,11 @@ pub(crate) fn run_deferred(
         }
         let p = page.as_mut().expect("just made");
         let following = brrrty_js::traps::swap_follow_writes(follow);
+        // What a later one finds follows how long each page's earlier ones took.
+        let first = if from == 0 { late_reads } else { LateReads::No };
+        let reading = brrrty_js::traps::swap_late_reads(first);
         let values = p.run(&run);
+        brrrty_js::traps::swap_late_reads(reading);
         brrrty_js::traps::swap_follow_writes(following);
         let values = values.map_err(|(which, e)| match which {
             Some(n) => Problem {
@@ -655,6 +669,7 @@ impl Plan {
                 later.push(i);
             }
         }
+        let beside_function = (self.leaves.iter()).any(|l| matches!(l.value, Value::Function(_)));
         let mut out = Vec::with_capacity(later.len());
         for &i in &later {
             let leaf = &self.leaves[i];
@@ -681,6 +696,7 @@ impl Plan {
                 clashes: false,
                 empty: leaf.path.len() == 1
                     && matches!(leaf.value, Value::Function(_) | Value::String(_)),
+                beside_function,
             });
         }
         let now = order.into_iter().filter(|i| !later.contains(i)).collect();

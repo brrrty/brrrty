@@ -879,6 +879,11 @@ pub trait JsRuntime: Send {
     fn computed_waited(&self) -> bool {
         false
     }
+    /// Whether a computed function read another page's key after it had waited (see
+    /// [`crate::traps::LateReads::Steps`]): only the order check tells what it holds then.
+    fn computed_read_late(&self) -> bool {
+        false
+    }
     /// Calls made with [`crate::traps::FollowWrites::Add`] wrote onto other pages' data, one of the
     /// computed functions waited ([`JsRuntime::computed_waited`]), a page has two, or the order 11ty
     /// adds the pages in isn't known. 11ty starts them all at once, in an order of the pages like

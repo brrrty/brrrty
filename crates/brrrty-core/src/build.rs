@@ -54,7 +54,7 @@ use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::LoadTime;
-use brrrty_js::traps::{self, FollowWrites, Outcome};
+use brrrty_js::traps::{self, FollowWrites, LateReads, Outcome};
 
 /// What a build did.
 #[derive(Debug)]
@@ -1279,6 +1279,10 @@ impl ItemsWithheld {
             .filter(|k| !page.source.withheld.iter().any(|(w, _)| w == k))
             .collect();
         if let Some(data) = self.add_item(item, &withheld) {
+            let empty = traps::EmptyKeys {
+                keys: empty,
+                at_start: page.deferred.iter().all(AfterCollections::is_set_empty),
+            };
             traps::withhold_empty_until_run(data, empty);
         }
     }
@@ -4298,8 +4302,8 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
 /// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
 /// for every render, the serial one, the one with the order check that was left out (see
 /// [`brrrty_js::order_check`]), the one that follows what tags write (see [`brrrty_js::follow`]),
-/// and a spare.
-const MAX_RERUNS: u32 = 6;
+/// the one that refuses late reads (see [`brrrty_js::order_check::refuse_late_reads`]), and a spare.
+const MAX_RERUNS: u32 = 7;
 
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed
@@ -6181,6 +6185,18 @@ fn build_once(
         let checked = follow && order_unknown.pages.is_some();
         // What each page's function added to other pages' data, in that case.
         let mut added: Vec<AddedBy> = Vec::new();
+        // What one finds under a key that another page's sets. With a template string among them,
+        // how long each page's take isn't what the order check sees.
+        let late_reads = if !brrrty_js::eleventy_version(&root).starts_computed_at_once() {
+            LateReads::No
+        } else if opts.js.order_check
+            && !brrrty_js::order_check::late_reads_refused(&root)
+            && (prepared.iter().flat_map(|p| &p.deferred)).all(AfterCollections::is_function)
+        {
+            LateReads::Steps
+        } else {
+            LateReads::Start
+        };
         // Where the order is known, these calls are in 11ty's order, so what one leaves for the
         // next is what it is there: they stay in that order in the replay check.
         let calls = (follow && order_unknown.pages.is_none())
@@ -6247,6 +6263,7 @@ fn build_once(
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
+                    late_reads,
                     &mut writes,
                     &mut p.hidden,
                 );
@@ -6342,7 +6359,8 @@ fn build_once(
                 }
             }
         }
-        if checked && wrote && needs_check(&root, rerun) {
+        let read_late = js_calls.as_ref().is_some_and(|c| c.computed_read_late());
+        if (checked && wrote || read_late) && needs_check(&root, rerun) {
             return finish(report, strict, start);
         }
         // 11ty starts every page's function at once, so what one that waits finds afterwards, and

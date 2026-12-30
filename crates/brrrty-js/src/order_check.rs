@@ -20,6 +20,8 @@ struct Build {
     serial: bool,
     /// What the check found decided what the build writes.
     decided: bool,
+    /// See [`refuse_late_reads`].
+    late_refused: bool,
     /// It failed without the check, and is made again with it.
     failed: bool,
     /// See [`unsure_after`].
@@ -185,6 +187,18 @@ pub fn decided(root: &Path) {
 /// Whether [`decided`] was called for the build.
 pub fn was_decided(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.decided)
+}
+
+/// The check found that a computed function reads another page's key once that page's own function
+/// may be done (see [`crate::traps::LateReads::Steps`]). The build runs again and refuses such reads
+/// by name, each on its page.
+pub fn refuse_late_reads(root: &Path) {
+    builds().entry(key(root)).or_default().late_refused = true;
+}
+
+/// Whether [`refuse_late_reads`] was called for the build.
+pub fn late_reads_refused(root: &Path) -> bool {
+    builds().get(&key(root)).is_some_and(|b| b.late_refused)
 }
 
 /// The build called these of the config's functions. Whether it leaves the check out and one of
