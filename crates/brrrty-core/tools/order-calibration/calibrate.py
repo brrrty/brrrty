@@ -97,8 +97,9 @@ def main():
             got = sim.simulate(templates, layouts)
             want = [(g, p) for g, a, s, p in rows]
             # Pages that read their date from the disk finish in the order the
-            # disk answers: compare them as a set, after the others.
-            undated = {t["path"] for t in templates if sim.waits(t)}
+            # disk answers, and those whose layout waits when it has loaded:
+            # compare them as a set, after the others.
+            undated = {t["path"] for t in templates if sim.waits(t, layouts)}
             k = len(want) - len(undated)
             got_paths = [p for _, p in got]
             want_paths = [p for _, p in want]
@@ -110,11 +111,11 @@ def main():
                 bad += 1
                 print(f"s{i}: order differs\n  11ty {want}\n  sim  {got}")
             if os.environ.get("BRRRTY"):
-                # Brrrty doesn't know the time a layout takes whose module imports others, or
-                # whether 11ty imports one with two names once.
+                # Brrrty doesn't know the time a layout takes that waits or whose module imports
+                # others, or whether 11ty imports one with two names once.
                 named = {t["layout"] for t in templates} | {parent for _, _, parent in layouts.values()}
                 js = [file for name, (file, ext, _) in layouts.items() if name in named and ext.startswith("js")]
-                imports = any(ext == "js+import" for _, ext, _ in layouts.values())
+                imports = any(ext in ("js+import", "js+wait") for _, ext, _ in layouts.values())
                 diffs = compare_outputs(site, out, imports or len(js) > len(set(js)))
                 if diffs == "refused":
                     refused += 1

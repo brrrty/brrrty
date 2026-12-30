@@ -57,6 +57,8 @@ NO_LAYOUTS = 1 if major() >= 4 else 0
 # A layout file's engine -> its front matter: FRONT_MATTER in src/order.rs.
 FM_AFTER = 10
 JS_TO_IMPORT = 6
+# More steps than all else takes: a layout that waits for a timer or a file (`js+wait`) loads later.
+OUTSIDE = 5000
 # The same for a JavaScript layout (JS_FM_AFTER, `js_front_matter` there), and what a module it
 # imports adds (JS_IMPORT). Brrrty doesn't count on the latter: it depends on what that imports.
 
@@ -124,9 +126,14 @@ class Sim:
             fn()
 
 
-def waits(t):
+def waits(t, layouts):
     """Whether the page's date is read asynchronously (`t["date"]`: "known",
-    "file" for the file's times, or "git")."""
+    "file" for the file's times, or "git"), or a layout of it waits as it loads."""
+    name = t["layout"]
+    while name in layouts:
+        _, ext, name = layouts[name]
+        if ext == "js+wait":
+            return True
     date = t.get("date", "known")
     return date == "git" or (date == "file" and not FILE_DATE)
 
@@ -188,7 +195,7 @@ def simulate(templates, layouts, input_dir="."):
         yield ("hop", JS_FM_AFTER - JS_TO_IMPORT - JS_FILE - 1)
 
     def import_proc(ext):
-        yield ("hop", JS_FILE + (JS_IMPORT if ext == "js+import" else 0))
+        yield ("hop", JS_FILE + (JS_IMPORT if ext == "js+import" else OUTSIDE if ext == "js+wait" else 0))
 
     def map_proc(i):
         while True:
@@ -219,5 +226,5 @@ def simulate(templates, layouts, input_dir="."):
     sim.run()
     # A page that waits for the disk for its date finishes after every other
     # page, in the order it asked.
-    undated = {t["path"] for t in templates if waits(t)}
+    undated = {t["path"] for t in templates if waits(t, layouts)}
     return [d for d in done if d[1] not in undated] + [d for d in done if d[1] in undated]

@@ -24,9 +24,11 @@ def engine(site, name):
     `EleventyExtensionMap.getExtensionEntry` finds it: the first that ends the
     name, built-in ones first, then the config's in the order it added them."""
     if re.search(r"\.11ty\.[cm]?js$", name):
-        # `js+import`: its module imports another.
-        path = os.path.join(site, "_includes", name)
-        return "js+import" if re.search(r"^import ", open(path).read(), re.M) else "js"
+        # `js+wait`: it waits for a timer or a file. `js+import`: its module imports another.
+        text = open(os.path.join(site, "_includes", name)).read()
+        if "await " in text or "slow.mjs" in text:
+            return "js+wait"
+        return "js+import" if re.search(r"^import ", text, re.M) else "js"
     config = os.path.join(site, "eleventy.config.js")
     added = re.findall(r'addExtension\("([^"]+)"', open(config).read()) if os.path.exists(config) else []
     for ext in ["md", "html", "njk", "liquid"] + added:

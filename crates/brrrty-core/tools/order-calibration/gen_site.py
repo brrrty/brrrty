@@ -32,7 +32,8 @@ config = "config" in flags
 # to ask for an extension's engine.
 ext_flag = "ext" in flags and not config
 # JavaScript layouts, some naming a parent in their data, some ES modules that import a file (which
-# takes `import()` longer).
+# takes `import()` longer), and some that wait for a timer or a file: with a top-level `await`,
+# in a module they import, or in async data.
 js_flag = "jslayouts" in flags and not config
 JS_EXT = ["11ty.js", "11ty.js", "11ty.cjs", "11ty.mjs", "11ty.js"] if js_flag else []
 TAGS = ["t0", "t1", "t2", "t3", "t4"]
@@ -72,10 +73,16 @@ for i, name in enumerate(names[: rng.randint(1, 5)]):
     if ext in JS_EXT:
         render = "(data) => `<x>${data.content}</x>`"
         data = f'{{ layout: "{parent}.{layouts[parent][0]}" }}' if parent else "{ k: 1 }"
+        wait = rng.choice(["await new Promise((r) => setTimeout(r, 50));", 'await (await import("node:fs/promises")).readFile("package.json").catch(() => {});'])
+        how = rng.random()
         if ext == "11ty.mjs":
-            load = 'import "../lib/helper.mjs";\n' if rng.random() < 0.5 else ""
+            load = ('import "../lib/helper.mjs";\n' if how < 0.4 else 'import "../lib/slow.mjs";\n' if how < 0.5
+                    else wait + "\n" if how < 0.65 else "")
             text = f"{load}export const data = {data};\nexport const render = {render};\n"
+            w("lib/slow.mjs", wait + "\n")
         else:
+            if how < 0.15:
+                data = f"async () => {{ {wait} return {data}; }}"
             text = f"exports.data = {data};\nexports.render = {render};\n"
         w(f"_includes/{name}.{ext}", text)
         w("lib/helper.mjs", "export default 1;\n")
