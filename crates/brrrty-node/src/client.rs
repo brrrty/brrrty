@@ -3689,12 +3689,13 @@ impl Worker {
             Err(f) => return JsResult::Failed(f),
         };
         match self.kept_lists_change() {
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(None) => {}
+            Ok(Some((why, decides))) => {
                 let lacking = brrrty_js::order_check::needed(&self.root);
-                brrrty_js::order_check::decided(&self.root);
+                if decides {
+                    brrrty_js::order_check::decided(&self.root);
+                }
                 if lacking {
-                    let why = "a list that a filter of the config keeps between pages changes";
                     return JsResult::Failed(self.again_with_check(why));
                 }
             }
@@ -3926,13 +3927,11 @@ impl Worker {
         f
     }
 
-    /// Whether a list that a filter of the config keeps between pages changed. Only the order check
-    /// tells whether a page shows that, so a build that ran it leaves no later one without
-    /// ([`brrrty_js::order_check::decided`]).
-    fn kept_lists_change(&mut self) -> Result<bool, RuntimeFailure> {
-        if self.lent.follows_order() {
-            return Ok(true);
-        }
+    /// Why the order check has to say what the pages show of the lists the config keeps, if it
+    /// has to: one changed, or one may have where no call can tell. With it, whether that is all
+    /// it takes for no later build to leave the check out
+    /// ([`brrrty_js::order_check::decided`]): only the check tells whether a page shows a change.
+    fn kept_lists_change(&mut self) -> Result<Option<(&'static str, bool)>, RuntimeFailure> {
         // A call that was given none may have changed one, and no reply told. A list that only
         // loops show is followed by no render at all.
         let text = op_text("keptListsChange", |t| {
@@ -3941,7 +3940,22 @@ impl Worker {
         });
         // Not `request`, which has the replays make it too.
         let frame = self.exchange(&text, None, "the lists the config keeps")?;
-        Ok(matches!(frame.value(), Some(Value::Bool(true))))
+        let changed = matches!(frame.value(), Some(Value::Bool(true)));
+        let given = frame.head.get("given") == Some(&Json::Bool(true));
+        let called = frame.head.get("called").and_then(Json::as_array);
+        // Handles are small whole numbers.
+        let called = called.into_iter().flatten().filter_map(Json::as_u64);
+        let new = brrrty_js::order_check::new_calls(&self.root, called.collect());
+        Ok(if self.lent.follows_order() || changed {
+            let why = "a list that a filter of the config keeps between pages changes";
+            Some((why, true))
+        } else if new && given {
+            // It may sort a list that only one page is given, which nothing shows to be kept.
+            let why = "a function of the config is called that the last check didn't see";
+            Some((why, false))
+        } else {
+            None
+        })
     }
 
     /// What the config's `eleventy.after` handlers read that the renders changed, if anything.

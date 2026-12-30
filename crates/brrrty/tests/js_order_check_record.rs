@@ -951,8 +951,16 @@ const rank = (a, b) => b.data.rank - a.data.rank;
 const title = (a, b) => (a.data.title < b.data.title ? -1 : 1);
 module.exports = (c) => {
   c.addFilter('tagged', (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('keep', (l, k) => (memo[k] ??= l));
   c.addFilter('fresh', (l) => l.filter((p) => p.data.rank > 0));
   c.addFilter('byRank', (l) => l.sort(rank));
+  c.addFilter('byTitle', (l) => l.sort(title));
+  c.addFilter('freshByRank', function (l) { return this.byRank(this.fresh(l)); });
+  c.addFilter('boxed', (o) => o.items.sort(rank));
+  c.addFilter('withTag', (l) => Object.assign(Promise.resolve(l.length), { tag: 'T' }));
+  c.addFilter('cached', (l) => (memo.promise ??= Promise.resolve(l.length)));
+  c.addFilter('later', async (l) => l.length);
+  c.addFilter('plainLater', (l) => Promise.resolve(l.length));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
   c.addFilter('titles', (l) => l.map((p) => p.data.title).join());
@@ -979,9 +987,9 @@ module.exports = (c) => {
     s
 }
 
-/// The build passes, having checked, and the pages of [`keeps_a_list`] show `want`.
+/// The build passes and the pages of [`keeps_a_list`] show `want`. What it printed.
 #[track_caller]
-fn checks_and_shows(s: &Site, want: &[&str]) {
+fn shows_pages(s: &Site, want: &[&str]) -> String {
     let text = s.built(&[]);
     let shown: Vec<String> = (0..want.len())
         .map(|i| {
@@ -994,7 +1002,13 @@ fn checks_and_shows(s: &Site, want: &[&str]) {
         })
         .collect();
     assert_eq!(shown, want, "{text}");
-    let skipped = text.contains(SKIPPED);
+    text
+}
+
+/// As [`shows_pages`], and the build checked.
+#[track_caller]
+fn checks_and_shows(s: &Site, want: &[&str]) {
+    let skipped = shows_pages(s, want).contains(SKIPPED);
     assert!(!skipped, "a list that is kept and changes needs the check");
 }
 
@@ -1116,6 +1130,223 @@ fn an_edit_that_sorts_a_list_kept_for_loops_needs_the_check() {
         let want: Vec<&str> = want.iter().map(String::as_str).collect();
         checks_and_shows(&s, &want);
         checks_and_shows(&s, &want);
+    }
+}
+
+/// A `.11ty.js` page that writes `code`, where `l` is the posts.
+fn js_page(code: &str) -> String {
+    format!(
+        "module.exports = class {{ data() {{ return {{ x: 1 }}; }} async render(d) {{ const l = d.collections.post; {code} }} }};\n"
+    )
+}
+
+const JS_TITLES: &str = ".map((p) => p.data.title).join() + ',';";
+
+/// The same, where `.11ty.js` pages are given the kept list by calling the filter themselves
+/// (#1448). Real 11ty 3.1.8: corpus probe `r1445-jsread`.
+#[test]
+fn an_edit_that_sorts_a_list_kept_for_js_templates_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&[]);
+    let page = js_page(&format!("return this.tagged(l, 'x'){JS_TITLES}"));
+    for i in [0, 1, 3, 4, 5, 6, 7] {
+        s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+    }
+    s.write("proj/src/q02.md", "plain\n");
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    let shown = format!("{BY_TITLE},");
+    let mut want = [shown.as_str(); 8];
+    want[2] = "sorted";
+    checks_and_shows(&s, &want);
+    checks_and_shows(&s, &want);
+}
+
+/// The same, where the filter keeps the list the first page passed it: that page is handed its own
+/// list back, and the only other one is given it once.
+#[test]
+fn an_edit_that_sorts_a_list_a_js_template_passed_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&["", "", "plain\n"]);
+    let page = js_page(&format!("return this.keep([...l], 'x'){JS_TITLES}"));
+    for i in 0..2 {
+        fs::remove_file(s.dir.path().join(format!("proj/src/q{i:02}.md"))).unwrap();
+        s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+    }
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    let shown = format!("{BY_TITLE},");
+    checks_and_shows(&s, &[&shown, &shown, "sorted"]);
+}
+
+/// As [`an_edit_that_sorts_a_new_list_skips_the_check`], where a `.11ty.js` page calls the filters,
+/// or one filter calls the others.
+#[test]
+fn an_edit_that_sorts_a_new_list_in_a_js_template_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    for sorted in [
+        "this.byRank(this.fresh(l))",
+        "this.byRank(this.byTitle(this.fresh(l)))",
+        "this.freshByRank(l)",
+        "this.byRank([...l])",
+        "this.boxed({ items: this.fresh(l) })",
+    ] {
+        let page = |more: &str| js_page(&format!("return {sorted}{JS_TITLES} {more}"));
+        let s = keeps_a_list(&[]);
+        for i in 0..4 {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page(""));
+        }
+        s.write("proj/src/q04.md", "plain\n");
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "{sorted}");
+        s.write("proj/src/q04.md", "edited\n");
+        assert!(s.skips(&[]), "{sorted}");
+        let html = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
+        assert_eq!(html.trim(), format!("{BY_RANK},"), "{sorted}");
+    }
+}
+
+/// The same, where a computed function returns the list: one call gives it twice, by the filter and
+/// as its own result.
+#[test]
+fn an_edit_that_sorts_a_new_list_in_a_computed_function_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    for sorted in [
+        "this.fresh(l).sort((a, b) => b.data.rank - a.data.rank)",
+        "this.byRank(this.fresh(l))",
+        "this.boxed({ items: this.fresh(l) })",
+    ] {
+        let computed = format!(
+            "eleventyComputed: {{ picked: function (d) {{ const l = d.collections.post || []; return {sorted}; }} }}"
+        );
+        for js_page in [false, true] {
+            let s = keeps_a_list(&["plain\n"; 5]);
+            for i in 0..4 {
+                let page = format!("proj/src/q{i:02}");
+                if js_page {
+                    fs::remove_file(s.dir.path().join(format!("{page}.md"))).unwrap();
+                    s.write(
+                        &format!("{page}.11ty.js"),
+                        &format!("module.exports = class {{ data() {{ return {{ {computed} }}; }} render(d) {{ return d.picked{JS_TITLES} }} }};\n"),
+                    );
+                } else {
+                    s.write(
+                        &format!("{page}.11tydata.js"),
+                        &format!("module.exports = {{ {computed} }};\n"),
+                    );
+                    s.write(&format!("{page}.md"), "{{ picked | titles }},\n");
+                }
+            }
+            let case = format!("{sorted}, .11ty.js: {js_page}");
+            assert!(!s.skips(&[]), "{case}");
+            assert!(s.skips(&[]), "{case}");
+            s.write("proj/src/q04.md", "edited\n");
+            assert!(s.skips(&[]), "{case}");
+            let html = fs::read_to_string(s.dir.path().join("proj/_site/q02/index.html")).unwrap();
+            assert!(html.contains(&format!("{BY_RANK},")), "{case}: {html}");
+        }
+    }
+}
+
+/// A kept list that computed functions are given by a filter, one page's call after another's: each
+/// is a call of its own, though the worker runs them one at a time.
+#[test]
+fn an_edit_that_sorts_a_list_kept_for_computed_functions_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&["{{ shown }}\n", "{{ shown }}\n", "plain\n", "{{ shown }}\n"]);
+    for i in [0, 1, 3] {
+        s.write(
+            &format!("proj/src/q{i:02}.11tydata.js"),
+            "module.exports = { eleventyComputed: { shown: function (d) { return this.tagged(d.collections.post || [], (d.collections.post || []).length ? 'x' : 'none').map((p) => p.data.title).join(); } } };\n",
+        );
+    }
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% sortKept %}\n");
+    checks_and_shows(&s, &[BY_TITLE, BY_TITLE, "sorted", BY_TITLE]);
+}
+
+/// A `.11ty.js` page gets the very promise a filter returns: its properties, its identity and when
+/// it settles. Real 11ty 3.1.8: corpus probes `v1559-*`.
+#[test]
+fn a_js_template_gets_the_promise_a_filter_returns() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&[]);
+    let steps = |call: &str| {
+        js_page(&format!(
+            "const seen = []; const all = []; \
+             for (let n = 0; n < 6; n++) {{ let p = Promise.resolve(); for (let i = 0; i < n; i++) p = p.then(() => {{}}); all.push(p.then(() => seen.push(n))); }} all.push({call}.then(() => seen.push('F'))); \
+             await Promise.all(all); return seen.join();"
+        ))
+    };
+    for (i, page) in [
+        js_page("return String(this.withTag(l).tag);"),
+        js_page("return String(this.cached(l) === this.cached(l));"),
+        steps("this.later(l)"),
+        steps("this.plainLater(l)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.write(&format!("proj/src/q{i:02}.11ty.js"), page);
+    }
+    s.built(&[]);
+    let shown: Vec<String> = (0..4)
+        .map(|i| {
+            let page = format!("proj/_site/q{i:02}/index.html");
+            fs::read_to_string(s.dir.path().join(page)).unwrap()
+        })
+        .collect();
+    assert_eq!(shown, ["T", "true", "0,F,1,2,3,4,5", "0,F,1,2,3,4,5"]);
+}
+
+/// A kept list that only one page is given, sorted by a function that no page called when the check
+/// last passed (#1449): nothing shows the worker that it is kept. Real 11ty 3.1.8: corpus probes
+/// `r1445-once`, `r1445-oncefirst` and `r1445-oncemid`.
+#[test]
+fn an_edit_that_sorts_a_list_only_one_page_is_given_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = [{ t: 'a' }, { t: 'b' }, { t: 'c' }];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addShortcode('flip', () => { early.reverse(); return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let shows = "{% for p in [1] | early %}{{ p.t }},{% endfor %}\n";
+    for (edited, shown, want) in [(2, 6, "c,b,a,"), (3, 0, "a,b,c,"), (4, 3, "a,b,c,")] {
+        let mut pages = ["plain\n"; 8];
+        pages[shown] = shows;
+        let s = keeps_a_list(&pages);
+        s.write("proj/eleventy.config.js", config);
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "a kept list that never changes needs none");
+        s.write(&format!("proj/src/q{edited:02}.md"), "{% flip %}\n");
+        let mut all = ["plain"; 8];
+        all[shown] = want;
+        all[edited] = "flipped";
+        checks_and_shows(&s, &all);
+        // The check may now be left out again, with the pages rendered as it found they must be.
+        // The order the threads come in differs from one build to the next.
+        for _ in 0..3 {
+            shows_pages(&s, &all);
+        }
     }
 }
 

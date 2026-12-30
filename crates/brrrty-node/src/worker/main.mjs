@@ -46,8 +46,12 @@ if (process.env.BRRRTY_COMPILE_CACHE) {
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
 // serves every request that runs alone, and the worker's own code outside any.
+let turns = 0;
 function freshState() {
   return {
+    // Tells the calls Brrrty makes apart, where the state object doesn't: requests that run alone
+    // share the base one, and each gets a number of its own (see `beginRequest`).
+    turn: ++turns,
     mentionedMade: false,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
@@ -2341,7 +2345,10 @@ function keysThatDiffer(a, b) {
 // For a key of `data` whose value is as it was but for new keys inside it, a fourth: the path of
 // each from that value (see `pathsWritten`). Not where the callback was stopped before it `ended`:
 // 11ty's may write more there.
-function lostWrites({ items, log, ended = false }, succeeded, shared = false) {
+//
+// `heldSince`, for a failed callback, is given the objects that are now other than what was made of
+// them before it: those written inside, and what they are copies of (see `lostFromShared`).
+function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared = false, earlier = []) {
   const found = new Map();
   const add = (i, inData, key, inside = null) => {
     const id = `${i} ${inData} ${key}`;
@@ -2413,7 +2420,9 @@ function lostWrites({ items, log, ended = false }, succeeded, shared = false) {
         }
       }
     });
-    if (shared) lostFromShared(raws, within, holdsOne, ended, add);
+    const stale = new Set(within.keys());
+    if (shared) lostFromShared(raws, within, holdsOne, ended, add, stale);
+    if (heldSince !== undefined) earlier.push(...heldSince(stale, places));
   }
   return [...found.values()];
 }
@@ -2444,7 +2453,7 @@ function plainAt(v, key) {
 
 // Adds to `lostWrites` what other pages hold of the objects written to inside a computed value:
 // `within` has the items' copies, which are matched with what the functions returned.
-function lostFromShared(raws, within, holdsCopy, ended, add) {
+function lostFromShared(raws, within, holdsCopy, ended, add, stale) {
   const gaveTo = ([item]) =>
     [...(computedGave.get(computedPage(item.inputPath, item.url)) ?? [])].map(([set, v]) => [set, v instanceof WeakRef ? v.deref() : v]);
   const originals = new Map();
@@ -2465,6 +2474,20 @@ function lostFromShared(raws, within, holdsCopy, ended, add) {
     }
   }
   if (originals.size === 0) return;
+  // Each page's own copy of one is as stale as the one written to.
+  const paired = new Set();
+  const pair = (copy, original) => {
+    if (!isObject(copy) || !isObject(original) || utilTypes.isProxy(copy) || paired.has(copy)) return;
+    paired.add(copy);
+    if (originals.has(original)) {
+      stale.add(original);
+      stale.add(copy);
+    }
+    for (const k of Reflect.ownKeys(copy)) pair(plainAt(copy, k), plainAt(original, k));
+  };
+  for (const raw of raws) {
+    for (const [set, value] of gaveTo(raw)) pair(set.split(".").reduce(plainAt, raw[1]), value);
+  }
   const held = new Map();
   const holds = (v) => {
     v = unwrapProxy(v);
@@ -2505,14 +2528,20 @@ function anyWrites(items, log) {
 function tellWrites(reply, lost, onto) {
   try {
     const wrote = !REPLAY_ROLE && onto !== null && onto.log.length ? wroteOnto(onto) : null;
-    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true) : null;
+    const earlier = [];
+    const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true, earlier) : null;
+    if (earlier.length) reply.changedLists = [...new Set([...(reply.changedLists ?? []), ...earlier])];
     if (wrote !== null) reply.wroteOnto = wrote;
     if (lose !== null) reply.lost = lose;
     return reply;
   } catch {
     const { okText, rawText, ...failed } = reply;
     if (gaveValue(reply)) failed.refused = "a function writes onto the pages it is given in a way Brrrty can't work out, so it can't tell what 11ty has there";
-    if (lost !== null && lost.log.length) failed.lost = anyWrites(lost.items, lost.log);
+    if (lost !== null && lost.log.length) {
+      failed.lost = anyWrites(lost.items, lost.log);
+      // Nor which of the earlier collections hold what it wrote to.
+      if (lost.heldSince !== undefined) failed.changedLists = [...new Set([...(failed.changedLists ?? []), ...lost.heldSince(null)])];
+    }
     if (!REPLAY_ROLE && onto !== null && onto.log.length) {
       const items = onto.own === null ? onto.sent.filter((o) => isObject(o) && !Array.isArray(o) && isItem(o)) : [...collectionPages(onto.own).items.values()];
       // On any page: which it was isn't known either.
@@ -4465,20 +4494,44 @@ function withUnsteadyLists(renders) {
   return renders.filter((r) => [...(listsOf.get(r) ?? [])].some(unsteady));
 }
 
-// Every list a function gave, with the order it was in then, and those it gave again, which the
-// config keeps. A page may show one in a loop, with no link for `lentCall` to follow it by.
+// Every list a function gave, with the order it was in then and the call Brrrty made that it was
+// given in, and those that another call gave again, which the config keeps. A page may show one in
+// a loop, with no link for `lentCall` to follow it by.
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
+let listsWereGiven = false;
 
-function noteListGiven(list) {
-  const order = listsGivenAgain.get(list) ?? listsGivenOnce.get(list);
-  if (order === undefined) {
-    listsGivenOnce.set(list, list.slice());
+// Notes a list that a function of the config, or one of a page, gave: the only place that says what
+// "given again" means. One call may give a new list several times: a filter gives it to the computed
+// function that called it, which returns it. `passedIn`: the caller had the list already.
+function noteListGiven(list, passedIn = false) {
+  listsWereGiven = true;
+  const { turn } = S();
+  const first = listsGivenOnce.get(list);
+  if (first === undefined) {
+    // The config may keep one that was passed in too, from here on.
+    listsGivenOnce.set(list, { order: list.slice(), turn });
     return;
   }
+  const again = listsGivenAgain.get(list);
+  if (passedIn || (again === undefined && first.turn === turn)) return;
+  const order = again ?? first.order;
   listsGivenChanged ||= !sameOrder(list, order);
   listsGivenAgain.set(list, order);
+}
+
+// A `.11ty.js` template (or a permalink or computed function) calls the config's functions itself,
+// outside `runOnce`: the list one gives is noted the same way (#1448).
+//
+// A promise is handed on as it is, and the list it gives isn't noted: one derived from it would be
+// another object, settling later, and a `then` on the side would hide a rejection that nothing
+// waits for.
+function callNotingList(fn, self, args) {
+  const result = fn.apply(self, args);
+  const list = unwrapProxy(result);
+  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+  return result;
 }
 
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
@@ -7116,6 +7169,12 @@ function untilSentBack(req, run) {
 
 // The handles below this are the config's functions.
 let configHandles = 0;
+// Those of them that calls have run.
+const configCalled = new Set();
+
+function noteConfigCall(handle) {
+  if (handle < configHandles) configCalled.add(handle);
+}
 
 function register(fn) {
   let at = handleOf.get(fn);
@@ -8492,7 +8551,7 @@ function filterFunctions(who, brrrtys = false) {
             if (!(k in ctx) && inst[k] !== undefined) ctx[k] = inst[k];
           }
         }
-        return own.apply(ctx, args);
+        return callNotingList(own, ctx, args);
       };
       continue;
     }
@@ -9987,6 +10046,7 @@ function siteSafeString() {
 // something to wait for (see `runOnce`).
 function callFunction(req) {
   const fn = getHandle(req.handle);
+  noteConfigCall(req.handle);
   // It crossed before a page's own too large data marked it. The config's
   // own functions aren't data.
   if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
@@ -10858,6 +10918,7 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
+      req.handles.forEach(noteConfigCall);
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
@@ -11128,7 +11189,11 @@ async function handle(req) {
     case "returnedChanged":
       return returnedChanged();
     case "keptListsChange":
-      return { ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0 };
+      return {
+        ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
+        given: listsWereGiven,
+        called: [...configCalled],
+      };
     case "pageSet":
       return pageSet(req);
     case "templateSetup": {
@@ -11641,6 +11706,7 @@ function beginRequest(req, overlapped) {
   if (!calling) clockSeal = loadStart;
   const savedFeed = s.clockFeed;
   if (!calling && Array.isArray(req.feed)) s.clockFeed = feedOf(req.feed);
+  s.turn = ++turns;
   s.mentionedMade = false;
   s.stateFree = false;
   s.imagePass = false;
