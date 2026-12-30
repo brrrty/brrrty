@@ -7505,16 +7505,16 @@ function customThisConfig() {
 // 11ty's resolved config: what Brrrty has of it, and `more`.
 function configStandIn(more, error, name) {
   const keys = {
-    dir: () => customConfig.dir,
+    dir: () => resolvedConfig("dir"),
     ignores: () => customConfig.ignores,
     // The filters and shortcodes by name, as 11ty's `config.javascriptFunctions` holds them.
     javascriptFunctions: () => withBundleShortcodes(filterFunctions(AS_CALLED)),
-    pathPrefix: () => customConfig.pathPrefix,
+    pathPrefix: () => resolvedConfig("pathPrefix"),
     ...more,
   };
   // New in 11ty 3: before it, there is no such key.
   const absent = eleventyMajor() < 3 ? ["directories"] : [];
-  if (absent.length === 0) keys.directories = () => customConfig.directories;
+  if (absent.length === 0) keys.directories = () => resolvedConfig("directories");
   return standInFor(name, "11ty's `config`", keys, error, absent);
 }
 
@@ -7744,7 +7744,7 @@ function templateStandIn(entry, inputPath) {
 // matter and all. An extension with `read: false` has none.
 function templateInputContent(entry, inputPath, error) {
   const file = path.resolve(root, inputPath);
-  const virtual = virtualTemplates.find((t) => path.resolve(root, customConfig.directories.input, t.inputPath) === file);
+  const virtual = virtualTemplates.find((t) => path.resolve(root, resolvedConfig("directories").input, t.inputPath) === file);
   if (virtual) return virtual.content;
   if (entry.useJavaScriptImport || (!("read" in entry) && isJsAlias(entry))) throw error("the `inputContent` of a template 11ty runs as JavaScript");
   if ("read" in entry && !entry.read) return "";

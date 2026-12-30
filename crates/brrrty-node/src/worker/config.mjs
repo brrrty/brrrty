@@ -35,8 +35,8 @@ const CONFIG_FUNCTIONS = {
 // `mergeConfig`) before it emits any event. What a call made later does (in a handler, or while
 // pages render) follows from how that merge took the value: a plain object is copied, so what is
 // added to it later is never read; a `Set`, a `Map`, or an array nothing was merged with is kept
-// as it is, so it is. Every method that registers something says here which it is, and a late call
-// of one that doesn't is refused by name. Read in 11ty 1.0.2, 2.0.1, 3.1.8 and 4.0.0-alpha.13, and
+// as it is, so it is. Every method that registers something says here which it is, unless it never
+// changes a page (`HARMLESS`), and a late call of one in neither is refused by name. Read in 11ty 1.0.2, 2.0.1, 3.1.8 and 4.0.0-alpha.13, and
 // probed on the first three (brrrty#1148). `ignores` and `htmlTransformer` are objects 11ty keeps,
 // so they stay live too.
 const REGISTERS = /^(add|set|amend)/;
@@ -69,7 +69,6 @@ const AFTER_MERGE = {
   addPairedNunjucksAsyncShortcode: COPIED,
   addPairedJavaScriptShortcode: COPIED,
   addTransform: COPIED,
-  addLinter: COPIED,
   addPreprocessor: COPIED,
   addLiquidTag: COPIED,
   addNunjucksTag: COPIED,
@@ -93,20 +92,14 @@ const AFTER_MERGE = {
   setDataFileBaseName: COPIED,
   setDateTimeZone: COPIED,
   setDynamicPermalinks: COPIED,
-  setFreezeReservedData: COPIED,
   setLayoutResolution: COPIED,
-  setQuietMode: COPIED,
   setUseGitIgnore: COPIED,
-  setUseTemplateCache: COPIED,
   setInputDirectory: COPIED,
   setOutputDirectory: COPIED,
   setDataDirectory: COPIED,
   setIncludesDirectory: COPIED,
   setLayoutsDirectory: COPIED,
-  // These never change what a build writes, whenever they are called.
-  addWatchTarget: LIVE,
-  setServerOptions: LIVE,
-  setServerPassthroughCopyBehavior: LIVE,
+  // For engines 11ty 3 doesn't have: as in the config function.
   addHandlebarsHelper: LIVE,
   addHandlebarsShortcode: LIVE,
   addPairedHandlebarsShortcode: LIVE,
@@ -1049,6 +1042,8 @@ let frontMatterYaml = null;
 // The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
 let frontMatterOptions = {};
 let customConfig;
+// Reads `dir`, `pathPrefix` or `directories` of 11ty's own config (`resolved` in the recorder).
+let resolvedConfig;
 // The config's `addTemplate` calls: `{ inputPath, content, data }`.
 const virtualTemplates = [];
 
@@ -1166,6 +1161,10 @@ function configRecorder() {
   let merged = false;
   let eventNow = null;
   let sent = false;
+  // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
+  // `eleventyConfig` only gives back what a handler sets on it.
+  let built;
+  const resolved = (key) => (merged ? built[key] : target[key]);
   // What was added by name after the merge: no page gets it, but `getFilter` and its like read
   // `UserConfig`, so they do.
   const addedLate = [];
@@ -1383,7 +1382,8 @@ function configRecorder() {
     // Native HtmlBase carries the `pathPrefix` itself, or an empty `baseHref`; any other one
     // is another base, so the real plugin runs and its `addUrlTransform` call is refused.
     const emptyHref = native === "htmlbase" && options?.baseHref === "";
-    const otherBase = native === "htmlbase" && options && "baseHref" in options && !emptyHref && options.baseHref !== proxy.pathPrefix;
+    const base = options && "baseHref" in options ? options.baseHref : proxy.pathPrefix;
+    const otherBase = native === "htmlbase" && !emptyHref && base !== resolved("pathPrefix");
     if (native && !otherBase) {
       if (native === "htmlbase") {
         addHtmlBaseFilters();
@@ -2515,11 +2515,12 @@ function configRecorder() {
   // What the handlers called that 11ty doesn't read, to say so once.
   const ignoredLate = new Set();
   const runInitEvents = async (returned) => {
+    built = { pathPrefix: target.pathPrefix, dir: target.dir, directories: target.directories };
     merged = true;
     let templateConfig = modelled("eleventy.config event argument", {
       userConfig: proxy,
       get inputDir() { return directories.input; },
-      getPathPrefix: () => proxy.pathPrefix,
+      getPathPrefix: () => resolved("pathPrefix"),
       existsCache,
     });
     // `getExtensionsFromKey(key)` (EleventyExtensionMap.js): the extensions of a template format
@@ -2542,7 +2543,7 @@ function configRecorder() {
         calls,
         returned,
         dirs: Object.fromEntries(["input", "output", "data", "includes", "layouts"].map((key) => [key, dirValue(key)])),
-        pathPrefix: proxy.pathPrefix,
+        pathPrefix: resolved("pathPrefix"),
         logger,
         // The site's own library, as Brrrty sets it up for the pages: 11ty amends a library once.
         markdown: markdownLibrary === undefined ? null : () => runMarkdown().library(),
@@ -2677,7 +2678,7 @@ function configRecorder() {
     if (names.length === 0) return { late: handlers.has("afterBuild") || handlers.has("eleventy.after") };
     const given = { ...(extra || {}) };
     if (given.results !== undefined) given.results = pagesWritten(given.results);
-    const arg = { directories, inputDir: directories.input, dir: proxy.dir, ...given };
+    const arg = { directories, inputDir: directories.input, dir: resolved("dir"), ...given };
     // The replay check repeats the build's calls to compare replies. The wrapper's has none, and
     // running it again would only redo the plugin's work (Tailwind, for seconds).
     const wrapped = wrappedWrite && !REPLAY_ROLE && !names.includes("beforeSurvey");
@@ -2822,6 +2823,7 @@ function configRecorder() {
   };
   // What a call of `key` does once 11ty has made its config, or undefined when nothing says.
   const afterMerge = (key, given) => {
+    if (HARMLESS.has(key)) return LIVE;
     const does = Object.hasOwn(AFTER_MERGE, key) ? AFTER_MERGE[key] : undefined;
     return typeof does === "function" ? does(given, late) : does;
   };
@@ -2860,14 +2862,13 @@ function configRecorder() {
       return (...given) => call(key, given);
     },
     set(t, key, value) {
-      // 11ty has read its folders and path prefix by now.
-      if (merged && CONFIG_PROPS.has(key)) return true;
       if (!CONFIG_PROPS.has(key)) notedAt(`${String(key)} = `);
       t[key] = value;
       return true;
     },
   });
   customConfig = proxy;
+  resolvedConfig = resolved;
   return {
     proxy,
     values,
