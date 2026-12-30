@@ -798,3 +798,69 @@ fn sent_mb(all: &str) -> f64 {
     let from = line.split("definitions (").nth(1).unwrap();
     from.split(' ').next().unwrap().parse().unwrap()
 }
+
+/// A page's text comes back from its transforms as it is, not as JSON to write and read again
+/// (#1313), where no order check compares the replies. The page is the same, whatever is in it.
+#[test]
+fn a_transformed_page_comes_back_as_it_is() {
+    if !has_node() {
+        return;
+    }
+    // Neither can be proven pure. Text that looks like a frame of the worker's must not be read as one.
+    let first = r#"  let n = 0;
+  c.addTransform("one", (s) => { n++; return s.replace("MARK", "\x1eBRRRTY s 1 0 5\n{\"ok\"}\\ \u2028 \u0001\t"); });
+"#;
+    let second = r#"  let m = 0;
+  c.addTransform("two", async function (s) { m++; if (this.page.url === "/bytes/") return Buffer.from(s + "buffer"); return this.page.url === "/short/" ? "short \u{1f600}" : s + this.page.url; });
+"#;
+    let long = "<p class=\"a\">caf\u{e9} \u{1f600} \\n 'x'</p>\n".repeat(400);
+    let marked = format!("MARK{long}");
+    for config in [first.to_string(), format!("{first}{second}")] {
+        let config = format!("module.exports = (c) => {{\n{config}}};\n");
+        let t = site(
+            &config,
+            &[
+                ("long.html", &marked),
+                ("bytes.html", &marked),
+                ("short.html", "MARK"),
+            ],
+        );
+        let names = ["long", "bytes", "short"];
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{all}");
+        let raw = names.map(|n| page(t.path(), n));
+        assert_eq!(counts(&all, "results came back as they are").0, 2, "{all}");
+        let mark = "\u{1e}BRRRTY s 1 0 5\n{\"ok\"}\\ \u{2028} \u{1}\t";
+        assert!(raw[0].starts_with(&format!("{mark}{long}")));
+        // As JSON, for the order check to compare.
+        let (o, all) = run(t.path(), &["build"]);
+        assert!(o.status.success(), "{all}");
+        assert!(!all.contains("results came back as they are"), "{all}");
+        assert_eq!(raw, names.map(|n| page(t.path(), n)));
+    }
+}
+
+/// Half a character can't be written to a file: it is refused as it is with the order check.
+#[test]
+fn a_transform_that_gives_half_a_character_is_answered_as_before() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {\n  let n = 0;\n  c.addTransform(\"half\", (s) => { n++; return s + \"\\ud83d\"; });\n};\n";
+    let long = "x".repeat(9000);
+    let said = [&["build", "--no-order-check"][..], &["build"]].map(|args| {
+        let t = site(config, &[("a.html", &long)]);
+        let (o, all) = run(t.path(), args);
+        let error: Vec<String> = all
+            .lines()
+            .filter(|l| l.contains("half") && !l.starts_with("note:"))
+            .map(str::to_string)
+            .collect();
+        (
+            o.status.success(),
+            error,
+            fs::read(t.path().join("_site/a/index.html")).ok(),
+        )
+    });
+    assert_eq!(said[0], said[1]);
+}
