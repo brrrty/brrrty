@@ -1016,7 +1016,11 @@ const REPEATABLE: &[(&str, &str)] = &[
         "(list) => list.map((p) => Object.values(p).map((f) => f()))",
         "null",
     ),
-    ("(p, k) => { const f = p[k]; return f(); }", "null"),
+    // A member read by an argument: it depends on the key each call gives.
+    (
+        "(p, k) => { const f = p[k]; return f(); }",
+        "{\"names\":[],\"keys\":[1]}",
+    ),
     ("(p) => p.run()", "null"),
     // Reads more of its `this`.
     ("function (list) { return this.ctx.title; }", "null"),
@@ -1091,6 +1095,34 @@ const REPEATABLE: &[(&str, &str)] = &[
         "(items) => { let r = { concat: (x) => x }; r = r.concat(items); r.push(1); return r; }",
         "null",
     ),
+    // Keys that are the arguments given, at their places.
+    (
+        "(list, a, b) => list.map((p) => p.data[b] + p.data[a])",
+        "{\"names\":[],\"keys\":[2,1]}",
+    ),
+    (
+        "function by(list, n = 1, key) { return list.map((p) => p.data[key]); }",
+        "{\"names\":[],\"keys\":[2]}",
+    ),
+    ("key => ({ a: 1 })[key]", "{\"names\":[],\"keys\":[0]}"),
+    // Keys that may be something else than the argument.
+    ("(list, key) => { key = 'go'; return list[key]; }", "null"),
+    ("(list, key) => { key += 'o'; return list[key]; }", "null"),
+    ("(list, key) => { [key] = list; return list[key]; }", "null"),
+    (
+        "(list, key) => { for (key of list) {} return list[key]; }",
+        "null",
+    ),
+    (
+        "(list, key) => { var key = 'go'; return list[key]; }",
+        "null",
+    ),
+    ("(list, key) => { const k = key; return list[k]; }", "null"),
+    ("(list, key) => list.map((key) => list[key])", "null"),
+    ("(list, key = 'go') => list[key]", "null"),
+    ("(list, ...key) => list[key]", "null"),
+    ("(list, key) => list[key + 'o']", "null"),
+    ("(list, key) => list.map((p) => p[p.key])", "null"),
 ];
 
 #[test]
@@ -1102,7 +1134,7 @@ fn a_function_that_keeps_or_changes_something_is_called_every_time() {
     let dir = tempfile::tempdir().unwrap();
     let cases: Vec<&str> = REPEATABLE.iter().map(|(src, _)| *src).collect();
     let script = format!(
-        "const getterKeys = new Set(), codeKeys = new Set(['go']), navigationFns = new WeakSet();\nlet looseCode = false;\n{}\nconst out = {}.map((s) => JSON.stringify(repeatable((0, eval)(\"(\" + s + \")\"))));\nconsole.log(JSON.stringify(out));\n",
+        "const getterKeys = new Set(), codeKeys = new Set(['go']), navigationFns = new WeakSet();\nlet looseCode = false;\n{}\nconst out = {}.map((s) => JSON.stringify(repeatable((0, eval)(\"(\" + s + \")\")), (k, v) => k === \"not\" ? undefined : v));\nconsole.log(JSON.stringify(out));\n",
         include_str!("../src/worker/pure.mjs"),
         serde_json::to_string(&cases).unwrap()
     );
