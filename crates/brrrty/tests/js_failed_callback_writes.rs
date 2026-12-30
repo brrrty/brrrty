@@ -1192,21 +1192,48 @@ fn data_replaced_by_an_object_with_a_prototype_or_a_getter_is_unknown() {
     );
 }
 
-/// The worker runs out of stack on its way through the items: the call is refused, and what it
-/// wrote is unknown.
+/// The worker runs out of stack on its way through the items. The build ends with the call refused,
+/// and as what it wrote is unknown, no page that reads the items is written.
 #[test]
 fn a_call_whose_writes_cant_be_worked_out_is_refused() {
     if !has_node() {
         return;
     }
     let each = "let deep = {}; for (let i = 0; i < 100000; i++) deep = { deep }; const box = {}; p.data.box = box; box.deep = deep; p.data.meta.n = 1; p.k = 1;";
-    all_data_unknown(each);
     for (config, files) in from_each_place(each) {
         let files = files.iter().map(|(path, text)| (*path, text.as_str()));
-        let reads = "{% for p in collections.post %}[{{ p.k }}]{% endfor %}";
-        let files: Vec<_> = files.chain([("k.njk", reads), URLS]).collect();
+        let k = "{% for p in collections.post %}[{{ p.k }}]{% endfor %}";
+        let n = "{% for p in collections.post %}[{{ p.data.meta.n }}]{% endfor %}";
+        let files: Vec<_> = files.chain([("k.njk", k), ("n.njk", n)]).collect();
         let (page, out) = built_from(&config, &files, &[]);
-        assert_eq!(page("k"), None, "{config}: {out}");
-        assert!(page("y").is_some(), "{config}: {out}");
+        for unwritten in ["k", "n", "comp"] {
+            assert_eq!(page(unwritten), None, "{unwritten}: {config}: {out}");
+        }
+        assert!(
+            out.contains("eleventy.config.js") || out.contains("comp.njk"),
+            "{config}: {out}"
+        );
+    }
+}
+
+/// The same with the value written: it is noted, though Brrrty can't look through it.
+#[test]
+fn a_value_nested_too_deep_to_follow_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let each =
+        "let deep = {}; for (let i = 0; i < 100000; i++) deep = { deep }; p.data.deep = deep;";
+    for (config, files) in from_each_place(each) {
+        let files = files.iter().map(|(path, text)| (*path, text.as_str()));
+        let deep = "{% for p in collections.post %}[{% if p.data.deep %}1{% endif %}]{% endfor %}";
+        let files: Vec<_> = files.chain([("deep.njk", deep), URLS]).collect();
+        let (page, out) = built_from(&config, &files, &[]);
+        assert_eq!(page("deep"), None, "{config}: {out}");
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{config}: {out}"
+        );
     }
 }
