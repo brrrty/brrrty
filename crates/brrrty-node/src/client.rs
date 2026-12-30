@@ -4992,14 +4992,17 @@ impl JsRuntime for Worker {
         };
         let text = |v: &Value| match v {
             Value::String(s) => Some(s.to_string()),
+            // value-wildcard-ok: the worker sends text here.
             _ => None,
         };
         let pair = |v: &Value| match v {
             Value::Array(p) => Some((text(p.first()?)?, text(p.get(1)?)?)),
+            // value-wildcard-ok: each entry is a pair.
             _ => None,
         };
         match frame.value() {
             Some(Value::Array(l)) => JsResult::Ok(l.iter().filter_map(pair).collect()),
+            // value-wildcard-ok: the worker sends a list.
             _ => JsResult::Ok(Vec::new()),
         }
     }
