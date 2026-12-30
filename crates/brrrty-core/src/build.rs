@@ -7889,7 +7889,10 @@ fn build_once(
                         if let Some(name) = name {
                             return Some(the_collection(name));
                         }
-                        let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
+                        let list = call.lists.iter().any(|l| {
+                            crate::trace::looked(1);
+                            reach.shows_item_list(view, l)
+                        });
                         list.then(|| "this page reads a list from another page's data".to_string())
                     });
                     if let Some(what) = changed {
@@ -7980,7 +7983,10 @@ fn build_once(
                     reads: &|_| false,
                     through,
                 };
-                call.addresses().any(|v| reach.shows_in_items(&view, v))
+                call.addresses().any(|v| {
+                    crate::trace::looked(1);
+                    reach.shows_in_items(&view, v)
+                })
             });
             in_items
                 || call.shown_by(&Rendering {
@@ -8021,6 +8027,9 @@ fn build_once(
             }
             *r = Err(Refused::Page(problem, None));
         }
+    }
+    if !shared_calls.is_empty() {
+        crate::trace::looks();
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.

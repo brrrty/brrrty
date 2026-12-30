@@ -167,6 +167,7 @@ impl Changed {
     }
 
     fn shown_by(&self, r: &Rendering<'_>) -> bool {
+        crate::trace::looked(1);
         if self.anew && !r.same_template {
             return false;
         }
@@ -589,6 +590,7 @@ pub(crate) fn changes(writes: Vec<SharedWrite>, shared: &Shared<'_>) -> Vec<Chan
         let mut all = HashSet::from([at]);
         if js.contains_key(&at) {
             let text = json_text(v);
+            crate::trace::looked(js.len());
             let twins = js.iter().filter(|(_, w)| match (v, w) {
                 (Value::Array(a), Value::Array(b)) => a.len() == b.len() && json_text(w) == text,
                 (Value::Object(a), Value::Object(b)) => a.len() == b.len() && json_text(w) == text,

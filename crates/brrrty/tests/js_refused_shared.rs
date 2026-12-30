@@ -78,6 +78,8 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
   c.addFilter("push9", (l) => { l.push(9); return ""; });
   c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addPairedShortcode("box", (s) => `<${s}>`);
+  c.addNunjucksGlobal("gpush", (l) => { l.push(9); return ""; });
   c.addFilter("quote", (l) => `${l.length} mentioned this`);
   c.addShortcode("ctxTitle", function () { return this.ctx.title; });
   c.addShortcode("ctxKeys", function () { return Object.keys(this.ctx).length > 0; });
@@ -1627,6 +1629,146 @@ fn what_a_refused_page_hands_its_later_calls() {
         matches!(w[0].as_deref(), None | Some("7569")),
         "{w:?} {err}"
     );
+}
+
+/// A call may change what it is handed unless it is known not to, so that no name is missed.
+#[test]
+fn a_later_call_of_any_name() {
+    if !has_node() {
+        return;
+    }
+    let fns = (
+        "src/_data/fns.js",
+        r#"const push = (l) => { l.push(9); return ""; };
+module.exports = { add: push, join: push };"#,
+    );
+    let mut wrong = Vec::new();
+    for (call, eleventy) in [
+        ("{{ nums.rows.fill(0) }}", "0,0,0"),
+        ("{{ nums.rows.copyWithin(0, 1) }}", "5,6,6"),
+        ("{{ gpush(nums.rows) }}", "7,5,6,9"),
+        ("{{ fns.add(nums.rows) }}", "7,5,6,9"),
+        // The name of an array method, on what isn't an array.
+        ("{{ fns.join(nums.rows) }}", "7,5,6,9"),
+        ("{{ nums.rows | default([]) | push9 }}", "7,5,6,9"),
+        ("{{ (nums.rows or []) | push9 }}", "7,5,6,9"),
+        ("{% box %}{{ nums.rows | push9 }}{% endbox %}", "7,5,6,9"),
+    ] {
+        let a = format!("{{{{ nums.list | push9 }}}}{call}");
+        let (w, err) = posts(
+            &[
+                ROWS,
+                fns,
+                ("src/a.njk", &a),
+                ("src/b.njk", "{{ nums.rows }}"),
+            ],
+            &["b"],
+        );
+        assert!(!err.is_empty(), "{a}");
+        if w[0].as_deref().is_some_and(|b| b != eleventy) {
+            wrong.push((call, w));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Text made from a list isn't the list, nor is a copy of it.
+#[test]
+fn a_later_call_given_text_or_a_copy() {
+    if !has_node() {
+        return;
+    }
+    let mut refused = Vec::new();
+    for (ext, call) in [
+        ("njk", "{{ nums.rows | join | quote }}"),
+        ("njk", "{{ nums.rows.join() | quote }}"),
+        ("njk", "{{ (nums.rows ~ '') | quote }}"),
+        ("njk", "{% box %}{{ nums.rows | join }}{% endbox %}"),
+        ("njk", "{{ nums.rows | sort | push9 }}"),
+        ("njk", "{{ nums.rows.slice().push(9) }}"),
+        (
+            "njk",
+            "{% macro m(l) %}{{ l | length }}{% endmacro %}{{ m(nums.rows) }}",
+        ),
+        ("njk", "{% set l = [] %}{{ l.concat(nums.rows) | length }}"),
+        ("liquid", "{{ nums.rows | join | quote }}"),
+        ("liquid", "{% box %}{{ nums.rows | join }}{% endbox %}"),
+        ("liquid", "{{ nums.rows | sort | push9 }}"),
+    ] {
+        let a = format!("{{{{ nums.list | push9 }}}}{call}");
+        let (a_name, b_name) = (format!("src/a.{ext}"), format!("src/b.{ext}"));
+        let (w, err) = posts(&[ROWS, (&a_name, &a), (&b_name, "{{ nums.rows }}")], &["b"]);
+        let same = if ext == "njk" { "7,5,6" } else { "756" };
+        if w[0].as_deref() != Some(same) {
+            refused.push((ext, call, err));
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// How often a build looked for what refused calls changed, where 12 pages each hand `n` lists in a
+/// list to a later call. `own`: the list isn't in the global data.
+fn looks(n: usize, own: bool) -> usize {
+    let t = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = t.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    );
+    write("eleventy.config.js", UP);
+    let rows = format!("Array.from({{ length: {n} }}, (_, i) => ({{ tags: [i, 1] }}))");
+    write("src/_data/nums.js", "module.exports = { list: [3, 1, 2] };");
+    let file = if own {
+        "src/p/p.11tydata.js"
+    } else {
+        "src/_data/more.js"
+    };
+    write(file, &format!("module.exports = {{ rows: {rows} }};"));
+    let rows = if own { "rows" } else { "more.rows" };
+    for i in 0..12 {
+        write(
+            &format!("src/p/a{i}.njk"),
+            &format!("{{{{ nums.list | push9 }}}}{{{{ {rows} | quote }}}}"),
+        );
+        write(&format!("src/p/b{i}.njk"), "b");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(t.path().join("_site/p/b3/index.html").exists(), "{err}");
+    let said = err
+        .split("looked for what refused calls changed ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .unwrap_or_else(|| panic!("no count: {err}"));
+    said.parse().unwrap()
+}
+
+/// The lists in one that later calls are handed are one change, looked for once however many pages
+/// hand it over.
+#[test]
+fn lists_in_a_list_handed_over_are_looked_for_once() {
+    if !has_node() {
+        return;
+    }
+    for own in [false, true] {
+        let (few, many) = (looks(5, own), looks(105, own));
+        // Each JavaScript value may be compared once: a row, its list, and room.
+        assert!(
+            many <= few + 100 * 4,
+            "own: {own}, 5 lists: {few}, 105 lists: {many}"
+        );
+    }
 }
 
 /// Only what a later call of the site's own is handed, and no collection.
