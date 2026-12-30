@@ -10,7 +10,7 @@ use brrrty_js::Loader;
 
 use crate::layout::{Kind, LayoutFile};
 use crate::render::Engines;
-use crate::scan::{TextReads, text_reads};
+use crate::scan::{Handed, TextReads, text_reads};
 use crate::templates::{Compiled, Lang, Langs, has_tags, liquid_partial_names};
 
 /// Each variable read, with the properties read from it by a plain name.
@@ -83,6 +83,45 @@ impl<'a> PageReads<'a> {
         Some(Arc::new(all))
     }
 
+    /// What a page's own text, or (`chain`) its layouts, hand to calls, with what they include.
+    /// Nothing from a text that doesn't tell.
+    pub fn handed(
+        &mut self,
+        engines: &Engines,
+        file: Option<&Path>,
+        body: &str,
+        chain: Option<&[Arc<LayoutFile>]>,
+    ) -> Handed {
+        let mut all = Handed::new();
+        let mut add = |reads: &mut Self, lang, file, text: &str| {
+            reads.each_text(lang, file, text, &mut |r| {
+                all.extend(r.handed.iter().cloned());
+            });
+        };
+        match chain {
+            Some(chain) => {
+                for l in chain {
+                    if let Kind::Template(c) | Kind::Markdown(Some(c)) = &l.kind {
+                        let lang = match c {
+                            Compiled::Liquid(_) => Lang::Liquid,
+                            Compiled::Nunjucks(_) => Lang::Nunjucks,
+                            Compiled::Webc(_) | Compiled::JsNunjucks(_) | Compiled::JsLiquid(_) => {
+                                continue;
+                            }
+                        };
+                        add(self, lang, Some(l.real.as_path()), &l.body);
+                    }
+                }
+            }
+            None => {
+                if let Engines::Template(lang) | Engines::Markdown { pre: Some(lang) } = engines {
+                    add(self, *lang, file, body);
+                }
+            }
+        }
+        all
+    }
+
     fn text(&mut self, lang: Lang, file: Option<&Path>, text: &'a str) -> Option<Paths> {
         let key = (lang, text.as_ptr() as usize, text.len());
         if let Some(known) = self.texts.get(&key) {
@@ -94,17 +133,38 @@ impl<'a> PageReads<'a> {
     }
 
     fn with_partials(&mut self, lang: Lang, file: Option<&Path>, text: &str) -> Option<Paths> {
-        if !has_tags(lang, text) {
-            return Some(Paths::default());
-        }
-        let own = Arc::new(text_reads(self.langs, lang, text)?);
         let mut paths = BTreeSet::new();
+        self.each_text(lang, file, text, &mut |r| {
+            paths.extend(r.paths.iter().cloned());
+        })
+        .then(|| Arc::new(paths))
+    }
+
+    /// Give `visit` what `text` and each partial that sees its data reads; false where that can't
+    /// all be told.
+    fn each_text(
+        &mut self,
+        lang: Lang,
+        file: Option<&Path>,
+        text: &str,
+        visit: &mut dyn FnMut(&TextReads),
+    ) -> bool {
+        if !has_tags(lang, text) {
+            return true;
+        }
+        let Some(own) = text_reads(self.langs, lang, text) else {
+            return false;
+        };
         let mut done = HashSet::new();
-        let mut todo = vec![(file.map(Path::to_path_buf), own)];
+        let mut todo = vec![(file.map(Path::to_path_buf), Arc::new(own))];
+        let mut told = true;
         while let Some((from, reads)) = todo.pop() {
-            paths.extend(reads.paths.iter().cloned());
+            visit(&reads);
             for name in &reads.partials {
-                let (real, source) = self.load(lang, from.as_deref(), name)?;
+                let Some((real, source)) = self.load(lang, from.as_deref(), name) else {
+                    told = false;
+                    continue;
+                };
                 if !done.insert(real.clone()) {
                     continue;
                 }
@@ -113,11 +173,14 @@ impl<'a> PageReads<'a> {
                     .partials
                     .entry((lang, real.clone()))
                     .or_insert_with(|| text_reads(langs, lang, &source).map(Arc::new))
-                    .clone()?;
-                todo.push((Some(real.into()), reads));
+                    .clone();
+                match reads {
+                    Some(reads) => todo.push((Some(real.into()), reads)),
+                    None => told = false,
+                }
             }
         }
-        Some(Arc::new(paths))
+        told
     }
 
     /// The path and text of the partial that a template at `from` calls `name`.

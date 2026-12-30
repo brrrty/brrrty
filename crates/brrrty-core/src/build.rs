@@ -7789,6 +7789,39 @@ fn build_once(
     };
     // Whether page `i` may render after `page`: any may where 11ty's order isn't known.
     let may_follow = |i: usize, page: usize| i > page || order_unknown.pages.is_some() && i != page;
+    // 11ty goes on to the page's later calls, and they may change what they are handed. They
+    // aren't run, which would give a function a value that is missing or old (brrrty#1440): the
+    // templates are read instead.
+    {
+        let options = &opts.config;
+        let own: HashSet<&str> = (options.js_filters.iter().map(|f| f.name.as_str()))
+            .chain(options.js_shortcodes.iter().map(|s| s.name.as_str()))
+            .chain(options.js_liquid_shortcodes.iter().map(|s| s.name.as_str()))
+            .collect();
+        let mut looked = HashSet::new();
+        for w in shared_writes.iter_mut() {
+            let i = w.page;
+            if !looked.insert(i) {
+                continue;
+            }
+            let p = &prepared[i];
+            // With its content made, it was refused in its layouts.
+            let chain = contents.random(i).is_some().then(|| p.layouts());
+            let handed = page_reads.borrow_mut().handed(
+                &p.source.engines,
+                p.source.real.as_deref(),
+                &p.source.body,
+                chain,
+            );
+            let paths = handed
+                .iter()
+                .filter(|(call, _)| call.starts_with('.') || own.contains(call.as_str()));
+            for (_, path) in paths {
+                w.values
+                    .extend(crate::shared_writes::lists_at(&p.data, path));
+            }
+        }
+    }
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
         &crate::shared_writes::Shared {

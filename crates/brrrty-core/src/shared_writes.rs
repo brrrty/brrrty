@@ -318,6 +318,46 @@ fn from_js<'a>(shared: &Shared<'a>) -> HashMap<usize, &'a Value> {
     all
 }
 
+/// The list that a call handed `path` of a page's data may change, with the lists inside it. Not
+/// those inside an object handed over (the refused call itself is one of those looked at, and what
+/// it changed is known), nor a collection, or every page a site's list of pages could be handed
+/// with would be refused.
+pub(crate) fn lists_at(data: &Data, path: &[String]) -> Vec<Value> {
+    let Some((key, rest)) = path.split_first() else {
+        return Vec::new();
+    };
+    if key == "collections" {
+        return Vec::new();
+    }
+    let mut at = data.get(key);
+    for k in rest {
+        at = match at {
+            Some(Value::Object(o)) => o.get(k),
+            Some(Value::Array(l)) => k.parse::<usize>().ok().and_then(|i| l.get(i)),
+            // value-wildcard-ok: nothing else has a list or object to read.
+            _ => None,
+        };
+    }
+    let mut out = Vec::new();
+    let mut todo: Vec<&Value> = at
+        .filter(|v| matches!(v, Value::Array(_)))
+        .into_iter()
+        .collect();
+    while let Some(v) = todo.pop() {
+        if is_item(v) {
+            continue;
+        }
+        if let Value::Array(l) = v {
+            if !traps::collections_of(l).is_empty() {
+                continue;
+            }
+            out.push(v.clone());
+        }
+        todo.extend(within(v));
+    }
+    out
+}
+
 fn address(v: &Value) -> Option<usize> {
     match v {
         Value::Array(l) => Some(Arc::as_ptr(l) as usize),

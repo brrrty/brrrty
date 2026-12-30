@@ -45,7 +45,25 @@ struct Found {
     seeing: Vec<String>,
     /// It reads a variable, or names a partial that sees its variables, that the text doesn't tell.
     blind: bool,
+    /// See [`TextReads::handed`].
+    handed: Handed,
+    /// The calls that what is being scanned is handed to.
+    calls: Vec<String>,
 }
+
+impl Found {
+    /// Note that `path` is read, and so handed to each call it is in.
+    fn read(&mut self, path: Vec<String>) {
+        for call in &self.calls {
+            self.handed.insert((call.clone(), path.clone()));
+        }
+        self.paths.insert(path);
+    }
+}
+
+/// The filters and shortcodes called, with each path they are handed; a method that changes a
+/// list is named with a leading `.`.
+pub(crate) type Handed = BTreeSet<(String, Vec<String>)>;
 
 /// What a template's own text reads of the data it renders with.
 #[derive(Debug, Default)]
@@ -54,6 +72,8 @@ pub(crate) struct TextReads {
     pub paths: BTreeSet<Vec<String>>,
     /// The partials it names that see its data.
     pub partials: Vec<String>,
+    /// See [`Handed`].
+    pub handed: Handed,
 }
 
 /// What `source` reads, or `None` when the text doesn't tell.
@@ -76,6 +96,7 @@ pub(crate) fn text_reads(langs: &Langs<'_>, lang: Lang, source: &str) -> Option<
     (!found.blind).then_some(TextReads {
         paths: found.paths,
         partials: found.seeing,
+        handed: found.handed,
     })
 }
 
@@ -398,7 +419,19 @@ mod liquid {
             match n {
                 Node::Text(_) => {}
                 Node::Output(o) => value(&o.value, f),
-                Node::Tag(t) => tag(&t.kind, f),
+                Node::Tag(t) => {
+                    let shortcode = matches!(
+                        t.kind,
+                        TagKind::Shortcode { .. } | TagKind::RawShortcode { .. }
+                    );
+                    if shortcode {
+                        f.calls.push(t.name.clone());
+                    }
+                    tag(&t.kind, f);
+                    if shortcode {
+                        f.calls.pop();
+                    }
+                }
             }
         }
     }
@@ -553,8 +586,12 @@ mod liquid {
     }
 
     fn value(v: &FilteredValue, f: &mut Found) {
+        // Each filter is handed what is before it.
+        f.calls.extend(v.filters.iter().map(|x| x.name.clone()));
         expr(&v.expr, f);
+        f.calls.truncate(f.calls.len() - v.filters.len());
         for filter in &v.filters {
+            f.calls.push(filter.name.clone());
             f.filters
                 .push((filter.name.clone(), filter.span.line, filter.span.column));
             for a in &filter.args {
@@ -567,6 +604,7 @@ mod liquid {
                     }
                 }
             }
+            f.calls.pop();
         }
     }
 
@@ -594,8 +632,7 @@ mod liquid {
                     None => {
                         if let Some(Segment::Key { span, name }) = segments.first() {
                             f.reads.push((name.clone(), span.line, span.column));
-                            f.paths
-                                .insert(segments.iter().map_while(plain_name).collect());
+                            f.read(segments.iter().map_while(plain_name).collect());
                         } else {
                             // `{{ [name] }}`
                             f.blind = true;
@@ -742,6 +779,8 @@ mod nunjucks {
                 }
                 nodes(&m.body, &mut inner);
                 inner.paths.retain(|p| !args.contains(&p[0]));
+                inner.handed.retain(|(_, p)| !args.contains(&p[0]));
+                f.handed.append(&mut inner.handed);
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
                 f.macro_paths.append(&mut inner.paths);
@@ -804,7 +843,7 @@ mod nunjucks {
             Expr::Literal { .. } | Expr::Missing { .. } => {}
             Expr::Symbol { span, name } => {
                 f.reads.push((name.clone(), span.line, span.column));
-                f.paths.insert(vec![name.clone()]);
+                f.read(vec![name.clone()]);
             }
             Expr::Group { items, .. } | Expr::Array { items, .. } => {
                 for i in items {
@@ -828,13 +867,23 @@ mod nunjucks {
                 if let Expr::Symbol { span, name } = root {
                     f.reads.push((name.clone(), span.line, span.column));
                 }
-                f.paths.insert(to);
+                f.read(to);
             }
             Expr::Call {
                 callee, args: a, ..
             } => {
                 expr(callee, f);
                 args(a, f);
+                if let Some(mut to) = path(callee)
+                    && let Some(method) = to.pop()
+                    && !to.is_empty()
+                    && [
+                        "push", "pop", "shift", "unshift", "splice", "sort", "reverse",
+                    ]
+                    .contains(&method.as_str())
+                {
+                    f.handed.insert((format!(".{method}"), to));
+                }
             }
             Expr::Filter {
                 span,
@@ -842,7 +891,11 @@ mod nunjucks {
                 args: a,
             } => {
                 f.filters.push((name.clone(), span.line, span.column));
+                let short = name.strip_prefix('\0').and_then(|n| n.split_once(':'));
+                f.calls
+                    .push(short.map_or(name.as_str(), |(_, n)| n).to_string());
                 args(a, f);
+                f.calls.pop();
             }
             Expr::InlineIf {
                 cond, body, else_, ..
