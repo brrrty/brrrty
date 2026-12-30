@@ -1662,6 +1662,116 @@ fn a_replay_that_never_finishes_is_given_up_on() {
     assert!(text(&o).contains("may only be slow"), "{}", text(&o));
 }
 
+/// 11ty's copy of a plain object has no hidden property and no symbol key, so a change to one can't
+/// be seen in the data. What a function returns is the object itself: there 11ty shows it.
+#[test]
+fn a_hidden_change_to_an_object_a_function_returns_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let hide = "Object.defineProperty(o, \"own\", { value: \"O\", configurable: true })";
+    let symbol = "o[Symbol.for(\"s\")] = \"O\"";
+    let behind = "o.hid.x = \"O\"";
+    let hidden = "Object.defineProperty(o, \"hid\", { value: { x: 1 } });";
+    // What real 11ty 3.1.8 shows is in the page: `O` after the call, by name or to a filter.
+    for (first, change, page, refused) in [
+        ("", hide, "{{ h.f() }}[{{ h.get().own }}]", true),
+        (
+            "",
+            hide,
+            "{% set b = h.get() %}{{ h.f() }}[{{ b.own }}]",
+            true,
+        ),
+        ("", symbol, "{{ h.f() }}[{{ h.get() | sym }}]", true),
+        (hidden, behind, "{{ h.f() }}[{{ h.get().hid.x }}]", true),
+        ("", hide, "{{ h.f() }}[{{ h.o.own }}]", false),
+        ("", symbol, "{{ h.f() }}[{{ h.o.own }}]", false),
+        (hidden, behind, "{{ h.f() }}[{{ h.o.hid }}]", false),
+        // It is returned, and nothing hidden in it changes.
+        (hidden, "", "{{ h.f() }}[{{ h.get().b }}]", false),
+    ] {
+        let data = format!(
+            "const o = {{ a: 1 }}; {first} module.exports = {{ o, f() {{ {change}; return \"\"; }}, get: () => o }};"
+        );
+        let (o, t) = same_every_run(
+            &[
+                (
+                    "brrrty.config.rhai",
+                    "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+                ),
+                (
+                    "eleventy.config.js",
+                    "module.exports = (c) => { c.addFilter(\"sym\", (x) => String(x[Symbol.for(\"s\")])); };",
+                ),
+                ("src/_data/h.js", &data),
+                ("src/a.njk", page),
+            ],
+            2,
+        );
+        let out = text(&o);
+        if refused {
+            assert_eq!(o.status.code(), Some(1), "{data}\n{page}\n{out}");
+            assert!(out.contains("js-data-impure"), "{data}\n{page}\n{out}");
+            assert_eq!(written(&t, "a/index.html"), None);
+        } else {
+            assert!(o.status.success(), "{data}\n{page}\n{out}");
+            assert_eq!(written(&t, "a/index.html").as_deref(), Some("[]"));
+        }
+    }
+}
+
+/// Where a template's own data replaces a string or a list with a data file's object, 11ty puts the
+/// object itself in the page, so a change to its hidden properties shows there.
+#[test]
+fn a_hidden_change_to_an_object_a_templates_own_data_gives_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let both = "Object.defineProperty(o, \"own\", { value: v, configurable: true }); o[Symbol.for(\"s\")] = v;";
+    let hidden = "Object.defineProperty(o, \"hid\", { value: { x: 1 } });";
+    let own = "d.title.own + \"|\" + String(d.title[Symbol.for(\"s\")])";
+    // Real 11ty 3.1.8 writes `[a|a|1]`, `[a|a|1]` and `[a|1]`.
+    let mut wrong = Vec::new();
+    for (first, change, read, before) in [
+        ("", both, own, ("src/_data/title.json", "\"x\"")),
+        ("", both, own, ("src/src.json", "{ \"title\": [\"x\"] }")),
+        (
+            hidden,
+            "o.hid.x = v;",
+            "(d.title.hid || {}).x",
+            ("src/_data/title.json", "\"x\""),
+        ),
+    ] {
+        let data = format!(
+            "const o = {{ a: 1 }}; {first} module.exports = {{ get: () => o, set(v) {{ {change} return \"\"; }} }};"
+        );
+        let page = format!(
+            "const h = require(\"./_data/h.js\");\nmodule.exports = class {{\n  data() {{ return {{ title: h.get() }}; }}\n  render(d) {{ h.set(\"a\"); return \"[\" + {read} + \"|\" + d.title.a + \"]\"; }}\n}};\n"
+        );
+        let (o, t) = same_every_run(
+            &[
+                (
+                    "brrrty.config.rhai",
+                    "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+                ),
+                ("eleventy.config.js", "module.exports = () => {};"),
+                ("src/_data/h.js", &data),
+                before,
+                ("src/a.11ty.js", &page),
+            ],
+            2,
+        );
+        let out = text(&o);
+        if o.status.code() != Some(1) || !out.contains("js-data-impure") {
+            wrong.push(format!(
+                "{:?}\n{data}\n{page}\n{out}",
+                written(&t, "a/index.html")
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}
+
 #[test]
 fn every_kind_of_change_to_a_data_files_value_is_refused() {
     if !has_node() {
@@ -1702,8 +1812,8 @@ fn every_kind_of_change_to_a_data_files_value_is_refused() {
             "{{ h.f() }}[{{ h.o.inh }}]",
         ),
         (
-            "const o = { a: 1 }; module.exports = { o, f() { o[Symbol(\"s\")] = 1; return \"\"; } };",
-            "{{ h.f() }}[{{ h.o.a }}]",
+            "const list = [{ a: 1 }]; module.exports = { list, f() { list[0][Symbol(\"s\")] = 1; return \"\"; } };",
+            "{{ h.f() }}[{{ h.list[0].a }}]",
         ),
         (
             "const list = [{ on: false }, { on: false }]; module.exports = { list, on(i) { list[i].on = true; return \"\"; }, off(i) { list[i].on = false; return \"\"; } };",

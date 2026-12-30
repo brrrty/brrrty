@@ -1,0 +1,5 @@
+[{{ h.o | dump | safe }}|{{ h.o }}|{% for k, v in h.o %}{{ k }},{% endfor %}|{{ h.o | length }}|{{ h.o.hid }}|{{ h.o["in"].hid }}|{{ h.o.r }}|{{ h.o["Symbol(r)"] }}|{{ h.o | keys }}|{{ h.o["in"] | keys }}|{% sym h.o %}]
+[{{ h.images | dump | safe }}|{% for k, v in h.images.one %}{{ k }},{% endfor %}|{{ h.images.one.meta }}|{{ h.images.two.meta.attrs.src }}|{{ h.images.one | src }}|{{ h.images.one | keys }}]
+{{ "a-njk" | mark }}{{ "a-njk" | hide }}
+[{{ h.o | dump | safe }}|{{ h.o }}|{% for k, v in h.o %}{{ k }},{% endfor %}|{{ h.o | length }}|{{ h.o.hid }}|{{ h.o["in"].hid }}|{{ h.o.r }}|{{ h.o["Symbol(r)"] }}|{{ h.o | keys }}|{{ h.o["in"] | keys }}|{% sym h.o %}]
+[{{ h.images | dump | safe }}|{% for k, v in h.images.one %}{{ k }},{% endfor %}|{{ h.images.one.meta }}|{{ h.images.two.meta.attrs.src }}|{{ h.images.one | src }}|{{ h.images.one | keys }}]
