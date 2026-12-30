@@ -1426,6 +1426,8 @@ function configRecorder() {
         // 1.x never registers a bundle manager with 11ty, so nothing is pruned for it (`v1`).
         const v1 = bundleMajor(pkg.version) === 1;
         for (const b of ["css", "js", "html"]) calls.add("addBundle", [b], activeNamespace);
+        // Bundle 3's plugin body adds `getBundle` again, over its own lists.
+        if (!v1) getBundleOf = 3;
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", transforms, v1 });
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
@@ -2341,17 +2343,16 @@ function configRecorder() {
     return content;
   };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
-  methods.addBundle = (name, o) => {
-    name = String(name);
-    if ((values.bundles ||= []).includes(name)) {
-      // Bundle 1.x keeps its own lists, so a later bundle 3 call still creates 11ty's bundle of
-      // this name, `transforms` and all. That one has a manager, so 11ty prunes.
-      const t = o?.transforms;
-      if (values.bundleOptions[name].v1 && !o?.v1 && t && !(Array.isArray(t) && t.length === 0)) notedAt("addBundle (option `transforms`)");
-      if (!o?.v1) values.bundleOptions[name].v1 = false;
-      return;
-    }
-    values.bundles.push(name);
+  // 11ty keeps the lists of bundle 3 (`eleventyConfig.addBundle`, one manager a name, the first
+  // call's options) apart from bundle 1.x's (new lists at each `addPlugin`). `getBundle` and each
+  // `{% name %}` tag are whichever registered last: that decides what Brrrty's one bundle a name is.
+  const bundle3 = new Map();
+  const bundle1 = new Map();
+  // Who added the name's paired tag last, and `getBundle`: 3 until 1.x's plugin body runs, and
+  // again after a bundle 3 `addPlugin` (the config's own `addBundle` doesn't add `getBundle`).
+  const tagOf = new Map();
+  let getBundleOf = 3;
+  const bundleOptionsRead = (name, o) => {
     const { toFileDirectory: d, bundleHtmlContentFromSelector: s, outputFileExtension: e, hoist: h, delayed: dl, hoistDuplicateBundlesFor: _ignored, v1, bundleExportKey: bk, ...r } = o || {};
     // A falsy `transforms` is never set (`eleventy.bundleManagers.js` in 3.0.7). A list of
     // functions runs over the bundle's code (`bundleTransforms`); anything else is refused.
@@ -2363,10 +2364,42 @@ function configRecorder() {
     }
     // `hoistDuplicateBundlesFor` is eleventy-plugin-webc's own option; the bundle plugin ignores it.
     for (const k in r) if (r[k] !== undefined && (typeof r[k] === "function" || r[k]?.length !== 0) && r[k] !== (k[0] == "s" ? name : "bundle")) notedAt(`addBundle (option \`${k}\`)`);
-    (values.bundleOptions ||= {})[name] = { d, s, e, h, dl, v1: v1 === true };
-    // The template export `addExportsToBundles` reads: `bundle` unless renamed, off when falsy;
-    // bundle plugin 1.x has none.
-    (bundleExportKeys ||= new Map()).set(name, v1 === true ? null : bk === undefined ? "bundle" : bk || null);
+    return { d, s, e, h, dl, bk };
+  };
+  methods.addBundle = (name, o) => {
+    name = String(name);
+    const v1 = o?.v1 === true;
+    if (v1) {
+      // The native 1.x plugin body: its own lists and `getBundle`.
+      bundle1.set(name, bundleOptionsRead(name, { ...o, transforms: undefined }));
+      getBundleOf = 1;
+    } else if (!bundle3.has(name)) {
+      bundle3.set(name, bundleOptionsRead(name, o));
+    }
+    tagOf.set(name, v1 ? 1 : 3);
+    if (!(values.bundles ||= []).includes(name)) values.bundles.push(name);
+    resolveBundles();
+  };
+  const resolveBundles = () => {
+    for (const name of values.bundles || []) {
+      const three = bundle3.get(name);
+      const one = bundle1.get(name);
+      let read = three ?? one;
+      // Bundle 3's manager exists (so 11ty prunes) but nothing prints its lists: what its
+      // selector takes from a page is gone, and its `transforms` never run.
+      let unread = false;
+      let tagUnread = false;
+      if (getBundleOf === 1 && one) {
+        unread = three !== undefined;
+        read = unread ? { ...one, s: three.s } : one;
+        tagUnread = tagOf.get(name) === 3;
+      }
+      const { bk, ...options } = read;
+      (values.bundleOptions ||= {})[name] = { ...options, v1: three === undefined, unread, tagUnread };
+      // The template export `addExportsToBundles` reads: `bundle` unless renamed, off when
+      // falsy; bundle plugin 1.x has none.
+      (bundleExportKeys ||= new Map()).set(name, three === undefined ? null : three.bk === undefined ? "bundle" : three.bk || null);
+    }
   };
   // 11ty's `CodeManager.addToPage`: the same lists, sent to Brrrty, which holds the bundles.
   const addToPage = (name, url, code = [], bucket) => {

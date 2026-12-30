@@ -1,5 +1,5 @@
 """Random sites weighted toward data files, layout chains and directory-data
-layouts. usage: python3 gen_site.py OUTDIR SEED [undated] [src] [reads] [njk] [dates] [imports] [config] [ext]
+layouts. usage: python3 gen_site.py OUTDIR SEED [undated] [src] [reads] [njk] [dates] [imports] [config] [ext] [jslayouts]
 (writes OUTDIR/site and meta.json)
 
 meta.json lists each template with: path, ext, data-file count, the spelled
@@ -31,6 +31,11 @@ config = "config" in flags
 # uses some of them for pages and any for layouts, so a layout may be the first
 # to ask for an extension's engine.
 ext_flag = "ext" in flags and not config
+# JavaScript layouts, some naming a parent in their data, some ES modules that import a file (which
+# takes `import()` longer), and some that wait for a timer or a file: with a top-level `await`,
+# in a module they import, or in async data.
+js_flag = "jslayouts" in flags and not config
+JS_EXT = ["11ty.js", "11ty.js", "11ty.cjs", "11ty.mjs", "11ty.js"] if js_flag else []
 TAGS = ["t0", "t1", "t2", "t3", "t4"]
 rng = random.Random(seed)
 EXT = rng.sample(["txt2", "scss", "mod.css", "css"], rng.randint(0, 4)) if ext_flag else []
@@ -62,9 +67,26 @@ layouts = {}
 names = ["base", "main", "post", "page", "wide", "note"]
 rng.shuffle(names)
 for i, name in enumerate(names[: rng.randint(1, 5)]):
-    ext = rng.choice(["liquid", "liquid", "liquid", "md", "html"] + (["njk", "njk"] if njk else []) + LAYOUT_EXT)
+    ext = rng.choice(["liquid", "liquid", "liquid", "md", "html"] + (["njk", "njk"] if njk else []) + LAYOUT_EXT + JS_EXT)
     parent = rng.choice([None, None] + list(layouts)) if layouts else None
     layouts[name] = (ext, parent)
+    if ext in JS_EXT:
+        render = "(data) => `<x>${data.content}</x>`"
+        data = f'{{ layout: "{parent}.{layouts[parent][0]}" }}' if parent else "{ k: 1 }"
+        wait = rng.choice(["await new Promise((r) => setTimeout(r, 50));", 'await (await import("node:fs/promises")).readFile("package.json").catch(() => {});'])
+        how = rng.random()
+        if ext == "11ty.mjs":
+            load = ('import "../lib/helper.mjs";\n' if how < 0.4 else 'import "../lib/slow.mjs";\n' if how < 0.5
+                    else wait + "\n" if how < 0.65 else "")
+            text = f"{load}export const data = {data};\nexport const render = {render};\n"
+            w("lib/slow.mjs", wait + "\n")
+        else:
+            if how < 0.15:
+                data = f"async () => {{ {wait} return {data}; }}"
+            text = f"exports.data = {data};\nexports.render = {render};\n"
+        w(f"_includes/{name}.{ext}", text)
+        w("lib/helper.mjs", "export default 1;\n")
+        continue
     front = f"---\nlayout: {parent}.{layouts[parent][0]}\n---\n" if parent else ""
     body = "<x>CONTENT</x>" if ext in LAYOUT_EXT else "<x>{{ content | safe }}</x>" if ext == "njk" else "<x>{{ content }}</x>"
     w(f"_includes/{name}.{ext}", front + body)
@@ -198,7 +220,7 @@ if config:
         f.write("module.exports = function (c) {\n" + "".join(j for j, _ in made) + "};\n")
     with open(os.path.join(root, "brrrty.config.rhai"), "w") as f:
         f.write("".join(r for _, r in made))
-if ext_flag:
+if ext_flag or js_flag:
     root = os.path.join(out, "site")
     entries = {
         "txt2": '{ outputFileExtension: "txt", read: true, compile }',
@@ -209,13 +231,12 @@ if ext_flag:
     with open(os.path.join(root, "eleventy.config.js"), "w") as f:
         f.write("""const compile = async (s) => async (data) => s.replace("CONTENT", () => data.content);
 module.exports = function (c) {
-  c.addTemplateFormats("txt2,scss,css,mod.css");
-""" + "".join(f'  c.addExtension("{e}", {entries[e]});\n' for e in ["txt2", "scss"] + CSS_ORDER)
+""" + ('  c.addTemplateFormats("txt2,scss,css,mod.css");\n' if ext_flag else "") + "".join(f'  c.addExtension("{e}", {entries[e]});\n' for e in (["txt2", "scss"] + CSS_ORDER if ext_flag else []))
             + """  c.addCollection("inputs", (api) => api.getAll().map((p) => p.inputPath));
 };
 """)
     with open(os.path.join(root, "brrrty.config.rhai"), "w") as f:
-        f.write('config.set_js_config("node");\n')
+        f.write('config.set_js_config("node");\n' + ('config.set_js_data("node");\n' if js_flag else ""))
     w("inputs.liquid", "---\neleventyExcludeFromCollections: true\npermalink: inputs.txt\ndate: 2020-01-01\n---\n{% for p in collections.inputs %}{{ p }},{% endfor %}")
     meta.append({"path": "./inputs.liquid", "files": 0, "layout": None, "dated": True})
 
