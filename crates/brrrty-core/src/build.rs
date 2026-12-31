@@ -6003,17 +6003,16 @@ fn build_once(
                 Ok(items)
             },
         );
-        // Where the runtime ended this pass, a callback may have failed for that alone.
-        if !rerun.load(std::sync::atomic::Ordering::SeqCst) {
-            for name in &built.follow_order {
-                opts.config.js_stopped.found_to_follow_order(name);
-            }
-        }
         brrrty_js::trials::taken(&root, built.tried.clone());
         // The runtime's own ask for another pass comes first: it ended this one.
-        if !rerun.load(std::sync::atomic::Ordering::SeqCst) && opts.config.js_stopped.start_over() {
-            *learns = true;
-            return report;
+        if !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+            let stopped = &opts.config.js_stopped;
+            // What a stopped callback writes isn't known in a pass that is made again to learn it,
+            // so a result that fails its second try there may pass in the next one.
+            if stopped.start_over() || stopped.found_to_follow_order(&built.follow_order) {
+                *learns = true;
+                return report;
+            }
         }
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;

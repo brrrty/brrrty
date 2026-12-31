@@ -2159,7 +2159,11 @@ pub(crate) fn build(
             input.unordered = unordered.map(|u| u.why.to_string());
             input.again = orders.of_some(&of);
             let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
-            let again = (config.run)(&input).ok()?;
+            let again = (config.run)(&input);
+            if let Err(why) = &again {
+                crate::trace::note(|| format!("collection {key} failed its second try: {why:?}"));
+            }
+            let again = again.ok()?;
             let versions = writes
                 .versions
                 .iter()

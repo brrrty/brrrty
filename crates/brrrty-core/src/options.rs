@@ -1333,8 +1333,6 @@ struct Stopped {
     lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Those whose result follows the order the pages are added in, found once all pages were made.
     follow_order: std::collections::BTreeSet<String>,
-    /// One was found in this pass.
-    found_late: bool,
 }
 
 impl StoppedCallbacks {
@@ -1431,18 +1429,19 @@ impl StoppedCallbacks {
         self.lock().follow_order.contains(name)
     }
 
-    pub(crate) fn found_to_follow_order(&self, name: &str) {
+    /// The same of these. Whether it wasn't known of any: the build has to start over.
+    pub(crate) fn found_to_follow_order(&self, names: &[String]) -> bool {
         let mut s = self.lock();
-        s.follow_order.insert(name.to_string());
-        s.found_late = true;
+        let known = s.follow_order.len();
+        s.follow_order.extend(names.iter().cloned());
+        s.follow_order.len() > known
     }
 
     /// The collections are made. Whether the build has to start over: to learn what a callback
-    /// writes, or because this pass was for that, or found a result that follows the order. Each
-    /// such pass knows of more callbacks than the one before, so this ends.
+    /// writes, or because this pass was for that. Each such pass knows of more callbacks than the one
+    /// before, so this ends.
     pub(crate) fn start_over(&self) -> bool {
         let mut s = self.lock();
-        let found_late = std::mem::take(&mut s.found_late);
         let learned = std::mem::take(&mut s.learning);
         if !learned.is_empty() {
             // One that wasn't called this time writes nothing.
@@ -1452,7 +1451,7 @@ impl StoppedCallbacks {
             return true;
         }
         s.learning = std::mem::take(&mut s.found);
-        !s.learning.is_empty() || found_late
+        !s.learning.is_empty()
     }
 }
 
