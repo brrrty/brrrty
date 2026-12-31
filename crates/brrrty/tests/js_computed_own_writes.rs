@@ -212,3 +212,89 @@ fn a_write_into_data_that_is_not_the_pages_alone_is_refused() {
     let alias = "---\nrefs:\n  - author: &x\n      url: old\nother:\n  - *x\n---\n{{ got }}\n";
     refused(&[("src/a.11tydata.js", &write), ("src/a.njk", alias)]);
 }
+
+/// Another key of the page holds the list or object around the one written to: 11ty changes both,
+/// `1 new new`, and Brrrty would give the other key's old value
+/// (https://github.com/brrrty/corpus/actions/runs/52906993902).
+#[test]
+fn a_write_into_data_another_key_holds_the_outside_of_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{REFS}{{{{ got }}}} {{{{ refs[0].author.url }}}}\n");
+    let two = |f: &str| {
+        format!(
+            "module.exports = {{ eleventyComputed: {{ two: {f}, got: (data) => {{ {WRITE} }} }} }};\n"
+        )
+    };
+    for f in [
+        "(data) => data.refs",
+        "function (data) { const all = data.refs; return all; }",
+        "(data) => [data.refs[0]]",
+        "(data) => ({ in: data.refs })",
+        "(data) => ({ in: [{ deep: data.refs[0] }] })",
+        "(data) => new Map([[\"in\", data.refs]])",
+        "(data) => new Set([data.refs[0]])",
+        "(data) => ({ get in() { return data.refs; } })",
+        "(data) => ({ [Symbol.for(\"in\")]: data.refs })",
+        "(data) => Object.defineProperty({}, \"in\", { value: data.refs })",
+        "(data) => new (class { constructor() { this.in = data.refs; } })()",
+    ] {
+        eprintln!("two: {f}");
+        refused(&[("src/a.11tydata.js", &two(f)), ("src/a.njk", &page)]);
+    }
+    // Set after a first write, which is followed; the second isn't.
+    let after = format!(
+        "module.exports = {{ eleventyComputed: {{ got: (data) => {{ {WRITE} }}, two: (data) => data.refs, last: (data) => {{ data.refs[0].author.url = \"newer\"; return data.two.length; }} }} }};\n"
+    );
+    refused(&[("src/a.11tydata.js", &after), ("src/a.njk", &page)]);
+    // A function puts the list in a second place itself.
+    let assigned = "module.exports = { eleventyComputed: { got: (data) => { data.m.copy = data.refs; return 1; }, last: (data) => { data.refs[0].author.url = \"new\"; return data.got; } } };\n";
+    let with_m = page.replacen("---\n", "---\nm:\n  k: v\n", 1);
+    refused(&[("src/a.11tydata.js", assigned), ("src/a.njk", &with_m)]);
+    // A YAML alias for the whole list.
+    let yaml = "---\nrefs: &r\n  - author:\n      url: old\nother: *r\n---\n{{ got }}\n";
+    refused(&[("src/a.11tydata.js", &computed(WRITE)), ("src/a.njk", yaml)]);
+}
+
+/// 11ty's merge copies objects but not lists, so its front matter shows a write inside a list and
+/// not one outside it. On 2.0.1 the callback reads `old` for `k` there
+/// (https://github.com/brrrty/corpus/actions/runs/52906998155); Brrrty has one value for the key.
+#[test]
+fn a_write_in_a_list_after_one_outside_it_under_the_same_key_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => { c.addCollection(\"seen\", (api) => api.getFilteredByTag(\"post\").map((p) => { const f = p.template.frontMatter.data.m; return [p.data.m.k, p.data.m.l[0].x, f.k, f.l[0].x].join(\" \"); })); return { dir: { input: \"src\" } }; };\n";
+    let page =
+        "---\ntags: post\nm:\n  k: old\n  l:\n    - x: old\n---\n{{ two }} {{ three }} {{ got }}\n";
+    let list = "{{ collections.seen | join(\",\") }}\n";
+    let both = |between: &str| {
+        format!(
+            "module.exports = {{ eleventyComputed: {{ got: (data) => {{ data.m.k = \"new\"; return 1; }}, {between} two: (data) => {{ data.m.l[0].x = \"new\"; return data.got; }} }} }};\n"
+        )
+    };
+    // In one trip to Node, and in two (a string is worked out between them).
+    for between in ["", "three: \"{{ got }}\","] {
+        refused(&[
+            ("eleventy.config.js", config),
+            ("src/a.11tydata.js", &both(between)),
+            ("src/a.njk", page),
+            ("src/l.njk", list),
+        ]);
+    }
+    // The other way round, the front matter has the first write only, as in 11ty.
+    let listed_first = "module.exports = { eleventyComputed: { got: (data) => { data.m.l[0].x = \"new\"; return 1; }, two: (data) => { data.m.k = \"new\"; return data.got; } } };\n";
+    built(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.11tydata.js", listed_first),
+            ("src/a.njk", page),
+            ("src/l.njk", list),
+        ],
+        &[
+            ("a/index.html", "1  1"),
+            ("l/index.html", "new new old new"),
+        ],
+    );
+}
