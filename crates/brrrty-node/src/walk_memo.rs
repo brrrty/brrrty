@@ -83,6 +83,21 @@ pub fn stamp(node: &Path) -> u64 {
     h.finish()
 }
 
+/// [`stamp`] without the files' times, for what is kept from one CI run to the next: each installs
+/// Brrrty and Node again, the same files with other times.
+pub fn identity(node: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    for file in [std::env::current_exe().ok(), program(node)] {
+        let file = file.map(|f| f.canonicalize().unwrap_or(f));
+        file.hash(&mut h);
+        file.and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Which file a program is, without reading it.
 fn hash_stamp(file: Option<PathBuf>, h: &mut DefaultHasher) {
     let file = file.map(|f| f.canonicalize().unwrap_or(f));
@@ -109,7 +124,8 @@ pub const CACHE_FOLDERS: [&str; 4] = [
 ];
 
 /// Brrrty's folder `name` (one of [`CACHE_FOLDERS`]) in the user's cache folder, or `None` where there is none or it is in
-/// the project (a build writes only its output there). The worker finds the folder of its compile
+/// the project but not in its `.cache` as `XDG_CACHE_HOME` sets it (elsewhere there a build writes
+/// only its output). The worker finds the folder of its compile
 /// cache like this too.
 pub fn cache_folder(root: &Path, name: &str) -> Option<PathBuf> {
     debug_assert!(CACHE_FOLDERS.contains(&name), "add {name} to CACHE_FOLDERS");
@@ -128,18 +144,22 @@ pub fn cache_folder(root: &Path, name: &str) -> Option<PathBuf> {
     if !cache.is_absolute() {
         return None;
     }
-    outside(&cache.join("brrrty").join(name), root)
+    // Vercel and Cloudflare Pages keep only folders of the project between builds. `.cache` is no
+    // part of a site's source (`serve` takes no change in Brrrty's folders there either), so the
+    // user's cache folder may be set to be in it.
+    let dot_cache = var("XDG_CACHE_HOME").is_some();
+    allowed(&cache.join("brrrty").join(name), root, dot_cache)
 }
 
-/// `folder` as it resolves, or `None` where that is in `root`. The part of it that isn't made
-/// yet has no links to follow.
-fn outside(folder: &Path, root: &Path) -> Option<PathBuf> {
+/// `folder` as it resolves, or `None` where that is in `root`, other than in its `.cache` with
+/// `dot_cache`. The part of it that isn't made yet has no links to follow.
+fn allowed(folder: &Path, root: &Path, dot_cache: bool) -> Option<PathBuf> {
     let (at, real) = folder
         .ancestors()
         .find_map(|at| Some((at, at.canonicalize().ok()?)))?;
     let real = real.join(folder.strip_prefix(at).ok()?);
     let root = root.canonicalize().ok()?;
-    (!real.starts_with(root)).then_some(real)
+    (!real.starts_with(&root) || dot_cache && real.starts_with(root.join(".cache"))).then_some(real)
 }
 
 /// A build that walks.

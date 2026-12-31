@@ -62,7 +62,7 @@ A config ported to Rhai, on a site with no other JavaScript, has no Node to star
 To make a Node config faster without porting it:
 
 - Mark filters that depend only on their arguments with [`{ brrrtyPure: true }`](/docs/configuration/#javascript-data).
-- In CI, keep Brrrty's cache folder between runs, so content-only builds can leave the order check out.
+- In CI, [keep Brrrty's cache folder between runs](/docs/ci/), so content-only builds can leave the order check out.
 - `--no-order-check` skips the check altogether. A page that depends on build order is then written as Brrrty's order gives it, which may not be 11ty's.
 
 ## From Node to Rhai
