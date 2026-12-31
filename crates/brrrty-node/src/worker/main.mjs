@@ -12270,6 +12270,10 @@ async function handle(req) {
       return { okText: JSON.stringify(encodeValue({ images: imagesHeld(), added: [...addedMembers] }, register)) };
     }
     case "isPure":
+      if (req.settle === true) {
+        settleCode();
+        return { ok: null };
+      }
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
