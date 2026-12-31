@@ -4571,13 +4571,11 @@ function withUnsteadyLists(renders) {
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
-let listsWereGiven = false;
 
 // Notes a list that a function of the config, or one of a page, gave: the only place that says what
 // "given again" means. One call may give a new list several times: a filter gives it to the computed
 // function that called it, which returns it. `passedIn`: the caller had the list already.
 function noteListGiven(list, passedIn = false) {
-  listsWereGiven = true;
   const { turn } = S();
   const first = listsGivenOnce.get(list);
   if (first === undefined) {
@@ -7506,20 +7504,26 @@ let configHandles = 0;
 // Those of them that calls have run, whichever way (`callFunction`, `provenCall`, a chain): which way
 // one goes differs from build to build, and the next build looks for those that aren't here.
 const configCalled = new Set();
+// Those called in a way not proven to touch no state.
+const configTouched = new Set();
 // Where the build leaves the order check out, those the build that last ran it called, and the first
-// call of another: it may sort a list that only one page is given, which nothing shows to be kept.
+// call of another that may change state: what it keeps (a list, a count, an object) no check has seen
+// change.
 let configChecked = null;
 let uncheckedCall = null;
 
-function noteConfigCall(handle) {
+// `free`: the call is proven to touch no state.
+function noteConfigCall(handle, free = false) {
   if (handle >= configHandles) return;
   configCalled.add(handle);
+  if (free) return;
+  configTouched.add(handle);
   if (configChecked !== null && uncheckedCall === null && !configChecked.has(handle)) uncheckedCall = handle;
 }
 
 // What that call is of, once there is such a list: the build has to run again, with the check.
 function needsCheckFor() {
-  return uncheckedCall !== null && listsWereGiven ? describeFn(handles[uncheckedCall]) : undefined;
+  return uncheckedCall !== null ? describeFn(handles[uncheckedCall]) : undefined;
 }
 
 function register(fn) {
@@ -10505,7 +10509,6 @@ const sealedProperties = (() => {
 // something to wait for (see `runOnce`).
 function callFunction(req) {
   const fn = getHandle(req.handle);
-  noteConfigCall(req.handle);
   // It crossed before a page's own too large data marked it. The config's
   // own functions aren't data.
   if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
@@ -10545,6 +10548,8 @@ function callFunction(req) {
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args, req.proven === true);
+  // A list it only reads is no state it changes either, as on the shorter way (`provenCall`).
+  noteConfigCall(req.handle, free || readsArgumentsOnly(fn));
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -11508,7 +11513,7 @@ async function handle(req) {
     case "callsBegin": {
       if (Array.isArray(req.checked)) {
         configChecked = new Set(req.checked);
-        for (const handle of configCalled) noteConfigCall(handle);
+        for (const handle of configTouched) noteConfigCall(handle);
       }
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
@@ -12055,7 +12060,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
-  noteConfigCall(req.handle);
+  noteConfigCall(req.handle, true);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
