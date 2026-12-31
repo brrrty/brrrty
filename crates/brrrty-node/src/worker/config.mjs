@@ -2313,8 +2313,9 @@ function configRecorder() {
       const firstResult = await inOrder(usual);
       const first = copyOfResult(firstResult);
       // A function that remembers its answer, by a key that is the same in every order, makes them all
-      // agree, and only the replay check of the whole build would find it. Given every other page twice,
-      // the key is another one, and with each page twice yet another. A result that repeated pages don't change, but do when they come the other
+      // agree, and only the replay check of the whole build would find it. Given each page twice, the
+      // key is another one, and given three times yet another. All of them equally often: a callback
+      // may count them. A result that repeated pages don't change, but do when they come the other
       // way round, follows the order. (Only where a list that follows it isn't of use: see
       // `orders_of_some` in options.rs.)
       if (rest[1] === "some") {
@@ -2326,7 +2327,7 @@ function configRecorder() {
           }
         };
         const turned = [...usual].reverse();
-        if ((await gives([...turned, ...turned.filter((i) => i % 2 === 0)])) === false && (await gives([...usual, ...usual]))) {
+        if ((await gives([...turned, ...turned])) === false && (await gives([...usual, ...usual, ...usual]))) {
           // What it remembers by now isn't what it would in a replay, which may not find this.
           S().refusedInCall ??= FOLLOWS;
           throw new Error(FOLLOWS);
