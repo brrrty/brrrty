@@ -1789,7 +1789,7 @@ fn js_collection(
             };
             return match call(input, Call::Trial(orders)) {
                 Ok(tried) if is_plain(&tried) => Ok(brrrty_core::CollectionOutput {
-                    tried_some: true,
+                    tried: true,
                     ..tried
                 }),
                 _ => first,
@@ -1827,7 +1827,10 @@ fn js_collection(
                 }
                 // The first call is 11ty's, and what it wrote is lost.
                 None if wrote_first => first,
-                None => Ok(tried),
+                None => Ok(brrrty_core::CollectionOutput {
+                    tried: true,
+                    ..tried
+                }),
             },
             Err(_) => first,
         }
@@ -1959,7 +1962,7 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                 Some((name.to_string(), v.clone()))
             })
             .collect(),
-        tried_some: false,
+        tried: false,
         writes: writes
             .iter()
             .filter_map(|w| {

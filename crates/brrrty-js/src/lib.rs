@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod serial;
 pub mod timsort;
 pub mod traps;
+pub mod trials;
 pub mod tz;
 mod value;
 mod zone_abbrs;

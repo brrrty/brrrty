@@ -1606,6 +1606,11 @@ pub(crate) struct Built {
     pub only_the_list: BTreeSet<String>,
     /// The lists of those of `only_the_list` whose lists are known.
     pub in_orders: BTreeMap<String, crate::any_order::Lists>,
+    /// The collections whose result was taken, and follows the order after all: that shows only here,
+    /// and pages are made of it by now.
+    pub follow_order: Vec<String>,
+    /// Those whose result was taken because it is the same in every order tried.
+    pub tried: BTreeSet<String>,
     /// The add order of the templates isn't known and a page has an Invalid Date, whose date
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
@@ -1681,7 +1686,7 @@ fn collection_input(
         lost_order: LostOrder::default(),
         unordered: None,
         orders: None,
-        tries_some: false,
+        follows_order: false,
         again: None,
     }
 }
@@ -1807,14 +1812,14 @@ fn names_in_any_order(
 /// template sees what 11ty shows it. For one that paginates `collections`
 /// itself with the names `unordered` too, it also gets what
 /// [`names_in_any_order`] says of it. `note_lost` is told each key a failed callback wrote onto an
-/// item, and why it failed, as soon as it has. `stopped` has the collections an earlier pass found to
-/// follow the order after all, and is told of more: the build then starts over.
+/// item, and why it failed, as soon as it has. `follows_order` tells of the collections an earlier
+/// pass found to follow the order after all.
 pub(crate) fn build(
     mut entries: Vec<Entry>,
     config: &[ConfigCollection],
     unordered: Option<Unordered<'_>>,
     graphs: Graphs,
-    stopped: &crate::options::StoppedCallbacks,
+    follows_order: impl Fn(&str) -> bool,
     mut note_lost: impl FnMut(&str, &str),
     mut generate: impl FnMut(
         usize,
@@ -1861,6 +1866,7 @@ pub(crate) fn build(
     let mut by_name: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
     let mut unsettled: BTreeMap<String, Unsettled<'_>> = BTreeMap::new();
+    let mut tried: BTreeSet<String> = BTreeSet::new();
     // The templates whose pages, however many, are known.
     let mut made: HashSet<usize> = HashSet::new();
 
@@ -1899,7 +1905,8 @@ pub(crate) fn build(
             });
             *times += 1;
             let key = name.name.clone();
-            input.tries_some = !stopped.follows_order(&key);
+            input.follows_order = follows_order(&key);
+            tried.remove(&key);
             unsettled.remove(&key);
             // The config's collections are computed in 11ty's order, so state their
             // functions share is what it is in 11ty: their calls stay in this order in
@@ -1909,8 +1916,12 @@ pub(crate) fn build(
             in_orders.remove(&key);
             match (name.run)(&input) {
                 Ok(out) => {
-                    if out.tried_some
-                        && let Some(orders) = input.orders.take()
+                    if out.tried {
+                        tried.insert(key.clone());
+                    }
+                    if let Some(orders) = input.orders.take()
+                        && out.tried
+                        && orders.of_pages().is_none()
                     {
                         let value = out.value.clone();
                         let config = name;
@@ -2105,6 +2116,7 @@ pub(crate) fn build(
             }
         }
     }
+    let mut follow_order: Vec<String> = Vec::new();
     for (
         key,
         Unsettled {
@@ -2160,7 +2172,7 @@ pub(crate) fn build(
             Some(same_result(&again.value, &value, &page_of))
         };
         if settled() != Some(true) {
-            stopped.found_to_follow_order(&key);
+            follow_order.push(key.clone());
         }
     }
     let order_blind = unordered.is_some() && added.iter().any(|p| p.date_ms.is_none());
@@ -2196,6 +2208,8 @@ pub(crate) fn build(
         broken,
         only_the_list,
         in_orders,
+        follow_order,
+        tried,
     }
 }
 

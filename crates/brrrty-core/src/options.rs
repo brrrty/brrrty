@@ -1473,8 +1473,9 @@ pub struct CollectionOutput {
     /// What it wrote onto the pages it was given. 11ty hands it the live
     /// pages, so the page is written with these.
     pub writes: Vec<ItemWrite>,
-    /// It is the same in all of [`CollectionInput::orders_of_some`].
-    pub tried_some: bool,
+    /// The callback asked for an order that isn't known, and this is its result in all of
+    /// [`CollectionInput::other_orders`] or [`CollectionInput::orders_of_some`].
+    pub tried: bool,
 }
 
 /// A key a config collection's function set on one of its items.
@@ -1495,7 +1496,7 @@ impl From<brrrty_js::Value> for CollectionOutput {
             value,
             sorted: Vec::new(),
             writes: Vec::new(),
-            tried_some: false,
+            tried: false,
         }
     }
 }
@@ -1540,8 +1541,8 @@ pub struct CollectionInput {
     pub unordered: Option<String>,
     /// The other orders, when `unordered` is set.
     pub(crate) orders: Option<crate::collections::OtherOrders>,
-    /// The result may be tried in [`CollectionInput::orders_of_some`].
-    pub(crate) tries_some: bool,
+    /// An earlier pass of the build found that the result follows the order: it isn't tried.
+    pub(crate) follows_order: bool,
     /// See [`CollectionInput::again`].
     pub(crate) again: Option<Vec<Vec<usize>>>,
 }
@@ -1553,14 +1554,17 @@ impl CollectionInput {
     /// They have any two pages both ways round where 11ty can: enough for a result that is the same
     /// in all of them (a total sort, a set of names). For a list that differs, see `orders_cover`.
     pub fn other_orders(&self) -> Option<Vec<Vec<usize>>> {
-        self.orders.as_ref()?.of_pages()
+        self.orders
+            .as_ref()
+            .filter(|_| !self.follows_order)?
+            .of_pages()
     }
 
     /// Where `other_orders` can't be told because 11ty may make the collection when it has other pages:
     /// the orders, each with those of `pages` it has by then. A result that is the same in all of them
-    /// is given with `tried_some`, and tried once more when the pages that come later are made.
+    /// is given with `tried`, and tried once more when the pages that come later are made.
     pub fn orders_of_some(&self) -> Option<Vec<Vec<usize>>> {
-        let orders = self.orders.as_ref().filter(|_| self.tries_some)?;
+        let orders = self.orders.as_ref().filter(|_| !self.follows_order)?;
         orders.of_present()
     }
 
