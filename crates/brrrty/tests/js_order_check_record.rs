@@ -963,6 +963,7 @@ module.exports = (c) => {
   c.addFilter('asyncTagged', async (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
   c.addFilter('slowTagged', async (l, k) => { await wait(); return (memo[k] ??= l.filter((p) => p.data.rank > 0)); });
   c.addFilter('fails', async () => { throw new Error('nobody waits'); });
+  c.addFilter('slowFails', async () => { await wait(); throw new Error('nobody waits'); });
   c.addFilter('plainLater', (l) => Promise.resolve(l.length));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
@@ -1202,13 +1203,14 @@ fn a_rejection_a_js_template_does_not_wait_for_stays_unhandled() {
     if !has_node() {
         return;
     }
-    let s = keeps_a_list(&[]);
-    s.write(
-        "proj/src/q00.11ty.js",
-        &js_page("this.fails(); await new Promise((r) => setTimeout(r, 20)); return 'x';"),
-    );
-    let (ok, text) = s.run(&mut s.command(&["build"]));
-    assert!(!ok && text.contains("nobody waits"), "{text}");
+    for filter in ["fails", "slowFails"] {
+        let s = keeps_a_list(&[]);
+        let code =
+            format!("this.{filter}(); await new Promise((r) => setTimeout(r, 20)); return 'x';");
+        s.write("proj/src/q00.11ty.js", &js_page(&code));
+        let (ok, text) = s.run(&mut s.command(&["build"]));
+        assert!(!ok && text.contains("nobody waits"), "{filter}: {text}");
+    }
 }
 
 /// The same, where the filter keeps the list the first page passed it: that page is handed its own

@@ -4575,34 +4575,81 @@ let listsWereGiven = false;
 
 // Notes a list that a function of the config, or one of a page, gave: the only place that says what
 // "given again" means. One call may give a new list several times: a filter gives it to the computed
-// function that called it, which returns it. `passedIn`: the caller had the list already.
-function noteListGiven(list, passedIn = false) {
+// function that called it, which returns it. `passedIn`: the caller had the list already. `late`: it
+// is noted when the page may have changed it already, so the order now says nothing.
+function noteListGiven(list, passedIn = false, turn = S().turn, late = false) {
   listsWereGiven = true;
-  const { turn } = S();
   const first = listsGivenOnce.get(list);
   if (first === undefined) {
     // The config may keep one that was passed in too, from here on.
-    listsGivenOnce.set(list, { order: list.slice(), turn });
+    listsGivenOnce.set(list, { order: list.slice(), turn, late });
     return;
   }
   const again = listsGivenAgain.get(list);
   if (passedIn || (again === undefined && first.turn === turn)) return;
   const order = again ?? first.order;
-  listsGivenChanged ||= !sameOrder(list, order);
+  listsGivenChanged ||= late || first.late || !sameOrder(list, order);
   listsGivenAgain.set(list, order);
 }
 
 // A `.11ty.js` template (or a permalink or computed function) calls the config's functions itself,
 // outside `runOnce`: the list one gives is noted the same way (#1448).
-//
-// A promise is handed on as it is, and the list it gives isn't noted: one derived from it would be
-// another object, settling later, and a `then` on the side would hide a rejection that nothing
-// waits for.
 function callNotingList(fn, self, args) {
   const result = fn.apply(self, args);
-  const list = unwrapProxy(result);
-  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+  const { turn } = S();
+  const note = (value, late) => {
+    const list = unwrapProxy(value);
+    if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list), turn, late);
+  };
+  if (utilTypes.isPromise(result)) notePromised(result, note);
+  else note(result, false);
   return result;
+}
+
+// A promise is handed on as it is (one derived from it would be another object, settling later),
+// and what it gives is noted by a `then` on the side (#1564). That `then` handles a rejection, so
+// there is none until the promise is seen to have given a value: a rejection nothing waits for
+// stays unhandled.
+const NativePromise = Promise;
+const nativeThen = Promise.prototype.then;
+const inspect = util.inspect;
+const unsettled = new Map();
+let stopSettled = null;
+
+function promiseState(promise) {
+  const shown = inspect(promise, { depth: 0, breakLength: Infinity, maxArrayLength: 0, maxStringLength: 0, customInspect: false, colors: false });
+  return /^[^{]*\{\s*<(pending|rejected)>/.exec(shown)?.[1] ?? "fulfilled";
+}
+
+// `note(value, late)`: at once for a promise that has its value, which puts the `then` ahead of
+// the caller's. For one that is still pending it comes after whoever waits for it: `late`.
+function notePromised(promise, note) {
+  // The `then` of a subclass would run the site's code.
+  if (Object.getPrototypeOf(promise) !== NativePromise.prototype || Object.hasOwn(promise, "constructor")) return;
+  const state = promiseState(promise);
+  if (state === "fulfilled") nativeThen.call(promise, (value) => note(value, false));
+  if (state !== "pending") return;
+  let notes = unsettled.get(promise);
+  if (notes === undefined) unsettled.set(promise, (notes = []));
+  notes.push(note);
+  stopSettled ??= v8.promiseHooks.onSettled(promiseSettled);
+}
+
+// Runs as `promise` is being settled, before it has its state.
+function promiseSettled(promise) {
+  if (!unsettled.has(promise)) return;
+  queueMicrotask(() => {
+    const notes = unsettled.get(promise);
+    // Resolved with another promise, it is pending yet, and settles once more.
+    const state = notes && promiseState(promise);
+    if (notes === undefined || state === "pending") return;
+    unsettled.delete(promise);
+    if (unsettled.size === 0) {
+      stopSettled();
+      stopSettled = null;
+    }
+    if (state === "fulfilled") nativeThen.call(promise, (value) => notes.forEach((note) => note(value, true)));
+  });
 }
 
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
