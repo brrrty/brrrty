@@ -79,6 +79,10 @@ function freshState() {
     drops: null,
     // For a computed function that reads the collections, whether it waited.
     computed: null,
+    // The keys of the data that are the running computed function's page's alone (see `followOwn`).
+    mine: null,
+    // The keys of the data that are the running computed function's page's alone (see `followOwn`).
+    mine: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -9860,6 +9864,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
+    const followedOwn = page !== null && S().mine !== null ? followOwn(page.data, S().mine) : null;
     const failed = callRefusal(fn);
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
@@ -9926,8 +9931,69 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // Encoding the result read what the function had kept.
     if (S().refusedInCall !== null) return { ...callRefusal(fn), ...chained() };
     if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
-    return { okText: text, value: result, moved, ...chained() };
+    const ownWrites = followedOwn === null ? undefined : JSON.stringify(encodeValue(followedOwn, register));
+    return { okText: text, value: result, moved, ownWrites, ...chained() };
   }
+}
+
+// What a computed function wrote into objects of its own page's data, where Brrrty can follow it:
+// `[key, value, listed]` for each key written under. 11ty keeps the write in the page's data, so
+// Brrrty puts the key's new value there. Each object written to must be a plain object under one of
+// the `mine` keys, whose values no other page has, and be in the data once: one that is in two
+// places is one object in 11ty and would be two in Brrrty. `listed`: it is reached through a list,
+// which 11ty's merge doesn't copy, so the front matter shows the write too. Null for anything else,
+// with the writes left for `takeWrote` to refuse.
+function followOwn(data, mine) {
+  const st = W();
+  if (!st.wrote || st.writes.size === 0 || (S() !== baseState && (baseState.wrote || baseState.writes.size > 0))) return null;
+  for (const [d, t] of st.touchedDates) if (!Object.is(OriginalDate.prototype.getTime.call(d), t)) return null;
+  for (const map of st.touchedMaps) if (handedMaps.has(map) && !mapIsSame(map)) return null;
+  const targets = st.writes;
+  for (const t of targets) if (!isObject(t) || utilTypes.isProxy(t) || !isPlainObject11ty(t)) return null;
+  // Each target's places: `[key, listed]`.
+  const found = new Map();
+  const seen = new Set([data]);
+  const visit = (v, key, listed) => {
+    if (!isObject(v)) return;
+    if (targets.has(v)) {
+      if (!found.has(v)) found.set(v, []);
+      found.get(v).push([key, listed]);
+    }
+    if (seen.has(v)) return;
+    seen.add(v);
+    for (const k of Object.keys(v)) visit(v[k], key, listed || Array.isArray(v));
+  };
+  for (const k of Object.keys(data)) if (k !== "collections") visit(data[k], k, false);
+  const keys = new Map();
+  for (const t of targets) {
+    const at = found.get(t);
+    if (at === undefined || at.length !== 1) return null;
+    const [key, listed] = at[0];
+    if (!mine.has(key) || (keys.has(key) && keys.get(key) !== listed)) return null;
+    keys.set(key, listed);
+  }
+  // Only what crosses as it is, and all of it is sent again: nothing by the id of its old value.
+  const all = [];
+  const plain = (v, inside) => {
+    if (v === null || v === undefined || typeof v === "string" || typeof v === "number" || typeof v === "boolean") return true;
+    if (typeof v !== "object" || utilTypes.isProxy(v)) return false;
+    if (isDateValue(v)) return true;
+    if (inside.has(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
+    inside.add(v);
+    all.push(v);
+    const ok = Reflect.ownKeys(v).every((k) => {
+      if (Array.isArray(v) && k === "length") return true;
+      const d = ownDescriptor(v, k);
+      return typeof k === "string" && d.enumerable && "value" in d && plain(d.value, inside);
+    });
+    inside.delete(v);
+    return ok;
+  };
+  if (![...keys.keys()].every((k) => plain(data[k], new Set()))) return null;
+  for (const v of all) idOf.delete(v);
+  st.wrote = false;
+  st.writes = new Set();
+  return [...keys].map(([k, listed]) => [k, data[k], listed]);
 }
 
 // The last large value each computed function gave (see `givenValues`).
@@ -11092,10 +11158,12 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   const computed = req.at === undefined ? null : { waits: false, late: req.late, returned: false, steps: null, group, readLate: false, foundDone: false };
   if (group !== null && item !== undefined) computed.ends = (value) => void group.ends(item, value);
   state.computed = computed;
+  state.mine = follower === null && typeof req.set === "string" && req.mine !== undefined ? new Set(req.mine) : null;
   if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
+    state.mine = null;
     if (computed?.steps) computed.steps.done = true;
     if (adds) follower.close();
   };
@@ -11171,6 +11239,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
   }
   // (A replay runs what the build ran and didn't refuse.)
   if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(req.set, fn, r.value);
+  if (r.ownWrites !== undefined) return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:own",${r.ownWrites}]]}` };
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }

@@ -844,6 +844,21 @@ pub enum LateReads {
 }
 
 thread_local! {
+    static OWN_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The keys of the page's data that no other page has any of, for the computed functions called
+/// from now on: one that writes into an object under them is followed. Gives what they were.
+pub fn swap_own_keys(to: Vec<String>) -> Vec<String> {
+    OWN_KEYS.with(|k| k.replace(to))
+}
+
+/// See [`swap_own_keys`].
+pub fn own_keys() -> Vec<String> {
+    OWN_KEYS.with(|k| k.borrow().clone())
+}
+
+thread_local! {
     static LATE_READS: Cell<LateReads> = const { Cell::new(LateReads::No) };
 }
 
