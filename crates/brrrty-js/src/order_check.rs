@@ -133,7 +133,7 @@ pub fn begin(root: &Path) {
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `unsure_after`: what it found of the
 /// `eleventy.after` handlers ([`unsure_after`]). `checked`: its calls of the config's functions
-/// ([`called`]).
+/// ([`called`]), with the lists they gave.
 pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked: Calls) {
     let key = key(root);
     if serial {
@@ -216,7 +216,7 @@ pub fn set_called(root: &Path, called: Calls) {
 }
 
 /// What the build that last ran the check called of the config's functions, where this one leaves it
-/// out: what any other changes, no check has seen.
+/// out: what any other function changes, or a list that isn't among those, no check has seen.
 pub fn checked(root: &Path) -> Option<Calls> {
     let builds = builds();
     let build = builds.get(&key(root)).filter(|b| b.skips)?;
@@ -224,7 +224,7 @@ pub fn checked(root: &Path) -> Option<Calls> {
 }
 
 /// What [`set_called`] was given, or for a build that leaves the check out, what the build that ran
-/// it called: a build that only renders some pages again doesn't call all of them.
+/// it called: a build that only renders some pages again doesn't make all of those calls.
 pub fn called(root: &Path) -> Calls {
     let builds = builds();
     let build = builds.get(&key(root));
