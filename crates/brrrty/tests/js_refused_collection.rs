@@ -2171,6 +2171,43 @@ fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
     }
 }
 
+/// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
+/// that only a tried result lets Brrrty build are refused again instead, and the rest is written.
+#[test]
+fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "let last = '';\n  c.addFilter('kept', (list) => {{ const before = last; last = list.join(''); return before; }});\n  {TOPICS_AND_SORTED}"
+    );
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let topics = paginator("topics", "x", "");
+    let page = |name: &str, list: &str| {
+        format!(
+            "---\n{excluded}permalink: /{name}.txt\nlayout: kept.njk\n---\n{{{{ collections.sorted.length }}}}{{{{ {list} | kept }}}}"
+        )
+    };
+    let (one, two) = (page("one", "['a', 'b']"), page("two", "['b', 'a']"));
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        (
+            "src/_includes/kept.njk",
+            "{{ content }}{{ ['c', page.url] | kept }}",
+        ),
+        ("src/one.njk", &one),
+        ("src/two.njk", &two),
+    ];
+    let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(!build.status.success(), "{out}");
+    assert!(out.contains("collection `sorted` failed"), "{out}");
+    assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+    assert_eq!(written(&t, "one.txt"), None, "{out}");
+    assert_eq!(written(&t, "two.txt"), None, "{out}");
+}
+
 /// Where the paginator's page would be in the result, that changes with the order: whether Brrrty
 /// has the page by then (`topics` is made after `sorted.njk`) or not yet (`sorted` before
 /// `topics.njk`).
