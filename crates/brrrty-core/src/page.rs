@@ -47,9 +47,15 @@ pub(crate) fn stem<'a>(name: &'a OsStr, custom: &[CustomExtension]) -> &'a OsStr
 /// that ends it ([`first_extension`]), and only in the table's own case, so `UP.MD` and
 /// `c.11TY.js` stay whole (the engine is still found in any case). `webc`, which isn't in
 /// `custom`, comes off too.
-fn template_extension<'a>(name: &str, custom: &'a [CustomExtension]) -> Option<&'a str> {
+fn template_extension<'a>(name: &'a str, custom: &'a [CustomExtension]) -> Option<&'a str> {
     let custom = custom.iter().map(|c| c.name.as_str());
-    first_extension(name, custom.chain(["webc"]))
+    first_extension(name, custom.chain(["webc"])).or_else(|| {
+        // A file named just `.11ty.js` (nothing before the extension) loses `.js`.
+        [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
+            .contains(&name)
+            .then(|| name.rsplit('.').next())
+            .flatten()
+    })
 }
 
 /// `name` without `.11ty.js`, `.11ty.cjs` or `.11ty.mjs` (in any case),
