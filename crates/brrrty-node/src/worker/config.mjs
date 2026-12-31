@@ -1728,11 +1728,34 @@ function configRecorder() {
     }
     return true;
   };
+  // Whether two values a getter gave are the same: the same object, or lists, plain objects and
+  // dates that hold the same.
+  const alike = (a, b, met = new Map()) => {
+    a = unwrapProxy(a);
+    b = unwrapProxy(b);
+    if (Object.is(a, b) || met.get(a) === b) return true;
+    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || isItem(a) || isItem(b)) return false;
+    met.set(a, b);
+    if (isDateValue(a)) return isDateValue(b) && Object.is(a.getTime(), b.getTime());
+    if (Array.isArray(a) ? !Array.isArray(b) : !isPlainObject11ty(a) || !isPlainObject11ty(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && (!Array.isArray(a) || a.length === b.length) &&
+      keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && alike(a[k], b[k], met));
+  };
+  // Whether a getter in a collection's result no longer gives what it did.
+  const gaveOther = ({ of, key, gave }) => {
+    try {
+      return !alike(gave, of[key]);
+    } catch {
+      return true;
+    }
+  };
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
+  // A getter counts for what it gives, as that is what is sent; each is noted in `getters`.
   let listsRecorded = 0;
-  const listsIn = (value) => {
+  const listsIn = (value, getters = []) => {
     listsRecorded++;
     const lists = new Map();
     const seen = new Set();
@@ -1748,6 +1771,17 @@ function configRecorder() {
         for (const k of Object.keys(v)) {
           const d = ownDescriptor(v, k);
           if (d && "value" in d) todo.push(d.value);
+          else if (d && d.get && !trapGetters.has(d.get)) {
+            // One that gives something else at each read is refused where it is sent.
+            try {
+              const gave = v[k];
+              if (!alike(gave, v[k])) continue;
+              getters.push({ of: v, key: k, gave });
+              todo.push(gave);
+            } catch {
+              // Reading it to send it throws too.
+            }
+          }
         }
       }
     }
@@ -1774,6 +1808,10 @@ function configRecorder() {
         was.sorted = true;
         was.last.set(list, list.slice());
       }
+      // 11ty runs a getter when a page reads it. A list it gives again is followed above.
+      if (was.getters.some(gaveOther)) {
+        throw new Error(`this callback, or one before it, changed what a getter in collection \`${other}\` gives; 11ty runs the getter when a page reads it, and Brrrty only follows a sort or reverse of the list it gives: return the value itself instead of a getter`);
+      }
       if (was.sorted && !trial) out.push([other, was.value]);
     }
     return out;
@@ -1784,8 +1822,10 @@ function configRecorder() {
   const changedSince = (name) => {
     const before = [...returned]
       .filter(([other]) => other !== name)
-      .map(([other, was]) => [other, [...was.lists.keys()].map((list) => [list, list.slice()])]);
-    return () => before.filter(([, lists]) => lists.some(([list, order]) => !sameOrder(list, order))).map(([other]) => other);
+      .map(([other, was]) => [other, [...was.lists.keys()].map((list) => [list, list.slice()]), was.getters]);
+    return () => before
+      .filter(([, lists, getters]) => lists.some(([list, order]) => !sameOrder(list, order)) || getters.some(gaveOther))
+      .map(([other]) => other);
   };
   // Like `changedSince`, for what a callback that failed wrote inside: gives a function that names
   // the earlier collections that hold one of the `stale` objects, or with `null` all of them. Not
@@ -1998,7 +2038,10 @@ function configRecorder() {
     collectionNames.add(name);
     collectionsAdded[name] = fn;
     // Notes what the collection returned, to see a later callback change a list in it.
-    const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+    const record = (value) => {
+      const getters = [];
+      returned.set(String(name), { value, lists: listsIn(value, getters), getters, last: new Map(), sorted: false });
+    };
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = [], [lostDates, datesWhy] = [[], ""], [lostTags, tagsWhy] = [[], ""]) {
       // A call made only for what it writes, in a build that is thrown away (see `StoppedCallbacks`
       // in Brrrty): the callback was stopped where it asked for a list Brrrty can't give, and 11ty
