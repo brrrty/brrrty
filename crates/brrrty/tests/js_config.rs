@@ -17981,6 +17981,11 @@ fn js_collection_getter_that_reads_the_clock_is_compared_at_one_time() {
             "{ l: g.slice(), get now() { return Date.now(); } }",
             "ABCD ",
         ),
+        // It takes a few milliseconds, so two reads one after the other are at other times.
+        (
+            "{ l: g.slice(), get now() { const at = Date.now(); for (let i = 0; i < 2e7; i++); return at; } }",
+            "ABCD ",
+        ),
         (
             "{ l: [], get first() { return new Date().getFullYear() > 2000 ? n : -1; } }",
             " 5",
@@ -18237,4 +18242,93 @@ fn js_collection_map_a_getter_gives_is_not_shown_as_it_was_after_a_failure() {
     );
     assert_eq!(page, None, "{out}");
     assert!(out.contains("collection `d1`"), "{out}");
+}
+
+/// A collection Brrrty can't take for what its getter gives costs no later collection, though its
+/// result would be sent again with theirs.
+#[test]
+fn js_collection_getter_that_is_refused_costs_no_later_collection() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get v() { return new Set([n]); } }",
+        "{ get v() { return Math.random(); } }",
+        "{ get v() { return null.x; } }",
+        "{ get v() { return g.reverse(); } }",
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", () => g.slice());"#
+        );
+        let (page, out) = built_with_getters(&calls, "{{ collections.d3 | t }}");
+        assert_eq!(page.as_deref(), Some("ABCD"), "{first}: {out}");
+        assert!(out.contains("collection `d1` failed"), "{first}: {out}");
+        assert!(!out.contains("collection `d2`"), "{first}: {out}");
+        assert!(!out.contains("collection `d3`"), "{first}: {out}");
+    }
+}
+
+/// One that Brrrty takes at first and can't after a later callback isn't shown as it was, and the
+/// collections after that are made as ever.
+#[test]
+fn js_collection_getter_that_is_refused_later_is_not_shown_as_it_was() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get v() { return n ? new Set([n]) : 1; } }",
+        "{ get v() { return n ? null.x : 1; } }",
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", () => g.slice());"#
+        );
+        let (page, out) = built_with_getters(&calls, "{{ collections.d3 | t }}");
+        assert_eq!(page.as_deref(), Some("ABCD"), "{first}: {out}");
+        let (page, out) = built_with_getters(&calls, "{{ collections.d1.v }}");
+        assert_eq!(page, None, "{first}: {out}");
+        assert!(out.contains("collection `d1`"), "{first}: {out}");
+    }
+}
+
+/// Brrrty tries a callback that lists pages with `getAll()` in several orders and compares the
+/// results: reading a getter for that leaves no trace either.
+#[test]
+fn js_collection_getter_that_reorders_its_list_is_compared_with_no_trace() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("d1", (col) => {
+    const g = col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date);
+    return { posts: g, get newest() { return g.reverse(); } };
+  });
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/out.njk",
+                "---\npermalink: /out.txt\n---\n{{ collections.d1.posts | t }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "AB"
+    );
 }
