@@ -2319,6 +2319,89 @@ fn a_result_that_counts_pages_beside_other_paginators_is_written() {
     }
 }
 
+/// 11ty makes one call, and Brrrty's tries may give the callback pages that call doesn't have. What a
+/// callback keeps of those must reach no page: one that may keep anything isn't tried so, and is
+/// refused as it was (#1673). The filter `known` tells what the config kept.
+#[test]
+fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
+    if !has_node() {
+        return;
+    }
+    let topics = "c.addCollection('topics', (api) => { KEEP return [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort(); });";
+    let sorted = "c.addCollection('sorted', (api) => { KEEP return api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)); });";
+    // Where it is kept, the callback that does, how, and what the page shows of it.
+    let cases = [
+        // From the second try, made when the other paginator has its pages.
+        (
+            "const byPath = new Map();",
+            "sorted",
+            "api.getAll().forEach((p) => byPath.set(p.inputPath, p.url));",
+            "byPath.has('./src/topics.njk') ? 'yes' : 'no'",
+        ),
+        (
+            "const seen = new Set();",
+            "sorted",
+            "api.getAll().forEach((p) => seen.add(p.inputPath));",
+            "[...seen].sort().join()",
+        ),
+        // From a try with fewer pages.
+        (
+            "let least = Infinity;",
+            "topics",
+            "least = Math.min(least, api.getAll().length);",
+            "String(least)",
+        ),
+        // Where all code finds it.
+        (
+            "globalThis.least1673 = Infinity;",
+            "topics",
+            "globalThis.least1673 = Math.min(globalThis.least1673, api.getAll().length);",
+            "String(globalThis.least1673)",
+        ),
+        // By way of a function of the config's.
+        (
+            "let least = Infinity; const note = (n) => { least = Math.min(least, n); };",
+            "topics",
+            "note(api.getAll().length);",
+            "String(least)",
+        ),
+    ];
+    let topics_page = paginator("topics", "x", "");
+    let sorted_page = paginator("sorted", "x.data.title", "");
+    let files = [
+        ("src/topics.njk", topics_page.as_str()),
+        ("src/sorted.njk", &sorted_page),
+        (
+            "src/show.njk",
+            "---\neleventyExcludeFromCollections: true\npermalink: /show.txt\n---\n{{ 'x' | known }}",
+        ),
+    ];
+    for (declared, of, keep, shown) in cases {
+        let kept_by = |name: &str, callback: &str| {
+            callback.replace("KEEP", if of == name { keep } else { "" })
+        };
+        let config = format!(
+            "{declared}\n  c.addFilter('known', () => {shown});\n  {}\n  {}",
+            kept_by("topics", topics),
+            kept_by("sorted", sorted)
+        );
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{keep}: {out}");
+        assert!(
+            out.contains(&format!("collection `{of}` failed")),
+            "{keep}: {out}"
+        );
+        let page = if of == "topics" {
+            "topics/t.txt"
+        } else {
+            "sorted/A.txt"
+        };
+        assert_eq!(written(&t, page), None, "{keep}: {out}");
+    }
+}
+
 /// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
 /// that only a tried result lets Brrrty build are refused instead, and the rest is written: once the check
 /// has the pages rendered one at a time, no result is taken that needs the other paginator's pages.
