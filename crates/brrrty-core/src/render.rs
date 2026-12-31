@@ -741,7 +741,8 @@ pub(crate) const HIGHLIGHT_HELP: &str = "Brrrty refuses this page rather than wr
 pub(crate) const HIGHLIGHT_THROWN_HELP: &str =
     "11ty stops the whole build here. Fix the code's language, or the plugin's options";
 
-/// A fenced code block the syntax highlighting plugin can't highlight here.
+/// The problem for a fenced code block that the syntax highlighting plugin can't highlight as 11ty
+/// does, here or once every page's content has rendered (`content.rs`).
 pub(crate) fn highlight_problem(
     e: crate::plugins::syntaxhighlight::Error,
     language: &str,
