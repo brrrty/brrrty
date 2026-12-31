@@ -245,6 +245,71 @@ fn the_npm_launchers_process_id_ends_nothing() {
     assert!(ok && text.contains(SKIPPED), "{text}");
 }
 
+/// Through the npm package's launcher, as most sites build: `npx brrrty` and an npm script, which
+/// give it other variables. The check is skipped between one and the other (#1663).
+#[cfg(unix)]
+#[test]
+fn the_npm_launcher_skips_the_check_under_npx_and_npm_run() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    s.write(
+        "proj/package.json",
+        "{ \"private\": true, \"scripts\": { \"build\": \"brrrty build\" } }\n",
+    );
+    install_from_npm(&s.dir.path().join("proj"));
+    let skips = |program: &str, args: &[&str]| {
+        let like = s.command(&[]);
+        let mut c = Command::new(program);
+        c.args(args).current_dir(like.get_current_dir().unwrap());
+        for (name, value) in like.get_envs() {
+            match value {
+                Some(v) => c.env(name, v),
+                None => c.env_remove(name),
+            };
+        }
+        c.env("npm_config_cache", s.dir.path().join("npm-cache"))
+            .env("npm_config_update_notifier", "false");
+        let (ok, text) = s.run(&mut c);
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    let npx = || skips("npx", &["--no-install", "brrrty", "build"]);
+    let npm_run = || skips("npm", &["run", "build"]);
+    assert!(!npx(), "the first build checks");
+    s.write("proj/src/post.md", "---\nlayout: base.njk\n---\nedited\n");
+    assert!(npm_run(), "npm run after npx");
+    s.write("proj/src/post.md", "---\nlayout: base.njk\n---\nagain\n");
+    assert!(npx(), "npx after npm run");
+}
+
+/// The npm package's launcher and this build's binary in `project`'s `node_modules`, laid out as
+/// npm installs them.
+#[cfg(unix)]
+fn install_from_npm(project: &Path) {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../npm/brrrty");
+    let modules = project.join("node_modules");
+    fs::create_dir_all(modules.join("brrrty/bin")).unwrap();
+    fs::create_dir_all(modules.join(".bin")).unwrap();
+    for file in ["package.json", "bin/brrrty"] {
+        fs::copy(package.join(file), modules.join("brrrty").join(file)).unwrap();
+    }
+    for name in [
+        "darwin-arm64",
+        "darwin-x64",
+        "linux-arm64-musl",
+        "linux-x64-musl",
+    ] {
+        let platform = modules.join("@brrrty").join(name);
+        fs::create_dir_all(platform.join("bin")).unwrap();
+        fs::write(platform.join("package.json"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_brrrty"), platform.join("bin/brrrty"))
+            .unwrap();
+    }
+    std::os::unix::fs::symlink("../brrrty/bin/brrrty", modules.join(".bin/brrrty")).unwrap();
+}
+
 /// A CI job clones into the same folder again and installs Brrrty and Node again, so every file
 /// has another time, and restores the cache folder (#1663).
 #[cfg(unix)]
