@@ -2256,7 +2256,7 @@ function unwrapProxy(v) {
 // What a call gives is read here past its wrapper.
 unwrapHook = (v) => {
   const o = unwrapProxy(v);
-  if (sentMayBeOld && !crossesAsItem(o)) noteOldRead(o);
+  if (sentMayBeOld) noteOldRead(o);
   return o;
 };
 
@@ -5392,8 +5392,9 @@ function dropPersistent() {
 // Set once a change is refused. A build whose calls Brrrty follows never has it, and pays nothing.
 let sentMayBeOld = false;
 // Set once something was changed that isn't in a collection callback's log. Of what is, Brrrty is told
-// which keys of which items were written (`lostWrites`), and refuses the pages that read one, wherever
-// they have the item from. Of any other change, a page that got the item from a function isn't refused.
+// which keys of which items were written (`lostWrites`), and sends the items again with a trap under
+// each, so one kept since can be read. (One kept before a later refused change lacks the traps of
+// that: its id is forgotten.) Of any other change the items say nothing.
 let itemsMayBeOld = false;
 const mayBeOld = new WeakSet();
 
@@ -5441,13 +5442,11 @@ function handThis(self) {
 // Before a read of anything of `o`, whatever the key.
 function noteOldRead(o) {
   if (!isObject(o) || !mayBeOld.has(o)) return;
+  // Every key of this item that lacks a change is a trap, here and in a page that is given it.
+  if (!itemsMayBeOld && idOf.has(o) && isItem(o)) return;
   const s = S();
   if (!s.handed.has(o)) s.refusedInCall ??= READS_KEPT;
 }
-
-// Whether `o` is a collection item a function gives back, which crosses as its id: nothing of it is
-// read here, and what a page then reads of it Brrrty knows of.
-const crossesAsItem = (o) => !itemsMayBeOld && isObject(o) && mayBeOld.has(o) && isItem(o) && refHook(o) >= 0;
 
 // The Proxy for `v`, with `handler`.
 function wrapSent(v, handler) {
