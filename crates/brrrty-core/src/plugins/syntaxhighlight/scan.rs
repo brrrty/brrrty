@@ -894,8 +894,9 @@ pub(crate) fn changes(
 /// its backslash escapes removed). Looser than Markdown is: a fence
 /// anywhere in a line counts. A word with a backslash left in it counts
 /// both whole and cut there, as a string in a data file would be read.
-/// The tags of a raw block ([`without_raw_tags`]) aren't part of the word.
 /// Also reads the Markdown a site's own markdown-it is about to render.
+/// The tags of a raw block aren't part of the word ([`without_raw_tags`],
+/// which `trim_blocks` is for).
 pub(super) fn fences(text: &str, trim_blocks: bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
