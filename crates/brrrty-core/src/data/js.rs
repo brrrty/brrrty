@@ -697,13 +697,14 @@ impl Unproven {
     /// Note a call. Whether the proof, which takes `proof`, would have paid by now: the calls it
     /// would have saved took as long.
     fn pays(&mut self, call: &PureCall, proof: Duration) -> bool {
+        if proof.is_zero() {
+            return true;
+        }
         if self.seen.insert(hash_of(call)) {
             return false;
         }
         self.repeats += 1;
-        proof.is_zero()
-            || self.repeats >= LEAST_REPEATS
-                && self.quickest.is_some_and(|q| q * self.repeats >= proof)
+        self.repeats >= LEAST_REPEATS && self.quickest.is_some_and(|q| q * self.repeats >= proof)
     }
 
     /// Note that a call was answered after `waited`, with `at_once` calls on their way. Node runs
@@ -1926,6 +1927,7 @@ impl Caller for JsCalls {
         }
         let before = traps::recorded();
         let reorders = traps::reorders_noted();
+        let unsettled = brrrty_js::functions::unsettled();
         // (A site's own promise isn't a proof: it answers for the time zone itself.)
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
@@ -1933,6 +1935,18 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_proven(
             pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
         );
+        // Pages that ask for the same at once: one makes the call, and the others have its answer. (Not
+        // for a function the site only says is pure: it may ask for a render, which makes calls too.)
+        let shares =
+            pure && trying.is_none() && matches!(purity, Purity::Proven | Purity::ProvenDates);
+        if shares && let Some(key) = &key {
+            _asking = self.asking.start(hash_of(key));
+            // (Another may have had its answer just before this one asked.)
+            if let Some(d) = lock(&self.pure).results.get(key) {
+                drop(brrrty_js::functions::take_context());
+                return Ok(d.value.clone());
+            }
+        }
         let sent = Instant::now();
         let relaxed = std::sync::atomic::Ordering::Relaxed;
         let before_it = self.waiting.fetch_add(1, relaxed);
@@ -1975,8 +1989,13 @@ impl Caller for JsCalls {
         if d.safe {
             brrrty_js::functions::mark_safe_result();
         }
+        // What the function keeps may change yet: the next call is made too.
+        let settled = unsettled == brrrty_js::functions::unsettled();
         let mut remembered = false;
-        if !reordered && let Some(key) = key {
+        if !reordered
+            && settled
+            && let Some(key) = key
+        {
             let mut pure = lock(&self.pure);
             // A variable that isn't set is looked up as `undefined`, and that is the answer.
             let unset =

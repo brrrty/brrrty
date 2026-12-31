@@ -2321,6 +2321,7 @@ fn result(body: &str) -> Json {
         o.remove("held");
         o.remove("itemWrites");
         o.remove("noted");
+        o.remove("unsettled");
         o.remove("keptWrites");
         // Said by the build's own calls only.
         o.remove("wroteOnto");
