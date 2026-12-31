@@ -17728,6 +17728,65 @@ fn js_collection_list_a_getter_gives_later_is_followed() {
     );
 }
 
+/// Time that passes is no change by a callback: a getter that reads the clock is compared at one
+/// time, so it costs no page (11ty 3.1.8 writes `ABCD`), and what else changes under it is seen.
+#[test]
+fn js_collection_getter_that_reads_the_clock_is_compared_at_one_time() {
+    if !has_node() {
+        return;
+    }
+    for (first, want) in [
+        (
+            "{ l: g.slice(), get now() { return Date.now(); } }",
+            "ABCD ",
+        ),
+        (
+            "{ l: [], get first() { return new Date().getFullYear() > 2000 ? n : -1; } }",
+            " 5",
+        ),
+        (
+            "{ get l() { return g.filter((p) => p.date < Date.now()); } }",
+            "DCBA ",
+        ),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  let g, n = 0;
+  c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{
+    n = 5;
+    g.reverse();
+    for (const end = Date.now() + 5; Date.now() < end; );
+    return [];
+  }});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                ("src/p/C.md", &dated("C", "2024-01-03")),
+                ("src/p/D.md", &dated("D", "2024-01-04")),
+                (
+                    "src/first.njk",
+                    "---\npermalink: /first.txt\n---\n{{ collections.d1.l | t }} {{ collections.d1.first }}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+            want,
+            "{first}"
+        );
+    }
+}
+
 /// A callback Brrrty tries in several orders (`getAll()` beside a `.11ty.js` page) can't carry what
 /// it changed under a getter, so it is refused rather than leave the old value on the page. One
 /// that changes nothing builds, after a callback that did too.
