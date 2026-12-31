@@ -1752,6 +1752,8 @@ fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written()
   ? ({ data: { dates: { iso: \"2020\" }, settings: { iso: { slug: \"iso-100\" } }, title: \"T\" } })
   : null };\n",
             ),
+            // `origin` is null here: nothing can be set inside it.
+            ("null.njk", "[{{ origin }}]"),
             (
                 "z.njk",
                 "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}",
@@ -1772,6 +1774,7 @@ fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written()
         assert_eq!(page(name).as_deref(), Some("<iso-100|T>"), "{name}: {out}");
     }
     assert_eq!(page("z").as_deref(), Some("[iso-100][iso-100]"), "{out}");
+    assert_eq!(page("null").as_deref(), Some("[]"), "{out}");
     assert_eq!(page("n"), None, "{out}");
     assert_eq!(page("s"), None, "{out}");
 }
@@ -1873,5 +1876,42 @@ fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page(
             }
             assert_eq!(page("b").as_deref(), Some("[iso-100][iso-100]"), "{set}: {out}");
         }
+    }
+}
+
+/// Nothing can be set inside a value that isn't there, but the callback may make one first: then all of
+/// the key is unknown, on a page that has none too.
+#[test]
+fn a_value_that_a_callback_may_make_after_a_stopped_one_is_withheld_where_there_is_none() {
+    if !has_node() {
+        return;
+    }
+    for make in [
+        "(p.data.origin ??= {}).k = 1;",
+        "p.data.origin ||= {}; p.data.origin.k = 1;",
+        "if (!p.data.origin) p.data['origin'] = {}; p.data.origin.k = 1;",
+    ] {
+        let (page, out) = built_after_a_stopped_callback(
+            &format!(
+                r#"const mark = (p) => {{ {make} }};
+  c.addCollection("isos", (api) => {{
+    mark(api.getFilteredByGlob("src/p/*.md").find((p) => p.url === (first ?? "/p/one/")));
+    return [() => 1];
+  }});"#
+            ),
+            &[
+                (
+                    "_data/eleventyComputed.js",
+                    "module.exports = { origin: (data) => data.page.inputPath.includes(\"one\") ? { a: 1 } : null };\n",
+                ),
+                ("_includes/post.njk", "x"),
+                (
+                    "z.njk",
+                    "{% for p in collections.post %}{% if p.url == '/p/two/' %}[{{ p.data.origin.k }}]{% endif %}{% endfor %}",
+                ),
+            ],
+        );
+        assert_eq!(page("z"), None, "{make}: {out}");
+        assert!(page("y").is_some(), "{make}: {out}");
     }
 }
