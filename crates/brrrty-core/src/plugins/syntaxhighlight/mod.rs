@@ -395,19 +395,16 @@ impl SyntaxHighlight {
     }
 
     /// Refuses Markdown the site's own markdown-it highlights, with the installed plugin, when
-    /// a fence in it depends on the pages rendered before: Brrrty's order isn't 11ty's.
+    /// a fence in it depends on the pages rendered before: Brrrty's order isn't 11ty's. Either
+    /// another page loads Prism's diff plugin for it, or loads a language that changes the
+    /// fence's grammar. It also notes what each fence changes for other pages.
     pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
-        if matches!(
-            self.options.diff_plugin,
-            DiffPlugin::Never | DiffPlugin::Always
-        ) {
-            return Ok(());
-        }
         let mut page = self.page();
         for (_, info) in scan::fences(source) {
             let language = info.split('/').next().unwrap_or("");
             page.at(file, 0);
             page.diff_order(language)
+                .and_then(|()| page.unchanged_grammar(language))
                 .map_err(|e| (language.to_string(), e))?;
         }
         Ok(())
@@ -688,6 +685,16 @@ impl Page<'_> {
         Err(Error::Unsupported(format!(
             "the installed plugin loads Prism's diff highlighting only once a page needs it, and {at} names the language `{other}`, so what 11ty writes for `{language}` depends on the order it renders pages in (version 5.0.2 of the plugin always loads it)"
         )))
+    }
+
+    /// Refuses `language` when another page could change the grammar it names (and `diff`'s,
+    /// for a `diff-` one), for code Brrrty doesn't highlight itself.
+    fn unchanged_grammar(&self, language: &str) -> Result<(), Error> {
+        let diff = language.strip_prefix("diff-");
+        let name = normalize_in(self.state.g, diff.unwrap_or(language));
+        diff.map_or(Ok(()), |_| self.state.unchanged("diff"))
+            .and_then(|()| self.state.unchanged(&name))
+            .map_err(|r| Error::Unsupported(r.0))
     }
 
     /// `PrismLoader(language, options)`: the grammar to highlight with,

@@ -359,10 +359,15 @@ fn the_diff_plugin_loads_as_each_version_does() {
             .collect();
         let p = p.with_mutations(&found);
         let refused = p.page().diff_order(language).is_err();
-        // The site's own markdown-it is checked by the same rule.
+        // The site's own markdown-it is checked by the same rule, and for changed grammars,
+        // which a language from a template could be any of.
         let source = format!("```{language}/1\n-a\n```\n");
         let library = p.library_markdown(&source, Path::new("a.md"));
-        assert_eq!(library.is_err(), refused, "{version} {language} {other}");
+        assert_eq!(
+            library.is_err(),
+            refused || other.starts_with("{{"),
+            "{version} {language} {other}"
+        );
         refused
     };
     // (version, language, language elsewhere in the site, depends on the order)
