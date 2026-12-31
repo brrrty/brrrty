@@ -14,6 +14,7 @@
 - Changes output: what a refused page changes after its first refused call is now taken into account, so other pages that show it are refused, where they were written with the old value (#1483, #1588).
 - Changes output: a collection, or a new URL transform, date parser or data extension, added in an `eleventy.before` or `beforeBuild` handler is now refused. Before, it was silently lost (#1494, #1600).
 - Changes output: after a function changed shared data and the build fails, pages that could show the change through a `require` or `import` of the data file, or through a date in a transform, are now refused, where they showed the old value (#1485, #1593).
+- Changes output: in a build that fails on a collection callback, pages showing a key an earlier or later callback would have set are now refused in more cases, where they were written without it (#1513, #1603).
 - Changes output: fixed a page refused with "too many calls" since 0.2.209, on a page that is tried in several orders (#1543, #1579).
 - Fixed a slowdown in 0.2.211, where a build after a content edit could run the order check again for no reason. One test site goes from 5.9 s back to about 2 s (#1584, #1591).
 
