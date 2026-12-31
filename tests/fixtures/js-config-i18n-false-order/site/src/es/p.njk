@@ -1,0 +1,8 @@
+---
+pagination:
+  data: items
+  size: 1
+items: [1, 2, 3]
+permalink: "{% if pagination.pageNumber == 1 %}/es/two/{% else %}/es/n{{ pagination.pageNumber }}/{% endif %}"
+---
+x
