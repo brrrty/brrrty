@@ -1051,11 +1051,14 @@ fn names_that_anything_else_can_move_are_still_refused() {
             )],
         ),
         (
-            "a page with no data file of its own has a tag",
-            &[(
-                "src/about.md",
-                "---\ndate: 2024-01-03\ntags: [own]\n---\nabout",
-            )],
+            "a tagged page with no data file has a layout, which the posts may pass",
+            &[
+                ("src/_includes/one.njk", "{{ content | safe }}"),
+                (
+                    "src/about.md",
+                    "---\ndate: 2024-01-03\ntags: [own]\nlayout: one.njk\n---\nabout",
+                ),
+            ],
         ),
         (
             "a tagged page waits for the disk",
