@@ -1054,6 +1054,8 @@ let frontMatterYaml = null;
 // The options gray-matter would build around it (`defaults(options)`), minus `filePath`.
 let frontMatterOptions = {};
 let customConfig;
+// Whether the config added the I18n plugin, which makes 11ty's collection item filters locale aware.
+let i18nAdded = false;
 // Reads `dir`, `pathPrefix` or `directories` of 11ty's own config (`resolved` in the recorder).
 let resolvedConfig;
 // The config's `addTemplate` calls: `{ inputPath, content, data }`.
@@ -3090,6 +3092,7 @@ function configRecorder() {
     fn(wrapped, options);
     const given = options && typeof options === "object" ? options : {};
     const filters = given.filters && typeof given.filters === "object" ? given.filters : {};
+    i18nAdded = true;
     values.i18n = {
       // Which 11ty's behavior the plugin has: the `@11ty/eleventy` package's own export is 2.x's.
       eleventy: i18nOf2x(fn) ? 2 : 3,
@@ -3197,6 +3200,7 @@ function configRecorder() {
     },
   });
   customConfig = proxy;
+  i18nAdded = false;
   resolvedConfig = resolved;
   return {
     proxy,
