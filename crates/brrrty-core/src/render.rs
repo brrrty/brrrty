@@ -686,7 +686,7 @@ pub(crate) const WRITES_INSIDE_HELP: &str = "11ty builds this page; Brrrty can't
 /// Brrrty sees (a computed value, a list the config kept), so it is the page that writes that is
 /// refused, whoever reads it.
 fn check_writes(writes: &Writes, job: &Job<'_>, file: &Path) -> Result<(), Problem> {
-    let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
+    let Some(key) = writes.keys_left().find(|k| KEYS_11TY_READS.contains(k)) else {
         // What it wrote inside an object is looked at once every page has rendered
         // ([`brrrty_js::traps::item_key_read`]).
         return match writes.changed_top() {

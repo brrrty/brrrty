@@ -121,6 +121,7 @@ impl<'a> Renderer<'a> {
         brrrty_js::traps::clear();
         let result = self.render_nodes(nodes, &mut out);
         let traps = brrrty_js::traps::take();
+        let counters = self.ctx.env.into_iter().collect();
         let mut undefined = self.ctx.undefined.into_inner();
         undefined.extend(traps);
         let undefined: Vec<String> = undefined.into_iter().collect();
@@ -128,6 +129,7 @@ impl<'a> Renderer<'a> {
             Ok(()) => Ok(Rendered {
                 output: out,
                 undefined,
+                counters,
             }),
             Err(RenderErr::Located(mut e)) => {
                 e.undefined = Some(Box::new(undefined));

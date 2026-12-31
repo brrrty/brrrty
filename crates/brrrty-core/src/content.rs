@@ -70,7 +70,7 @@ enum State {
         /// its layouts must see the new order.
         reversed: bool,
         /// What its render changed in the page's data, for its layouts.
-        writes: Writes,
+        writes: Box<Writes>,
         /// Its render resolved to a Buffer (an `addExtension` render function or an async
         /// `11ty.js` `render`).
         buffer: bool,
@@ -447,7 +447,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
-                    writes,
+                    writes: Box::new(writes),
                     buffer,
                     reads: ready,
                     highlight,

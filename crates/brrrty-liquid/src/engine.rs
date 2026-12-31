@@ -121,10 +121,13 @@ pub use brrrty_js::{LoadError, Loader};
 
 /// A render's output, and the variables it read that were not defined, in
 /// sorted order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
+    /// What `increment` and `decrement` wrote into the data, with each counter's last value.
+    /// LiquidJS writes into the data object itself, so these are there for whatever reads it next.
+    pub counters: Vec<(String, Value)>,
 }
 
 /// A registered filter: one the embedder added, or one of the standard set.
