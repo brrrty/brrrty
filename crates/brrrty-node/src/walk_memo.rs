@@ -83,6 +83,21 @@ pub fn stamp(node: &Path) -> u64 {
     h.finish()
 }
 
+/// [`stamp`] without the files' times, for what is kept from one CI run to the next: each installs
+/// Brrrty and Node again, the same files with other times.
+pub fn identity(node: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    for file in [std::env::current_exe().ok(), program(node)] {
+        let file = file.map(|f| f.canonicalize().unwrap_or(f));
+        file.hash(&mut h);
+        file.and_then(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .hash(&mut h);
+    }
+    h.finish()
+}
+
 /// Which file a program is, without reading it.
 fn hash_stamp(file: Option<PathBuf>, h: &mut DefaultHasher) {
     let file = file.map(|f| f.canonicalize().unwrap_or(f));

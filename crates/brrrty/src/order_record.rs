@@ -299,7 +299,7 @@ fn file(root: &Path, serve: bool) -> Option<PathBuf> {
 fn settings(flags: &Flags) -> u64 {
     let mut h = DefaultHasher::new();
     let node = std::env::var_os("BRRRTY_NODE").filter(|n| !n.is_empty());
-    brrrty_node::stamp(Path::new(&node.unwrap_or_else(|| "node".into()))).hash(&mut h);
+    brrrty_node::identity(Path::new(&node.unwrap_or_else(|| "node".into()))).hash(&mut h);
     let flags = Flags {
         // Whether the check runs isn't what it holds for.
         order_check: None,
@@ -311,7 +311,10 @@ fn settings(flags: &Flags) -> u64 {
             let name = name.to_string_lossy();
             matches!(&*name, "NODE_ENV" | "NODE_OPTIONS" | "NODE_PATH" | "TZ")
                 || name.starts_with("ELEVENTY_")
-                || name.starts_with("BRRRTY_") && !name.contains("TRACE")
+                || name.starts_with("BRRRTY_")
+                    && !name.contains("TRACE")
+                    // The npm launcher's process id, new in every build.
+                    && name != crate::serve::signals::LAUNCHER_PID_VAR
         })
         .collect();
     vars.sort();
