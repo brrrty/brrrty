@@ -960,10 +960,16 @@ module.exports = (c) => {
   c.addFilter('withTag', (l) => Object.assign(Promise.resolve(l.length), { tag: 'T' }));
   c.addFilter('cached', (l) => (memo.promise ??= Promise.resolve(l.length)));
   c.addFilter('later', async (l) => l.length);
+  c.addFilter('asyncTagged', async (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('slowTagged', async (l, k) => { await wait(); return (memo[k] ??= l.filter((p) => p.data.rank > 0)); });
+  c.addFilter('fails', async () => { throw new Error('nobody waits'); });
+  c.addFilter('slowFails', async () => { await wait(); throw new Error('nobody waits'); });
   c.addFilter('plainLater', (l) => Promise.resolve(l.length));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
   c.addFilter('titles', (l) => l.map((p) => p.data.title).join());
+  c.addFilter('otherRealm', async (l, k) => (memo[k] ??= require('vm').runInNewContext('(l) => Array.from(l)')(l.filter((p) => p.data.rank > 0))));
+  c.addFilter('sortKey', (k) => { memo[k]?.sort(rank); return 'sorted'; });
   c.addShortcode('sortKept', () => { memo.x.sort(rank); return 'sorted'; });
   return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
 };
@@ -1163,6 +1169,84 @@ fn an_edit_that_sorts_a_list_kept_for_js_templates_needs_the_check() {
     want[2] = "sorted";
     checks_and_shows(&s, &want);
     checks_and_shows(&s, &want);
+}
+
+/// The same, where the filter is `async` (#1564): the list is the one its promise gives, settled
+/// when the filter returns or after it has waited. Real 11ty 3.1.8: corpus run 52808674054.
+#[test]
+fn an_edit_that_sorts_a_list_an_async_filter_gives_js_templates_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for filter in ["asyncTagged", "slowTagged"] {
+        let s = keeps_a_list(&[]);
+        let page = js_page(&format!("return (await this.{filter}(l, 'x')){JS_TITLES}"));
+        for i in [0, 1, 3, 4, 5, 6, 7] {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+        }
+        s.write("proj/src/q02.md", "plain\n");
+        assert!(!s.skips(&[]));
+        // A filter that waits before it gives the list is only seen late: the check runs
+        // for its kept list even while that never changes.
+        assert_eq!(s.skips(&[]), filter == "asyncTagged", "{filter}");
+        s.write("proj/src/q02.md", "{% sortKept %}\n");
+        let shown = format!("{BY_TITLE},");
+        let mut want = [shown.as_str(); 8];
+        want[2] = "sorted";
+        checks_and_shows(&s, &want);
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// The same, where the page sorts the list an `async` filter gave it before it waits for it: the
+/// order noted is the one the filter gave. The other pages wait, so that `q05` runs first. A list
+/// of another realm is read only later, so the check runs for it. Real 11ty 3.1.8: corpus run
+/// 52895347041.
+#[test]
+fn an_edit_that_sorts_an_async_filters_list_before_waiting_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for filter in ["tagged", "asyncTagged", "otherRealm"] {
+        let s = keeps_a_list(&[]);
+        let page = js_page(&format!(
+            "await new Promise((r) => setTimeout(r, 40)); return (await this.{filter}(l, 'x')){JS_TITLES}"
+        ));
+        for i in [0, 1, 2, 3, 4, 6, 7] {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+        }
+        let sorts = js_page(&format!(
+            "const [t] = await Promise.all([this.{filter}(l, 'x'), this.sortKey(l.some((p) => p.data.flag) ? 'x' : 'y')]); return t{JS_TITLES}"
+        ));
+        s.write("proj/src/q05.11ty.js", &sorts);
+        assert!(!s.skips(&[]));
+        assert_eq!(s.skips(&[]), filter != "otherRealm", "{filter}");
+        s.write(
+            "proj/src/p/one.md",
+            "---\ntitle: one\nrank: 2\ndate: 2024-01-01\ntags: post\nflag: true\n---\nx\n",
+        );
+        let (before, after) = (format!("{BY_TITLE},"), format!("{BY_RANK},"));
+        let mut want = [before.as_str(); 8];
+        want[5..].fill(&after);
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// A rejected promise that nothing waits for is left unhandled, though the list another one gives is
+/// noted: the build stops, as 11ty does.
+#[test]
+fn a_rejection_a_js_template_does_not_wait_for_stays_unhandled() {
+    if !has_node() {
+        return;
+    }
+    for filter in ["fails", "slowFails"] {
+        let s = keeps_a_list(&[]);
+        let code =
+            format!("this.{filter}(); await new Promise((r) => setTimeout(r, 20)); return 'x';");
+        s.write("proj/src/q00.11ty.js", &js_page(&code));
+        let (ok, text) = s.run(&mut s.command(&["build"]));
+        assert!(!ok && text.contains("nobody waits"), "{filter}: {text}");
+    }
 }
 
 /// The same, where the filter keeps the list the first page passed it: that page is handed its own
