@@ -1639,6 +1639,7 @@ fn note_change(name: &str, why: &str, values: Vec<Value>, dates: Vec<f64>, other
         handed: Vec::new(),
         collections: brrrty_js::traps::collections_among(&values),
         every_collection: false,
+        required: false,
         values,
         dates,
         other,
