@@ -8917,7 +8917,7 @@ const UNSEEN = Symbol("unseen");
 const keepsState = process.env.BRRRTY_JS_KEEPS_STATE === "1";
 delete process.env.BRRRTY_JS_KEEPS_STATE;
 
-// `file`: for `renderFile`. 11ty 3 calls `compile` for each one, and 11ty 4 once per file. A `compile`
+// `file`: for `renderFile`. 11ty calls `compile` for each one. A `compile`
 // that keeps its result gives a cheap function from then on, where the first one makes the result
 // each time it runs (a site's CSS was minified for every page). One that keeps nothing (Sass, as in
 // 11ty's docs) costs the most itself. So `compile` runs again when the first render has ended and at
@@ -8931,7 +8931,6 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
   let inner;
   let innerTrapped = false;
   let userFn;
-  const anew = file && eleventyMajor() < 4;
   const codeOf = (fn) => Function.prototype.toString.call(fn);
   let renders = 0;
   // Whether a render has ended, and whether `compile` has run since.
@@ -8949,7 +8948,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
     },
     async render(data) {
       renders++;
-      const due = anew && (keeps || (ended && !looked) || (renders & (renders - 1)) === 0);
+      const due = file && (keeps || (ended && !looked) || (renders & (renders - 1)) === 0);
       if (!compiled || due) {
         looked = ended;
         if (!compiled) await runCustomInit(entry);
@@ -8982,7 +8981,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
         });
       }
       const fn = await compiled;
-      if (fn === undefined || !anew) return fn === undefined ? fn : fn(data);
+      if (fn === undefined) return fn;
       const text = await fn(data);
       ended = true;
       return text;

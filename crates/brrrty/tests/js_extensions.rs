@@ -965,9 +965,9 @@ fn a_large_text_render_file_gives_again_crosses_once_not_once_per_page() {
     assert!(replies < 0.7, "{line}");
 }
 
-/// Builds 64 pages that print one file with `renderFile`, through a `compile` with this body, on this
-/// version of 11ty. Gives how many times the log has `compiled` and `minified`.
-fn compile_counts(body: &str, version: &str) -> (usize, usize) {
+/// Builds 64 pages that print one file with `renderFile`, through a `compile` with this body.
+/// Gives how many times the log has `compiled` and `minified`.
+fn compile_counts(body: &str) -> (usize, usize) {
     let t = render_file_site("---\npermalink: /home/\n---\n");
     let config = fs::read_to_string(t.path().join("eleventy.config.js")).unwrap();
     let (before, rest) = config
@@ -977,11 +977,6 @@ fn compile_counts(body: &str, version: &str) -> (usize, usize) {
     fs::write(
         t.path().join("eleventy.config.js"),
         format!("const kept = {{}};\n{before}compile: function (inputContent, inputPath) {{\n      console.error(\"compiled\");\n{body}\n    }},\n  }});{after}"),
-    )
-    .unwrap();
-    fs::write(
-        t.path().join("node_modules/@11ty/eleventy/package.json"),
-        format!(r#"{{"name":"@11ty/eleventy","version":"{version}","main":"index.js"}}"#),
     )
     .unwrap();
     // Not a page of its own, whose render would keep the result before any `renderFile`.
@@ -1015,7 +1010,7 @@ fn compile_counts(body: &str, version: &str) -> (usize, usize) {
     (count("compiled"), count("minified"))
 }
 
-/// 11ty 3 compiles the file anew for each `renderFile`, so a `compile` that keeps its result gives
+/// 11ty compiles the file anew for each `renderFile`, so a `compile` that keeps its result gives
 /// a function that only hands it back. The first function, which makes it, must not run for every page.
 #[test]
 fn a_compile_that_keeps_its_result_makes_it_a_few_times_not_once_per_page() {
@@ -1028,30 +1023,28 @@ fn a_compile_that_keeps_its_result_makes_it_a_few_times_not_once_per_page() {
         console.error("minified");
         return (kept[inputPath] = inputContent.toUpperCase());
       };"#;
-    let (_, minified) = compile_counts(body, "3.1.2");
+    let (_, minified) = compile_counts(body);
     assert!(minified <= 16, "minified {minified} times for 64 pages");
 }
 
 /// A `compile` that does its work each time gives the same function each time: Brrrty runs it now
-/// and then to see whether that is still so, not for every page. 11ty 4 keeps the function itself.
+/// and then to see whether that is still so, not for every page.
 #[test]
 fn a_compile_that_keeps_nothing_runs_a_few_times_not_once_per_page() {
     if !has_node() {
         return;
     }
     let body = "      const css = inputContent.toUpperCase();\n      return async () => css;";
-    let (compiled, _) = compile_counts(body, "3.1.2");
+    let (compiled, _) = compile_counts(body);
     assert!(
         (2..=9).contains(&compiled),
         "compiled {compiled} times for 64 pages"
     );
-    let (compiled, _) = compile_counts(body, "4.0.0-alpha.13");
-    assert_eq!(compiled, 1);
 }
 
 /// A `compile` whose function has the same code each time, but shows how often `compile` ran. The
 /// order check finds that the pages follow the order, and the build that renders them one at a time
-/// runs `compile` for every `renderFile`, as 11ty 3 does.
+/// runs `compile` for every `renderFile`, as 11ty does.
 #[test]
 fn a_compile_that_counts_its_calls_counts_every_render_file() {
     if !has_node() {
