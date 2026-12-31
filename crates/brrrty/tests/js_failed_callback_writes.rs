@@ -1563,3 +1563,66 @@ fn a_key_a_callback_sets_after_a_page_brrrty_cant_build_is_withheld() {
         );
     }
 }
+
+/// brrrty#1615, after nhoizey/nicolas-hoizey.photo: a failed callback adds a key deep in an item's
+/// data, and a filter and a collection keep lists of items by name and give them again later.
+/// Nothing they do reads the key.
+const KEEPS_ITEMS: &str = r#"module.exports = (c) => {
+  c.addCollection("isos", (api) => {
+    const iso = api.getFilteredByTag("post")[0].data.origin.data.settings.iso;
+    iso.number = 2;
+    return [iso, () => 1];
+  });
+  const lists = {};
+  const listed = (api, name) => (lists[name] ??= api.getFilteredByGlob("src/p/*.md").sort((a, b) => a.date - b.date));
+  c.addCollection("posts", (api) => listed(api, "p"));
+  c.addCollection("again", (api) => listed(api, "p"));
+  const trails = {};
+  c.addFilter("trail", (list, url) => {
+    const known = trails[url];
+    if (known !== undefined) return known;
+    trails[url] = list.filter((p) => p.page.url !== url).sort((a, b) => a.url.length - b.url.length);
+    return trails[url];
+  });
+  c.addFilter("numbers", (list, url) => trails[url].map((p) => p.data.origin.data.settings.iso.number).join());
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_page_given_items_a_function_kept_after_a_failed_callback_is_written() {
+    if !has_node() {
+        return;
+    }
+    let trail = |read: &str| {
+        format!(
+            "{{% for p in collections.post | trail('/x/') %}}[{{{{ p.data.origin.data.settings.iso.{read} }}}}]{{% endfor %}}"
+        )
+    };
+    let (slug, number) = (trail("slug"), trail("number"));
+    let twice = format!("{slug}{slug}");
+    let mut files = WITH_ORIGIN.to_vec();
+    files.extend([
+        ("t1.njk", &*twice),
+        ("t2.njk", &*slug),
+        ("t3.njk", &*slug),
+        ("n1.njk", &*number),
+        ("n2.njk", "{{ collections.post | trail('/x/') | length }}{{ collections.post | numbers('/x/') }}"),
+        ("c1.njk", "{% for p in collections.posts %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
+        ("c2.njk", "{% for p in collections.again %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
+    ]);
+    let (page, out) = built_from(KEEPS_ITEMS, &files, &[]);
+    let two = "[iso-100][iso-100]";
+    assert_eq!(
+        page("t1").as_deref(),
+        Some(&*format!("{two}{two}")),
+        "{out}"
+    );
+    for name in ["t2", "t3", "c1", "c2"] {
+        assert_eq!(page(name).as_deref(), Some(two), "{name}: {out}");
+    }
+    // The key itself is still unknown, whoever reads it.
+    for name in ["n1", "n2"] {
+        assert_eq!(page(name), None, "{name}: {out}");
+    }
+}
