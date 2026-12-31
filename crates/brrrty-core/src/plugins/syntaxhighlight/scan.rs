@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
 use brrrty_prism::grammar::Grammars;
+use rayon::prelude::*;
 
 use super::{DiffPlugin, normalize_in};
 use crate::frontmatter::{Data, split_front_matter_body as split_front_matter};
@@ -138,7 +139,11 @@ struct File {
     /// Relative to the input folder.
     rel: PathBuf,
     shown: PathBuf,
+    /// Empty when it is `left` on disk.
     text: String,
+    /// The file, when its text holds no tag and no fence and its kind is one only
+    /// [`variable_files`] reads: a site can have hundreds of megabytes of those (GPS tracks).
+    left: Option<PathBuf>,
     /// Where the body starts, after any front matter.
     body_at: usize,
     /// What reads the front matter (a page's permalink and computed
@@ -152,10 +157,16 @@ impl File {
     fn of(full: PathBuf, input: &Path, input_rel: &Path) -> Option<File> {
         let text = text_of(fs::File::open(&full).ok()?)?;
         let rel = full.strip_prefix(input).unwrap_or(&full).to_path_buf();
+        let ext = extension(&rel);
+        let left = !is_page_ext(&ext)
+            && ext != "json"
+            && !is_script_ext(&ext)
+            && !["{%", "```", "~~~"].iter().any(|t| text.contains(t));
         Some(File {
             shown: input_rel.join(&rel),
             rel,
-            text,
+            text: if left { String::new() } else { text },
+            left: left.then_some(full),
             body_at: 0,
             front: Readers::default(),
             body: Readers::default(),
@@ -164,7 +175,14 @@ impl File {
 
     /// All of its text.
     fn whole(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.text)
+        match &self.left {
+            Some(full) => fs::File::open(full)
+                .ok()
+                .and_then(text_of)
+                .unwrap_or_default()
+                .into(),
+            None => Cow::Borrowed(&self.text),
+        }
     }
 
     fn read(&self) -> bool {
@@ -188,7 +206,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     walk(input, skip, &mut paths);
     paths.sort();
     let mut files: Vec<File> = paths
-        .into_iter()
+        .into_par_iter()
         .filter_map(|full| File::of(full, input, input_rel))
         .collect();
     let global = Global::of(&files, cx.global_data, cx.data);
@@ -231,11 +249,15 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
 /// A file's text; None for a binary file, which has a NUL byte near its start.
 fn text_of(mut file: impl Read) -> Option<String> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    if bytes.iter().take(8192).any(|&b| b == 0) {
+    file.by_ref().take(8192).read_to_end(&mut bytes).ok()?;
+    if bytes.contains(&0) {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    file.read_to_end(&mut bytes).ok()?;
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    })
 }
 
 /// What the global data could set, before it is loaded.
@@ -330,6 +352,10 @@ fn is_page_ext(ext: &str) -> bool {
     matches!(ext, "md" | "html" | "liquid" | "njk")
 }
 
+fn is_script_ext(ext: &str) -> bool {
+    matches!(ext, "js" | "cjs" | "mjs" | "rhai")
+}
+
 /// What reads `f`, before anything includes it.
 fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Global) {
     let engines = cx.engines;
@@ -340,7 +366,8 @@ fn decide(f: &mut File, input: &Path, input_rel: &Path, cx: &Context<'_>, g: &Gl
     if f.rel.starts_with(cx.includes)
         || f.rel.starts_with(cx.layouts)
         || f.rel.starts_with(cx.data)
-        || matches!(ext.as_str(), "json" | "js" | "cjs" | "mjs" | "rhai")
+        || ext == "json"
+        || is_script_ext(&ext)
     {
         f.front = Readers::ANY;
         f.body = Readers::ANY;
@@ -462,8 +489,7 @@ fn includes(
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&f.text) {
                 layouts_in(&Value::from_json(&v), &mut found, &mut unknown);
             }
-        } else if matches!(ext.as_str(), "js" | "cjs" | "mjs" | "rhai") && f.text.contains("layout")
-        {
+        } else if is_script_ext(&ext) && f.text.contains("layout") {
             unknown = true;
         }
         for n in found {
@@ -731,10 +757,11 @@ fn variable_files(
                 }
                 strings_under(&v, var, &mut out)?;
             }
-        } else if (matches!(ext.as_str(), "js" | "cjs" | "mjs" | "rhai") || assigns(&f.text, var))
-            && f.text.contains(var)
-        {
-            return None;
+        } else {
+            let text = f.whole();
+            if text.contains(var) && (is_script_ext(&ext) || assigns(&text, var)) {
+                return None;
+            }
         }
     }
     (!out.is_empty()).then_some(out)
