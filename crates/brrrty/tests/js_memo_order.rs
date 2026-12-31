@@ -497,3 +497,38 @@ fn a_filter_given_the_key_it_sorts_by_is_called_as_often_as_one_that_names_it() 
         assert!(calls > named, "{filter} {page}: {calls} calls");
     }
 }
+
+/// A method borrowed from a built-in writes to what it is run on, here a function all calls share:
+/// the transform isn't pure, so it is replayed in page order.
+#[test]
+fn a_transform_that_borrows_a_method_runs_in_page_order() {
+    if !has_node() {
+        return;
+    }
+    for borrow in [
+        "[].push.call(content.trim, 1)",
+        "[1].map([].push, content.trim)",
+    ] {
+        let config = format!(
+            r#"export default function (eleventyConfig) {{
+  eleventyConfig.addTransform("n", (content) => {{ const seen = content.trim[0]; try {{ {borrow}; }} catch (e) {{ }} return content + (seen || 0); }});
+  return {{ dir: {{ input: "src" }} }};
+}}
+"#
+        );
+        let t = site(
+            &config,
+            &[("src/a.njk", "a"), ("src/b.njk", "b"), ("src/c.njk", "c")],
+        );
+        for _ in 0..10 {
+            let _ = fs::remove_dir_all(t.path().join("_site"));
+            let o = build(t.path());
+            assert!(o.status.success(), "{borrow}: {}", text(&o));
+            let pages = ["a", "b", "c"].map(|p| {
+                fs::read_to_string(t.path().join("_site").join(p).join("index.html")).unwrap()
+            });
+            // (`map` hands `push` the item first, so the first item is the same number there.)
+            assert_eq!(pages, ["a0", "b1", "c1"], "{borrow}: {}", text(&o));
+        }
+    }
+}
