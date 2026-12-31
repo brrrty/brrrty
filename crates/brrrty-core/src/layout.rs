@@ -210,9 +210,8 @@ impl<'a> Layouts<'a> {
     /// Whether `name` is a file of a custom extension.
     pub fn is_custom(&self, name: &str) -> bool {
         let name = name.to_lowercase();
-        self.custom
-            .iter()
-            .any(|c| name.len() > c.len() + 1 && name.ends_with(&format!(".{c}")))
+        crate::options::first_extension(&name, self.custom.iter().map(String::as_str))
+            .is_some_and(|ext| self.custom.iter().any(|c| c == ext))
     }
 
     /// Applies the front matter excerpt option to layouts.

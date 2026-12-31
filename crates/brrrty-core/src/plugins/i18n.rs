@@ -4,6 +4,7 @@
 //! computed data, which the site's Node still runs. The filters read 11ty's content map: each
 //! page's URL and its template's input path.
 
+use crate::options::first_extension;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -169,22 +170,13 @@ pub type Shared = Arc<std::sync::OnceLock<LocaleMap>>;
 
 /// `removeTemplateExtension`: the first of 11ty's extensions (then the config's) the path ends in.
 fn remove_extension<'a>(path: &'a str, custom: &[String]) -> &'a str {
-    const BUILT_IN: [&str; 7] = [
-        "md", "html", "njk", "liquid", "11ty.js", "11ty.cjs", "11ty.mjs",
-    ];
-    for ext in BUILT_IN
-        .iter()
-        .copied()
-        .chain(custom.iter().map(String::as_str))
-    {
-        if path == ext {
-            return "";
-        }
-        if let Some(stem) = path.strip_suffix(ext).and_then(|s| s.strip_suffix('.')) {
-            return stem;
-        }
+    let custom = custom.iter().map(String::as_str);
+    // The whole path as an extension leaves nothing.
+    match first_extension(&format!("_.{path}"), custom) {
+        Some(ext) if ext == path => "",
+        Some(ext) => &path[..path.len() - ext.len() - 1],
+        None => path,
     }
-    path
 }
 
 impl LocaleMap {
