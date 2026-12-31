@@ -649,3 +649,18 @@ fn a_function_that_keeps_nothing_is_built_where_the_load_orders_cant_be_told() {
         }
     }
 }
+
+/// What the stability page tells a function that needs all the pages to do: sort a copy of the
+/// collection by something fixed, and keep nothing.
+#[test]
+fn a_function_that_sorts_a_copy_of_the_collection_is_built() {
+    let body = "const sorted = [...data.collections.all]
+      .sort((x, y) => x.date - y.date || x.inputPath.localeCompare(y.inputPath));
+    await null;
+    return String(1 + sorted.findIndex((p) => p.inputPath === data.page.inputPath));";
+    for data_files in [TWO, ONE] {
+        if let Some(built) = build(data_files, body) {
+            assert_eq!(built, Ok(["1", "2", "3", "4"].map(String::from)));
+        }
+    }
+}
