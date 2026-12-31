@@ -10,7 +10,7 @@
 - Changes output: a filter in a computed text or permalink that changes a shared list no longer leaves other pages written with the old value. They are refused (#1482, #1582).
 - Changes output: after a function changed shared data and the build fails, a page that reads a list or object another function kept is now refused, where it showed the old value (#1484, #1586).
 - Changes output: after a content edit, a kept list given to `.11ty.js` pages or computed functions is no longer written in the old order (#1448, #1559).
-- Changes output: Fixed a page refused with "too many calls" since 0.2.209, on a page that is tried in several orders (#1543, #1579).
+- Changes output: fixed a page refused with "too many calls" since 0.2.209, on a page that is tried in several orders (#1543, #1579).
 - Fixed a slowdown in 0.2.211, where a build after a content edit could run the order check again for no reason. One test site goes from 5.9 s back to about 2 s (#1584, #1591).
 
 ## 0.2.211 - 2026-12-30
