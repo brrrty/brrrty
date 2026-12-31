@@ -1,0 +1,5 @@
+---
+layout: l.liquid
+eleventyExcludeFromCollections: true
+---
+{% for p in collections.posts %}{% increment n %}:{{ p.templateContent }};{% endfor %}

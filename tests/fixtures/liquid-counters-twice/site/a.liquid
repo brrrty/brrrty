@@ -1,0 +1,6 @@
+---
+date: 2020-01-01
+tags: t
+layout: l.liquid
+---
+{% increment n %}:{% for p in collections.t %}{% if p.url != page.url %}{{ p.templateContent }}{% endif %}{% endfor %}

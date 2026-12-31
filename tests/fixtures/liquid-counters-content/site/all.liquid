@@ -1,0 +1,4 @@
+---
+layout: l.liquid
+---
+{% for p in collections.all %}{% if p.data.tags %}{% increment n %}:{{ p.templateContent }};{% endif %}{% endfor %}
