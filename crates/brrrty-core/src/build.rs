@@ -653,24 +653,6 @@ enum Pre {
     Html,
 }
 
-/// The names 11ty puts on a JavaScript template's `this` as functions
-/// before the config's (`Object.keys(this)` on 11ty 3.1.8: the bundle and
-/// `inputPathToUrl` plugins, then `defaultConfig.js`'s filters).
-const ELEVENTY_JS_FUNCTIONS: &[&str] = &[
-    "getBundle",
-    "getBundleFileUrl",
-    "inputPathToUrl",
-    "slug",
-    "slugify",
-    "url",
-    "log",
-    "getCollectionItemIndex",
-    "getCollectionItem",
-    "getPreviousCollectionItem",
-    "getNextCollectionItem",
-    "renderTransforms",
-];
-
 /// The filters 11ty's plugins add for every template language: the RSS
 /// plugin's, or the HTML `<base>` plugin's two alone.
 fn plugin_filters(
@@ -5114,7 +5096,8 @@ fn build_once(
     let i18n_own = i18n_filters(opts.config.i18n.as_ref(), &i18n_map);
     let js_this = js_this_functions(&opts.config.js_this, highlight.as_ref());
     let js_names: Vec<String> = {
-        let mut names: Vec<String> = ELEVENTY_JS_FUNCTIONS
+        let mut names: Vec<String> = brrrty_js::eleventy_version(&root)
+            .filter_names()
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -5132,7 +5115,11 @@ fn build_once(
         // The names come from the same list the table is built from, so a
         // filter in the table is always on `this`.
         let i18n = i18n_own.iter().map(|(n, _)| n.clone());
-        for n in i18n.chain(config).chain(plugin) {
+        // The bundle plugin's own two, which 2.x has only when the site adds it.
+        let bundle = bundles
+            .iter()
+            .flat_map(|_| ["getBundle".to_string(), "getBundleFileUrl".to_string()]);
+        for n in i18n.chain(config).chain(plugin).chain(bundle) {
             if !names.contains(&n) {
                 names.push(n);
             }

@@ -9985,8 +9985,11 @@ function builtInWrapper(name) {
 }
 // 11ty's own universal filters (`config.mjs` answers `slugify` with the real package when it can
 // resolve it, else this table's twin).
-// `inputPathToUrl` and `renderTransforms` are 11ty 3.x's.
-const EARLY_BUILT_INS = new Set(["url", "slug", "slugify", "log", "inputPathToUrl", "renderTransforms", ...Object.keys(COLLECTION_ITEM_FILTERS)]);
+// Those the installed 11ty has (`EleventyVersion::filter_names`), less the two bundle shortcodes,
+// which aren't filters. Brrrty has no `serverlessUrl`: calling it is refused by name.
+const EARLY_BUILT_INS = new Set(
+  (process.env.BRRRTY_ELEVENTY_FILTERS ?? "").split(" ").filter((n) => n && n !== "getBundle" && n !== "getBundleFileUrl"),
+);
 // 11ty's own filter of that name, whatever a config added under it since: what an early
 // `getFilter` wrapper runs.
 function builtInFilter(name) {

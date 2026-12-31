@@ -55,7 +55,10 @@ fn build(version: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, bool, Str
     let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
     let base = [
         ("node_modules/@11ty/eleventy/package.json", package.as_str()),
-        ("brrrty.config.rhai", "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n"),
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
     ];
     for (rel, body) in base.iter().chain(files) {
         let p = t.path().join(rel);
@@ -95,7 +98,12 @@ fn cases() -> Vec<(&'static str, String, [bool; 7], [bool; 5])> {
     vec![
         ("0.12.1", old, [n, n, n, n, y, n, n], [n, n, n, n, n]),
         ("1.0.2", one.clone(), [n, n, n, y, y, y, n], [n, n, y, y, n]),
-        ("2.0.0-canary.17", one, [n, n, n, y, y, y, n], [n, n, y, y, n]),
+        (
+            "2.0.0-canary.17",
+            one,
+            [n, n, n, y, y, y, n],
+            [n, n, y, y, n],
+        ),
         ("2.0.1", two, [n, n, n, y, y, y, y], [n, n, y, y, y]),
         ("3.1.8", three, [y, y, y, n, y, y, y], [y, y, n, y, y]),
     ]
@@ -116,7 +124,10 @@ fn a_javascript_template_has_the_installed_elevens_names() {
         return;
     }
     for (version, names, at_render, early) in cases() {
-        let (t, ok, said) = build(version, &[(".eleventy.js", CONFIG), ("a.11ty.js", TEMPLATE)]);
+        let (t, ok, said) = build(
+            version,
+            &[(".eleventy.js", CONFIG), ("a.11ty.js", TEMPLATE)],
+        );
         assert!(ok, "{version}\n{said}");
         let asked = [
             "getBundle",
@@ -176,4 +187,43 @@ fn serverless_url_is_refused_by_name() {
     let (_t, ok, said) = build("2.0.1", &[(".eleventy.js", CONFIG), ("a.11ty.js", page)]);
     assert!(!ok, "{said}");
     assert!(said.contains("calls `this.serverlessUrl`"), "{said}");
+}
+
+/// The bundle plugin brings `getBundle` and `getBundleFileUrl` to a 2.x site that adds it.
+#[test]
+fn the_bundle_plugin_adds_its_names_on_2x() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const b = require("@11ty/eleventy-plugin-bundle");
+module.exports = (c) => { c.addPlugin(b); };
+"#;
+    let page = r#"module.exports = class {
+  data() { return { permalink: "a.txt" }; }
+  render() {
+    return ["getBundle", "getBundleFileUrl", "inputPathToUrl"]
+      .map((k) => k + ":" + typeof this[k]).join(" ");
+  }
+};
+"#;
+    let (t, ok, said) = build(
+        "2.0.1",
+        &[
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+                r#"{"name":"@11ty/eleventy-plugin-bundle","version":"1.0.5","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+                "module.exports = function () {};\n",
+            ),
+            (".eleventy.js", config),
+            ("a.11ty.js", page),
+        ],
+    );
+    assert!(ok, "{said}");
+    assert_eq!(
+        read(t.path(), "a.txt", &said),
+        "getBundle:function getBundleFileUrl:function inputPathToUrl:undefined",
+    );
 }
