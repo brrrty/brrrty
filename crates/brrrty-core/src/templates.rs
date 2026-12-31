@@ -776,7 +776,8 @@ impl Langs<'_> {
     }
 
     /// Compiles and renders a string that has no file, such as a
-    /// permalink, adding what it read undefined to `undefined`.
+    /// permalink, adding what it read undefined to `undefined`. `data` is the
+    /// page's, so its `page` is the `this.page` of what the text calls.
     pub fn render_string(
         &self,
         lang: Lang,
@@ -786,6 +787,11 @@ impl Langs<'_> {
         lacks: &Lacks,
         undefined: &mut BTreeSet<String>,
     ) -> Result<String, TplError> {
+        let _own = match data {
+            Value::Object(data) => Some(brrrty_js::functions::OwnPageGuard::enter(data)),
+            // value-wildcard-ok: a page's data is an object
+            _ => None,
+        };
         let t = self.compile(lang, name, None, source)?;
         let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
