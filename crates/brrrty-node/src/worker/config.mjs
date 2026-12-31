@@ -1943,7 +1943,10 @@ function configRecorder() {
       }
     }
   };
-  const writeFollower = (items) => {
+  // `trial`: the call is a try that may lack some of the pages. What it gives is only whether anything
+  // changed, so a page that an earlier call named is still that page in a value written then.
+  const writeFollower = (items, trial) => {
+    const isNamed = (v) => trial && itemNames.has(v);
     const written = new Map();
     let places = null;
     const placesOf = () => {
@@ -1966,6 +1969,7 @@ function configRecorder() {
       v = unwrapProxy(v);
       const at = placesOf().get(v);
       if (at !== undefined) return links && !at.data;
+      if (isNamed(v)) return links;
       if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
@@ -1982,7 +1986,7 @@ function configRecorder() {
     // The text of a followable value, an item in it by its name.
     const textOf = (value) => JSON.stringify(value, (k, v) => {
       const raw = isObject(v) ? unwrapProxy(v) : v;
-      if (!isObject(raw) || !placesOf().has(raw)) return v;
+      if (!isObject(raw) || !(placesOf().has(raw) || isNamed(raw))) return v;
       if (!itemNames.has(raw)) itemNames.set(raw, ++itemsNamed);
       return { "brrrty:item": itemNames.get(raw) };
     });
@@ -2191,7 +2195,7 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
       listsGiven.set(String(name), { lists: [], entries: 0 });
-      const follower = writeFollower(items);
+      const follower = writeFollower(items, trial);
       // Whether a call for writes got to the end of the callback by itself.
       let ended = false;
       const failed = (e) => {
