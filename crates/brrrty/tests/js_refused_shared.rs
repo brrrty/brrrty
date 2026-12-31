@@ -2445,6 +2445,25 @@ fn what_a_page_shows_of_items_a_function_kept() {
             "p.data.dt.map.get('k')",
             "9",
         ),
+        // Brrrty withholds no key of an item's `page`.
+        (
+            "collections.post[0].page | setK",
+            "p.page.k = 9",
+            "p.page.k",
+            "9",
+        ),
+        (
+            "collections.post[0].page | setK",
+            "p.page.k = 9",
+            "p.data.page.k",
+            "9",
+        ),
+        (
+            "collections.post[0].data.page | setK",
+            "p.data.page.k = 9",
+            "p.data.page.k",
+            "9",
+        ),
     ];
     let check = |(filter, code, read, want): &(&str, &str, &str, &str)| {
         let mut wrong = Vec::new();
@@ -2492,8 +2511,8 @@ fn what_a_page_shows_of_items_a_function_kept() {
                     "{filter} / {add}: {read}: 11ty has {want}, got {w:?}\n{err}"
                 ));
             }
-            // Brrrty knows which keys a callback wrote, but not of all that a date or a Map is in.
-            let told = !add.is_empty() && !code.contains(".set");
+            // Brrrty knows which keys a callback wrote, but not of all that a date, a Map or a `page` is in.
+            let told = !add.is_empty() && !code.contains(".set") && !code.contains(".page.");
             if told && w[1].as_deref() != Some("T") {
                 wrong.push(format!("{code}: another key is known, got {w:?}\n{err}"));
             }

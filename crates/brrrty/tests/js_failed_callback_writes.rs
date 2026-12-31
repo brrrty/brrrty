@@ -1701,11 +1701,12 @@ fn built_after_a_stopped_callback(
 ) -> (impl Fn(&str) -> Option<String> + use<>, String) {
     let config = format!(
         r#"module.exports = (c) => {{
-  let flag;
+  let flag, first;
   c.addCollection("stopped", (api) => {{
     const l = api.getSortedByDate();
     l[0].data.seen = l.length;
     flag = true;
+    first = l[0].url;
     return [l[0].url];
   }});
   {rest}
@@ -1798,5 +1799,64 @@ fn what_a_callback_sets_only_after_a_stopped_one_ran_on_is_withheld() {
         );
         assert_eq!(page("z"), None, "{set}: {out}");
         assert!(page("y").is_some(), "{set}: {out}");
+    }
+}
+
+/// brrrty#1615: which page a callback writes to, and where in its data, may follow what a stopped one
+/// before it found. The call that learns what it writes finds that in one order, 11ty in another.
+#[test]
+fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page() {
+    if !has_node() {
+        return;
+    }
+    // Whichever of the two is written to here, 11ty may write to the other.
+    const ISO: &str = "data.origin.data.settings.iso";
+    for (set, read) in [
+        ("p.k = 1".to_string(), "k".to_string()),
+        ("p.data.k = 1".to_string(), "data.k".to_string()),
+        (format!("p.{ISO}.k = 1"), format!("{ISO}.k")),
+        // Elsewhere in the value, on the other page.
+        (
+            "p.data.origin.data[p.url === '/p/one/' ? 'settings' : 'other'].k = 1".to_string(),
+            "data.origin.data.other.k".to_string(),
+        ),
+        (
+            "(p.url === '/p/one/' ? p.data.origin.data.settings : p.data.origin.data.list[0]).k = 1".to_string(),
+            "data.origin.data.list[0].k".to_string(),
+        ),
+        // The object it is set in is made on the page that has none.
+        (
+            "(p.data.origin.data.settings.more ??= {}).k = 1".to_string(),
+            "data.origin.data.settings.more.k".to_string(),
+        ),
+    ] {
+        for one in ["/p/one/", "/p/two/"] {
+            let z = format!(
+                "{{% for p in collections.post %}}{{% if p.url == '{one}' %}}[{{{{ p.{read} }}}}]{{% endif %}}{{% endfor %}}"
+            );
+            let beside = format!("{{% for p in collections.post %}}[{{{{ p.{ISO}.slug }}}}]{{% endfor %}}");
+            let (page, out) = built_after_a_stopped_callback(
+                &format!(
+                    r#"c.addCollection("isos", (api) => {{
+    const p = api.getFilteredByGlob("src/p/*.md").find((p) => p.url === (first ?? "/p/one/"));
+    {set};
+    p.fn = () => 1;
+    return [];
+  }});"#
+                ),
+                &[
+                    ("z.njk", &z),
+                    ("b.njk", &beside),
+                    (
+                        "_data/eleventyComputed.js",
+                        "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { settings: { iso: { slug: \"iso-100\" }, ...(data.page.inputPath.includes(\"one\") ? { more: {} } : {}) }, other: { b: 1 }, list: [{ a: 1 }], title: \"T\" } })
+  : null };\n",
+                    ),
+                ],
+            );
+            assert_eq!(page("z"), None, "{set}, on {one}: {out}");
+            assert_eq!(page("b").as_deref(), Some("[iso-100][iso-100]"), "{set}: {out}");
+        }
     }
 }
