@@ -116,6 +116,14 @@ impl EleventyVersion {
         }
     }
 
+    /// Whether 11ty starts every page's computed functions that read the collections at once: all
+    /// but 3.0.0 and its prereleases, which wait for one page's before the next one's start (`await`
+    /// in `TemplateMap.resolveRemainingComputedData`; read at the 11ty tags, and probed on 2.0.1,
+    /// 3.0.0, 3.1.2 and 3.1.8). `false` before 2.0.0, which wasn't looked at.
+    pub fn starts_computed_at_once(&self) -> bool {
+        self.major() >= 2 && self.coerced != "3.0.0"
+    }
+
     /// Whether those graphs count every template without tags as one of `collections.all`, even
     /// with `eleventyExcludeFromCollections`: 3.x's (`TemplateData.getIncludedCollectionNames`,
     /// read at the 11ty tags from 3.0.0-alpha.1 to 3.0.1-alpha.2, and probed on 3.0.0). 2.x leaves
