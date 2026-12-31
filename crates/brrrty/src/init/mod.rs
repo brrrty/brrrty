@@ -648,32 +648,68 @@ fn is_eleventy_command(cmd: &str) -> bool {
     brrrty_config::eleventy_cli::is_plain_eleventy_command(cmd)
 }
 
-/// `cmd` with the `TZ` an 11ty command sets before it, through `cross-env` when it
-/// does (`TZ=Asia/Tokyo eleventy` gives `TZ=Asia/Tokyo brrrty build`).
-fn with_prefix(eleventy: &str, cmd: &str) -> String {
-    // Only `TZ` changes what Brrrty writes; the rest (`NODE_OPTIONS`, `NODE_ENV`) is
-    // for Node, which Brrrty isn't.
-    let mut tz = Vec::new();
-    let mut cross_env = false;
-    for w in eleventy.split_whitespace() {
-        if w == "cross-env" {
-            cross_env = true;
-        } else if w == "env" {
-            continue;
-        } else if w.split_once('=').is_some_and(|(k, _)| {
-            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        }) {
-            if w.starts_with("TZ=") {
-                tz.push(w);
+/// The `NAME=value` settings an 11ty command sets before it, and whether it does so
+/// through `cross-env`.
+#[derive(Clone, Default)]
+struct Settings {
+    cross_env: bool,
+    vars: Vec<String>,
+}
+
+impl Settings {
+    /// All of them are kept: Brrrty runs the config, data files and their modules in
+    /// Node, and any of them can read any name. All but a preload (`NODE_OPTIONS=
+    /// --require=…`), which runs code inside 11ty and is marked for porting instead.
+    fn of(eleventy: &str) -> Settings {
+        let mut out = Settings::default();
+        for w in eleventy.split_whitespace() {
+            if w == "cross-env" {
+                out.cross_env = true;
+            } else if w == "env" {
+                continue;
+            } else if let Some((k, v)) = w.split_once('=')
+                && !k.is_empty()
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let preload = k == "NODE_OPTIONS"
+                    && [
+                        "--require=",
+                        "--import=",
+                        "--loader=",
+                        "--experimental-loader=",
+                    ]
+                    .iter()
+                    .any(|f| v.trim_start_matches(['"', '\'']).starts_with(f));
+                if !preload {
+                    out.vars.push(w.to_string());
+                }
+            } else {
+                break;
             }
-        } else {
-            break;
         }
+        out
     }
-    match (tz.is_empty(), cross_env) {
-        (true, _) => cmd.to_string(),
-        (false, true) => format!("cross-env {} {cmd}", tz.join(" ")),
-        (false, false) => format!("{} {cmd}", tz.join(" ")),
+
+    /// Adds `build`'s `TZ` to another script's settings when they set none.
+    fn or_tz_of(mut self, build: &Settings) -> Settings {
+        let is_tz = |v: &&String| v.starts_with("TZ=");
+        if !self.vars.iter().any(|v| is_tz(&v))
+            && let Some(tz) = build.vars.iter().rfind(is_tz)
+        {
+            self.vars.push(tz.clone());
+            self.cross_env |= build.cross_env;
+        }
+        self
+    }
+
+    /// `cmd` with these settings before it (`TZ=Asia/Tokyo eleventy` gives
+    /// `TZ=Asia/Tokyo brrrty build`).
+    fn before(&self, cmd: &str) -> String {
+        match (self.vars.is_empty(), self.cross_env) {
+            (true, _) => cmd.to_string(),
+            (false, true) => format!("cross-env {} {cmd}", self.vars.join(" ")),
+            (false, false) => format!("{} {cmd}", self.vars.join(" ")),
+        }
     }
 }
 
@@ -735,21 +771,28 @@ fn edit_package(src: &str) -> Result<Edited, Refusal> {
                         .map(str::to_string)
                 };
                 let mut append = Vec::new();
-                // The 11ty `build` command's TZ goes to `brrrty serve` too, unless `start`
-                // sets its own: serve writes the output folder as build does.
-                let build_tz = string("build")
+                // Each script keeps its own settings. The 11ty `build` command's TZ goes to
+                // `brrrty serve` too, unless `start` sets its own: serve writes the output
+                // folder as build does. With no `start`, the new one runs as `build` does.
+                let build = string("build")
                     .and_then(|b| brrrty_config::eleventy_cli::rewritable_step(&b))
+                    .map(|step| Settings::of(&step))
                     .unwrap_or_default();
-                let tz_from = |name: &str, own: &str| -> String {
-                    if name == "start" && !own.contains("TZ=") {
-                        build_tz.clone()
+                let settings = |name: &str, step: &str| {
+                    let own = Settings::of(step);
+                    if name == "start" {
+                        own.or_tz_of(&build)
                     } else {
-                        own.to_string()
+                        own
                     }
                 };
                 for (name, cmd) in wanted {
                     let Some(member) = scripts.get(name) else {
-                        let cmd = &with_prefix(&tz_from(name, ""), cmd);
+                        let cmd = &if name == "start" {
+                            build.before(cmd)
+                        } else {
+                            cmd.to_string()
+                        };
                         let quoted = serde_json::to_string(cmd).unwrap_or_default();
                         append.push((name.to_string(), quoted));
                         set(&mut expect, "scripts", name, cmd);
@@ -773,11 +816,11 @@ fn edit_package(src: &str) -> Result<Edited, Refusal> {
                                 continue;
                             }
                             // Rename it to `name:11ty`, with the new script in front, run with
-                            // the same environment settings (`TZ=Asia/Tokyo`), which can
+                            // the same environment settings (`ELEVENTY_ENV=prod`), which can
                             // change the pages.
                             let step = brrrty_config::eleventy_cli::rewritable_step(&old)
                                 .unwrap_or_default();
-                            let brrrty = with_prefix(&tz_from(name, &step), cmd);
+                            let brrrty = settings(name, &step).before(cmd);
                             // The other steps stay, in their order: only the 11ty one
                             // becomes Brrrty's.
                             let cmd = &if is_eleventy_command(&old) {
@@ -805,7 +848,7 @@ fn edit_package(src: &str) -> Result<Edited, Refusal> {
                         }
                         Some(old) => match eleventy_step(&old) {
                             Some(step) => advice.push(format!(
-                                "scripts.{name} runs 11ty as one step of \"{}\", so Brrrty left it alone. To use Brrrty there, copy it to scripts.{keep} (to compare with 11ty), then replace `{}` in scripts.{name} with `{}`.", shown(&old), shown(step), shown(&with_prefix(step, cmd))
+                                "scripts.{name} runs 11ty as one step of \"{}\", so Brrrty left it alone. To use Brrrty there, copy it to scripts.{keep} (to compare with 11ty), then replace `{}` in scripts.{name} with `{}`.", shown(&old), shown(step), shown(&Settings::of(step).before(cmd))
                             )),
                             None => advice.push(format!(
                                 "scripts.{name} runs \"{}\", which isn't an 11ty command, so Brrrty left it alone. Where it runs 11ty, run `{cmd}` instead.", shown(&old)
