@@ -18514,3 +18514,88 @@ fn a_falsy_language_override_of_locale_url_is_no_override() {
         );
     }
 }
+
+/// Stands in for Prism: YAML loads lazily and stays loaded, and Markdown's front matter keeps the
+/// YAML grammar there was when Markdown was loaded.
+const PRISM_STUB: &str = r#"const languages = {};
+const load = (names) => {
+  for (const name of names) {
+    if (name === "yaml") {
+      languages.yaml = {};
+      if (languages.markdown) load(["markdown"]);
+    } else if (name === "markdown") {
+      languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: languages.yaml } } } };
+    }
+  }
+};
+exports.languages = languages;
+exports.load = load;
+// As if Node had already highlighted a later page's YAML.
+load(["yaml"]);
+"#;
+
+/// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
+/// 11ty renders earlier loaded it, whichever page Node highlighted first.
+#[test]
+fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"const Prism = require("prismjs");
+const load = require("prismjs/components/");
+module.exports = (c) => {
+  c.addLiquidTag("highlight", () => ({}));
+  c.addMarkdownHighlighter((code, language) => {
+    const name = language === "md" ? "markdown" : language;
+    if (!Prism.languages[name]) load([name]);
+    if (name !== "markdown") return `<pre>${name}</pre>`;
+    const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
+    return `<pre>${yaml ? "yaml" : "text"}</pre>`;
+  });
+};
+"#;
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+module.exports = function (c) {
+  c.addPlugin(highlight);
+  c.setLibrary("md", {
+    set(options) { this.highlight = options.highlight; },
+    render(source) {
+      return [...source.matchAll(/^```(\w+)\n([\s\S]*?)^```$/gm)].map((m) => this.highlight(m[2], m[1])).join("");
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+    let front = "```markdown\n---\na: 1\n---\n```\n";
+    let yaml = "```yaml\na: 1\n```\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+                r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "5.0.2", "main": ".eleventy.js" }"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
+                plugin,
+            ),
+            (
+                PRISM_PACKAGE,
+                r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
+            ),
+            ("node_modules/prismjs/prism.js", PRISM_STUB),
+            (
+                "node_modules/prismjs/components/index.js",
+                r#"module.exports = require("../prism.js").load;"#,
+            ),
+            ("src/a.md", front),
+            ("src/b.md", yaml),
+            ("src/c.md", front),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |page: &str| fs::read_to_string(t.path().join(format!("_site/{page}/index.html")));
+    assert_eq!(read("a").unwrap(), "<pre>text</pre>");
+    assert_eq!(read("c").unwrap(), "<pre>yaml</pre>");
+}
