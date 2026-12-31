@@ -723,6 +723,34 @@ fn functions_that_read_what_was_set_inside_a_value_are_refused() {
     }
 }
 
+/// The page itself gives the filter an object that holds the same and lacks no key. What that call gave
+/// is no answer for the pages that show the other, however long after it they ask (#1644).
+#[test]
+fn a_filters_answer_for_a_whole_value_is_not_given_for_one_that_lacks_a_key() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  c.addFilter(\"see\", function (o) { return String(o.data.settings.iso.number); });
+  c.addCollection(\"a\", (api) => {
+    const l = api.getFilteredByTag(\"post\"); l[0].data.origin.data.settings.iso.number = 3; l[0].fn = () => 1; return l; });
+  return { dir: { input: \"src\" } };
+};";
+    // The same object, but for what it lacks, a hundred times before the one that lacks it.
+    let page = "{% set whole = { data: { settings: { iso: { slug: 'iso-100', readable: '100' } }, list: [{ a: 1 }], title: 'T' } } %}{% for i in range(100) %}{{ whole | see }}{% endfor %}{{ collections.post[0].data.origin | see }}";
+    let files: Vec<_> = WITH_ORIGIN
+        .iter()
+        .copied()
+        .chain([("z.njk", page), ("../eleventy.config.js", config)])
+        .collect();
+    let (page, out) = built_with("", &files);
+    assert_eq!(page("z").as_deref(), None, "{out}");
+    assert!(
+        out.contains("reads `number` of another page's `data`"),
+        "{out}"
+    );
+}
+
 /// What a function can see without reading the key: its name, and its place among the others.
 #[test]
 fn a_key_that_was_there_already_is_withheld_with_its_value() {
