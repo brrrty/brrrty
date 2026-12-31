@@ -10026,7 +10026,7 @@ const NJK_CONTEXT_PROTO = Object.create(
   ),
 );
 // The own keys of `this` in the installed 11ty (`EleventyVersion::nunjucks_this_keys`).
-const [NJK_FILTER_KEYS, NJK_SHORTCODE_KEYS] = process.env.BRRRTY_NJK_THIS.split("|").map((keys) => keys.split(" "));
+const [NJK_FILTER_KEYS, NJK_SHORTCODE_KEYS] = (process.env.BRRRTY_NJK_THIS ?? "|").split("|").map((keys) => keys.split(" "));
 // 11ty's `this` in Nunjucks: a filter's is the `Context`, a shortcode's a plain object.
 // `augmented` has the `page` and `eleventy` 11ty puts on either, where there are any.
 function nunjucksContext(filter, ctx, augmented) {
