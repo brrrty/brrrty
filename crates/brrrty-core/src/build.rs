@@ -446,7 +446,8 @@ struct OrderUnknown {
     /// what they write onto other pages, the order a config collection is given its pages in.
     pages: Option<String>,
     /// The order of the names in `collections`, for what lists or paginates them. Known whenever
-    /// that of the pages is.
+    /// that of the pages is, and where no order of the pages moves a name
+    /// (`AddOrders::names_are_certain`).
     names: Option<String>,
 }
 
@@ -5672,7 +5673,10 @@ fn build_once(
     // place in the template map, and so whatever follows that order, is
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
-    let order_unknown = OrderUnknown::of(&templates);
+    let mut order_unknown = OrderUnknown::of(&templates);
+    // Why a collection read while 11ty places the pages is a trap. That goes by the order of the
+    // pages too, so it stays where only the names turn out to be known.
+    let partly_filled = order_unknown.names.clone();
     let mut by_index: Vec<Option<Templ>> = templates.into_iter().map(Some).collect();
     let placed = crate::order::entry_order_on_node(
         &order_inputs,
@@ -5801,6 +5805,11 @@ fn build_once(
             let config = &opts.config.collections;
             Arc::new(collections::AddOrders::new(site, &entries, config, graphs))
         });
+        if order_unknown.names.is_some()
+            && add_orders.as_ref().is_some_and(|o| o.names_are_certain())
+        {
+            order_unknown.names = None;
+        }
         let built = collections::build(
             entries,
             &opts.config.collections,
@@ -5895,7 +5904,7 @@ fn build_once(
                 // template that adds to it comes first in 11ty's graph); any
                 // other is a snapshot that depends on the order, and reading it
                 // traps.
-                let partial = order_unknown.names.as_ref().map(|why| {
+                let partial = partly_filled.as_ref().filter(|_| targets[i].as_deref() != Some("[keys]")).map(|why| {
                 let mut only = IndexMap::new();
                 if let Some(t) = targets[i].as_deref()
                     && let Some(v) = so_far.get(t)
