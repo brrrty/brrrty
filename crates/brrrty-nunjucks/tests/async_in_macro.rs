@@ -188,3 +188,80 @@ fn a_refusal_says_what_11ty_does_there() {
         assert!(message.ends_with(says), "{tpl}: {message}");
     }
 }
+
+/// 11ty runs the rest of a cut function once the call finishes, so a change there shows up
+/// after a later asynchronous call. Brrrty never runs it, and says so.
+#[test]
+fn a_change_a_cut_off_part_makes_is_refused() {
+    let arr = "{% set arr = [] %}";
+    let read = "[{{ m() }}{{ 'q' | later }}{{ arr.length }}]";
+    let m = |body: &str| format!("{arr}{{% macro m() %}}{body}{{% endmacro %}}{read}");
+    let push = "{{ arr.push(1) }}";
+    let call = "{{ 'x' | later }}";
+    for tpl in [
+        m(&format!("{call}{push}")),
+        m(&format!("{{% fetch 1 %}}{push}")),
+        m("{{ arr.push('x' | later) }}"),
+        m(&format!("{{% if true %}}{call}{push}{{% endif %}}")),
+        m(&format!("{{% if true %}}{call}{{% endif %}}{push}")),
+        m(&format!("{{% if 'x' | later %}}{push}{{% endif %}}")),
+        m(&format!(
+            "{{% for i in [1, 2] %}}{push}{call}{{% endfor %}}"
+        )),
+        m(&format!(
+            "{{% asyncAll i in [1, 2] %}}{push}{call}{{% endall %}}"
+        )),
+        m(&format!("{call}{{{{ arr['unshift'](1) }}}}")),
+        m(&format!("{call}{{% set y = arr.pop() %}}")),
+        m(&format!("a{{% include 'inc' %}}{push}")),
+        m(&format!("{call}{{% setAsync 'k' %}}v{{% endsetAsync %}}")),
+        m(&format!("{call}{{% set z %}}{push}{{% endset %}}")),
+        format!("{arr}{{% macro p() %}}{push}{{% endmacro %}}") + &m(&format!("{call}{{{{ p() }}}}")),
+        format!("{arr}{{% macro w() %}}{{{{ caller() }}}}{{% endmacro %}}")
+            + &m(&format!("{call}{{% call w() %}}{push}{{% endcall %}}")),
+        "{% set s = joiner() %}{% macro m() %}{{ 'x' | later }}{{ s() }}{% endmacro %}{{ m() }}"
+            .to_string(),
+        "{% set c = cycler(1, 2) %}{% macro m() %}{{ 'x' | later }}{{ c.next() }}{% endmacro %}{{ m() }}"
+            .to_string(),
+    ] {
+        let err = match render(&tpl) {
+            Ok(out) => panic!("{tpl}: wrote {out}"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {}", err.message);
+        assert!(
+            err.message.contains("later") || err.message.contains("fetch"),
+            "{tpl}: {}",
+            err.message
+        );
+    }
+}
+
+/// What runs before the call, what changes nothing and what changes only a value made on the
+/// spot are written as before.
+#[test]
+fn a_cut_off_part_that_changes_nothing_outside_is_still_cut() {
+    for body in [
+        "{{ arr.push(1) }}{{ 'x' | later }}",
+        "{% if true %}{% include 'inc' %}{% endif %}{{ arr.push(1) }}",
+        "{% for i in [1] %}{% fetch i %}{% endfor %}{{ arr.push(1) }}",
+        "{{ 'x' | later }}{{ 'a b'.split(' ').pop() }}",
+        "{{ 'x' | later }}{{ 'a b'.split(' ').reverse().pop() }}",
+        "{{ 'x' | later }}{{ [1, 2].pop() }}",
+        "{{ 'x' | later }}{{ 'A'.toLowerCase() }}{{ range(2) }}",
+        "{{ 'x' | later }}{% set z = joiner() %}",
+    ] {
+        let tpl =
+            format!("{{% set arr = [] %}}{{% macro m() %}}{body}{{% endmacro %}}[{{{{ m() }}}}]");
+        render(&tpl).unwrap_or_else(|e| panic!("{body}: {}", e.message));
+    }
+    // A cut inside one macro does not cut the one that calls it.
+    assert_eq!(
+        render(
+            "{% set arr = [] %}{% macro k() %}a{{ 1 | later }}{% endmacro %}\
+             {% macro m() %}{{ k() }}{{ arr.push(1) }}{% endmacro %}{{ m() }}{{ arr.length }}"
+        )
+        .unwrap(),
+        "a11"
+    );
+}
