@@ -1,0 +1,2 @@
+# What `increment` and `decrement` write in a page is there in its layouts. What a layout writes is there in the next one too, as before 11ty 3.0. Built by 11ty 2.0.1.
+input = "."
