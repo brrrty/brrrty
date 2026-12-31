@@ -27,7 +27,7 @@ use brrrty_js::{FilterFn, Value};
 use brrrty_nunjucks::Engine;
 use sha2::{Digest, Sha256};
 
-use crate::options::{BundleReads, BundleTransform, JsBundle};
+use crate::options::{BundleCode, BundleReads, BundleTransform, JsBundle};
 
 use super::rss::posthtml::{self, Element, Node, js_space};
 
@@ -464,17 +464,16 @@ fn hoist(specs: &[Spec], entries: &mut Entries, html: &str) {
     }
 }
 
-/// `code` after the bundle's `transforms`. 11ty joins the result into the page, so `null` and
-/// `undefined` print nothing; a falsy one writes no file.
+/// `code` after the bundle's `transforms`, for the page or for a file.
 fn transformed(
     spec: &Spec,
     page: &Value,
     file: bool,
     buckets_arg: &str,
     code: String,
-) -> Result<String, String> {
+) -> Result<BundleCode, String> {
     let Some(transform) = &spec.transform else {
-        return Ok(code);
+        return Ok(BundleCode::Value(Value::String(code.into())));
     };
     let buckets = if file {
         Value::Array(Arc::new(
@@ -486,21 +485,58 @@ fn transformed(
     } else {
         Value::String(buckets_arg.into())
     };
-    let out = (transform.0)(&code, page, buckets)?;
-    if let Value::String(s) = &out {
-        return Ok(s.to_string());
+    (transform.0)(&code, page, buckets)
+}
+
+/// 11ty joins the code into the page, so `null` and `undefined` print nothing.
+fn page_text(code: BundleCode) -> String {
+    match code {
+        BundleCode::Bytes { string, .. } => string,
+        BundleCode::Value(Value::Undefined | Value::Null) => String::new(),
+        BundleCode::Value(v) => v.to_js_string(),
     }
-    if matches!(out, Value::Undefined | Value::Null) || (file && !out.js_truthy()) {
-        return Ok(String::new());
+}
+
+/// What a bundle's file holds, and what its name is the hash of.
+struct FileCode {
+    bytes: Vec<u8>,
+    /// The string that is hashed, where it isn't the bytes.
+    hashed: Option<String>,
+}
+
+impl FileCode {
+    /// `None`: 11ty writes no file for a falsy value. Empty bytes are truthy.
+    fn new(spec: &Spec, code: BundleCode) -> Result<Option<FileCode>, String> {
+        match code {
+            BundleCode::Bytes {
+                string,
+                bytes,
+                buffer,
+            } => Ok(Some(FileCode {
+                bytes,
+                hashed: (!buffer).then_some(string),
+            })),
+            BundleCode::Value(v) if !v.js_truthy() => Ok(None),
+            BundleCode::Value(Value::String(s)) => Ok(Some(FileCode {
+                bytes: s.as_bytes().to_vec(),
+                hashed: None,
+            })),
+            BundleCode::Value(v) => Err(format!(
+                "the `{}` bundle's `transforms` gave {} for a file, not text, and 11ty can't write that",
+                spec.name,
+                v.to_js_string()
+            )),
+        }
     }
-    if file {
-        return Err(format!(
-            "the `{}` bundle's `transforms` gave {} for a file, not text, and 11ty can't write that",
-            spec.name,
-            out.to_js_string()
-        ));
+
+    /// The first 10 characters of the base64url SHA-256.
+    fn hash(&self) -> String {
+        let hashed = self
+            .hashed
+            .as_ref()
+            .map_or(&self.bytes[..], |s| s.as_bytes());
+        base64url_prefix(&Sha256::digest(hashed), 10)
     }
-    Ok(out.to_js_string())
 }
 
 /// The first `len` characters of the base64url of `bytes`, as `eleventy-utils`'s `createHash`
@@ -990,9 +1026,11 @@ impl Bundles {
                 } => {
                     let code = transformed(spec, page, file, buckets, code)?;
                     if file {
-                        out.push_str(&self.write_file(spec, &code)?);
+                        if let Some(code) = FileCode::new(spec, code)? {
+                            out.push_str(&self.write_file(spec, &code)?);
+                        }
                     } else {
-                        out.push_str(&code);
+                        out.push_str(&page_text(code));
                     }
                 }
             }
@@ -1058,13 +1096,9 @@ impl Bundles {
     }
 
     /// 11ty's `BundleFileOutput.writeBundle`: the code goes to `<directory>/<hash>.<extension>`
-    /// (the first 10 characters of the base64url SHA-256), and the URL is returned. No code,
-    /// no file and an empty URL.
-    fn write_file(&self, spec: &Spec, code: &str) -> Result<String, String> {
-        if code.is_empty() {
-            return Ok(String::new());
-        }
-        let hash = base64url_prefix(&Sha256::digest(code.as_bytes()), 10);
+    /// ([`FileCode::hash`]), and the URL is returned.
+    fn write_file(&self, spec: &Spec, code: &FileCode) -> Result<String, String> {
+        let hash = code.hash();
         // 11ty adds `.ext` unless the extension already starts with a dot.
         let ext = spec.extension.as_deref().unwrap_or(&spec.name);
         let filename = if !ext.is_empty() && !ext.starts_with('.') {
@@ -1084,10 +1118,10 @@ impl Bundles {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("cannot create the folder for a bundle file: {e}"))?;
                 }
-                std::fs::write(&path, code)
+                std::fs::write(&path, &code.bytes)
                     .map_err(|e| format!("cannot write the bundle file {relative}: {e}"))?;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
-                std::hash::Hash::hash(code, &mut h);
+                std::hash::Hash::hash(&code.bytes, &mut h);
                 self.files
                     .lock()
                     .unwrap()
