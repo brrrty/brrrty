@@ -1,0 +1,12 @@
+---
+list: [Red, Blue, Green]
+pagination:
+  data: list
+  size: 1
+  alias: tag
+permalink: "basic-liquid/{{ tag }}.txt"
+eleventyComputed:
+  k: ["{{ tag }}", "z"]
+  s: "{{ tag }}"
+---
+k={{ k[0] }},{{ k[1] }} own={{ eleventyComputed.k[0] }} s={{ s }}
