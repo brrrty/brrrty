@@ -17612,9 +17612,9 @@ fn a_later_plugins_filter_replaces_the_rss_plugins() {
 fn built_over_a_getter(first: &str) -> (tempfile::TempDir, Output) {
     let config = format!(
         r#"module.exports = (c) => {{
-  let g;
+  let g, n = 0;
   c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
-  c.addCollection("d2", () => {{ g.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return g.slice(0, 1); }});
+  c.addCollection("d2", () => {{ n = 5; g.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return g.slice(0, 1); }});
   c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
   return {{ dir: {{ input: "src" }} }};
 }};
@@ -17630,6 +17630,10 @@ fn built_over_a_getter(first: &str) -> (tempfile::TempDir, Output) {
             (
                 "src/getter.njk",
                 "---\npermalink: /getter.txt\n---\nd1={{ collections.d1.l | t }} d2={{ collections.d2 | t }}",
+            ),
+            (
+                "src/first.njk",
+                "---\npermalink: /first.txt\n---\n{{ collections.d1.l | t }} {{ collections.d1.first }}",
             ),
         ],
         &[],
@@ -17658,28 +17662,70 @@ fn js_collection_in_place_sort_shows_through_a_getter() {
     }
 }
 
-/// 11ty runs a getter when a page reads it, after every callback. One that then gives something
-/// else than it did when its collection was returned, other than by a sort of the list it gives,
-/// is refused.
+/// 11ty runs a getter when a page reads it, after every callback, so it shows what a later one
+/// changed. Expected from 11ty 3.1.8 (probe `coll-getter-later-callback`).
 #[test]
-fn js_collection_getter_changed_by_a_later_callback_is_refused() {
+fn js_collection_getter_changed_by_a_later_callback_shows_the_new_value() {
     if !has_node() {
         return;
     }
-    for first in [
-        "{ get l() { return g.slice(); } }",
-        "{ get l() { return g.filter(() => true); } }",
-        "{ l: [], get first() { return g[0].data.title; } }",
+    for (first, want) in [
+        (
+            "{ l: g, get first() { return g[0].data.title; } }",
+            "DCBA D",
+        ),
+        ("{ get l() { return g.slice(); } }", "DCBA "),
+        ("{ get l() { return g.filter(() => true); } }", "DCBA "),
+        (
+            "{ l: [], get first() { return new Date(g[0].date).toISOString().slice(0, 10); } }",
+            " 2024-01-04",
+        ),
+        ("{ l: [], get first() { return n; } }", " 5"),
     ] {
         let (t, o) = built_over_a_getter(first);
-        let out = text(&o);
-        assert!(!o.status.success(), "{first}: {out}");
-        assert!(
-            out.contains("getter") && out.contains("collection `d1`"),
-            "{first}: {out}"
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+            want,
+            "{first}"
         );
-        assert!(!t.path().join("_site/getter.txt").exists(), "{out}");
     }
+}
+
+/// A list a getter gives only after a later callback is watched from then on: a third callback
+/// that sorts it changes what the page shows too.
+#[test]
+fn js_collection_list_a_getter_gives_later_is_followed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let g = [];
+  c.addCollection("d1", () => ({ get l() { return g; } }));
+  c.addCollection("d2", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return []; });
+  c.addCollection("d3", () => { g.reverse(); return []; });
+  c.addCollection("d4", () => []);
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            (
+                "src/getter.njk",
+                "---\npermalink: /getter.txt\n---\n{{ collections.d1.l | t }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+        "BA"
+    );
 }
 
 /// A getter that gives the same after the later callback, as a new value each time it is read
