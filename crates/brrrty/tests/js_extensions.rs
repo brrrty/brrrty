@@ -5,6 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -1946,6 +1949,13 @@ fn a_replaced_render_function_is_found_however_the_config_loads_11ty() {
     }
     for (version, esm) in [("2.0.1", false), ("3.1.8", true)] {
         for config_esm in [false, true] {
+            // `require` of an ES module, which an older Node refuses, as 11ty finds there too.
+            if esm
+                && !config_esm
+                && node_version::older_than(22, 12, "no `require` of an ES module")
+            {
+                continue;
+            }
             for class in ["TemplateContent", "Template"] {
                 let load = match (config_esm, esm) {
                     (true, _) => {

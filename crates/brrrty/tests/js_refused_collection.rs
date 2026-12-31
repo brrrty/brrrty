@@ -4,6 +4,9 @@
 use std::fs;
 use std::process::{Command, Output};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -517,6 +520,9 @@ fn a_site_that_uses_nanoid_has_its_pages_tried() {
     if !has_node() {
         return;
     }
+    if node_version::older_than(22, 3, "the config calls `process.getBuiltinModule`") {
+        return;
+    }
     let (v3, v3_abc, v5, v5_abc) = (
         include_str!("data/nanoid-3.3.11/index.cjs"),
         include_str!("data/nanoid-3.3.11/url-alphabet/index.cjs"),
@@ -599,6 +605,9 @@ fn a_site_that_uses_nanoid_has_its_pages_tried() {
 #[test]
 fn a_random_id_beside_a_menu_is_not_taken_for_the_order() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(22, 3, "the config calls `process.getBuiltinModule`") {
         return;
     }
     let ids = "c.addNunjucksGlobal('id', () => Math.random().toString(36).slice(2));\n  c.addFilter('uuid', (x) => x + process.getBuiltinModule('crypto').randomUUID());\n  c.addFilter('pick', (list) => list[Math.floor(Math.random() * 0.99)].url);";
@@ -859,6 +868,9 @@ fn a_filter_that_reads_a_computed_value_is_not_called_again_in_every_order() {
 #[test]
 fn a_menu_is_made_once_for_all_pages_where_the_data_is_walked() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(22, 15, "an older Node was never measured at this") {
         return;
     }
     let mut files: Vec<(String, String)> = (0..20)

@@ -6,6 +6,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 #[path = "support/watch.rs"]
 mod watch;
 
@@ -3009,6 +3012,13 @@ fn a_long_list_is_cheap_to_walk() {
     if !has_node() {
         return;
     }
+    if node_version::older_than(
+        22,
+        15,
+        "what walks cost on an older Node was never measured, and they are spaced by their cost",
+    ) {
+        return;
+    }
     let t = site(&[
         ("brrrty.config.rhai", ON),
         (
@@ -4024,6 +4034,7 @@ fn a_function_eleventy_computed_date_sets_date() {
     }
     let t = site(&[
         ("brrrty.config.rhai", ON),
+        ("package.json", r#"{"type":"module"}"#),
         (
             "src/_data/eleventyComputed.js",
             "export const date = (data) => data.page.fileSlug === \"a\" ? new Date(\"2024-01-02\") : data.date;\n",
@@ -5607,6 +5618,9 @@ fn a_seeded_draw_in_an_after_handler_makes_no_build_again() {
 #[test]
 fn a_seeded_crypto_draws_the_same_bytes_as_11tys_in_page_order() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(19, 0, "there is no global `crypto`, in 11ty either") {
         return;
     }
     let draws = "const c = require('crypto');\n\

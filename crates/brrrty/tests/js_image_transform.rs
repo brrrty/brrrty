@@ -7,6 +7,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -527,6 +530,13 @@ fn images_that_cannot_differ_are_not_warned_about() {
 #[test]
 fn two_images_that_write_one_output_are_warned_about_from_an_es_module() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "eleventy-img imported from an ES module is only seen by a module load hook",
+    ) {
         return;
     }
     let t = tempfile::tempdir().unwrap();

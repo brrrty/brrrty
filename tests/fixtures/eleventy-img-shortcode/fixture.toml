@@ -3,3 +3,4 @@
 # Image.generateHTML, so Brrrty runs them in Node, and the image files they write are build output.
 # `expected` has the encoded bytes sharp made for the lock file's version.
 node = true
+min_node = 22

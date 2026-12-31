@@ -6,6 +6,9 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -3356,6 +3359,13 @@ fn a_config_that_numbers_its_functions_differently_on_the_rerun_is_refused() {
     if !has_node() {
         return;
     }
+    if node_version::older_than(
+        22,
+        15,
+        "only a frozen build runs the calls again, and it takes module load hooks",
+    ) {
+        return;
+    }
     let cfg = r#"const fs = require("fs");
 module.exports = (c) => {
   const seen = __dirname + "/.seen";
@@ -5172,6 +5182,9 @@ fn a_config_time_polyfill_does_not_send_a_frozen_build_back() {
     if !has_node() {
         return;
     }
+    if node_version::older_than(22, 15, "nothing is frozen without module load hooks") {
+        return;
+    }
     let t = site(&[
         ("brrrty.config.rhai", ""),
         (
@@ -5443,6 +5456,7 @@ fn template_formats_accept_webc() {
         r#"export default function () { return { templateFormats: ["webc", "md"] }; }"#,
     ] {
         let t = site(&[
+            ("package.json", r#"{"type":"module"}"#),
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("_components/my-card.webc", "<b><slot></slot></b>"),
@@ -5467,6 +5481,7 @@ fn webc_expressions_read_the_pages_data() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5498,6 +5513,7 @@ fn webc_expressions_call_the_configs_filters_and_shortcodes_as_helpers() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5529,6 +5545,7 @@ fn webc_expressions_call_the_bundle_plugins_helpers() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5553,6 +5570,7 @@ fn webc_styles_and_scripts_go_into_the_pages_bundles() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5584,6 +5602,7 @@ fn webc_script_without_a_js_bundle_refuses() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5608,6 +5627,7 @@ fn webc_setup_declarations_are_the_components_data() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5637,6 +5657,7 @@ fn a_throwing_webc_setup_is_refused_naming_the_component() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5864,6 +5885,7 @@ fn webc_expressions_work_beside_an_11ty_js_template() {
         return;
     }
     let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
@@ -5894,6 +5916,7 @@ fn webc_expressions_do_not_resend_the_pages_data() {
     }
     let body = "x".repeat(10_000);
     let mut files = vec![
+        ("package.json".to_string(), r#"{"type":"module"}"#.to_string()),
         ("brrrty.config.rhai".to_string(), "config.set_js_config(\"node\");\n".to_string()),
         (
             "eleventy.config.js".to_string(),
@@ -5942,6 +5965,7 @@ fn template_formats_copy_non_template_extensions() {
         r#"export default function () { return { templateFormats: ["md", "jpg"] }; }"#,
     ] {
         let t = site(&[
+            ("package.json", r#"{"type":"module"}"#),
             ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
             ("eleventy.config.js", cfg),
             ("index.md", "# hi"),
@@ -7081,6 +7105,9 @@ fn doctor_writes_no_files_for_the_image_plugin_with_a_remote_image() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(22, 0, "the installed eleventy-img and its packages need it") {
         return;
     }
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img");
@@ -8445,6 +8472,7 @@ fn extension_permalink_function_gets_a_data_function_permalink() {
         return;
     }
     let t = permalink_hook_site(&[
+        ("package.json", r#"{"type":"module"}"#),
         ("a.vto", "---\nname: x\n---\nhi\n"),
         (
             "a.11tydata.js",
@@ -8497,6 +8525,9 @@ fn extension_permalink_function_refuses_a_result_that_is_not_a_string() {
 #[test]
 fn the_replays_do_not_see_the_images_the_build_wrote() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(22, 0, "the installed eleventy-img and its packages need it") {
         return;
     }
     let img = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/eleventy-img/site");
@@ -9550,6 +9581,9 @@ fn img_site(cfg: &str, pages: &[(&str, &str)]) -> Option<tempfile::TempDir> {
 /// A memoized `Image()` per image, as sites write it, and an empty `_site` before doctor.
 #[test]
 fn doctor_leaves_no_images_for_the_build_to_find() {
+    if node_version::older_than(22, 0, "the installed eleventy-img and its packages need it") {
+        return;
+    }
     let cfg = r##"import Image from "@11ty/eleventy-img";
 import path from "node:path";
 const memo = new Map();
@@ -9643,6 +9677,9 @@ fn files_under(dir: &Path) -> Vec<String> {
 /// as the corpus harness does after doctor, still gets the transformed image size.
 #[test]
 fn doctor_leaves_the_project_as_it_found_it_wherever_images_go() {
+    if node_version::older_than(22, 0, "the installed eleventy-img and its packages need it") {
+        return;
+    }
     let cfg = r##"import Image from "@11ty/eleventy-img";
 import path from "node:path";
 const memo = new Map();
@@ -9785,6 +9822,9 @@ fn doctor_removes_new_files_directly_in_the_output_folder_and_cache() {
 /// `_site` and already existed (a `docs/CNAME`), so the build that follows doesn't find them.
 #[test]
 fn doctor_cleans_new_files_in_a_configured_output_folder_that_existed() {
+    if node_version::older_than(22, 0, "the installed eleventy-img and its packages need it") {
+        return;
+    }
     let cfg = r##"import Image from "@11ty/eleventy-img";
 import path from "node:path";
 import fs from "node:fs";
@@ -14912,7 +14952,16 @@ fn check_late_wrappers(version: &str, rows: &[(&str, Late)]) {
             (false, false, false) if s.contains("wraps Eleventy's `write`") => Late::Refused,
             _ => panic!("{version}, {case}: note {note}, page {page}: {s}"),
         };
-        assert_eq!(got, expected, "{version}, {case}: {s}");
+        // Without module load hooks Brrrty may not know whether 11ty calls it, and refuses.
+        let refused_there = got == Late::Refused
+            && node_version::older_than(
+                22,
+                15,
+                "a late wrapper is refused without module load hooks",
+            );
+        if !refused_there {
+            assert_eq!(got, expected, "{version}, {case}: {s}");
+        }
     }
 }
 
@@ -15076,6 +15125,13 @@ fn an_eleventy_write_wrapper_written_as_a_method_runs() {
 #[test]
 fn an_es_module_config_that_wraps_eleventy_write_runs() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "Brrrty refuses the wrapper there, having no module load hooks",
+    ) {
         return;
     }
     let (t, o) = build_with(
@@ -17538,6 +17594,7 @@ fn a_later_plugins_filter_replaces_the_rss_plugins() {
         "j.11ty.js".into(),
         "export default function () { return `${this.htmlBaseUrl('/a/')} ${this.eleventyFeedHead(1)}`; }\n".into(),
     ));
+    files.push(("package.json".into(), r#"{"type":"module"}"#.into()));
     let (t, o) = build_in_zone(&files, "UTC");
     assert!(o.status.success(), "{}", text(&o));
     for (page, want) in [
