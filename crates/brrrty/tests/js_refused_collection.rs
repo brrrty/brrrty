@@ -2180,6 +2180,44 @@ fn a_result_is_tried_without_pages_that_a_later_callback_linked_to() {
     }
 }
 
+/// A callback writes links and a date onto pages, and then another is refused for what it writes: all
+/// pages are sent to the worker again, and the links still hold the ones sent before. They are links to
+/// the same pages, so no later callback has changed them, be it called or tried (#1673).
+#[test]
+fn links_written_before_a_refused_callback_are_not_a_change_of_a_later_one() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{TOPICS_AND_SORTED}\n  c.addCollection('linked', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = api.getFilteredByGlob('src/c.md'); p.data.used = new Date(p.date.getTime()); }}); return list; }});\n  c.addCollection('first', (api) => api.getAll().reduce((all, p) => {{ all[p.url] = p; return all; }}));\n  c.addCollection('later', (api) => api.getFilteredByGlob('src/*.md').map((p) => p.data.title));"
+    );
+    let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let linked = paginator("linked", "x.data.others[0].data.title", "");
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/linked.njk", &linked),
+        (
+            "src/later.njk",
+            "---\neleventyExcludeFromCollections: true\npermalink: /later.txt\n---\n{{ collections.later | join }}",
+        ),
+    ];
+    let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(out.contains("collection `first` failed"), "{out}");
+    assert!(!out.contains("changes the data it is given"), "{out}");
+    for (file, body) in [
+        ("later.txt", "CBA"),
+        ("linked/C.txt", "C"),
+        ("sorted/A.txt", "A"),
+        ("topics/t.txt", "t"),
+    ] {
+        assert_eq!(written(&t, file).as_deref(), Some(body), "{file}: {out}");
+    }
+}
+
 /// A function that remembers its first answer gives that for every order Brrrty tries, so they all
 /// agree. The replay check tells, and only that collection is refused, not the whole build.
 #[test]
