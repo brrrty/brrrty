@@ -73,7 +73,7 @@ function childNodes(node) {
   return Object.values(node).flat().filter((c) => c !== null && typeof c === "object" && typeof c.type === "string");
 }
 
-// The names `node` declares for the code in it, each with its `kind`, "const", "function" or "other", for
+// The names `node` declares for the code in it, each with its `kind`, "const", "function", "import" or "other", for
 // `const name = ...` the `init`, and for a `const` where the declaration ends (`end`).
 const declaredIn = new WeakMap();
 function declarationsOf(node) {
@@ -87,7 +87,7 @@ function declarationsOf(node) {
   const statement = (s) => {
     if (s.type.startsWith("Export") && s.declaration) s = s.declaration;
     if (s.type === "VariableDeclaration") for (const d of s.declarations) add(namesIn(d.id), s.kind === "const" ? "const" : "other", d.id.type === "Identifier" ? d.init : undefined, d.end);
-    else if (s.type === "ImportDeclaration") add(s.specifiers.map((i) => i.local.name));
+    else if (s.type === "ImportDeclaration") add(s.specifiers.map((i) => i.local.name), "import");
     else if (s.id) add([s.id.name], s.type === "FunctionDeclaration" ? "function" : "other");
   };
   // `var`s, and functions declared in a block, which are a name of the whole function too.
@@ -222,7 +222,7 @@ function hasItsValue(node, end, at) {
 }
 
 // How each of `names` is declared where the function that starts around `at` is, whose text is `src`
-// (see `declarationsOf`), or null when that isn't known.
+// (see `declarationsOf`) and what of the script does (`holder`), or null when that isn't known.
 function declaredAround({ text, tree }, at, src, names) {
   // What holds the function, from the whole script inwards.
   const around = [];
@@ -243,7 +243,7 @@ function declaredAround({ text, tree }, at, src, names) {
     if (nearest === undefined) return null;
     const how = declarationsOf(nearest).get(name);
     // Only asked for a name that holds `undefined`.
-    found.set(name, { ...how, hasItsValue: () => hasItsValue(nearest, how.end, fn.start) });
+    found.set(name, { ...how, holder: nearest, hasItsValue: () => hasItsValue(nearest, how.end, fn.start) });
   }
   return found;
 }
@@ -300,8 +300,33 @@ function readsAsUndefined(ask, own) {
 }
 
 // The helpers among the names around `fn` in `names`, each with the ways `fn` uses it, or null when one
-// of the names isn't the same in every call.
-function helpersAround(fn, names) {
+// of the names isn't the same in every call. With `inside`, a part of the script, also when one is
+// declared in there: another function of the same text could then have another.
+function helpersAround(fn, names, inside = undefined) {
+  return lookAround(fn, new Set(names.keys()), ({ held, declared, script }) => {
+    const helpers = [];
+    for (const [name, uses] of names) {
+      const how = declared.get(name);
+      const value = held.get(name);
+      if (inside !== undefined && !encloses(how.holder, inside)) return null;
+      if (typeof value === "function") {
+        if (how.kind === "function") script.uses ??= usesIn(script.tree);
+        const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);
+        if (!same || uses.size !== 1 || !uses.has("call")) return null;
+        helpers.push(value);
+      } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
+    }
+    return helpers;
+  });
+}
+
+// Whether the node `outer` is `inner` or holds it.
+const encloses = (outer, inner) => outer.start <= inner.start && inner.end <= outer.end;
+
+// What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
+// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
+// of that isn't known.
+function lookAround(fn, names, then) {
   const acorn = acornParser();
   if (acorn === null) return null;
   let session;
@@ -323,7 +348,7 @@ function helpersAround(fn, names) {
     const inner = (name) => own(objectId).internalProperties.find((p) => p.name === name).value;
     // The functions and objects themselves, by name.
     const held = new Map();
-    const left = new Set(names.keys());
+    const left = new Set(names);
     // Those that hold `undefined`, or, on an older Node, nothing yet.
     const unsure = [];
     for (const { value: scope } of own(inner("[[Scopes]]").objectId).result) {
@@ -352,20 +377,9 @@ function helpersAround(fn, names) {
       scriptsRead.set(scriptId, readScript(acorn, scriptText(session, ask, scriptId)));
     }
     const script = scriptsRead.get(scriptId);
-    const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names.keys());
+    const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names);
     if (!declared || !unsure.every((name) => declared.get(name).kind === "const" && declared.get(name).hasItsValue())) return null;
-    const helpers = [];
-    for (const [name, uses] of names) {
-      const how = declared.get(name);
-      const value = held.get(name);
-      if (typeof value === "function") {
-        if (how.kind === "function") script.uses ??= usesIn(script.tree);
-        const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);
-        if (!same || uses.size !== 1 || !uses.has("call")) return null;
-        helpers.push(value);
-      } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
-    }
-    return helpers;
+    return then({ held, declared, script });
   } catch {
     return null;
   } finally {

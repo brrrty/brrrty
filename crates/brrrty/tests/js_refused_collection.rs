@@ -750,6 +750,39 @@ fn pages_tried_in_every_order_make_few_calls() {
     assert!((80..=120).contains(&calls), "{calls} calls: {out}");
 }
 
+/// What one page's filter returns doesn't say whether the calls of other filters can be reused. A
+/// class instance in it did, for the filters first tried after it: `doctor` then said another number
+/// of pages would build from run to run.
+#[test]
+fn an_instance_a_filter_returns_does_not_stop_other_filters_being_reused() {
+    if !has_node() {
+        return;
+    }
+    let pages: Vec<(String, String)> = (0..40)
+        .map(|n| {
+            (
+                format!("src/a/p{n}.njk"),
+                format!(
+                    "---\nlayout: l.njk\ndate: 2024-02-01\nnav: {{ in: main, at: {n} }}\n---\n"
+                ),
+            )
+        })
+        .collect();
+    let mut files: Vec<(&str, &str)> = pages.iter().map(|(a, b)| (&**a, &**b)).collect();
+    // The instance is returned before `same` is first asked about.
+    files.push((
+        "src/_includes/l.njk",
+        "{% set made = 1 | boxed %}{{ collections.listed | same | tree }}",
+    ));
+    let filters = "class Box { constructor(n) { this.n = n; } }\n  c.addFilter('boxed', (n) => [new Box(n)]);\n  c.addFilter('same', function (list) { return list.filter((p) => p.fileSlug !== this.page.lang); });\n  c.addFilter('tree', (list) => list.map((p) => p.url).sort().join());";
+    let t = menu(MENU, filters, &files);
+    let (out, calls) = traced(&t);
+    assert!(written(&t, "a/p3/index.html").is_some(), "{out}");
+    // All the calls together: 80 of `boxed`, which may keep something, and about 100 of the two
+    // that are reused. Without that it is over 1,400.
+    assert!((150..=220).contains(&calls), "{calls} calls: {out}");
+}
+
 /// Build with the trace on: what it printed, and the most calls it counted for one function.
 fn traced(t: &tempfile::TempDir) -> (String, usize) {
     let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))

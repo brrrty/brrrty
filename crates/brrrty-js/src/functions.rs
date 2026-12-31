@@ -343,6 +343,21 @@ pub fn mark_safe_result() {
     SAFE_RESULT.with(|s| s.set(true));
 }
 
+thread_local! {
+    static UNSETTLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The call that just returned is of a function proven to use only its arguments, but for what it
+/// keeps from files, and such a file may be the build's own: its result isn't to be remembered.
+pub fn note_unsettled() {
+    UNSETTLED.with(|n| n.set(n.get() + 1));
+}
+
+/// How many such calls returned on this thread so far.
+pub fn unsettled() -> usize {
+    UNSETTLED.with(std::cell::Cell::get)
+}
+
 /// Whether the last call returned a `SafeString`'s text; clears the mark.
 pub fn take_safe_result() -> bool {
     SAFE_RESULT.with(|s| s.take())
