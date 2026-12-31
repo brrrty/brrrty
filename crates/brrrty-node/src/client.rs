@@ -4051,6 +4051,11 @@ impl Worker {
     /// The worker can't go on: say why, with Node's exit status when it
     /// exited, and the last lines of its stderr.
     pub(crate) fn fail(&mut self, why: &str) -> RuntimeFailure {
+        // Once the build is to be made again, that is what every later failure says: a call that
+        // was waiting finds Node gone, and whoever learned of the restart may not have passed it on.
+        if let Some(f) = self.failed.as_ref().filter(|f| f.again) {
+            return f.clone();
+        }
         drop(locked(&self.mux.stdin).take());
         let deadline = Instant::now() + Duration::from_secs(2);
         let status = loop {
