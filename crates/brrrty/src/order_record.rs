@@ -399,7 +399,10 @@ fn may_be_made(file: &Path) -> bool {
 fn cached(root: &Path) -> Vec<PathBuf> {
     let mut files = BTreeSet::new();
     list(root, PathBuf::from(".cache"), &mut Vec::new(), &mut files);
-    (files.iter().map(|f| root.join(f)))
+    (files.iter())
+        // Not the records themselves, where the cache folder is in the project.
+        .filter(|f| !f.starts_with(".cache/brrrty"))
+        .map(|f| root.join(f))
         .filter(|f| may_be_made(f) && f.metadata().is_ok_and(|m| m.len() <= MAX_CACHED_SIZE))
         .take(MAX_CACHED)
         .collect()

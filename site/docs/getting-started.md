@@ -226,3 +226,7 @@ diff -r _site-11ty _site-brrrty
 Run both on the same machine with the same `TZ`, since both print dates in local time. A page that shows the time of the build, such as a feed's `updated` date, will differ, since the two builds run at different moments.
 
 If a file differs where 11ty built it fine, that is a bug in Brrrty. Please [open an issue](https://github.com/brrrty/brrrty/issues) with the smallest site that shows it.
+
+## 6. Deploy
+
+Build as you did before, with `npm run build`. If your config runs in Node, [keep Brrrty's cache folder between CI builds](/docs/ci/), so that a deploy after a content edit leaves the order check out.
