@@ -322,6 +322,35 @@ fn a_picture_whose_twin_fails_is_encoded_as_it_was_asked_for() {
     }
 }
 
+/// One that waited for its twin would be written over another picture asked for since, to the same
+/// file: the one asked for last is the one left there (#1565).
+#[test]
+fn a_picture_asked_for_last_is_written_after_those_that_wait() {
+    if !has_node() {
+        return;
+    }
+    for (what, last) in [
+        ("another picture", "w(50)"),
+        // No key is made for this one.
+        (
+            "one Brrrty can't read",
+            "sharp(src, { width: 50, odd: new Map() }).toFile(out)",
+        ),
+    ] {
+        let t = site(&format!(
+            "const w = (width) => sharp(src, {{ width }}).toFile(out);
+            await Promise.all([w(80), w(80), w(80), {last}]);
+            return String(fs.readFileSync(out)).slice(0, 2);"
+        ));
+        let (ok, all, encoded) = build_with(t.path(), &["--no-order-check"]);
+        assert!(ok, "{what}: {all}");
+        assert_eq!(encoded, 4 * PAGES, "{what}: {all}");
+        for i in 0..PAGES {
+            assert_eq!(page(t.path(), i), "50", "{what}: {all}");
+        }
+    }
+}
+
 /// Which of the two is kept isn't known, so neither is taken as made.
 #[test]
 fn two_images_written_to_one_file_are_encoded_again() {

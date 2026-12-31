@@ -12,7 +12,8 @@
 //
 // The build itself is told so too when the site asks for a picture it has made (11ty encodes a post's
 // photos for the feed and again for the post): writing it again would leave the file as it is. Where
-// the same one is on its way, the second waits for it (`encodeOnce`).
+// the same one is on its way, the second waits for it (`encodeOnce`), unless another is asked for the
+// same file in the meantime (`askedFor`).
 
 // By key: `[file written, what it was then, what the addon said of it]`.
 const encodedImages = new Map();
@@ -254,7 +255,7 @@ function watchEncoder(addon, file, changes) {
       return pipeline.call(this, options, done, ...more);
     }
     const to = path.resolve(options.fileOut);
-    encodedTo.set(to, encodedTo.has(to) && encodedTo.get(to) !== key ? null : key);
+    askedFor(to, key);
     const encode = (options, done) => {
       changes("sharp");
       if (key === null) return pipeline.call(this, options, done, ...more);
@@ -279,6 +280,16 @@ function watchEncoder(addon, file, changes) {
     if (key === null) return encode(options, done);
     return encodeOnce(key, to, options, done, (done) => encode(options, done), (asked) => encode(asked, done));
   };
+}
+// `key` is about to be asked of the addon for `to`. Where another was asked for that file, those who
+// wait for its picture go to the addon first: held back, they would be written over this one.
+function askedFor(to, key) {
+  const was = encodedTo.get(to);
+  if (was === undefined) return void encodedTo.set(to, key);
+  if (was === key) return;
+  encodedTo.set(to, null);
+  // There is no key to wait for once a file has had two.
+  for (const next of encodingNow.get(was)?.splice(0) ?? []) next();
 }
 function noteEncoded(key, to, options, file, warned, got) {
   const [error, info] = got;
