@@ -115,6 +115,40 @@ export default function (eleventyConfig) {
     assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
 }
 
+/// What a filter gives is the site's, whatever it is called: a key the worker's own replies use
+/// doesn't keep the calls from being compared.
+#[test]
+fn a_counter_whose_result_looks_like_the_workers_own_still_refuses() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        r#"let n = 0;
+export default function (eleventyConfig) {
+  eleventyConfig.addFilter("next", () => ({ readsKept: true, n: ++n }));
+  return { dir: { input: "src" } };
+}
+"#,
+        &[
+            (
+                "src/_includes/l.njk",
+                "L{{ ('x' | next).n }} {{ content | safe }}",
+            ),
+            (
+                "src/a.njk",
+                "---\nlayout: l.njk\n---\nA{{ ('x' | next).n }}",
+            ),
+            (
+                "src/b.njk",
+                "---\nlayout: l.njk\n---\nB{{ ('x' | next).n }}",
+            ),
+        ],
+    );
+    let o = build(t.path());
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(text(&o).contains("js-data-impure"), "{}", text(&o));
+}
+
 /// Pages of one paginated template come in the build's order, not the order
 /// of their names: page 10 renders after page 2.
 fn paginated(n: usize) -> String {

@@ -20,7 +20,7 @@ use brrrty_js::runtime::{
     JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep, PathPart,
     Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, ThisReads, Waited,
 };
-use brrrty_js::traps::FollowWrites;
+use brrrty_js::traps::{FollowWrites, LateReads};
 use serde_json::{Value as Json, json};
 
 use crate::decode::{Piece, Pieces, decode_with, own_copy, plain_reply, whole};
@@ -296,7 +296,8 @@ pub(crate) struct Record {
     /// Nothing came back from it, and nothing will.
     pub one_way: bool,
     /// It ran after a call sent with it changed a value the worker kept:
-    /// what it gave isn't used, and a replay's won't be the same.
+    /// what it gave isn't used, and a replay's won't be the same. Or its
+    /// reply says so itself (`itemTraps`, `readsKept`).
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
@@ -877,6 +878,8 @@ pub struct Worker {
     starts_again: Option<Arc<Vec<Vec<usize>>>>,
     /// See [`JsRuntime::computed_waited`].
     computed_waited: bool,
+    /// See [`JsRuntime::computed_read_late`].
+    computed_read_late: bool,
     /// How to start one more replay, and what it is told of the loads.
     boot: Option<crate::replay::Boot>,
     loaded: Option<Arc<crate::replay::Loads>>,
@@ -1590,6 +1593,7 @@ impl Worker {
             starts: None,
             starts_again: None,
             computed_waited: false,
+            computed_read_late: false,
             boot,
             loaded: None,
             replays_started: false,
@@ -2255,11 +2259,15 @@ impl Worker {
                     one_way: req.one_way,
                     // A call that read content the worker lacked is a draft:
                     // the page renders again, and a replay's worker, which
-                    // has the content by then, gives another reply.
+                    // has the content by then, gives another reply. One refused
+                    // for reading what the config kept read a value that lacks
+                    // a refused change, and a replay has no such value.
                     unchecked: unchecked
-                        || frame
-                            .as_ref()
-                            .is_some_and(|f| f.head.get("itemTraps").is_some()),
+                        || frame.as_ref().is_some_and(|f| {
+                            ["itemTraps", "readsKept"]
+                                .iter()
+                                .any(|key| f.head.get(key).is_some())
+                        }),
                     images: frame.as_ref().is_some_and(|f| f.images),
                     link: req.link,
                     lent: frame.as_ref().is_some_and(|f| {
@@ -2772,7 +2780,11 @@ impl Worker {
             } => {
                 let (page, open) = self.open_request(data, traps, defaults, false)?;
                 (
-                    vec![open, call_request(page, f, None, hook), close_request(page)],
+                    vec![
+                        open,
+                        call_request(page, f, None, hook, LateReads::No),
+                        close_request(page),
+                    ],
                     Shape::Once,
                     None,
                     "a permalink function",
@@ -2799,11 +2811,16 @@ impl Worker {
             }
             Op::PageRun { page, steps } => {
                 let mut reqs = Vec::with_capacity(steps.len());
+                // The first call's alone.
+                let mut late = brrrty_js::traps::late_reads();
                 for step in steps {
                     match step {
-                        PageStep::Call(f, set) => reqs.push(call_request(page, *f, *set, None)),
+                        PageStep::Call(f, set) => {
+                            let late = std::mem::take(&mut late);
+                            reqs.push(call_request(page, *f, *set, None, late));
+                        }
                         PageStep::Permalink(f, hook) => {
-                            reqs.push(call_request(page, *f, None, Some(*hook)));
+                            reqs.push(call_request(page, *f, None, Some(*hook), LateReads::No));
                         }
                         PageStep::Set(key, value) => {
                             let mut added = Added::default();
@@ -3344,6 +3361,9 @@ impl Worker {
         }
         if reply.get("waits").is_some() {
             self.computed_waited = true;
+        }
+        if reply.get("readLate").is_some() {
+            self.computed_read_late = true;
         }
         if reply.get("dropShared").is_some() {
             // The worker forgot them; ids go on rising, so none is reused.
@@ -3911,6 +3931,19 @@ impl Worker {
                     impure: true,
                 })
             }
+            Err(crate::replay::Failure::Late) => {
+                brrrty_js::order_check::refuse_late_reads(&self.root);
+                // Without the check nothing would have said so.
+                brrrty_js::order_check::decided(&self.root);
+                let why = "a computed function reads another page's key when that page's own function may be done";
+                if trace() {
+                    eprintln!("note: the build is made again: {why}");
+                }
+                let mut f = self.fail(why);
+                f.again = true;
+                self.failed = Some(f.clone());
+                JsResult::Failed(f)
+            }
             Err(crate::replay::Failure::Runtime(f)) => JsResult::Failed(f),
             Err(crate::replay::Failure::Unsure(why)) => JsResult::Failed(self.fail(&why)),
             Err(crate::replay::Failure::Again(walk)) => {
@@ -4149,6 +4182,7 @@ fn call_request(
     f: FnHandle,
     set: Option<&str>,
     hook: Option<Hook<'_>>,
+    late: LateReads,
 ) -> Request<'static> {
     let text = op_text("pageCall", |t| {
         let _ = write!(t, ",\"page\":{},\"handle\":{},\"set\":", page.0, f.0);
@@ -4165,6 +4199,11 @@ fn call_request(
         if let Some(page) = brrrty_js::traps::computed_page() {
             let _ = write!(t, "{}{page}", crate::replay::AT);
         }
+        t.push_str(match late {
+            LateReads::No => "",
+            LateReads::Start => ",\"late\":\"start\"",
+            LateReads::Steps => ",\"late\":\"steps\"",
+        });
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
             crate::wire::string(t, h.ext);
@@ -4697,7 +4736,11 @@ impl JsRuntime for Worker {
     }
 
     fn page_call(&mut self, page: PageId, f: FnHandle, set: Option<&str>) -> JsResult<Decoded> {
-        self.request(call_request(page, f, set, None), "a computed data function")
+        let late = brrrty_js::traps::late_reads();
+        self.request(
+            call_request(page, f, set, None, late),
+            "a computed data function",
+        )
     }
 
     fn page_set(&mut self, page: PageId, key: &str, value: &Value) -> JsResult<()> {
@@ -4998,6 +5041,10 @@ impl JsRuntime for Worker {
 
     fn computed_waited(&self) -> bool {
         self.computed_waited
+    }
+
+    fn computed_read_late(&self) -> bool {
+        self.computed_read_late
     }
 
     fn starts_again(&mut self, orders: Vec<Vec<usize>>) {
@@ -6246,6 +6293,63 @@ mod skipped_definition {
             "{}",
             shown.body
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_after_a_refusal {
+    use super::*;
+
+    /// After a refused change, a call that may keep what it is handed costs no more than before:
+    /// the worker keeps the values Brrrty sent, and Brrrty needn't send them again for each call.
+    #[test]
+    fn a_call_that_may_keep_its_argument_forgets_no_value() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("h.js");
+        std::fs::write(
+            &file,
+            "let kept; module.exports = { poke(o) { o.k = 2; return ''; }, keep(l) { kept = l; return String(l.length); }, read() { return String(kept.length); }, same(l) { return String(l === kept); } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        assert!(matches!(w.load(&file, true), JsResult::Ok(_)));
+        w.exchange(r#"{"op":"callsBegin"}"#, None, "the calls' start")
+            .expect("begins");
+        let call = |w: &mut Worker, handle: u32, arg: &str| {
+            w.exchange(
+                &format!(
+                    r#"{{"op":"call","handle":{handle},"await":false,"safeString":"refuse","this":{{"$u":1}},"args":[{arg}]}}"#
+                ),
+                None,
+                "a call",
+            )
+            .expect("answers")
+        };
+        w.write_line(r#"{"op":"def","id":50,"v":{"k":1},"n":1}"#)
+            .unwrap();
+        let poked = call(&mut w, 0, r#"{"$R":50}"#);
+        assert!(poked.head.get("dropShared").is_some(), "{}", poked.body);
+        w.write_line(r#"{"op":"def","id":60,"v":[{"a":1},{"a":2}],"n":3}"#)
+            .unwrap();
+        for _ in 0..3 {
+            let kept = call(&mut w, 1, r#"{"$R":60}"#);
+            assert_eq!(kept.head.get("stale"), None, "sent again: {}", kept.body);
+            assert_eq!(kept.head.get("dropShared"), None, "{}", kept.body);
+            assert!(kept.body.contains(r#""ok":"2""#), "{}", kept.body);
+        }
+        // What it keeps is still the very object a later call is handed.
+        let same = call(&mut w, 3, r#"{"$R":60}"#);
+        assert!(same.body.contains(r#""ok":"true""#), "{}", same.body);
+        let read = call(&mut w, 2, "1");
+        assert!(read.head.get("refused").is_some(), "{}", read.body);
     }
 }
 

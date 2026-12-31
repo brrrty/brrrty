@@ -78,6 +78,8 @@ const UP: &str = r#"module.exports = function (c) {
   c.addFilter("itemNums", (l) => l[0].data.nums.list.join());
   c.addFilter("push9", (l) => { l.push(9); return ""; });
   c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addPairedShortcode("box", (s) => `<${s}>`);
+  c.addNunjucksGlobal("gpush", (l) => { l.push(9); return ""; });
   c.addFilter("quote", (l) => `${l.length} mentioned this`);
   c.addShortcode("ctxTitle", function () { return this.ctx.title; });
   c.addShortcode("ctxKeys", function () { return Object.keys(this.ctx).length > 0; });
@@ -1573,6 +1575,431 @@ fn the_computed_value_of_a_refused_page_on_its_item() {
         refused_or(&w[..1], &[c], &what);
         assert_eq!(w[1].as_deref(), Some("x"), "{what}");
     }
+}
+
+/// Data files for what a page's later calls change.
+const ROWS: (&str, &str) = ("src/_data/nums.json", r#"{"list":[3,1,2],"rows":[7,5,6]}"#);
+
+/// 11ty doesn't stop a page at the call Brrrty refuses: what its later calls are handed may change
+/// too.
+#[test]
+fn what_a_refused_page_hands_its_later_calls() {
+    if !has_node() {
+        return;
+    }
+    let parts = [
+        ("src/_includes/part.njk", "{{ nums.rows | push9 }}"),
+        (
+            "src/_includes/base.njk",
+            "{% block c %}{{ nums.list | push9 }}{{ nums.rows | push9 }}{% endblock %}",
+        ),
+    ];
+    for a in [
+        "{{ nums.list | push9 }}{{ nums.rows | push9 }}",
+        "{{ (nums.list | push9) ~ (nums.rows | push9) }}",
+        "{% if nums.list | push9 %}{% else %}{{ nums.rows | push9 }}{% endif %}",
+        "{% for x in nums.list | push9 %}{% else %}{{ nums.rows | push9 }}{% endfor %}",
+        "{% extends 'base.njk' %}{% block c %}{{ super() }}{% endblock %}",
+        "{{ nums.list | push9 }}{% include 'part.njk' %}",
+        "{{ nums.list | push9 }}{% macro m() %}{{ nums.rows | push9 }}{% endmacro %}{{ m() }}",
+        "{{ nums.list | push9 }}{% set x %}{{ nums.rows | push9 }}{% endset %}",
+        "{{ nums.list | push9 }}{{ nums.rows.push(9) }}",
+    ] {
+        let mut files = vec![ROWS, ("src/a.njk", a), ("src/b.njk", "{{ nums.rows }}")];
+        files.extend(parts);
+        let (w, err) = posts(&files, &["b"]);
+        assert!(!err.is_empty(), "{a}");
+        assert!(
+            matches!(w[0].as_deref(), None | Some("7,5,6,9")),
+            "{a}: {w:?} {err}"
+        );
+    }
+    let (w, err) = posts(
+        &[
+            ROWS,
+            (
+                "src/a.liquid",
+                "{{ nums.list | push9 }}{{ nums.rows | push9 }}",
+            ),
+            ("src/b.liquid", "{{ nums.rows }}"),
+        ],
+        &["b"],
+    );
+    assert!(
+        matches!(w[0].as_deref(), None | Some("7569")),
+        "{w:?} {err}"
+    );
+}
+
+/// A call may change what it is handed unless it is known not to, so that no name is missed.
+#[test]
+fn a_later_call_of_any_name() {
+    if !has_node() {
+        return;
+    }
+    let fns = (
+        "src/_data/fns.js",
+        r#"const push = (l) => { l.push(9); return ""; };
+module.exports = { add: push, join: push };"#,
+    );
+    let mut wrong = Vec::new();
+    for (call, eleventy) in [
+        ("{{ nums.rows.fill(0) }}", "0,0,0"),
+        ("{{ nums.rows.copyWithin(0, 1) }}", "5,6,6"),
+        ("{{ gpush(nums.rows) }}", "7,5,6,9"),
+        ("{{ fns.add(nums.rows) }}", "7,5,6,9"),
+        // The name of an array method, on what isn't an array.
+        ("{{ fns.join(nums.rows) }}", "7,5,6,9"),
+        ("{{ nums.rows | default([]) | push9 }}", "7,5,6,9"),
+        ("{{ (nums.rows or []) | push9 }}", "7,5,6,9"),
+        ("{% box %}{{ nums.rows | push9 }}{% endbox %}", "7,5,6,9"),
+    ] {
+        let a = format!("{{{{ nums.list | push9 }}}}{call}");
+        let (w, err) = posts(
+            &[
+                ROWS,
+                fns,
+                ("src/a.njk", &a),
+                ("src/b.njk", "{{ nums.rows }}"),
+            ],
+            &["b"],
+        );
+        assert!(!err.is_empty(), "{a}");
+        if w[0].as_deref().is_some_and(|b| b != eleventy) {
+            wrong.push((call, w));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// Text made from a list isn't the list, nor is a copy of it.
+#[test]
+fn a_later_call_given_text_or_a_copy() {
+    if !has_node() {
+        return;
+    }
+    let mut refused = Vec::new();
+    for (ext, call) in [
+        ("njk", "{{ nums.rows | join | quote }}"),
+        ("njk", "{{ nums.rows.join() | quote }}"),
+        ("njk", "{{ (nums.rows ~ '') | quote }}"),
+        ("njk", "{% box %}{{ nums.rows | join }}{% endbox %}"),
+        ("njk", "{{ nums.rows | sort | push9 }}"),
+        ("njk", "{{ nums.rows.slice().push(9) }}"),
+        (
+            "njk",
+            "{% macro m(l) %}{{ l | length }}{% endmacro %}{{ m(nums.rows) }}",
+        ),
+        ("njk", "{% set l = [] %}{{ l.concat(nums.rows) | length }}"),
+        ("liquid", "{{ nums.rows | join | quote }}"),
+        ("liquid", "{% box %}{{ nums.rows | join }}{% endbox %}"),
+        ("liquid", "{{ nums.rows | sort | push9 }}"),
+    ] {
+        let a = format!("{{{{ nums.list | push9 }}}}{call}");
+        let (a_name, b_name) = (format!("src/a.{ext}"), format!("src/b.{ext}"));
+        let (w, err) = posts(&[ROWS, (&a_name, &a), (&b_name, "{{ nums.rows }}")], &["b"]);
+        let same = if ext == "njk" { "7,5,6" } else { "756" };
+        if w[0].as_deref() != Some(same) {
+            refused.push((ext, call, err));
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// How often a build looked for what refused calls changed, where 12 pages each hand `n` lists in a
+/// list to a later call. `own`: the list isn't in the global data.
+fn looks(n: usize, own: bool) -> usize {
+    let t = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        let path = t.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    );
+    write("eleventy.config.js", UP);
+    let rows = format!("Array.from({{ length: {n} }}, (_, i) => ({{ tags: [i, 1] }}))");
+    write("src/_data/nums.js", "module.exports = { list: [3, 1, 2] };");
+    let file = if own {
+        "src/p/p.11tydata.js"
+    } else {
+        "src/_data/more.js"
+    };
+    write(file, &format!("module.exports = {{ rows: {rows} }};"));
+    let rows = if own { "rows" } else { "more.rows" };
+    for i in 0..12 {
+        write(
+            &format!("src/p/a{i}.njk"),
+            &format!("{{{{ nums.list | push9 }}}}{{{{ {rows} | quote }}}}"),
+        );
+        write(&format!("src/p/b{i}.njk"), "b");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(t.path().join("_site/p/b3/index.html").exists(), "{err}");
+    let said = err
+        .split("looked for what refused calls changed ")
+        .nth(1)
+        .and_then(|s| s.split(' ').next())
+        .unwrap_or_else(|| panic!("no count: {err}"));
+    said.parse().unwrap()
+}
+
+/// The lists in one that later calls are handed are one change, looked for once however many pages
+/// hand it over.
+#[test]
+fn lists_in_a_list_handed_over_are_looked_for_once() {
+    if !has_node() {
+        return;
+    }
+    for own in [false, true] {
+        let (few, many) = (looks(5, own), looks(105, own));
+        // Each JavaScript value may be compared once: a row, its list, and room.
+        assert!(
+            many <= few + 100 * 4,
+            "own: {own}, 5 lists: {few}, 105 lists: {many}"
+        );
+    }
+}
+
+/// Only what a later call of the site's own is handed, and no collection.
+#[test]
+fn pages_a_later_call_cannot_change_are_written() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = posts(
+        &[
+            ROWS,
+            (
+                "src/a.njk",
+                "{{ nums.list | push9 }}{{ collections.all | quote }}{{ nums.rows | join }}",
+            ),
+            ("src/b.njk", "{{ nums.rows }}"),
+            ("src/c.njk", "{{ collections.post | titles }}"),
+        ],
+        &["b", "c"],
+    );
+    assert_eq!(
+        w,
+        [Some("7,5,6".to_string()), Some("two,one,three".to_string())],
+        "{err}"
+    );
+}
+
+const KEEPS: &str = r#"module.exports = function (c) {
+  let kept = [];
+  let held = {};
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("keep", (l) => { kept = l; return ""; });
+  c.addFilter("kept", () => kept.join());
+  c.addFilter("keptAgain", () => kept);
+  c.addFilter("keepIn", (o) => { held = o; return ""; });
+  c.addFilter("keptIn", () => held.list.join());
+  c.addFilter("join", (l) => l.map((n) => n).join());
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// A list a function keeps from a call after the refused one holds the old value.
+#[test]
+fn a_list_a_function_kept_after_the_refused_change() {
+    if !has_node() {
+        return;
+    }
+    for (keep, kept) in [
+        ("{{ nums.list | keep }}", "{{ 1 | kept }}"),
+        ("{{ nums.list | keep }}", "{{ 1 | keptAgain }}"),
+        ("{{ nums | keepIn }}", "{{ 1 | keptIn }}"),
+    ] {
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", KEEPS),
+                NUMS,
+                ("src/a.njk", "{{ nums.list | push9 }}"),
+                ("src/b.njk", keep),
+                ("src/c.njk", kept),
+                ("src/d.njk", "{{ other | join }}"),
+                ("src/d.11tydata.json", r#"{"other":[1,2]}"#),
+            ],
+            &["c", "d"],
+        );
+        refused_or(&w, &["3,1,2,9", "1,2"], &err);
+        // A list nothing kept is read as ever.
+        assert_eq!(w[1].as_deref(), Some("1,2"), "{kept}: {err}");
+    }
+}
+
+const READS: &str = r#"module.exports = function (c) {
+  let kept;
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("setK", (o) => { o.k = "x"; return ""; });
+  c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
+  c.addFilter("keep", (l) => { kept = l; return ""; });
+  c.addFilter("keepRet", (l) => { kept = l; return l; });
+  c.addFilter("keepAsync", async (l) => { await 1; kept = l; return ""; });
+  c.addFilter("keepWrap", (l) => { kept = { l }; return ""; });
+  c.addFilter("keepRead", (l) => { kept = l; return l.length; });
+  c.addShortcode("keepS", (l) => { kept = l; return ""; });
+  c.addShortcode("keepCtx", function () { kept = this.ctx.nums.list; return ""; });
+  // Before anything is kept, which 11ty's order never has, it gives what no page can show.
+  c.addFilter("read", (how) => (kept === undefined ? Symbol("nothing kept") : String(new Function("kept", `return ${how}`)(kept))));
+  c.addFilter("items", (l) => l.map((o) => o));
+  c.addFilter("first1", (l) => l.filter((o) => o.a === 5));
+  c.addFilter("sorted", (l) => l.sort((a, b) => a.a - b.a));
+  c.addFilter("as", (l) => l.map((o) => o.a).join());
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// The templates `a` and `b`, and each way to read what was kept with the text 11ty has for it.
+type Kept = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// `a` changes a value, `b` keeps it, `c` reads what was kept, in every way a value can be read.
+/// The expected text is 11ty 3.1.8's.
+#[test]
+fn a_kept_value_is_read_in_any_way() {
+    if !has_node() {
+        return;
+    }
+    let push = "{{ nums.list | push9 }}";
+    let keep = "{{ nums.list | keep }}";
+    let (empty, keep_empty) = ("{{ nums.empt | push9 }}", "{{ nums.empt | keep }}");
+    let (set_k, keep_k) = ("{{ nums.rows[0] | setK }}", "{{ nums.rows[0] | keep }}");
+    let (year, keep_date) = ("{{ dt.when | setYear }}", "{{ dt.when | keep }}");
+    let rows: [Kept; 14] = [
+        (
+            push,
+            keep,
+            &[
+                ("kept.join()", "3,1,2,9"),
+                ("kept.length", "4"),
+                ("[...kept].length", "4"),
+                ("JSON.stringify(kept)", "[3,1,2,9]"),
+                ("structuredClone(kept).length", "4"),
+                ("3 in kept", "true"),
+            ],
+        ),
+        (
+            push,
+            "{{ nums.list | keepWrap }}",
+            &[("kept.l.length", "4")],
+        ),
+        (push, "{{ nums | keep }}", &[("kept.list.length", "4")]),
+        (push, "{{ nums.list | keepRet }}", &[("kept.length", "4")]),
+        (push, "{{ nums.list | keepRead }}", &[("kept.length", "4")]),
+        (push, "{{ nums.list | keepAsync }}", &[("kept.length", "4")]),
+        (push, "{% keepS nums.list %}", &[("kept.length", "4")]),
+        (push, "{% keepCtx %}", &[("kept.length", "4")]),
+        (
+            empty,
+            keep_empty,
+            &[
+                ("kept.join()", "9"),
+                ("kept.length ? 'full' : 'empty'", "full"),
+            ],
+        ),
+        (
+            set_k,
+            keep_k,
+            &[
+                ("kept.k", "x"),
+                ("Object.keys(kept).join()", "a,k"),
+                ("'k' in kept", "true"),
+                ("Object.hasOwn(kept, 'k')", "true"),
+            ],
+        ),
+        (set_k, "{{ nums.rows | keep }}", &[("kept[0].k", "x")]),
+        (
+            year,
+            keep_date,
+            &[
+                ("kept.getUTCFullYear()", "1999"),
+                ("+kept", "915494400000"),
+                ("JSON.stringify(kept)", "\"1999-01-05T00:00:00.000Z\""),
+            ],
+        ),
+        (
+            year,
+            keep_date,
+            &[("new Date(kept).getUTCFullYear()", "1999")],
+        ),
+        (
+            year,
+            "{{ dt | keep }}",
+            &[("kept.when.getUTCFullYear()", "1999")],
+        ),
+    ];
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let parts: Vec<_> = rows
+            .chunks(rows.len().div_ceil(3))
+            .map(|rows| s.spawn(move || rows.iter().filter_map(read_kept).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is wrong with the pages of one row of `a_kept_value_is_read_in_any_way`.
+fn read_kept(&(a, b, reads): &Kept) -> Option<String> {
+    let mut files: Vec<(String, String)> = [
+        ("eleventy.config.js", READS),
+        (
+            "src/_data/nums.json",
+            r#"{"list":[3,1,2],"empt":[],"rows":[{"a":1},{"a":2}]}"#,
+        ),
+        (
+            "src/_data/dt.js",
+            "module.exports = { when: new Date(Date.UTC(2020, 0, 5)) };",
+        ),
+        ("src/a.njk", a),
+        ("src/b.njk", b),
+        // Values handed to the call that reads them, by itself or by the call before it.
+        (
+            "src/d.njk",
+            "{{ own | as }}|{{ own | items | as }}|{{ own | first1 | sorted | as }}",
+        ),
+        ("src/d.11tydata.json", r#"{"own":[{"a":5},{"a":6}]}"#),
+    ]
+    .map(|(name, text)| (name.to_string(), text.to_string()))
+    .into();
+    let mut pages = vec!["d".to_string()];
+    for (i, (how, _)) in reads.iter().enumerate() {
+        files.push((
+            format!("src/c{i}.njk"),
+            format!("{{{{ \"{how}\" | read | safe }}}}"),
+        ));
+        pages.push(format!("c{i}"));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let pages: Vec<&str> = pages.iter().map(|p| &**p).collect();
+    let (w, err) = build(&files, &pages);
+    let mut wrong: Vec<String> = reads
+        .iter()
+        .zip(&w[1..])
+        .filter(|((_, want), got)| got.as_ref().is_some_and(|got| got != want))
+        .map(|((how, want), got)| format!("{a} {b} {how}: 11ty has {want}, got {got:?}"))
+        .collect();
+    if w[0].as_deref() != Some("5,6|5,6|5") {
+        wrong.push(format!("{a} {b}: a page that kept nothing: {:?}", w[0]));
+    }
+    (!wrong.is_empty()).then(|| format!("{}\n{err}", wrong.join("\n")))
 }
 
 const TWO_LISTS: (&str, &str) = (

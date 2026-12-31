@@ -115,7 +115,12 @@ pub(crate) struct Reach {
     inside: HashMap<(usize, usize), bool>,
     /// Whether a collection item's data holds a list under a key, or (`None`) under any.
     in_items: HashMap<(usize, Option<String>), bool>,
+    /// The same for any of some lists or objects, by the address of the set, which is kept.
+    any_in_items: HashMap<(usize, Option<String>), (Addresses, bool)>,
 }
+
+/// The addresses of lists and objects.
+pub(crate) type Addresses = Arc<HashSet<usize>>;
 
 impl Reach {
     pub fn new(collections: Names) -> Reach {
@@ -123,6 +128,7 @@ impl Reach {
             collections,
             inside: HashMap::new(),
             in_items: HashMap::new(),
+            any_in_items: HashMap::new(),
         }
     }
 
@@ -174,14 +180,31 @@ impl Reach {
         found
     }
 
-    /// Whether the page read `list` from a collection item's data.
-    pub fn shows_item_list(&mut self, page: &View<'_>, list: &List) -> bool {
-        self.shows_in_items(page, at(list))
+    /// Whether the page read any of these from a collection item's data. They are looked for
+    /// together, however many they are.
+    pub fn shows_in_items(&mut self, page: &View<'_>, any: &Addresses) -> bool {
+        if any.is_empty() {
+            return false;
+        }
+        if page.through.all {
+            return self.item_holds_any(any, None);
+        }
+        let mut names = page.through.names.iter();
+        names.any(|k| self.item_holds_any(any, Some(k)))
     }
 
-    /// The same for the list or object at an address.
-    pub fn shows_in_items(&mut self, page: &View<'_>, value: usize) -> bool {
-        self.through_items(value, page.through)
+    fn item_holds_any(&mut self, any: &Addresses, key: Option<&str>) -> bool {
+        let asked = (Arc::as_ptr(any) as usize, key.map(str::to_string));
+        if let Some((_, known)) = self.any_in_items.get(&asked) {
+            return *known;
+        }
+        crate::trace::looked(1);
+        let mut without = HashSet::new();
+        let found = item_data_any(&self.collections, key, &mut |v| {
+            holds_any(v, any, &mut without)
+        });
+        self.any_in_items.insert(asked, (any.clone(), found));
+        found
     }
 
     /// Whether a render that `read` this of the collection items' data had the list from there.
@@ -199,31 +222,61 @@ impl Reach {
             return *known;
         }
         let collections = self.collections.clone();
-        let mut seen = HashSet::new();
-        let found = collections
-            .values()
-            .filter_map(|c| {
-                if let Value::Array(l) = c {
-                    Some(l)
-                } else {
-                    None
-                }
-            })
-            .flat_map(|items| items.iter())
-            .any(|item| {
-                let Value::Object(data) = item.get("data") else {
-                    return false;
-                };
-                if !seen.insert(Arc::as_ptr(&data) as usize) {
-                    return false;
-                }
-                let links = traps::links(&data);
-                // What it links to is `undefined` in the data itself.
-                let mut held = data.iter().chain(links.iter().flat_map(|l| l.iter()));
-                held.any(|(k, v)| key.is_none_or(|key| key == k) && self.holds(v, list))
-            });
+        let found = item_data_any(&collections, key, &mut |v| self.holds(v, list));
         self.in_items.insert(asked, found);
         found
+    }
+}
+
+/// Whether `is` is true of a value in the data of a collection item, under `key` (`None`: any).
+fn item_data_any(
+    collections: &Names,
+    key: Option<&str>,
+    is: &mut dyn FnMut(&Value) -> bool,
+) -> bool {
+    let mut seen = HashSet::new();
+    let lists = collections.values().filter_map(|c| {
+        if let Value::Array(l) = c {
+            Some(l)
+        } else {
+            None
+        }
+    });
+    lists.flat_map(|items| items.iter()).any(|item| {
+        let Value::Object(data) = item.get("data") else {
+            return false;
+        };
+        if !seen.insert(Arc::as_ptr(&data) as usize) {
+            return false;
+        }
+        let links = traps::links(&data);
+        // What it links to is `undefined` in the data itself.
+        let mut held = data.iter().chain(links.iter().flat_map(|l| l.iter()));
+        held.any(|(k, v)| key.is_none_or(|key| key == k) && is(v))
+    })
+}
+
+/// [`Reach::holds`] for any of `wanted`. `without` remembers what holds none.
+fn holds_any(v: &Value, wanted: &HashSet<usize>, without: &mut HashSet<usize>) -> bool {
+    let here = match v {
+        Value::Array(l) => at(l),
+        Value::Object(o) => Arc::as_ptr(o) as usize,
+        // value-wildcard-ok: nothing else holds a list to follow.
+        _ => return false,
+    };
+    if wanted.contains(&here) {
+        return true;
+    }
+    if matches!(v, Value::Object(o) if traps::is_item_data(o)) || !without.insert(here) {
+        return false;
+    }
+    // One that holds any ends the search, so what was looked in before holds none.
+    if let Value::Array(l) = v {
+        l.iter().any(|x| holds_any(x, wanted, without))
+    } else if let Value::Object(o) = v {
+        o.values().any(|x| holds_any(x, wanted, without))
+    } else {
+        false
     }
 }
 

@@ -180,7 +180,7 @@ static WITHHELD: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock:
 /// How many objects are withholding, so a read can skip the lock when none.
 static WITHHELD_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Of the withheld keys, those that hold `""` while the config's collection callbacks run.
-static EMPTY_UNTIL_RUN: LazyLock<RwLock<PtrMap<Arc<[String]>>>> = LazyLock::new(RwLock::default);
+static EMPTY_UNTIL_RUN: LazyLock<RwLock<PtrMap<EmptyKeys>>> = LazyLock::new(RwLock::default);
 
 /// The linked objects, by [`object_id`], with the value of each linked key.
 static LINKS: LazyLock<RwLock<PtrMap<Links>>> = LazyLock::new(RwLock::default);
@@ -829,6 +829,34 @@ pub fn follows_writes() -> FollowWrites {
     FOLLOW_WRITES.with(Cell::get)
 }
 
+/// Until when a computed function that reads the collections finds `""` under a key that another
+/// page's sets ([`EmptyKeys::at_start`]). 11ty starts every page's first such function at once.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum LateReads {
+    /// Not known: a read is refused.
+    #[default]
+    No,
+    /// Until the function first waits: no other page's can be done.
+    Start,
+    /// As long as it waits for nothing but promises, too. The order check starts all the functions
+    /// at once, and says whether the other page's was done by then.
+    Steps,
+}
+
+thread_local! {
+    static LATE_READS: Cell<LateReads> = const { Cell::new(LateReads::No) };
+}
+
+/// What the first computed function called from now on finds there. Gives what it was.
+pub fn swap_late_reads(to: LateReads) -> LateReads {
+    LATE_READS.with(|l| l.replace(to))
+}
+
+/// See [`swap_late_reads`].
+pub fn late_reads() -> LateReads {
+    LATE_READS.with(Cell::get)
+}
+
 /// How many reorders are noted since [`swap_reorders`].
 pub fn reorders_noted() -> usize {
     REORDERS.with(|r| r.borrow().as_ref().map_or(0, Vec::len))
@@ -1014,18 +1042,28 @@ pub fn withhold(id: usize, keys: Arc<[String]>) {
 }
 
 /// Say which keys of an object registered with [`withhold`] hold `""` in 11ty while the config's
-/// collection callbacks run. A callback reads that; anything later still traps.
-pub fn withhold_empty_until_run(id: usize, keys: Arc<[String]>) {
-    if keys.is_empty() {
+/// collection callbacks run, and whether they still do after. A callback reads that; anything later
+/// traps, but for a computed function that [`LateReads`] lets read it.
+pub fn withhold_empty_until_run(id: usize, empty: EmptyKeys) {
+    if empty.keys.is_empty() {
         return;
     }
     if let Ok(mut m) = EMPTY_UNTIL_RUN.write() {
-        m.insert(id, keys);
+        m.insert(id, empty);
     }
 }
 
-/// The keys of `o` registered with [`withhold_empty_until_run`], if any were.
-pub fn empty_until_run_keys(o: &IndexMap<String, Value>) -> Option<Arc<[String]>> {
+/// See [`withhold_empty_until_run`].
+#[derive(Clone)]
+pub struct EmptyKeys {
+    pub keys: Arc<[String]>,
+    /// They still hold `""` when the computed functions that read the collections start, until the
+    /// page's own are done.
+    pub at_start: bool,
+}
+
+/// What `o` is registered with in [`withhold_empty_until_run`], if it is.
+pub fn empty_until_run_keys(o: &IndexMap<String, Value>) -> Option<EmptyKeys> {
     EMPTY_UNTIL_RUN.read().ok()?.get(&object_id(o)).cloned()
 }
 

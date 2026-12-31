@@ -54,7 +54,7 @@ use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::LoadTime;
-use brrrty_js::traps::{self, FollowWrites, Outcome, Writer};
+use brrrty_js::traps::{self, FollowWrites, LateReads, Outcome, Writer};
 
 /// What a build did.
 #[derive(Debug)]
@@ -1279,6 +1279,10 @@ impl ItemsWithheld {
             .filter(|k| !page.source.withheld.iter().any(|(w, _)| w == k))
             .collect();
         if let Some(data) = self.add_item(item, &withheld) {
+            let empty = traps::EmptyKeys {
+                keys: empty,
+                at_start: page.deferred.iter().all(AfterCollections::is_set_empty),
+            };
             traps::withhold_empty_until_run(data, empty);
         }
     }
@@ -4298,8 +4302,8 @@ fn build_with(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, mode: Mode) 
 /// The reruns the JavaScript runtime may ask for: the walk, the walk with one wrapper of each list
 /// for every render, the serial one, the one with the order check that was left out (see
 /// [`brrrty_js::order_check`]), the one that follows what tags write (see [`brrrty_js::follow`]),
-/// and a spare.
-const MAX_RERUNS: u32 = 6;
+/// the one that refuses late reads (see [`brrrty_js::order_check::refuse_late_reads`]), and a spare.
+const MAX_RERUNS: u32 = 7;
 
 /// [`build_once`] until no page meets a language that changes a grammar
 /// the build didn't know would change. Each pass knows of more changed
@@ -6181,6 +6185,18 @@ fn build_once(
         let checked = follow && order_unknown.pages.is_some();
         // What each page's function added to other pages' data, in that case.
         let mut added: Vec<AddedBy> = Vec::new();
+        // What one finds under a key that another page's sets. With a template string among them,
+        // how long each page's take isn't what the order check sees.
+        let late_reads = if !brrrty_js::eleventy_version(&root).starts_computed_at_once() {
+            LateReads::No
+        } else if opts.js.order_check
+            && !brrrty_js::order_check::late_reads_refused(&root)
+            && (prepared.iter().flat_map(|p| &p.deferred)).all(AfterCollections::is_function)
+        {
+            LateReads::Steps
+        } else {
+            LateReads::Start
+        };
         // Where the order is known, these calls are in 11ty's order, so what one leaves for the
         // next is what it is there: they stay in that order in the replay check.
         let calls = (follow && order_unknown.pages.is_none())
@@ -6247,6 +6263,7 @@ fn build_once(
                         true if last == Some(i) => FollowWrites::Send,
                         true => FollowWrites::Note,
                     },
+                    late_reads,
                     &mut writes,
                     &mut p.hidden,
                 );
@@ -6342,7 +6359,8 @@ fn build_once(
                 }
             }
         }
-        if checked && wrote && needs_check(&root, rerun) {
+        let read_late = js_calls.as_ref().is_some_and(|c| c.computed_read_late());
+        if (checked && wrote || read_late) && needs_check(&root, rerun) {
             return finish(report, strict, start);
         }
         // 11ty starts every page's function at once, so what one that waits finds afterwards, and
@@ -7460,7 +7478,18 @@ fn build_once(
         layout_drawn[*i] = Some(std::mem::take(d));
     }
     // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    let page_reads = std::cell::RefCell::new(PageReads::new(crate::scan::Site {
+        langs: &langs,
+        own: (opts.config.js_filters.iter().map(|f| f.name.clone()))
+            .chain(opts.config.js_shortcodes.iter().map(|s| s.name.clone()))
+            .chain(
+                opts.config
+                    .js_liquid_shortcodes
+                    .iter()
+                    .map(|s| s.name.clone()),
+            )
+            .collect(),
+    }));
     // A computed function's list or object that changed after its call has its old value here, so
     // the build stops where a page shows its key (brrrty#1388).
     if let Some(c) = &js_calls {
@@ -7798,8 +7827,31 @@ fn build_once(
         Writer::Data => "a computed value".to_string(),
         Writer::Page(page) => prepared[page].source.shown.display().to_string(),
     };
+    // 11ty goes on to the page's later calls, and they may change what they are handed. They
+    // aren't run, which would give a function a value that is missing or old (brrrty#1440): the
+    // templates are read instead.
+    let mut later = HashMap::new();
+    for i in shared_writes.iter().filter_map(|w| w.by.page()) {
+        later.entry(i).or_insert_with(|| {
+            let p = &prepared[i];
+            // With its content made, it was refused in its layouts.
+            let chain = contents.random(i).is_some().then(|| p.layouts());
+            let mut reads = page_reads.borrow_mut();
+            let handed = reads.handed(
+                &p.source.engines,
+                p.source.real.as_deref(),
+                &p.source.body,
+                chain,
+            );
+            handed
+                .iter()
+                .filter_map(|h| crate::shared_writes::later(&p.data, h))
+                .collect()
+        });
+    }
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
+        later,
         &crate::shared_writes::Shared {
             global: &shared.global,
             collections: page_collections.as_ref(),
@@ -7815,6 +7867,7 @@ fn build_once(
                 layouts || contents.shows(i, name) && !only_the_length(i, name)
             },
             folders: dir_data.ran_data().collect(),
+            template: &|i| Arc::as_ptr(&prepared[i].source) as usize,
         },
     );
     if !shared_calls.is_empty() {
@@ -7858,7 +7911,7 @@ fn build_once(
                         if let Some(name) = name {
                             return Some(the_collection(name));
                         }
-                        let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
+                        let list = call.lists.iter().any(|l| reach.shows_in_items(view, l));
                         list.then(|| "this page reads a list from another page's data".to_string())
                     });
                     if let Some(what) = changed {
@@ -7991,6 +8044,9 @@ fn build_once(
             }
             *r = Err(Refused::Page(problem, None));
         }
+    }
+    if !shared_calls.is_empty() {
+        crate::trace::looks();
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.
