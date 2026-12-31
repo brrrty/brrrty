@@ -1350,6 +1350,79 @@ module.exports = (c) => {
     }
 }
 
+/// The same where what the call changes isn't a list a function returns: a number, a text made from
+/// a kept list, or a list inside a kept object (#1566). Real 11ty 3.1.8: corpus probes
+/// `r1563-scalar`, `r1563-text`, `r1563-box`.
+#[test]
+fn an_edit_that_changes_a_kept_number_text_or_object_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "let n = 0;
+const early = [{ t: 'a' }, { t: 'b' }, { t: 'c' }];
+const box = { list: early };
+module.exports = (c) => {
+  c.addFilter('n', () => n);
+  c.addFilter('names', () => early.map((e) => e.t).join());
+  c.addFilter('box', () => box);
+  c.addShortcode('flip', () => { early.reverse(); n++; return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    for (shows, want) in [
+        ("{{ 1 | n }}", "1"),
+        ("{{ 1 | names }}", "c,b,a"),
+        (
+            "{% for p in ([1] | box).list %}{{ p.t }},{% endfor %}",
+            "c,b,a,",
+        ),
+    ] {
+        let shows = format!("{shows}\n");
+        let mut pages = ["plain\n"; 8];
+        pages[6] = &shows;
+        let s = keeps_a_list(&pages);
+        s.write("proj/eleventy.config.js", config);
+        assert!(!s.skips(&[]));
+        assert!(s.skips(&[]), "{shows}");
+        s.write("proj/src/q02.md", "{% flip %}\n");
+        let mut all = ["plain"; 8];
+        all[2] = "flipped";
+        all[6] = want;
+        checks_and_shows(&s, &all);
+        for _ in 0..3 {
+            shows_pages(&s, &all);
+        }
+    }
+}
+
+/// A function that touches no state changes nothing a page shows, so the first call of one needs no
+/// check: given plain values, or a list it only reads.
+#[test]
+fn an_edit_that_first_calls_a_filter_that_touches_no_state_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "module.exports = (c) => {
+  c.addFilter('up', (s) => s.toUpperCase());
+  c.addFilter('month', (s) => { const [y, m] = s.split('-'); return `${m} of ${y}`; });
+  c.addFilter('joined', (l) => l.join('+'));
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    for (first, want) in [
+        ("{{ 'a' | up }}", "A"),
+        ("{{ '2024-3' | month }}", "3 of 2024"),
+        ("{{ ['a', 'b'] | joined }}", "a+b"),
+    ] {
+        let s = keeps_a_list(&["plain\n", "plain\n"]);
+        s.write("proj/eleventy.config.js", config);
+        assert!(!s.skips(&[]));
+        s.write("proj/src/q01.md", &format!("{first}\n"));
+        let text = shows_pages(&s, &["plain", want]);
+        assert!(text.contains(SKIPPED), "{first}:\n{text}");
+    }
+}
+
 /// A call of a function that only reads its arguments is answered on a shorter way, but not each
 /// time: the first call of a build isn't. The record has the function either way, so it isn't new to
 /// the build after an edit (#1584).
