@@ -34,12 +34,15 @@ struct Found<'a> {
     unnamed: bool,
     /// Names the template sets itself, which hide data of the same name.
     bound: BTreeSet<String>,
-    /// Each variable read with the properties read from it by a plain name (`site.nav[0].url`),
-    /// what `bound` hides too, but not a macro's arguments.
-    paths: BTreeSet<Vec<String>>,
-    /// Those its macros read: a macro sees nothing that is around it, so the arguments of one it is
-    /// in don't hide them.
-    macro_paths: BTreeSet<Vec<String>>,
+    /// Each variable read, what `bound` hides too, but not what `arguments` hides. Those its macros
+    /// read are here as well.
+    seen: BTreeSet<Read>,
+    /// The arguments of the macro whose body this is, which hide the data of the same name. A macro
+    /// sees nothing that is around it, so they hide nothing from a macro in it.
+    arguments: BTreeSet<String>,
+    /// The loops over a whole collection that the scan is in: the name each gives its item, and
+    /// the collection.
+    loops: Vec<(String, Vec<String>)>,
     /// Of `partials`, those that see the variables of this template: not a macro file or what
     /// `{% render %}` names, which have only what they are given.
     seeing: Vec<String>,
@@ -53,6 +56,54 @@ struct Found<'a> {
     macros: BTreeSet<String>,
     /// `None`: what it hands to calls isn't asked.
     site: Option<&'a Site<'a>>,
+}
+
+/// A read of a variable. What a template reads and what it may show are both made from these.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Read {
+    /// The variable, with the properties read from it by a plain name (`site.nav[0].url`).
+    path: Vec<String>,
+    from: Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    /// The data.
+    Data,
+    /// The data, by a loop over the whole collection that `path` is: it shows nothing by itself.
+    Loop,
+    /// An item of this collection, which a loop gives the variable's name.
+    Item {
+        collection: String,
+        /// The name is an argument's too, so no data has it.
+        argument: bool,
+    },
+}
+
+impl Read {
+    /// See [`TextReads::paths`].
+    fn read(&self) -> Option<Vec<String>> {
+        match self.from {
+            Source::Item { argument: true, .. } => None,
+            Source::Data | Source::Loop | Source::Item { .. } => Some(self.path.clone()),
+        }
+    }
+
+    /// See [`TextReads::shown`].
+    fn shown(&self) -> Option<Vec<String>> {
+        match &self.from {
+            Source::Data => Some(self.path.clone()),
+            Source::Loop => None,
+            Source::Item { collection, .. } => {
+                let item = [ITEM.to_string(), collection.clone()];
+                Some(
+                    item.into_iter()
+                        .chain(self.path[1..].iter().cloned())
+                        .collect(),
+                )
+            }
+        }
+    }
 }
 
 /// What tells the site's own calls from Brrrty's.
@@ -108,20 +159,77 @@ enum Does {
 impl Found<'_> {
     /// Note that `path` is read, and so handed to each call it is in.
     fn read(&mut self, path: Vec<String>) {
-        for to in &self.to {
-            let (unless, function) = match &to.when {
-                When::Always | When::Method(None) => (None, None),
-                When::Function(name) => (None, Some(name.clone())),
-                When::Method(Some(on)) => (Some(on.clone()), None),
-            };
-            self.handed.insert(Handed {
-                path: path.clone(),
-                copied: to.copied,
-                unless,
-                function,
-            });
+        self.hand(&path);
+        self.see(path);
+    }
+
+    /// Note that `path` is handed to each call it is in.
+    fn hand(&mut self, path: &[String]) {
+        if !self.arguments.contains(&path[0]) {
+            for to in &self.to {
+                let (unless, function) = match &to.when {
+                    When::Always | When::Method(None) => (None, None),
+                    When::Function(name) => (None, Some(name.clone())),
+                    When::Method(Some(on)) => (Some(on.clone()), None),
+                };
+                self.handed.insert(Handed {
+                    path: path.to_vec(),
+                    copied: to.copied,
+                    unless,
+                    function,
+                });
+            }
         }
-        self.paths.insert(path);
+    }
+
+    /// Note that `path` is read: of a loop's item, or of the data unless an argument hides it.
+    fn see(&mut self, path: Vec<String>) {
+        let argument = self.arguments.contains(&path[0]);
+        let of = self.loops.iter().rev().find(|(item, _)| *item == path[0]);
+        let from = match of {
+            Some((_, collection)) => Source::Item {
+                collection: collection[1].clone(),
+                argument,
+            },
+            None if argument => return,
+            None => Source::Data,
+        };
+        self.seen.insert(Read { path, from });
+    }
+
+    /// The whole collection that a loop over `path` goes through (`collections.post`).
+    fn collection(&self, path: Option<Vec<String>>) -> Option<Vec<String>> {
+        path.filter(|p| {
+            p.len() == 2 && p[0] == "collections" && !self.arguments.contains("collections")
+        })
+    }
+
+    /// Scan the body of a loop that gives the items of `collection`, named at `place`, the name
+    /// `item`.
+    fn over(
+        &mut self,
+        item: String,
+        (collection, place): (Vec<String>, (usize, usize)),
+        scan: impl FnOnce(&mut Self),
+    ) {
+        self.reads.push((collection[0].clone(), place.0, place.1));
+        self.hand(&collection);
+        self.seen.insert(Read {
+            path: collection.clone(),
+            from: Source::Loop,
+        });
+        self.loops.push((item, collection));
+        scan(self);
+        self.loops.pop();
+    }
+
+    /// Something here may see the items of the loops it is in, and show anything of them.
+    fn items_escape(&mut self) {
+        let all = self.loops.iter().map(|(_, c)| Read {
+            path: c.clone(),
+            from: Source::Data,
+        });
+        self.seen.extend(all);
     }
 
     /// Scan with `to` as what may change the value.
@@ -200,6 +308,10 @@ impl Found<'_> {
     }
 }
 
+/// Starts a path of [`TextReads::shown`] that is read of a collection's item. The collection's name
+/// comes next.
+pub(crate) const ITEM: &str = "\0item";
+
 fn add(to: &mut Vec<To>, when: When) {
     let new = To {
         copied: false,
@@ -213,8 +325,12 @@ fn add(to: &mut Vec<To>, when: When) {
 /// What a template's own text reads of the data it renders with.
 #[derive(Debug, Default)]
 pub(crate) struct TextReads {
-    /// See [`Found::paths`].
+    /// Each variable read with the properties read from it by a plain name, but not a macro's
+    /// arguments.
     pub paths: BTreeSet<Vec<String>>,
+    /// `paths` by what may be shown: a loop over a whole collection shows nothing by itself, and
+    /// what is read of its item starts with [`ITEM`] and the collection's name.
+    pub shown: BTreeSet<Vec<String>>,
     /// The partials it names that see its data.
     pub partials: Vec<String>,
     /// What it hands to calls that aren't known not to change it.
@@ -241,11 +357,11 @@ pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<Te
             nunjucks::nodes(&langs.nunjucks.parse("", source).ok()?.nodes, &mut found)
         }
     }
-    found.paths.append(&mut found.macro_paths);
     found.settle_methods();
     found.settle_macros();
     (!found.blind).then_some(TextReads {
-        paths: found.paths,
+        paths: found.seen.iter().filter_map(Read::read).collect(),
+        shown: found.seen.iter().filter_map(Read::shown).collect(),
         partials: found.seeing,
         handed: found.handed,
     })
@@ -560,7 +676,7 @@ pub(crate) fn liquid_partials(t: &brrrty_liquid::Template) -> (Vec<String>, bool
 }
 
 mod liquid {
-    use super::{Found, When};
+    use super::{Does, Found, When};
     use crate::templates::Lang;
     use brrrty_liquid::ast::{
         Expr, FilePath, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, TagKind,
@@ -574,11 +690,16 @@ mod liquid {
                 Node::Tag(t) => match &t.kind {
                     TagKind::Shortcode { args: a, body } => {
                         shortcode(&t.name, a, f);
+                        // It reads what the loop has in scope.
+                        f.items_escape();
                         if let Some(b) = body {
                             nodes(b, f);
                         }
                     }
-                    TagKind::RawShortcode { args: a, .. } => shortcode(&t.name, a, f),
+                    TagKind::RawShortcode { args: a, .. } => {
+                        shortcode(&t.name, a, f);
+                        f.items_escape();
+                    }
                     kind => tag(kind, f),
                 },
             }
@@ -634,9 +755,17 @@ mod liquid {
             }
             TagKind::For(l) => {
                 f.bound.insert(l.variable.clone());
-                expr(&l.collection, f);
-                args(&l.args, f);
-                nodes(&l.body, f);
+                match f.collection(path(&l.collection)).zip(place(&l.collection)) {
+                    Some(collection) => {
+                        args(&l.args, f);
+                        f.over(l.variable.clone(), collection, |f| nodes(&l.body, f));
+                    }
+                    None => {
+                        expr(&l.collection, f);
+                        args(&l.args, f);
+                        nodes(&l.body, f);
+                    }
+                }
                 nodes(&l.else_body, f);
             }
             TagKind::Tablerow(l) => {
@@ -654,7 +783,7 @@ mod liquid {
                 nodes(body, f);
             }
             TagKind::Increment { name } | TagKind::Decrement { name } => {
-                f.paths.insert(vec![name.clone()]);
+                f.see(vec![name.clone()]);
                 f.bound.insert(name.clone());
             }
             TagKind::Cycle { group, candidates } => {
@@ -666,6 +795,7 @@ mod liquid {
                 }
             }
             TagKind::Include(i) => {
+                f.items_escape();
                 file(&i.file, true, f);
                 if let Some(w) = &i.with {
                     expr(w, f);
@@ -680,11 +810,16 @@ mod liquid {
                 args(&r.args, f);
             }
             TagKind::Layout(l) => {
+                f.items_escape();
                 file(&l.file, true, f);
                 args(&l.args, f);
                 nodes(&l.body, f);
             }
-            TagKind::Block { body, .. } | TagKind::Liquid { body } => nodes(body, f),
+            TagKind::Block { body, .. } => {
+                f.items_escape();
+                nodes(body, f);
+            }
+            TagKind::Liquid { body } => nodes(body, f),
             TagKind::Echo { value: v } => {
                 if let Some(v) = v {
                     value(v, f);
@@ -789,11 +924,43 @@ mod liquid {
         "where",
     ];
 
+    /// `a.b['c']` as `a`, `b`, `c`, where all of it is told by the text.
+    fn path(e: &Expr) -> Option<Vec<String>> {
+        match e {
+            Expr::Path {
+                root: None,
+                segments,
+                ..
+            } => segments.iter().map(plain_name).collect(),
+            _ => None,
+        }
+    }
+
+    /// The line and column of the variable that `e` starts with.
+    fn place(e: &Expr) -> Option<(usize, usize)> {
+        match e {
+            Expr::Path {
+                root: None,
+                segments,
+                ..
+            } => match segments.first() {
+                Some(Segment::Key { span, .. }) => Some((span.line, span.column)),
+                Some(Segment::Index(_)) | None => None,
+            },
+            _ => None,
+        }
+    }
+
     fn value(v: &FilteredValue, f: &mut Found) {
         // Each filter is handed what the ones before it give.
         let mut to = f.to.clone();
         for filter in v.filters.iter().rev() {
             let does = f.filter_does(Lang::Liquid, &filter.name, TEXT, COPIES);
+            // The site's own filter reads what the loop has in scope, and so does the expression that
+            // `where_exp` and its like are given as text.
+            if matches!(does, Does::MayChange) || filter.name.ends_with("_exp") {
+                f.items_escape();
+            }
             to = f.through(does, When::Always, &to);
             f.filters
                 .push((filter.name.clone(), filter.span.line, filter.span.column));
@@ -976,6 +1143,7 @@ mod nunjucks {
         let site = f.site;
         let mut again = Found {
             to: std::mem::take(&mut f.to),
+            arguments: f.arguments.clone(),
             site,
             ..Found::default()
         };
@@ -1051,6 +1219,15 @@ mod nunjucks {
         }
     }
 
+    /// The line and column of the variable that `e` is, or is read from.
+    fn place(e: &Expr) -> Option<(usize, usize)> {
+        match e {
+            Expr::Symbol { span, .. } => Some((span.line, span.column)),
+            Expr::Lookup { target, .. } => place(target),
+            _ => None,
+        }
+    }
+
     fn node(n: &Node, f: &mut Found) {
         match n {
             Node::Text(_) => {}
@@ -1068,8 +1245,16 @@ mod nunjucks {
                 for t in &l.targets {
                     bind(t, f);
                 }
-                expr(&l.iter, f);
-                nodes(&l.body, f);
+                let over = f.collection(path(&l.iter)).zip(place(&l.iter));
+                match (l.targets.as_slice(), over) {
+                    ([Expr::Symbol { name, .. }], Some(collection)) => {
+                        f.over(name.clone(), collection, |f| nodes(&l.body, f));
+                    }
+                    _ => {
+                        expr(&l.iter, f);
+                        nodes(&l.body, f);
+                    }
+                }
                 if let Some(e) = &l.else_body {
                     nodes(e, f);
                 }
@@ -1083,9 +1268,15 @@ mod nunjucks {
                     SetValue::Capture(c) => nodes(&c.body, f),
                 }
             }
-            Node::Block(b) => nodes(&b.body, f),
+            Node::Block(b) => {
+                f.items_escape();
+                nodes(&b.body, f);
+            }
             Node::Extends(e) => partial(&e.template, true, f),
-            Node::Include(i) => partial(&i.template, true, f),
+            Node::Include(i) => {
+                f.items_escape();
+                partial(&i.template, true, f);
+            }
             Node::Macro(m) => {
                 bind(&m.name, f);
                 name_macro(&m.name, f);
@@ -1099,25 +1290,25 @@ mod nunjucks {
                 }
                 // Given or not, a positional argument hides the data. A keyword argument that is
                 // `undefined` doesn't.
-                let args = inner.bound.clone();
+                inner.arguments = inner.bound.clone();
                 for p in &m.args.keyword {
                     bind(&p.key, &mut inner);
                     expr(&p.value, f);
                     // Its default is worked out inside the macro.
-                    let mut default = Found::default();
+                    let mut default = Found {
+                        arguments: inner.arguments.clone(),
+                        ..Found::default()
+                    };
                     expr(&p.value, &mut default);
-                    inner.paths.append(&mut default.paths);
+                    inner.seen.append(&mut default.seen);
                 }
                 nodes(&m.body, &mut inner);
-                inner.paths.retain(|p| !args.contains(&p[0]));
-                inner.handed.retain(|h| !args.contains(&h.path[0]));
                 inner.settle_methods();
                 f.handed.append(&mut inner.handed);
                 f.macros.append(&mut inner.macros);
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
-                f.macro_paths.append(&mut inner.paths);
-                f.macro_paths.append(&mut inner.macro_paths);
+                f.seen.append(&mut inner.seen);
                 f.seeing.extend(inner.seeing);
                 f.blind |= inner.blind;
                 let bound = inner.bound;
@@ -1129,11 +1320,17 @@ mod nunjucks {
                 );
             }
             Node::Import(i) => {
+                if i.with_context == Some(true) {
+                    f.items_escape();
+                }
                 partial(&i.template, i.with_context == Some(true), f);
                 bind(&i.target, f);
                 name_macro(&i.target, f);
             }
             Node::FromImport(i) => {
+                if i.with_context == Some(true) {
+                    f.items_escape();
+                }
                 partial(&i.template, i.with_context == Some(true), f);
                 for n in &i.names {
                     let name = n.alias.as_ref().unwrap_or(&n.name);
