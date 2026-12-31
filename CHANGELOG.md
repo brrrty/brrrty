@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.212 - 2026-12-30
+
+- A page's computed function can now read a key that another page's computed function sets, where 11ty has it empty. One test site now builds 4 of its 83 pages, up from none. Where 11ty has the value by then, the pages that read it are still refused (#1462, #1581).
+- `eleventy.contentMap` handlers now run, where a config with one had all of its pages refused. A handler that changes something the config already gave the pages stops the build (#1460, #1569).
+- Absolute passthrough paths inside the project, such as `path.join(__dirname, ...)`, are now copied as 11ty copies them. Before, they were refused, and an absolute glob outside the project copied nothing without saying so (#1572, #1577).
+- A change to a hidden property or symbol key on data that 11ty copies into pages, as `eleventy-img` makes, no longer stops the whole site. One test site now writes 351 of its 494 files, up from none (#1461, #1570).
+- Changes output: after a failed collection callback writes inside an object, earlier collections holding that object are now refused. Before, pages were silently written without the change (#1453, #1568).
+- Changes output: a filter in a computed text or permalink that changes a shared list no longer leaves other pages written with the old value. They are refused (#1482, #1582).
+- Changes output: after a function changed shared data and the build fails, a page that reads a list or object another function kept is now refused, where it showed the old value (#1484, #1586).
+- Changes output: after a content edit, a kept list given to `.11ty.js` pages or computed functions is no longer written in the old order (#1448, #1559).
+- Fixed a page refused with "too many calls" since 0.2.209, on a page that is tried in several orders (#1543, #1579).
+- Fixed a slowdown in 0.2.211, where a build after a content edit could run the order check again for no reason. One test site goes from 5.9 s back to about 2 s (#1584, #1591).
+
 ## 0.2.211 - 2026-12-30
 
 - Changes output: an async filter or shortcode inside a Nunjucks macro is now left out as in 11ty, where Brrrty printed it. The same applies to what follows one in a `{% set %}` block, `if` or `for`. Some uses that Brrrty can't match are now refused by name, among them a callback-style filter in these places (#1430, #1545).
