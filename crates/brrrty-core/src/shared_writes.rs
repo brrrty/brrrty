@@ -4,6 +4,8 @@
 //! was handed doesn't say what it changed: that is told by the values it wrote to, each looked for
 //! in the data pages share.
 
+mod dates;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -17,6 +19,8 @@ use crate::frontmatter::Data;
 use crate::reorders::{Addresses, List, Names};
 use crate::scan::Handed;
 
+use dates::ChangedDate;
+
 /// A refused call, and where what it changed shows.
 pub(crate) struct Change {
     pub by: Writer,
@@ -29,24 +33,15 @@ pub(crate) struct Change {
     pub lists: Vec<Addresses>,
     /// It changed something that isn't known.
     pub anywhere: bool,
+    /// It changed something a JavaScript data file gave, and the site's code may load data files'
+    /// modules itself (`require`), so any of it that runs afterwards may show the change.
+    pub in_module: bool,
     /// The collections 11ty's call may have gone on to change, where Brrrty stopped it. What it is
     /// known to have changed is in `names`, whether or not it is here too.
     pub may_have: BTreeSet<String>,
     /// The lists and objects it changed that pages may have in their data.
     pub values: Vec<Changed>,
     pub dates: Vec<ChangedDate>,
-}
-
-/// A date a refused call changed. Dates have no address, so one is told by the time it had: another
-/// date with that time is taken for it.
-pub(crate) struct ChangedDate {
-    time: f64,
-    /// The objects and lists of the global data that it is in, for what a page read of the
-    /// collection items' data.
-    holders: Addresses,
-    /// The input paths of the collection items it may be the date of: a page's `page.date` is its
-    /// item's.
-    of: HashSet<Arc<str>>,
 }
 
 /// A list or object a refused call changed, or the lists its page's later calls may change.
@@ -190,62 +185,14 @@ impl Changed {
     }
 }
 
-impl ChangedDate {
-    fn is(&self, v: &Value) -> bool {
-        matches!(v, Value::Date(d) if d.millis() == self.time)
-    }
-
-    /// Whether it is in `v`, but not inside a collection item in it, nor in what `skip` says.
-    /// `without` remembers what doesn't hold it.
-    fn held_by(
-        &self,
-        v: &Value,
-        skip: &dyn Fn(usize) -> bool,
-        without: &mut HashSet<usize>,
-    ) -> bool {
-        let Some(at) = address(v).filter(|at| !skip(*at)) else {
-            return false;
-        };
-        if !without.insert(at) {
-            return false;
-        }
-        let mut look = |v: &Value| self.is(v) || !is_item(v) && self.held_by(v, skip, without);
-        let found = match v {
-            Value::Array(l) => l.iter().any(&mut look),
-            Value::Object(o) => o.values().any(&mut look),
-            // value-wildcard-ok: nothing else has an address.
-            _ => false,
-        };
-        if found {
-            without.remove(&at);
-        }
-        found
-    }
-
-    /// Whether the page with this data is one of the items it may be the date of.
-    fn is_of(&self, data: &Data) -> bool {
-        let path = data.get("page").map(|p| p.get("inputPath"));
-        matches!(path, Some(Value::String(p)) if self.of.contains(&*p))
-    }
-
-    fn shown_by(&self, r: &Rendering<'_>) -> bool {
-        // The `page` of a template that isn't the changed item's has a date of its own.
-        let own = r.same_template || self.is_of(r.data);
-        let of = |k: &str| own || k != "page";
-        let holds = |v: &Value| !is_item(v) && self.held_by(v, &|_| false, &mut HashSet::new());
-        !self.holders.is_empty() && !r.item_reads && r.reads_items()
-            || r.reads_of(&of, &|v| self.is(v), &holds)
-    }
-}
-
-/// See [`Change::key`].
-type Key = (bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
+/// What [`Change::key`] gives.
+type Key = (bool, bool, Vec<(usize, bool)>, Vec<(u64, Vec<Arc<str>>)>);
 
 impl Change {
     /// The addresses of what it changed, or of what holds that, in the sets they are looked for by:
     /// for what a page read of the collection items' data.
     pub fn addresses(&self) -> impl Iterator<Item = &Addresses> {
-        let dates = self.dates.iter().map(|d| &d.holders);
+        let dates = self.dates.iter().map(ChangedDate::holders);
         self.values.iter().map(|v| &v.at).chain(dates)
     }
 
@@ -258,14 +205,10 @@ impl Change {
             .flat_map(|v| v.at.iter().map(|at| (*at, v.anew)));
         let mut values: Vec<_> = values.collect();
         values.sort_unstable();
-        let dates = self.dates.iter().map(|d| {
-            let mut of: Vec<_> = d.of.iter().cloned().collect();
-            of.sort_unstable();
-            (d.time.to_bits(), of)
-        });
+        let dates = self.dates.iter().map(ChangedDate::key);
         let mut dates: Vec<_> = dates.collect();
         dates.sort_unstable();
-        (self.anywhere, values, dates)
+        (self.anywhere, self.in_module, values, dates)
     }
 
     /// Whether a render shows what the call changed in the data of its page. (What it shows of a
@@ -296,16 +239,26 @@ pub(crate) struct Shared<'a> {
     pub template: &'a dyn Fn(usize) -> usize,
 }
 
-/// The lists and objects of the JavaScript data files, by address. Two files may export one, which
-/// Brrrty has as two.
-fn from_js<'a>(shared: &Shared<'a>) -> HashMap<usize, &'a Value> {
+/// What the JavaScript data files gave: of the global data, and of each folder's or template's file
+/// that `folder` is true for (whether each template has its own of it).
+fn js_data<'a>(
+    shared: &Shared<'a>,
+    folder: impl Fn(bool) -> bool,
+) -> impl Iterator<Item = &'a Value> {
     let global = shared
         .global
         .iter()
         .filter(|(k, _)| !traps::is_plain_key(k) && !["eleventy", "pkg"].contains(&k.as_str()));
-    let folders = shared.folders.iter().filter(|(_, anew)| !anew);
-    let mut todo: Vec<&Value> = global.map(|(_, v)| v).collect();
-    todo.extend(folders.flat_map(|(d, _)| d.values()));
+    let folders = shared.folders.iter().filter(move |(_, anew)| folder(*anew));
+    global
+        .map(|(_, v)| v)
+        .chain(folders.flat_map(|(d, _)| d.values()))
+}
+
+/// The lists and objects of the JavaScript data files, by address. Two files may export one, which
+/// Brrrty has as two.
+fn from_js<'a>(shared: &Shared<'a>) -> HashMap<usize, &'a Value> {
+    let mut todo: Vec<&Value> = js_data(shared, |anew| !anew).collect();
     let mut all = HashMap::new();
     while let Some(v) = todo.pop() {
         if let Some(at) = address(v)
@@ -462,83 +415,6 @@ fn items_in(v: &Value) -> Vec<&Value> {
     out
 }
 
-/// The addresses of the lists and objects of the global data that have `date` directly in them.
-fn holders(date: &ChangedDate, global: &Data) -> Addresses {
-    let mut seen = HashSet::new();
-    let mut out = HashSet::new();
-    let mut todo: Vec<&Value> = global.values().collect();
-    while let Some(v) = todo.pop() {
-        let Some(at) = address(v).filter(|at| seen.insert(*at)) else {
-            continue;
-        };
-        let here = match v {
-            Value::Array(l) => l.iter().any(|v| date.is(v)),
-            Value::Object(o) => o.values().any(|v| date.is(v)),
-            // value-wildcard-ok: nothing else has an address.
-            _ => false,
-        };
-        if here {
-            out.insert(at);
-        }
-        todo.extend(within(v));
-    }
-    Arc::new(out)
-}
-
-/// The input paths of the items with `date` that the call made `by` this may have it from. The date
-/// itself doesn't say: for a page they are those in its data, and those of the collections it read.
-/// Any item, where the date is in none of these nor the page's own, is in the data by itself, or no
-/// page made the call.
-fn items_of(date: &ChangedDate, by: Writer, shared: &Shared<'_>) -> HashSet<Arc<str>> {
-    let path_of = |item: &Value| {
-        let dated = date.is(&item.get("date")) || date.is(&item.get("page").get("date"));
-        match item.get("inputPath") {
-            Value::String(p) if dated => Some(p),
-            // value-wildcard-ok: every item has a path.
-            _ => None,
-        }
-    };
-    let data = by.page().map(shared.page_data);
-    let mut read = HashSet::new();
-    let mut seen = HashSet::new();
-    let others = data
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| !["collections", "page"].contains(&k.as_str()));
-    let mut todo: Vec<&Value> = others.map(|(_, v)| v).collect();
-    // The date is in the data by itself: a computed function may have taken it from any item.
-    let mut alone = false;
-    while let Some(v) = todo.pop() {
-        alone |= date.is(v);
-        if is_item(v) {
-            read.extend(path_of(v));
-        } else if address(v).is_some_and(|at| seen.insert(at)) {
-            match v {
-                Value::Array(l) => todo.extend(l.iter()),
-                Value::Object(o) => todo.extend(o.values()),
-                // value-wildcard-ok: nothing else has an address.
-                _ => {}
-            }
-        }
-    }
-    let mut any = HashSet::new();
-    for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
-        let paths: Vec<_> = items_in(items).into_iter().filter_map(path_of).collect();
-        if by.page().is_some_and(|page| (shared.reads)(page, name)) {
-            read.extend(paths.iter().cloned());
-        }
-        any.extend(paths);
-    }
-    let own = data
-        .and_then(|d| d.get("page"))
-        .is_some_and(|p| date.is(&p.get("date")));
-    if alone || read.is_empty() && !own {
-        any
-    } else {
-        read
-    }
-}
-
 fn is_item(v: &Value) -> bool {
     matches!(v, Value::Object(o) if ["inputPath", "url", "page"].iter().all(|k| o.contains_key(*k)))
 }
@@ -664,6 +540,8 @@ pub(crate) fn changes(
             without: RefCell::default(),
         }
     };
+    let in_a_module =
+        |twins: &Twins<'_>, at: usize| twins.js.contains_key(&at) || anew.all.contains(&at);
     let names_of = |v: &Value| match v {
         Value::Array(l) => traps::collections_of(l),
         // value-wildcard-ok: a collection is a list.
@@ -683,6 +561,7 @@ pub(crate) fn changes(
             names: w.collections.into_iter().collect(),
             lists: Vec::new(),
             anywhere: w.other,
+            in_module: w.required && w.other,
             may_have: BTreeSet::new(),
             values: Vec::new(),
             dates: Vec::new(),
@@ -692,13 +571,8 @@ pub(crate) fn changes(
             change.may_have.extend(all.cloned());
         }
         for time in w.dates {
-            let mut date = ChangedDate {
-                time,
-                holders: Addresses::default(),
-                of: HashSet::new(),
-            };
-            date.holders = holders(&date, shared.global);
-            date.of = items_of(&date, w.by, shared);
+            let date = ChangedDate::new(time, w.by, shared);
+            change.in_module |= w.required && date.is_in(js_data(shared, |_| true));
             for (name, items) in shared.collections.into_iter().flat_map(|c| c.iter()) {
                 let mut without = HashSet::new();
                 let skip = |at| global.all.contains(&at);
@@ -716,7 +590,12 @@ pub(crate) fn changes(
                 None
             };
             let v = made.as_ref().unwrap_or(v);
-            let Some(at) = address(v) else { continue };
+            let Some(at) = address(v) else {
+                // A Map or the like, which can't be looked for.
+                change.in_module |= w.required;
+                continue;
+            };
+            change.in_module |= w.required && in_a_module(&twins, at);
             // What a computed text wrote onto a page is told by its keys
             // (`brrrty_js::functions::WroteOnto`).
             let of_item =
@@ -785,6 +664,7 @@ pub(crate) fn changes(
                         continue;
                     }
                     if matches!(v, Value::Array(_)) {
+                        change.in_module |= w.required && in_a_module(&twins, at);
                         let group = groups
                             .entry((global.same.contains(&at), of_template))
                             .or_default();
@@ -829,6 +709,7 @@ pub(crate) fn changes(
     }
     out.retain(|c| {
         c.anywhere
+            || c.in_module
             || !c.values.is_empty()
             || !c.dates.is_empty()
             || !c.names.is_empty()
