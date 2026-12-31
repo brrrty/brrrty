@@ -1623,6 +1623,8 @@ pub struct CollectionInput {
     pub(crate) orders: Option<crate::collections::OtherOrders>,
     /// An earlier pass of the build found that the result follows the order: it isn't tried.
     pub(crate) follows_order: bool,
+    /// See [`Unordered::tries_some`](crate::collections::Unordered::tries_some).
+    pub(crate) tries_some: bool,
     /// See [`CollectionInput::again`].
     pub(crate) again: Option<Vec<Vec<usize>>>,
 }
@@ -1637,15 +1639,15 @@ impl CollectionInput {
         self.orders
             .as_ref()
             .filter(|_| !self.follows_order)?
-            .of_pages()
+            .of_pages(self.tries_some)
     }
 
     /// Where `other_orders` can't be told because 11ty may make the collection when it has other pages:
     /// the orders, each with those of `pages` it has by then. A result that is the same in all of them
     /// is given with `tried`, and tried once more when the pages that come later are made.
     pub fn orders_of_some(&self) -> Option<Vec<Vec<usize>>> {
-        let orders = self.orders.as_ref().filter(|_| !self.follows_order)?;
-        orders.of_present()
+        let tried = self.tries_some && !self.follows_order;
+        self.orders.as_ref().filter(|_| tried)?.of_present()
     }
 
     /// The orders for that second time: the callback is only to be tried in these.

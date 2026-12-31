@@ -5858,6 +5858,9 @@ fn build_once(
                     why,
                     orders,
                     names: order_unknown.names.is_some(),
+                    // The pages that only such a result lets Brrrty build may be what the replay
+                    // check found, and a build that failed it too would be made once more.
+                    tries_some: tries_orders,
                 }),
             graphs,
             |name| {

@@ -3974,20 +3974,6 @@ impl Worker {
                     brrrty_js::serial::Why::State,
                 ))
             }
-            Err(crate::replay::Failure::Differs(why, handle))
-                if brrrty_js::trials::distrust(&self.root) =>
-            {
-                // Without the check nothing would have said so.
-                brrrty_js::order_check::decided(&self.root);
-                if trace() {
-                    let why = why.replace("{fn}", &self.function_name(handle));
-                    eprintln!("note: the build is made again without the tried collections: {why}");
-                }
-                let mut f = self.fail("a page's result follows the order of the pages' calls");
-                f.again = true;
-                self.failed = Some(f.clone());
-                JsResult::Failed(f)
-            }
             Err(crate::replay::Failure::Differs(why, handle)) => {
                 // A refusal ends the serial rendering: the next build tries
                 // the parallel one again.

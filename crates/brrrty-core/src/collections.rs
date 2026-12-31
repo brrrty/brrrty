@@ -820,6 +820,9 @@ pub(crate) struct Unordered<'a> {
     pub orders: &'a Arc<AddOrders>,
     /// The order of the names in `collections` isn't known either.
     pub names: bool,
+    /// Whether a collection is tried that 11ty may make before or after some of the paginators:
+    /// not while pages render one at a time.
+    pub tries_some: bool,
 }
 
 /// One order.
@@ -1075,14 +1078,14 @@ impl std::fmt::Debug for OtherOrders {
 
 impl OtherOrders {
     /// The pages in each order. `None` when it can't be told, as when another order has other pages by
-    /// the time the collection is made. A template in no collection has none there, so it may come
-    /// before the collection or after it.
-    pub fn of_pages(&self) -> Option<Vec<Vec<usize>>> {
+    /// the time the collection is made. A template in no collection has none there, so with `some` it
+    /// may come before the collection or after it (see [`Unordered::tries_some`]).
+    pub fn of_pages(&self, some: bool) -> Option<Vec<Vec<usize>>> {
         let mut pages: HashMap<usize, Vec<usize>> = HashMap::new();
         for (page, &of) in self.of.iter().enumerate() {
             pages.entry(of).or_default().push(page);
         }
-        let templates = self.templates()?;
+        let templates = self.templates(|e| !some || self.listed(e))?;
         let (known, others) = templates.split_first()?;
         let known: HashSet<usize> = known.iter().copied().collect();
         let mut seen = HashSet::new();
@@ -1113,15 +1116,15 @@ impl OtherOrders {
         entry.is_none_or(|e| !e.all_excluded)
     }
 
-    /// The templates in the lists that come before the collection in each order, the known one first:
-    /// not the same in all where one paginates another collection.
-    fn templates(&self) -> Option<Vec<Vec<usize>>> {
-        let listed = |v| -> Option<Vec<usize>> {
+    /// The templates that `keep` takes and that come before the collection in each order, the known
+    /// one first: not the same in all where one paginates another collection.
+    fn templates(&self, keep: impl Fn(usize) -> bool) -> Option<Vec<Vec<usize>>> {
+        let kept = |v| -> Option<Vec<usize>> {
             let before = self.before(v)?.iter().copied();
-            Some(before.filter(|&e| self.listed(e)).collect())
+            Some(before.filter(|&e| keep(e)).collect())
         };
         let visits = &self.orders.found()?.visits;
-        visits.iter().map(listed).collect()
+        visits.iter().map(kept).collect()
     }
 
     /// For where [`OtherOrders::of_pages`] can't be told, `of` being the templates of some pages: these
@@ -1135,7 +1138,7 @@ impl OtherOrders {
         for (page, &of) in of.iter().enumerate() {
             pages.entry(of).or_default().push(page);
         }
-        let mut orders = self.templates()?;
+        let mut orders = self.templates(|e| self.listed(e))?;
         let every: BTreeSet<usize> = orders.iter().flatten().copied().collect();
         let absent = |e: &usize| orders.iter().any(|o| !o.contains(e));
         let moving: Vec<usize> = every.into_iter().filter(absent).collect();
@@ -1160,7 +1163,7 @@ impl OtherOrders {
 
     /// The templates that come before the collection in some order, but not here.
     fn later(&self) -> Option<BTreeSet<usize>> {
-        let orders = self.templates()?;
+        let orders = self.templates(|e| self.listed(e))?;
         let (known, others) = orders.split_first()?;
         let others = others.iter().flatten().copied();
         Some(others.filter(|e| !known.contains(e)).collect())
@@ -1687,6 +1690,7 @@ fn collection_input(
         unordered: None,
         orders: None,
         follows_order: false,
+        tries_some: false,
         again: None,
     }
 }
@@ -1906,6 +1910,7 @@ pub(crate) fn build(
             *times += 1;
             let key = name.name.clone();
             input.follows_order = follows_order(&key);
+            input.tries_some = unordered.is_some_and(|u| u.tries_some);
             tried.remove(&key);
             unsettled.remove(&key);
             // The config's collections are computed in 11ty's order, so state their
@@ -1921,7 +1926,7 @@ pub(crate) fn build(
                     }
                     if let Some(orders) = input.orders.take()
                         && out.tried
-                        && orders.of_pages().is_none()
+                        && orders.of_pages(input.tries_some).is_none()
                     {
                         let value = out.value.clone();
                         let config = name;
@@ -2139,7 +2144,12 @@ pub(crate) fn build(
             if !lists_known || later.iter().any(|e| !made.contains(e)) {
                 return Some(false);
             }
-            let known: HashSet<usize> = orders.templates()?.first()?.iter().copied().collect();
+            let known: HashSet<usize> = orders
+                .templates(|e| orders.listed(e))?
+                .first()?
+                .iter()
+                .copied()
+                .collect();
             let holds = |path: &str| {
                 let of = by_path.get(path);
                 of.is_some_and(|of| known.contains(of) || later.contains(of))
@@ -2328,7 +2338,7 @@ mod tests {
             of: (1..pages.len()).collect(),
         };
         let tried: BTreeSet<String> = orders
-            .of_pages()
+            .of_pages(true)
             .expect("orders")
             .iter()
             .map(|o| {
@@ -2471,12 +2481,12 @@ mod tests {
                 let list: BTreeSet<usize> = (0..of.len()).filter(|p| kept[*p]).collect();
                 let cover = tried.cover(&list);
                 let tried_pages = tried;
-                let Some(tried) = tried_pages.of_pages() else {
+                let Some(tried) = tried_pages.of_pages(true) else {
                     continue;
                 };
                 let tried_orders = tried.clone();
                 let real = pages(&real)
-                    .of_pages()
+                    .of_pages(true)
                     .unwrap_or_else(|| panic!("{nth}: other pages in some order"));
                 let what = |orders: &[Vec<usize>]| match cover {
                     true => told(orders, &kept),
