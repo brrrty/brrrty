@@ -137,6 +137,11 @@ fn tokens(name: &str) -> Result<Vec<Token>, &'static str> {
                 i += len + 1;
                 class
             }
+            // minimatch holds `*?+@!` until the next character, and these
+            // two don't put it down first, so it ends up after them.
+            Some(']' | '|') if i >= 2 && b"*?+@!".iter().any(|c| units[i - 2] == u16::from(*c)) => {
+                return Err("a `]` or `|` right after `*`, `?`, `+`, `@` or `!`");
+            }
             _ => Token::Lit(u),
         });
     }
