@@ -83,6 +83,9 @@ pub(crate) struct Plan {
     /// The page is of a custom extension (`addExtension`), whose `compile` renders every string
     /// (11ty's `Custom.needsCompilation` is always true): its name and the page's file.
     extension: Option<(String, std::path::PathBuf)>,
+    /// 11ty renders an array in place, in an `eleventyComputed` the pages of a pagination share
+    /// (see [`brrrty_js::EleventyVersion::renders_computed_arrays_in_place`]).
+    arrays_in_place: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -224,6 +227,11 @@ impl AfterCollections {
     /// Whether it is a JavaScript function, which gets the page's data itself.
     pub(crate) fn is_function(&self) -> bool {
         matches!(self.what, Late::Function(_))
+    }
+
+    /// Whether it is an array that 11ty renders in the one the pages of a pagination share.
+    pub(crate) fn is_shared_array(&self) -> bool {
+        matches!(&self.what, Late::Template(plan, Value::Array(_)) if plan.arrays_in_place)
     }
 }
 
@@ -398,6 +406,14 @@ pub(crate) fn run_deferred(
                 &mut undefined,
                 traps,
             )?;
+            if d.is_shared_array() {
+                let mut own = vec!["eleventyComputed".to_string()];
+                own.extend(d.path.iter().cloned());
+                let _ = set_path(data, &own, out.clone());
+                if let Some(p) = page.as_mut() {
+                    p.set(&own.join("."), &out);
+                }
+            }
             set(data, hidden, d, Gave::made(out.clone()))?;
             if let Some(p) = page.as_mut() {
                 p.set(&d.key, &out);
@@ -535,6 +551,25 @@ pub(crate) fn scope_with(data: &Data, so_far: Option<&Value>) -> Value {
     Value::Object(Arc::new(scope))
 }
 
+/// Where the data's own `eleventyComputed` has the entry at `path`.
+fn own_path(path: &[String]) -> Vec<String> {
+    let mut own = vec!["eleventyComputed".to_string()];
+    own.extend(path.iter().cloned());
+    own
+}
+
+/// The computed array at `path`, which 11ty has one of for every page of a pagination, and which
+/// pages would render differently: 11ty shows one page's text on the others.
+pub(crate) fn shared_array_problem(path: &[String]) -> Problem {
+    unsupported(
+        format!(
+            "computed key `{}` is an array, which 11ty renders in place for every page of this pagination at once, so it shows one page's text on the others",
+            path.join(".")
+        ),
+        "Compute a string or a function for each page instead of an array.".to_string(),
+    )
+}
+
 fn unsupported(message: String, help: String) -> Problem {
     Problem::error(codes::COMPUTED_UNSUPPORTED, message).with_help(help)
 }
@@ -575,6 +610,15 @@ impl Plan {
             .map(|path| path.join("."))
     }
 
+    /// The dotted paths of the arrays that 11ty renders in the one the pages of a pagination
+    /// share.
+    pub(crate) fn shared_arrays(&self) -> impl Iterator<Item = &[String]> {
+        self.leaves
+            .iter()
+            .filter(|l| self.arrays_in_place && matches!(l.value, Value::Array(_)))
+            .map(|l| l.path.as_slice())
+    }
+
     /// Whether an entry sets `root` at the top level of the data.
     pub fn sets_root(&self, root: &str) -> bool {
         self.leaves
@@ -594,6 +638,7 @@ impl Plan {
         engine: DataEngine,
         nunjucks: &brrrty_nunjucks::Engine,
         extension: Option<(String, std::path::PathBuf)>,
+        arrays_in_place: bool,
         shown: &Path,
     ) -> Result<Option<Plan>, Problem> {
         let Some(Value::Object(computed)) = data.get("eleventyComputed") else {
@@ -689,6 +734,7 @@ impl Plan {
             permalink_computed_by_code,
             order: None,
             extension,
+            arrays_in_place,
         };
         if plan.reads.iter().all(Option::is_some) {
             let reads: Vec<Vec<String>> = plan.reads.iter().flatten().cloned().collect();
@@ -1051,8 +1097,13 @@ impl Plan {
                     }
                 }
             } else {
+                // An array an earlier page of the pagination rendered is rendered again.
+                let shared = matches!(step.value, Value::Array(_)) && self.arrays_in_place;
+                let input = shared
+                    .then(|| lodash_get(&data, &own_path(&step.path)))
+                    .flatten();
                 self.render(
-                    &step.value,
+                    input.as_ref().unwrap_or(&step.value),
                     &key,
                     langs,
                     shown,
@@ -1062,14 +1113,13 @@ impl Plan {
                     locator.traps,
                 )?
             };
-            if matches!(step.value, Value::Array(_))
+            if self.arrays_in_place
+                && matches!(step.value, Value::Array(_))
                 && matches!(data.get("eleventyComputed"), Some(Value::Object(_)))
             {
                 // 11ty renders an array in place, so the data's own
                 // `eleventyComputed` shows the rendered strings (probed).
-                let mut own = vec!["eleventyComputed".to_string()];
-                own.extend(step.path.iter().cloned());
-                let _ = data.set(&own, value.clone());
+                let _ = data.set(&own_path(&step.path), value.clone());
                 if let Some(p) = page.as_mut() {
                     p.set(&format!("eleventyComputed.{key}"), &value);
                 }
@@ -1089,7 +1139,8 @@ impl Plan {
         // value was set in can be out of it; the rest stay shared.
         for step in &self.leaves {
             reorder_along(&mut data, &step.path);
-            if matches!(step.value, Value::Array(_))
+            if self.arrays_in_place
+                && matches!(step.value, Value::Array(_))
                 && let Some(Value::Object(own)) = data.get_mut("eleventyComputed")
             {
                 reorder_along(Arc::make_mut(own), &step.path);
@@ -1217,7 +1268,7 @@ impl Plan {
 }
 
 /// `lodash.get(data, path)`, or `None` where it gives `undefined`.
-fn lodash_get(data: &Data, path: &[String]) -> Option<Value> {
+pub(crate) fn lodash_get(data: &Data, path: &[String]) -> Option<Value> {
     let (first, rest) = path.split_first()?;
     let mut v = data.get(first.as_str())?.clone();
     for k in rest {

@@ -698,5 +698,9 @@ fn a_shared_computed_array_that_a_later_page_would_change_is_refused() {
     // Made after the collections, and the same on every page.
     let (t, r) = paginated("3.1.8", "njk", "  k: [\"{{ collections.all.length }}\"]\n");
     assert!(errors(&r).is_empty(), "{:#?}", r.problems);
-    assert_eq!(read(t.path(), "x/Red.txt"), read(t.path(), "x/Blue.txt"));
+    let red = read(t.path(), "x/Red.txt");
+    // `eleventyComputed` shows the rendered string too.
+    let (k, own) = red.trim_end().split_once(' ').unwrap();
+    assert_eq!(k, own, "{red}");
+    assert_eq!(read(t.path(), "x/Blue.txt"), red);
 }
