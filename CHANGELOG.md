@@ -12,6 +12,7 @@
 - Changes output: after a content edit, a kept list given to `.11ty.js` pages or computed functions is no longer written in the old order (#1448, #1559).
 - Changes output: many Nunjucks filters, 11ty's collection item filters and JavaScript config filters now take data that holds a `Map`, where those pages were refused. A change to such a `Map` is refused, also in cases where it was silently lost before. One test site now writes 493 of its 494 files (#1573, #1580).
 - Changes output: what a refused page changes after its first refused call is now taken into account, so other pages that show it are refused, where they were written with the old value (#1483, #1588).
+- Changes output: a collection, or a new URL transform, date parser or data extension, added in an `eleventy.before` or `beforeBuild` handler is now refused. Before, it was silently lost (#1494, #1600).
 - Changes output: fixed a page refused with "too many calls" since 0.2.209, on a page that is tried in several orders (#1543, #1579).
 - Fixed a slowdown in 0.2.211, where a build after a content edit could run the order check again for no reason. One test site goes from 5.9 s back to about 2 s (#1584, #1591).
 
