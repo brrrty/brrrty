@@ -2202,7 +2202,7 @@ fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
     let build = brrrty(&t, &["build"]);
     let out = text(&build);
     assert!(!build.status.success(), "{out}");
-    assert!(out.contains("collection `sorted` failed"), "{out}");
+    assert!(out.contains("collection `topics` failed"), "{out}");
     assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
     assert_eq!(written(&t, "one.txt"), None, "{out}");
     assert_eq!(written(&t, "two.txt"), None, "{out}");

@@ -60,6 +60,19 @@ pub fn blame(root: &Path, function: &str) -> bool {
     }
 }
 
+/// The replay check fails the build for a function of the pages. Those that read a result this pass
+/// took are built only for that, so it may be one of theirs: none of the results is taken in the
+/// next pass. Whether there were any: the build is to be made again.
+pub fn distrust(root: &Path) -> bool {
+    let mut roots = roots();
+    let Some(trials) = roots.get_mut(&key(root)) else {
+        return false;
+    };
+    let before = trials.wrong.len();
+    trials.wrong.append(&mut trials.taken);
+    trials.wrong.len() > before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,6 +86,8 @@ mod tests {
         assert!(!blame(root, "the callback of collection `tagsToo`"));
         assert!(blame(root, tags) && !blame(root, tags));
         assert!(wrong(root, "tags") && !wrong(root, "tagsToo"));
+        taken(root, BTreeSet::from(["names".to_string()]));
+        assert!(distrust(root) && wrong(root, "names") && !distrust(root));
         begin(root);
         assert!(!wrong(root, "tags"));
     }
