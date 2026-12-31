@@ -1483,3 +1483,83 @@ fn an_earlier_list_of_objects_a_failed_callback_then_changed_is_refused() {
         &[SHARED],
     );
 }
+
+/// `callbacks` of two posts with one date, so `getSortedByDate()` stops a callback. `src/z.njk`, which
+/// shows `p.k`, is refused with `named`; a page that shows only the addresses is written, with and
+/// without the order check (brrrty#1513).
+#[track_caller]
+fn unlearned_key_refused(callbacks: &str, files: &[(&str, &str)], named: &str) {
+    let config = format!(
+        "module.exports = (c) => {{
+  {callbacks}
+  return {{ dir: {{ input: \"src\" }} }};
+}};\n"
+    );
+    let dated = |name| format!("---\ntags: post\ndate: 2020-01-01\n---\n{name}\n");
+    let (one, two) = (dated("one"), dated("two"));
+    let mut all = vec![
+        ("p/one.md", one.as_str()),
+        ("p/two.md", two.as_str()),
+        // Leaves the order 11ty adds the pages in unknown.
+        (
+            "js.11ty.js",
+            "module.exports = { data: { permalink: \"/js/\" }, render: () => \"js\" };",
+        ),
+        (
+            "z.njk",
+            "{% for p in collections.post %}[{{ p.k }}]{% endfor %}",
+        ),
+        URLS,
+    ];
+    all.extend_from_slice(files);
+    for flags in [&[][..], &["--no-order-check"][..]] {
+        let (page, out) = built_from(&config, &all, flags);
+        assert_eq!(page("z"), None, "{callbacks} {flags:?}: {out}");
+        assert!(out.contains("z.njk"), "{callbacks} {flags:?}: {out}");
+        assert!(out.contains(named), "{callbacks} {flags:?}: {out}");
+        assert_eq!(
+            page("y").as_deref(),
+            Some("(/p/one/)(/p/two/)"),
+            "{callbacks} {flags:?}: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_key_written_only_where_an_earlier_stopped_callback_wrote_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    for call in ["getSortedByDate()", "getFilteredByTag(\"post\")"] {
+        unlearned_key_refused(
+            &format!(
+                "c.addCollection(\"a\", (api) => {{ for (const p of api.getSortedByDate()) p.j = 1; return []; }});
+  c.addCollection(\"b\", (api) => {{ for (const p of api.{call}) if (p.j) p.k = 1; return []; }});"
+            ),
+            &[],
+            "collection `b`",
+        );
+    }
+}
+
+/// A page Brrrty can't build, as `bad` puts a function on the pages: the list `a` asks for lacks it.
+#[test]
+fn a_key_a_callback_sets_after_a_page_brrrty_cant_build_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    let bad = "c.addCollection(\"bad\", (api) => { for (const p of api.getFilteredByTag(\"post\")) p.fn = () => 1; return [1]; });";
+    for a in [
+        "const s = api.getFilteredByTag(\"series\"); if (!s.length) return []; for (const p of api.getFilteredByGlob(\"src/p/*.md\")) p.k = s.length; return [];",
+        "const s = api.getFilteredByTag(\"series\")[0]; for (const p of api.getFilteredByGlob(\"src/p/*.md\")) p.k = s.url; return [];",
+    ] {
+        unlearned_key_refused(
+            &format!("{bad}\n  c.addCollection(\"a\", (api) => {{ {a} }});"),
+            &[(
+                "bad.njk",
+                "---\ntags: series\npagination:\n  data: collections.bad\n  size: 1\n---\nbad",
+            )],
+            "collection `a`",
+        );
+    }
+}

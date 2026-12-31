@@ -2139,3 +2139,212 @@ fn what_a_shortcode_in_a_computed_text_wrote() {
     // 11ty 3.1.8 (probed for brrrty#1486).
     refused_or(&written, &["3,1,2,9", "k"], &err);
 }
+
+/// Build the repro of a data file's list that the config has from the file itself, with `require`:
+/// `a` changes it, and `b` shows it through a filter that reads nothing of the page's data.
+fn a_required_list(data: (&str, &str), read: &str) -> (Vec<Option<String>>, String) {
+    let config = format!(
+        r#"{read}
+module.exports = function (c) {{
+  c.addFilter("push9", (l) => {{ l.push(9); return ""; }});
+  c.addFilter("shown", () => list().join());
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    build(
+        &[
+            ("eleventy.config.js", config.as_str()),
+            data,
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "{{ 1 | shown }}"),
+        ],
+        &["b"],
+    )
+}
+
+const NUMS_JS: (&str, &str) = ("src/_data/nums.js", r#"module.exports = {"list":[3,1,2]};"#);
+
+#[test]
+fn a_data_files_list_the_config_requires() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS_JS,
+        r#"const nums = require("./src/_data/nums.js");
+const list = () => nums.list;"#,
+    );
+    refused_or(&w, &["3,1,2,9"], &err);
+}
+
+#[test]
+fn a_data_files_list_a_filter_requires_as_it_runs() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS_JS,
+        r#"const list = () => require("./src/_data/nums.js").list;"#,
+    );
+    refused_or(&w, &["3,1,2,9"], &err);
+}
+
+#[test]
+fn a_json_files_list_the_config_requires_is_another() {
+    if !has_node() {
+        return;
+    }
+    let (w, err) = a_required_list(
+        NUMS,
+        r#"const nums = require("./src/_data/nums.json");
+const list = () => nums.list;"#,
+    );
+    assert_eq!(w, [Some("3,1,2".to_string())], "{err}");
+}
+
+#[test]
+fn a_list_the_data_file_and_the_config_require() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const list = require("./lib/list.js");
+module.exports = function (c) {
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("shown", () => list.join());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (w, err) = build(
+        &[
+            ("eleventy.config.js", config),
+            ("lib/list.js", "module.exports = [3, 1, 2];"),
+            (
+                "src/_data/nums.js",
+                r#"module.exports = { list: require("../../lib/list.js") };"#,
+            ),
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "{{ 1 | shown }}"),
+            (
+                "src/c.11ty.js",
+                r#"module.exports = () => require("./_data/nums.js").list.join();"#,
+            ),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w, &["3,1,2,9", "3,1,2,9"], &err);
+}
+
+#[test]
+fn a_data_files_date_the_config_requires() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const nums = require("./src/_data/nums.js");
+module.exports = function (c) {
+  c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
+  c.addFilter("shown", () => [nums.d, nums.l && nums.l[0], nums.o && nums.o.d].filter(Boolean)[0].getUTCFullYear());
+  return { dir: { input: "src" } };
+};
+"#;
+    for (data, change) in [
+        ("{ d: new Date(0) }", "nums.d"),
+        ("{ l: [new Date(0)] }", "nums.l[0]"),
+        ("{ o: { d: new Date(0) } }", "nums.o.d"),
+    ] {
+        let data = format!("module.exports = {data};");
+        let a = format!("{{{{ {change} | setYear }}}}");
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", config),
+                ("src/_data/nums.js", &data),
+                ("src/a.njk", &a),
+                ("src/b.njk", "{{ 1 | shown }}"),
+                ("src/c.njk", "plain"),
+            ],
+            &["b", "c"],
+        );
+        refused_or(&w[..1], &["1999"], &err);
+        assert_eq!(w[1].as_deref(), Some("plain"), "{change}: {err}");
+    }
+}
+
+/// A transform runs after every page's content, whether or not the page has a layout.
+#[test]
+fn a_data_files_list_a_transform_shows() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const nums = require("./src/_data/nums.js");
+module.exports = function (c) {
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addTransform("t", (s) => s + nums.list.join());
+  return { dir: { input: "src" } };
+};
+"#;
+    let (w, err) = build(
+        &[
+            ("eleventy.config.js", config),
+            NUMS_JS,
+            ("src/_includes/l.njk", "{{ content | safe }}"),
+            ("src/a.njk", "{{ nums.list | push9 }}"),
+            ("src/b.njk", "plain"),
+            ("src/c.njk", "---\nlayout: l.njk\n---\nplain"),
+        ],
+        &["b", "c"],
+    );
+    refused_or(&w, &["plain3,1,2,9", "plain3,1,2,9"], &err);
+}
+
+/// The same of what a transform reads from its page's own data.
+#[test]
+fn a_date_a_transform_shows() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addFilter("setYear", (l) => { l[0].date.setUTCFullYear(1999); return ""; });
+  c.addTransform("t", function (s) { return s + this.page.date.getUTCFullYear(); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let b = "---\ntags: post\ndate: 2020-01-01\n---\nplain";
+    let (w, err) = build(
+        &[
+            ("eleventy.config.js", config),
+            ("src/a.njk", "{{ collections.post | setYear }}"),
+            ("src/b.njk", b),
+        ],
+        &["b"],
+    );
+    refused_or(&w, &["plain1999"], &err);
+}
+
+/// A refused page's later call changes the list, which Brrrty doesn't run.
+#[test]
+fn a_data_files_list_a_later_call_changes() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const nums = require("./src/_data/nums.js");
+module.exports = function (c) {
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("shown", () => nums.list.join());
+  return { dir: { input: "src" } };
+};
+"#;
+    for first in ["other.list", "collections.all"] {
+        let a = format!("{{{{ {first} | push9 }}}}{{{{ nums.list | push9 }}}}");
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", config),
+                NUMS_JS,
+                ("src/_data/other.json", r#"{"list":[1]}"#),
+                ("src/a.njk", &a),
+                ("src/b.njk", "{{ 1 | shown }}"),
+            ],
+            &["b"],
+        );
+        refused_or(&w, &["3,1,2,9"], &err);
+    }
+}

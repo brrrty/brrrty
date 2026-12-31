@@ -383,7 +383,7 @@ pub(crate) fn run_deferred(
         }
         let p = page.as_mut().expect("just made");
         let following = brrrty_js::traps::swap_follow_writes(follow);
-        // What a later one finds follows how long each page's earlier ones took.
+        // Those after the page's first are told apart where they are sent (`LateReads::next`).
         let first = if from == 0 { late_reads } else { LateReads::No };
         let reading = brrrty_js::traps::swap_late_reads(first);
         let values = p.run(&run);

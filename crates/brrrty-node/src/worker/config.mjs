@@ -134,6 +134,15 @@ const AFTER_MERGE = {
     return options?.immediate ? LIVE : COPIED;
   },
 };
+// The `LIVE` ones that 11ty still reads after `beforeBuild` and `eleventy.before`, where Brrrty has
+// been sent what the config gave: whether the call would be lost. The URL transforms, date parsers
+// and data parsers stay here, so a handler may add to those that were sent (brrrty#1494).
+const LOST_BEFORE = {
+  addCollection: () => true,
+  addUrlTransform: (_given, sent) => !sent.urlTransforms,
+  addDateParsing: (_given, sent) => !sent.dateParsing,
+  addDataExtension: ([extensions], sent) => String(extensions).split(",").some((name) => name.trim() && !sent.dataExtensions.has(name.trim())),
+};
 // The ones 11ty chains.
 const CHAINS = new Set(["addPassthroughCopy", "addGlobalData"]);
 
@@ -1161,6 +1170,11 @@ function configRecorder() {
   let merged = false;
   let eventNow = null;
   let sent = false;
+  // The kinds `done` sent (see `LOST_BEFORE`), the before event whose handlers run now, and the
+  // first call they made that would be lost, kept in case the handler catches the error.
+  let sentKinds;
+  let beforeEvent = null;
+  let lostCall = null;
   // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
   // `eleventyConfig` only gives back what a handler sets on it.
   let built;
@@ -1797,6 +1811,34 @@ function configRecorder() {
   // cross as the items they are. 11ty hands out the live pages, so those reach the page that is written; here
   // they land on the worker's one copy of the item, which every later callback is given too, and
   // are sent with the callback's result as `[index, in data, key, value]`.
+  // Notes as written each key the source of `fn` sets, on every one of `items`: for a call for
+  // writes that may not have got to all of them. Over-approximate, and blind to a key that is
+  // computed, set by another function or set with no assignment.
+  const noteAssigned = (fn, items) => {
+    const member = String.raw`(?:\??\.\s*[A-Za-z_$][\w$]*|(?:\?\.)?\[[^\[\]]*\])`;
+    const assign = String.raw`(?:=(?![=>])|(?:[-+*\/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=|\+\+|--)`;
+    const written = new RegExp(String.raw`(?:\+\+|--|\bdelete\s)\s*[A-Za-z_$][\w$]*(${member}+)|(${member}+)(?=\s*${assign})`, "g");
+    const names = new RegExp(String.raw`\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'\x60])([^"'\x60\\]*)\2\s*\]`, "g");
+    const places = items.map((item) => {
+      const raw = unwrapProxy(item);
+      return [raw, dataNow(raw)];
+    });
+    for (const [whole, before, after] of String(fn).matchAll(written)) {
+      // `p.data.k` is a key of the data; `d.k` may be one of either.
+      let inData = /^\s*(\+\+|--|delete\s)?\s*data\b/.test(whole);
+      for (const [, dotted, , quoted] of (before ?? after).matchAll(names)) {
+        const key = dotted ?? quoted;
+        if (key === "data") {
+          inData = true;
+          continue;
+        }
+        for (const [item, data] of places) {
+          if (!inData) S().lost.log.push({ target: item, key });
+          if (data !== null) S().lost.log.push({ target: data, key });
+        }
+      }
+    }
+  };
   const writeFollower = (items) => {
     const written = new Map();
     let places = null;
@@ -2032,8 +2074,13 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
       const follower = writeFollower(items);
+      // Whether a call for writes got to the end of the callback by itself.
+      let ended = false;
       const failed = (e) => {
         itemWrites = null;
+        // Where it didn't, or it lacked pages, what it wrote isn't all 11ty's writes: the keys its
+        // source sets count as written too.
+        if (forWrites && (!ended || undatedPaths.length || datesMoved.length || lostTags.length)) noteAssigned(fn, items);
         // What it wrote is on the worker's items, and Brrrty won't take it: they are sent again.
         if (follower.any()) noteWrite();
         throw orderAsked ?? e;
@@ -2056,7 +2103,10 @@ function configRecorder() {
         failed(e);
       }
       const check = (value) => {
-        if (forWrites) failed(new Error("this call was made only for what it writes"));
+        if (forWrites) {
+          ended = true;
+          failed(new Error("this call was made only for what it writes"));
+        }
         if (orderAsked) failed(orderAsked);
         // As 11ty's did, so what is noted is all it wrote.
         if (!trial && S().refusedInCall === null) S().lost.ended = true;
@@ -2809,9 +2859,17 @@ function configRecorder() {
             fileMisses.paused = false;
           }
         }
-        else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+        else {
+          const event = name === "beforeSurvey" ? "eleventy.before" : name;
+          beforeEvent = event === "beforeBuild" || event === "eleventy.before" ? event : null;
+          lostCall = null;
+          await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+          if (lostCall !== null) throw lostCall;
+        }
       } catch (e) {
         return handlerThrew(name === "beforeSurvey" ? "eleventy.before" : name, e);
+      } finally {
+        beforeEvent = null;
       }
     }
     return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
@@ -2938,6 +2996,11 @@ function configRecorder() {
   const call = (key, given) => {
     const namespace = activeNamespace;
     const known = Object.hasOwn(methods, key);
+    if (beforeEvent !== null && Object.hasOwn(LOST_BEFORE, key) && LOST_BEFORE[key](given, sentKinds)) {
+      const error = new Error(`\`${key}\` called in a \`${beforeEvent}\` handler is not supported by Brrrty yet: call it in the config function or a plugin`);
+      lostCall ??= error;
+      throw error;
+    }
     if (merged && REGISTERS.test(key)) {
       const does = afterMerge(key, given);
       if (does === COPIED) {
@@ -3065,6 +3128,7 @@ function configRecorder() {
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
       sent = true;
+      sentKinds = { urlTransforms: urlTransforms.length > 0, dateParsing: dateParsers.length > 0, dataExtensions: new Set(values.dataExtensions) };
       return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
     },
   };

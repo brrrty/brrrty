@@ -6384,7 +6384,10 @@ fn build_once(
             let functions = p.deferred.iter().filter(|d| d.is_function());
             functions.count() > 1
         });
-        if !lost && let Some(c) = &js_calls {
+        // Where one failed after writes, only what they find of each other's keys is still looked at.
+        if (!lost || read_late)
+            && let Some(c) = &js_calls
+        {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();
@@ -7147,6 +7150,7 @@ fn build_once(
                     handed: Vec::new(),
                     collections: Vec::new(),
                     every_collection: false,
+                    required: false,
                     values: made.iter().map(|r| Value::Array(r.list.clone())).collect(),
                     dates: Vec::new(),
                     other: false,
@@ -7969,7 +7973,7 @@ fn build_once(
     // render after every page's content.
     let mut looked_for = HashSet::new();
     for call in &shared_calls {
-        if !call.anywhere && call.values.is_empty() && call.dates.is_empty() {
+        if !call.anywhere && !call.in_module && call.values.is_empty() && call.dates.is_empty() {
             continue;
         }
         let source = call.by.page().map(|page| &prepared[page].source);
@@ -8014,6 +8018,7 @@ fn build_once(
                 call.addresses().any(|v| reach.shows_in_items(&view, v))
             });
             in_items
+                || call.in_module && traps::ran_js(i, layouts)
                 || call.shown_by(&Rendering {
                     data: &page.data,
                     paths: paths.as_deref(),
@@ -8032,8 +8037,9 @@ fn build_once(
                 let read = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
                 read.iter().any(|&j| shown_in[j])
             };
-            let wrapped = !prepared[i].layouts().is_empty();
-            if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
+            // The page's transforms run in the render of its layouts, which a page without one has
+            // too.
+            if !shown_in[i] && !in_layouts(i) && !shows(i, true) {
                 continue;
             }
             let by = shown_of(call.by);

@@ -2176,6 +2176,7 @@ impl Worker {
                 && let Some(u) = brrrty_js::functions::unit()
             {
                 u.note_call();
+                brrrty_js::traps::note_ran_js();
             }
             if self.seeded && self.phase == Phase::Calls && !left_out && logged(req.op) {
                 self.drew_seeded |= clock.as_deref().is_some_and(drew_random);
@@ -2368,6 +2369,8 @@ impl Worker {
                     || req.op == "call"
                         && brrrty_js::functions::moment() == brrrty_js::functions::Moment::Any)
             {
+                let required = wrote.as_ref().and_then(|w| w.get("required"));
+                let required = required.and_then(Json::as_bool) == Some(true);
                 let (values, dates, other) = match &wrote {
                     Some(wrote) => self.wrote_to(wrote),
                     None => (Vec::new(), Vec::new(), false),
@@ -2381,6 +2384,7 @@ impl Worker {
                     values,
                     dates,
                     other,
+                    required,
                     every_collection,
                 });
             }
@@ -2810,13 +2814,12 @@ impl Worker {
             }
             Op::PageRun { page, steps } => {
                 let mut reqs = Vec::with_capacity(steps.len());
-                // The first call's alone.
                 let mut late = brrrty_js::traps::late_reads();
                 for step in steps {
                     match step {
                         PageStep::Call(f, set) => {
-                            let late = std::mem::take(&mut late);
                             reqs.push(call_request(page, *f, *set, None, late));
+                            late = late.next();
                         }
                         PageStep::Permalink(f, hook) => {
                             reqs.push(call_request(page, *f, None, Some(*hook), LateReads::No));
@@ -3474,6 +3477,7 @@ impl Worker {
             serial: self.serial,
             starts: self.starts.clone(),
             starts_again: self.starts_again.clone(),
+            read_late: self.computed_read_late,
             planned: None,
             noted: None,
         };
@@ -3802,6 +3806,7 @@ impl Worker {
                 serial: w.serial,
                 starts: w.starts.clone(),
                 starts_again: w.starts_again.clone(),
+                read_late: w.computed_read_late,
                 planned: None,
                 noted: noted.clone(),
             });
@@ -4047,6 +4052,11 @@ impl Worker {
     /// The worker can't go on: say why, with Node's exit status when it
     /// exited, and the last lines of its stderr.
     pub(crate) fn fail(&mut self, why: &str) -> RuntimeFailure {
+        // Once the build is to be made again, that is what every later failure says: a call that
+        // was waiting finds Node gone, and whoever learned of the restart may not have passed it on.
+        if let Some(f) = self.failed.as_ref().filter(|f| f.again) {
+            return f.clone();
+        }
         drop(locked(&self.mux.stdin).take());
         let deadline = Instant::now() + Duration::from_secs(2);
         let status = loop {
@@ -4202,6 +4212,7 @@ fn call_request(
             LateReads::No => "",
             LateReads::Start => ",\"late\":\"start\"",
             LateReads::Steps => ",\"late\":\"steps\"",
+            LateReads::Later => ",\"late\":\"later\"",
         });
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
