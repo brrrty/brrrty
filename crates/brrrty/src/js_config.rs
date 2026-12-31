@@ -1873,10 +1873,13 @@ fn js_collection(
                 }
                 // The first call is 11ty's, and what it wrote is lost.
                 None if wrote_first => first,
-                None => Ok(brrrty_core::CollectionOutput {
-                    tried: true,
-                    ..tried
-                }),
+                None => {
+                    *ran_whole = is_plain(&tried);
+                    Ok(brrrty_core::CollectionOutput {
+                        tried: true,
+                        ..tried
+                    })
+                }
             },
             Err(_) => first,
         }
