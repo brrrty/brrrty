@@ -2081,6 +2081,7 @@ function configRecorder() {
         // Where it didn't, or it lacked pages, what it wrote isn't all 11ty's writes: the keys its
         // source sets count as written too.
         if (forWrites) {
+          S().lost.learns = true;
           if (!ended || undatedPaths.length || datesMoved.length || lostTags.length) noteAssigned(fn, items);
           else if (S().refusedInCall === null) S().lost.ended = true;
         }

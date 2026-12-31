@@ -1251,6 +1251,9 @@ impl ItemWrites {
             if w.page >= added.len() || keeps_lost(w.in_data, &w.key) {
                 continue;
             }
+            if self.holds_nothing(&added[w.page], &w) {
+                continue;
+            }
             self.stale = true;
             self.lost_order.note(&w, why);
             if let Some(rest) = self.without(&added[w.page], &w, &mut carver) {
@@ -1284,6 +1287,24 @@ impl ItemWrites {
                 written.lost_own.insert(w.key, why.to_string());
             }
         }
+    }
+
+    /// Whether `page` has nothing under the key of `w` that something could be set inside of. The
+    /// worker says that the whole key is lost where the function may make a value there.
+    fn holds_nothing(&self, page: &Page, w: &brrrty_js::functions::LostWrite) -> bool {
+        if !w.in_data || !matches!(w.inside, Inside::Anywhere(_)) {
+            return false;
+        }
+        let Some(data) = object(&page.item).and_then(|item| object(item.get("data")?)) else {
+            return false;
+        };
+        // Set later.
+        if brrrty_js::traps::withheld_keys(data).is_some_and(|keys| keys.contains(&w.key)) {
+            return false;
+        }
+        let now = self.pages.get(&w.page).and_then(|p| p.data.get(&w.key));
+        !now.or_else(|| data.get(&w.key))
+            .is_some_and(Value::js_truthy)
     }
 
     /// What `page` has under the key of `w` but for what was written inside it, which is withheld.

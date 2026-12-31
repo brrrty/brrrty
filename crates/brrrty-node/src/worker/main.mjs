@@ -2363,9 +2363,13 @@ function keysThatDiffer(a, b) {
 //
 // `heldSince`, for a failed callback, is given the objects that are now other than what was made of
 // them before it: those written inside, and what they are copies of (see `lostFromShared`).
-function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared = false, earlier = []) {
+//
+// `learns`: the call is for what the callback writes on any page. One that may make the value of a key
+// where a page has none may write all of it.
+function lostWrites({ items, log, ended = false, learns = false, heldSince }, succeeded, shared = false, earlier = []) {
   const found = new Map();
   const add = (i, inData, key, inside = null) => {
+    if (learns && inside !== null && siteAssigns(key)) inside = null;
     const id = `${i} ${inData} ${key}`;
     // One written itself is unknown whole.
     if (inside === null) found.set(id, [i, inData, toWellFormed(key)]);
@@ -2440,6 +2444,21 @@ function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared 
     if (heldSince !== undefined) earlier.push(...heldSince(stale, places));
   }
   return [...found.values()];
+}
+
+// Whether the site's own code, as loaded so far, assigns to a member of the name `key`. Blind to a
+// name that is computed, to `Object.assign` and the like, and to what packages do.
+function siteAssigns(key) {
+  const name = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const assigns = new RegExp(String.raw`(?:\.\s*${name}|\[\s*(["'\x60])${name}\1\s*\])\s*(?:\?\?|\|\||&&)?=(?![=>])`);
+  return [...loadedModules].some((file) => {
+    if (file.endsWith(".json") || /[\\/]node_modules[\\/]/.test(file)) return false;
+    try {
+      return assigns.test(readFileRaw(file, "utf8"));
+    } catch {
+      return true;
+    }
+  });
 }
 
 // The keys of an item, and of its `data`, that Brrrty keeps as they were whatever is lost.
