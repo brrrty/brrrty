@@ -22,6 +22,7 @@ mod rest;
 #[cfg(test)]
 mod tests;
 
+use self::rest::Change;
 use crate::compile::{Arm, E, Stmt};
 use crate::context::Scope;
 use crate::jsops;
@@ -69,7 +70,8 @@ impl Renderer<'_> {
     /// it is in, or a refusal.
     pub(crate) fn asynchronous_call(&mut self, name: &str) -> R<()> {
         if self.sync == 0 {
-            return Ok(());
+            // The page waits here, so the rest of what was cut before runs.
+            return self.sets_later.take().map_or(Ok(()), Err);
         }
         let short = name.strip_prefix(SHORTCODE_PREFIX);
         let shown = short.unwrap_or(name);
@@ -140,7 +142,8 @@ impl Renderer<'_> {
     }
 
     /// Refuses `body`, written in a function of this kind, if it was cut and what is left of
-    /// it may change something.
+    /// it may change something. One that only sets variables is refused when the page next
+    /// waits: before that, nothing can show them, and after its end they are gone.
     pub(crate) fn lost_change(
         &mut self,
         lexical: Lexical,
@@ -150,16 +153,22 @@ impl Renderer<'_> {
         let Some(cut) = self.cut.clone() else {
             return Ok(());
         };
-        if !self.rest_changes(&cut, lexical, body, scope) {
+        let change = self.rest_changes(&cut, lexical, body, scope);
+        if change == Change::None {
             return Ok(());
         }
         let call = &cut.call;
-        Err(jsops::unsupported(format!(
+        let refused = jsops::unsupported(format!(
             "Brrrty doesn't run what may be a change made after the asynchronous `{call}` in {}: \
              11ty makes it when the call finishes, where later output can show it",
             lexical.place()
         ))
-        .with_help("make the change before the call, or call it outside"))
+        .with_help("make the change before the call, or call it outside");
+        if change == Change::Variables {
+            self.sets_later.get_or_insert(refused);
+            return Ok(());
+        }
+        Err(refused)
     }
 
     /// Runs the body of an `if` or a `for`.
@@ -190,7 +199,7 @@ impl Renderer<'_> {
     /// The operands `and`, `or` or an inline `if` did not evaluate. Nunjucks lifts an
     /// asynchronous filter out of its statement, so it is called there all the same.
     pub(crate) fn skipped<'e>(&mut self, operands: impl IntoIterator<Item = &'e E>) -> R<()> {
-        if self.sync == 0 {
+        if self.sync == 0 && self.sets_later.is_none() {
             return Ok(());
         }
         for e in operands {

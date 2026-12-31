@@ -138,6 +138,16 @@ const COPIES: &[&str] = &[
     "with",
 ];
 
+/// What the rest of a cut function may do, the most telling last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    None,
+    /// It sets variables of the templates around it, or defines a macro there.
+    Variables,
+    /// It changes a value, which something other than this render may hold too.
+    Values,
+}
+
 impl Renderer<'_> {
     /// Whether what is left of `body`, a function of this kind cut at `cut`, may change
     /// anything.
@@ -147,7 +157,7 @@ impl Renderer<'_> {
         lexical: Lexical,
         body: &[Stmt],
         scope: &Rc<Scope>,
-    ) -> bool {
+    ) -> Change {
         let tpl = scope.tpl.clone();
         let vars = match lexical {
             Lexical::Template => Vars::Template {
@@ -169,6 +179,7 @@ impl Renderer<'_> {
             later: false,
             waited: false,
             in_loop: false,
+            variables: false,
             code: Code {
                 vars,
                 scope: Some(scope.clone()),
@@ -176,18 +187,20 @@ impl Renderer<'_> {
                 tpl: tpl.clone(),
             },
         };
-        if rest.stmts(body) {
-            return true;
-        }
+        let mut values = rest.stmts(body);
         // The template it extends runs after it.
-        rest.later
-            && parent.is_some_and(|parent| {
-                let vars = Vars::Template {
-                    running: false,
-                    in_block: false,
-                };
-                rest.function(&parent.root.stmts, vars, None, tpl.runs(&parent))
-            })
+        if let Some(parent) = parent.filter(|_| rest.later) {
+            let vars = Vars::Template {
+                running: false,
+                in_block: false,
+            };
+            values = values || rest.function(&parent.root.stmts, vars, None, tpl.runs(&parent));
+        }
+        match (values, rest.variables) {
+            (true, _) => Change::Values,
+            (false, true) => Change::Variables,
+            (false, false) => Change::None,
+        }
     }
 }
 
@@ -230,10 +243,13 @@ struct Rest<'r, 'e> {
     /// Something in this function that may be asynchronous comes before what is being read.
     waited: bool,
     in_loop: bool,
+    /// It may set a variable ([`Change::Variables`]).
+    variables: bool,
     code: Code,
 }
 
-/// Each method gives whether it found what may be a change.
+/// Each method gives whether it found what may change a value, and notes in `variables` what
+/// sets one.
 impl Rest<'_, '_> {
     fn stmts(&mut self, stmts: &[Stmt]) -> bool {
         stmts.iter().any(|s| grow(|| self.stmt(s)))
@@ -289,14 +305,16 @@ impl Rest<'_, '_> {
                         found
                     }
                 };
+                self.variables |= targets
+                    .iter()
+                    .any(|(name, var)| var.up > 0 && self.later || self.sets(name));
                 found
-                    || targets
-                        .iter()
-                        .any(|(name, var)| var.up > 0 && self.later || self.sets(name))
             }
             // It sets a variable of the whole page once its body is done.
             Stmt::SetAsync { name, body, .. } => {
-                self.condition(name, cut) || self.stmts(body) || self.later
+                let found = self.condition(name, cut) || self.stmts(body);
+                self.variables |= self.later;
+                found
             }
             Stmt::Switch {
                 expr,
@@ -310,7 +328,10 @@ impl Rest<'_, '_> {
                         .any(|(test, body, _)| self.condition(test, cut) || self.stmts(body))
                     || default.as_ref().is_some_and(|d| self.stmts(d))
             }
-            Stmt::Macro { nested, .. } => self.defines(*nested),
+            Stmt::Macro { nested, .. } => {
+                self.variables |= self.defines(*nested);
+                false
+            }
             Stmt::Import {
                 template, nested, ..
             }
@@ -318,7 +339,9 @@ impl Rest<'_, '_> {
                 template, nested, ..
             } => {
                 // It gives the names once the file has run.
-                self.condition(template, cut) || self.runs_file(cut) || self.defines(*nested)
+                let found = self.condition(template, cut) || self.runs_file(cut);
+                self.variables |= self.defines(*nested);
+                found
             }
             Stmt::Include { template, .. } | Stmt::Extends { template, .. } => {
                 self.condition(template, cut) || self.runs_file(cut)

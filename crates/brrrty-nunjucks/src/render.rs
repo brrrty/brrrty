@@ -205,6 +205,9 @@ pub(crate) struct Renderer<'a> {
     pub lexical: Lexical,
     /// What cut the function being run, when something has (see `sync_calls`).
     pub cut: Option<CutBy>,
+    /// Why the page is refused once it waits for something: a cut function would by then have
+    /// set a variable.
+    pub sets_later: Option<RenderErr>,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -269,6 +272,7 @@ impl<'a> Renderer<'a> {
             sync: 0,
             lexical: Lexical::default(),
             cut: None,
+            sets_later: None,
         }
     }
 

@@ -307,6 +307,43 @@ fn a_change_a_cut_off_part_makes_is_refused() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A variable the rest sets shows only once the page waits for something after it.
+#[test]
+fn a_variable_a_cut_off_part_sets_is_refused_when_the_page_waits() {
+    let m = "{% set y = 0 %}{% macro m() %}a{{ 'x' | later }}{% set y = 1 %}{% endmacro %}";
+    for (rest, out) in [
+        ("{{ y }}", "a0"),
+        ("{% if false %}{{ 'q' | later }}{% endif %}{{ y }}", "a0"),
+        ("{% set z %}{% fetch 1 %}{% endset %}{{ y }}", "a0"),
+    ] {
+        assert_eq!(
+            render(&format!("{m}{{{{ m() }}}}{rest}")).unwrap(),
+            out,
+            "{rest}"
+        );
+    }
+    assert_eq!(
+        render(&format!("{{{{ 'q' | later }}}}{m}{{{{ m() }}}}{{{{ y }}}}")).unwrap(),
+        "qa0"
+    );
+    for waits in [
+        "{{ 'q' | later }}",
+        "{% fetch 1 %}",
+        "{{ 1 if true else ('q' | later) }}",
+        "{{ true or ('q' | later) }}",
+        "{% include 'inc' %}",
+        "{% block b %}{{ 'q' | later }}{% endblock %}",
+    ] {
+        let err = render(&format!("{m}{{{{ m() }}}}{waits}{{{{ y }}}}")).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{waits}: {}", err.message);
+        assert!(
+            err.message.contains("`later` in a macro"),
+            "{waits}: {}",
+            err.message
+        );
+    }
+}
+
 /// What runs before the call, what changes nothing and what changes only a value made on the
 /// spot are written as before.
 #[test]
