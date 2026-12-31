@@ -1617,6 +1617,185 @@ fn an_edit_that_first_calls_a_filter_that_touches_no_state_skips_the_check() {
     }
 }
 
+/// A function that every page of the last check called is given a new argument, and changes a kept
+/// list that only one page shows (#1567). Whether that page is given it before or after the change
+/// differs from build to build. Real 11ty 3.1.8: corpus probe `r1563-calledarg`.
+#[test]
+fn an_edit_that_has_a_called_function_sort_a_list_only_one_page_is_given_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = [{ t: 'a' }, { t: 'b' }, { t: 'c' }];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addShortcode('maybe', (x) => { if (x) early.reverse(); return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let mut pages = ["plain\n"; 8];
+    pages[1] = "{% maybe false %}\n";
+    pages[6] = "{% for p in [1] | early %}{{ p.t }},{% endfor %}\n";
+    let s = keeps_a_list(&pages);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% maybe true %}\n");
+    let mut all = ["plain"; 8];
+    (all[1], all[2], all[6]) = ("flipped", "flipped", "c,b,a,");
+    checks_and_shows(&s, &all);
+    for _ in 0..3 {
+        shows_pages(&s, &all);
+    }
+}
+
+/// The same edit where the config keeps `keeps` as `early`, the filter gives `gives`, and the
+/// shortcode's new argument has it run `change` (all code): the page then shows `want`.
+#[track_caller]
+fn a_called_function_changes(keeps: &str, gives: &str, change: &str, want: &str) {
+    let config = format!(
+        "const early = {keeps};
+module.exports = (c) => {{
+  c.addFilter('early', () => {gives});
+  c.addShortcode('maybe', (x) => {{ if (x) {{ {change}; }} return 'flipped'; }});
+  return {{ dir: {{ input: 'src' }}, markdownTemplateEngine: 'njk' }};
+}};
+"
+    );
+    let mut pages = ["plain\n"; 8];
+    pages[1] = "{% maybe false %}\n";
+    pages[6] = "{% set l = [1] | early %}{% for p in l.list or l %}{% if p.t %}{{ p.t }},{% endif %}{% endfor %}\n";
+    let s = keeps_a_list(&pages);
+    s.write("proj/eleventy.config.js", &config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "what is kept and never changes needs none");
+    s.write("proj/src/q02.md", "{% maybe true %}\n");
+    let mut all = ["plain"; 8];
+    (all[1], all[2], all[6]) = ("flipped", "flipped", want);
+    checks_and_shows(&s, &all);
+    for _ in 0..3 {
+        shows_pages(&s, &all);
+    }
+}
+
+/// A value in the list that can't be read as text leaves the rest of the list readable (#1567).
+/// Real 11ty 3.1.8: corpus probe `r1618-date`.
+#[test]
+fn a_called_function_that_sorts_a_list_with_dates_needs_the_check() {
+    if has_node() {
+        let keeps = "['a', 'b', 'c'].map((t, i) => ({ t, d: new Date(i) }))";
+        a_called_function_changes(keeps, "early", "early.reverse()", "c,b,a,");
+    }
+}
+
+/// Nothing but the date tells the items apart before the change and after it.
+#[test]
+fn a_called_function_that_sets_a_date_in_a_list_needs_the_check() {
+    if has_node() {
+        a_called_function_changes(
+            "[{ d: new Date(5), get t() { return this.d.getTime(); } }]",
+            "early",
+            "early[0].d.setTime(7)",
+            "7,",
+        );
+    }
+}
+
+/// Real 11ty 3.1.8: corpus probe `r1618-class`.
+#[test]
+fn a_called_function_that_sorts_a_list_of_class_instances_needs_the_check() {
+    if has_node() {
+        let keeps = "(() => { class P { constructor(t) { this.t = t; } } return ['a', 'b', 'c'].map((t) => new P(t)); })()";
+        a_called_function_changes(keeps, "early", "early.reverse()", "c,b,a,");
+    }
+}
+
+/// Real 11ty 3.1.8: corpus probe `r1618-method`.
+#[test]
+fn a_called_function_that_sorts_a_list_of_items_with_methods_needs_the_check() {
+    if has_node() {
+        let keeps = "['a', 'b', 'c'].map((t) => ({ up() {}, t }))";
+        a_called_function_changes(keeps, "early", "early.reverse()", "c,b,a,");
+    }
+}
+
+/// More than is read of a list: the part that is read has the change. Real 11ty 3.1.8: corpus probe
+/// `r1618-big`.
+#[test]
+fn a_called_function_that_sorts_a_long_list_needs_the_check() {
+    if has_node() {
+        let keeps =
+            "Array.from({ length: 700 }, (_, i) => ({ t: i < 3 ? 'abc'[i] : '', x: i, y: i }))";
+        let change = "early.unshift(early.splice(2, 1)[0])";
+        a_called_function_changes(keeps, "early", change, "c,a,b,");
+    }
+}
+
+/// Nothing but what the `Map` holds tells the item apart before the change and after it.
+#[test]
+fn a_called_function_that_sets_a_key_of_a_map_in_a_list_needs_the_check() {
+    if has_node() {
+        a_called_function_changes(
+            "[{ m: new Map([['t', 'a']]), get t() { return this.m.get('t'); } }]",
+            "early",
+            "early[0].m.set('t', 'z')",
+            "z,",
+        );
+    }
+}
+
+/// The list is kept, and the object around it is new each time. Real 11ty 3.1.8: corpus probe
+/// `r1618-inobj`.
+#[test]
+fn a_called_function_that_sorts_a_list_given_in_an_object_needs_the_check() {
+    if has_node() {
+        let keeps = "[{ t: 'a' }, { t: 'b' }, { t: 'c' }]";
+        a_called_function_changes(keeps, "({ list: early })", "early.reverse()", "c,b,a,");
+    }
+}
+
+/// A frozen list keeps its order, but its items may change. Real 11ty 3.1.8: corpus probe
+/// `r1618-frozen`.
+#[test]
+fn a_called_function_that_changes_an_item_of_a_frozen_list_needs_the_check() {
+    if has_node() {
+        let keeps = "Object.freeze([{ t: 'a' }, { t: 'b' }, { t: 'c' }])";
+        a_called_function_changes(keeps, "early", "early[0].t = 'z'", "z,b,c,");
+    }
+}
+
+/// A function that may keep something is given each page's title, and gives a list: a new title is a
+/// new call, which says nothing of a list it gave before (#1567).
+#[test]
+fn an_edit_of_a_title_given_to_a_function_that_gives_a_list_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "let calls = 0;
+module.exports = (c) => {
+  c.addFilter('words', (s) => { calls++; return s.split(' '); });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let page = |title: &str, body: &str| {
+        format!(
+            "---\ntitle: {title}\n---\n{body} {{% for w in title | words %}}{{{{ w }}}};{{% endfor %}}\n"
+        )
+    };
+    let pages = [page("one here", "x"), page("two here", "x")];
+    let s = keeps_a_list(&[&pages[0], &pages[1]]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    for (edited, want) in [
+        (page("two there", "x"), "x two;there;"),
+        (page("two there", "y"), "y two;there;"),
+    ] {
+        s.write("proj/src/q01.md", &edited);
+        let text = shows_pages(&s, &["x one;here;", want]);
+        assert!(text.contains(SKIPPED), "no kept list changes:\n{text}");
+    }
+}
+
 /// A call of a function that only reads its arguments is answered on a shorter way, but not each
 /// time: the first call of a build isn't. The record has the function either way, so it isn't new to
 /// the build after an edit (#1584).
