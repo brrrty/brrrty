@@ -69,6 +69,10 @@ function freshState() {
     // Each `Date` the data handed out, with its time when first handed out (a map: a filter
     // may read the same few thousand dates on every page).
     touchedDates: new Map(),
+    // The Maps of the data the call was handed, where that is looked at (see `noteMap`).
+    touchedMaps: new Set(),
+    // A function of the site's runs that isn't a template (see `mapWritten`).
+    inFunction: false,
     liveRoot: null,
     liveOwn: null,
     // What the running call sets on collection items (see `itemDrops`).
@@ -2627,7 +2631,7 @@ function wroteTo(targets) {
     const v = ownLists.get(t)?.of ?? t;
     const id = idOf.get(v);
     if (id !== undefined) ids.add(id);
-    else if (utilTypes.isDate(v) || forgotten.has(v)) other = true;
+    else if (utilTypes.isDate(v) || utilTypes.isMap(v) || forgotten.has(v)) other = true;
   }
   return { ids: [...ids].sort((a, b) => a - b), dates: [...dates].sort((a, b) => a - b), other };
 }
@@ -3099,6 +3103,7 @@ async function together(req) {
   });
   // A call that failed after it wrote made the worker forget the values it was sent.
   let dropShared;
+  const group = calls.some((c) => c.call.late === "steps") ? startedAtOnce(new Set(ownOf.keys())) : null;
   const run = async ({ call, own, self, items }) => {
     let gaveUp = false;
     const send = (reply) => {
@@ -3134,7 +3139,7 @@ async function together(req) {
       try {
         // Where the build followed no writes this doesn't either, and so looks at no more of what
         // the function returns than the build did.
-        await pageCall(call, call.writes === undefined ? null : follower, send);
+        await pageCall(call, call.writes === undefined ? null : follower, send, group, call.late === undefined ? undefined : self);
       } catch (e) {
         if (e instanceof Stale) throw e;
         send(failedReply(e));
@@ -3165,12 +3170,14 @@ async function together(req) {
       return ended;
     }),
   );
+  if (group !== null) group.steps.done = true;
   // What they left running writes to the base state from here on (see `handleRequest`).
   for (const s of states) {
     s.closed = true;
     if (s.wrote) baseState.wrote = true;
     for (const t of s.writes) baseState.writes.add(t);
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
+    for (const m of s.touchedMaps) baseState.touchedMaps.add(m);
   }
   // One may still add to a list it made, which 11ty shows: the pages render later. Where none wrote,
   // what they leave running (a socket kept open) is no matter.
@@ -3179,7 +3186,7 @@ async function together(req) {
   for (const [data, { item, names }] of written) {
     for (const key of names) left.push([...pageNames(item), key, textsOf(unwrapProxy(data[key]))]);
   }
-  return { dropShared, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
+  return { dropShared, late: group?.tied || undefined, okText: `{"written":${JSON.stringify(encodeValue(left, register))},"running":${running}}` };
 }
 
 // How many of each kind of thing (a timer, a file, a socket) Node waits for, without the timer of the
@@ -4717,6 +4724,80 @@ function noteDate(v) {
   return v;
 }
 
+// --- The Maps of the data. ---
+//
+// A Map crosses as its entries, so the one a function is handed is made again from them: Brrrty's
+// templates never see a change to it. It is handed out as it is, as a Date is, so a change is found
+// by its own methods, which say so whoever calls them and whenever (`mapWritten`), and by comparing
+// what it holds, which finds one made in any other way (`Map.prototype.set.call(map, ...)`, a
+// property of the site's own). Both count from the first call that was handed Maps inside its
+// arguments (`sealedMaps`): before that no filter was given one, and only a function that writes
+// to one is refused.
+const sentMaps = new WeakSet();
+let mapsSealed = false;
+// A template changed a Map before `mapsSealed`: its page may print it, another page can't.
+let mapChangedByTemplate = false;
+// What each Map held when it was first handed out, by the Map.
+const handedMaps = new Map();
+// Up to how many values a Map is compared after each call that was handed it. A larger one is
+// compared when the build is over.
+const MAP_COMPARED = 2000;
+
+function noteMap(v) {
+  if (!mapsSealed || !sentMaps.has(v)) return v;
+  let held = handedMaps.get(v);
+  if (held === undefined) handedMaps.set(v, (held = mapHolds(v)));
+  if (held.length <= MAP_COMPARED) W().touchedMaps.add(v);
+  return v;
+}
+
+// All that a Map holds, and the lists, objects and Maps in it, as a flat list. No getter is run.
+function mapHolds(map) {
+  const held = [];
+  const seen = new Set([map]);
+  const see = (x) => {
+    held.push(x);
+    if (isObject(x) && typeof x !== "function" && !utilTypes.isProxy(x)) seen.add(x);
+  };
+  // What is added while it is walked is walked too.
+  for (const o of seen) {
+    held.push(Object.getPrototypeOf(o));
+    if (utilTypes.isDate(o)) held.push(OriginalDate.prototype.getTime.call(o));
+    if (utilTypes.isMap(o)) {
+      const items = mapItems(o);
+      held.push(items.length);
+      items.forEach(see);
+    }
+    for (const k of Reflect.ownKeys(o)) {
+      const d = openDescriptor(o, k);
+      held.push(k);
+      if ("value" in d) see(d.value);
+      else held.push(d.get);
+    }
+  }
+  return held;
+}
+
+function mapIsSame(map) {
+  const held = handedMaps.get(map);
+  const now = mapHolds(map);
+  return now.length === held.length && now.every((x, i) => Object.is(x, held[i]));
+}
+
+// The Map `map` is about to be changed by a method of its own.
+function mapWritten(map) {
+  // Said once: `handedMapChanged` is for what no call was refused for.
+  handedMaps.delete(map);
+  if (mapsSealed || S().inFunction) markWrote(map);
+  else mapChangedByTemplate = true;
+}
+
+// Whether a Map isn't what it was when it was handed out, once the build's calls are over.
+function handedMapChanged() {
+  for (const map of handedMaps.keys()) if (!mapIsSame(map)) return true;
+  return false;
+}
+
 // The lists Brrrty defined that the site's code may have kept: every one it was handed, by whatever
 // path (an argument, `this.ctx`, a collection item's data), as `watch` is the one place that hands
 // them out. A list handed as an argument to a function that provably keeps none (`letsListsGo`)
@@ -4755,7 +4836,7 @@ function watch(v) {
   if (known) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) return noteDate(v);
-  if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
+  if (!Array.isArray(v) && !isPlainObject11ty(v)) return noteMap(v);
   if (plainReads && !maySendOld(v)) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
@@ -5093,12 +5174,14 @@ function ownKey(top) {
 // they forget it, and the build is refused.
 function lateWrite() {
   const wrote = takeWrote();
-  if (wrote === null) return null;
+  const used = lateMapUse;
+  lateMapUse = null;
+  if (wrote === null) return used === null ? null : { refused: used, impure: true };
   refusedChange();
   dropPersistent();
   return {
     wrote,
-    refused:
+    refused: used ??
       "a function or a template changes the data it was given after it returns (in a timer, or a promise nothing waits for), which 11ty keeps for later pages and templates; Brrrty can't follow that",
     impure: true,
     dropShared: true,
@@ -5120,6 +5203,14 @@ function takeWrote() {
       targets.add(d);
     }
     st.touchedDates = new Map();
+    for (const map of st.touchedMaps) {
+      // One changed by its own methods was noted.
+      if (!handedMaps.has(map) || mapIsSame(map)) continue;
+      handedMaps.delete(map);
+      out = true;
+      targets.add(map);
+    }
+    st.touchedMaps = new Set();
     out ||= st.wrote;
     st.wrote = false;
     for (const t of st.writes) targets.add(t);
@@ -7647,7 +7738,7 @@ function place(o, k, v) {
     delete o[k];
   } else if (v instanceof Trap) {
     if (v.onUse === 1) trapOnUse(o, k, v.why);
-    else trapKey(o, k, v.why, v.onUse === 2);
+    else trapKey(o, k, v.why, v.onUse >= 2, v.onUse === 3);
     if (Array.isArray(o)) trappedLists.add(o);
   } else if (v instanceof Held) {
     placeHeld(o, k, v);
@@ -7725,7 +7816,11 @@ function fromMarker(w, tag, def) {
       // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
       // entry is read first: each takes its ids.
       const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
-      return entries.flat().find((x) => x instanceof Trap) ?? new Map(entries);
+      const trap = entries.flat().find((x) => x instanceof Trap);
+      if (trap !== undefined) return trap;
+      const map = Object.defineProperties(new Map(entries), sealedProperties);
+      sentMaps.add(map);
+      return map;
     }
     case "$f":
       // A function, or a live class instance the worker handed Brrrty as a `$printable`.
@@ -8875,6 +8970,7 @@ const LAYOUT_PAGE =
 async function renderTemplate(t, data, first, follows = false, left = undefined) {
   const st = S();
   st.refusedInCall = null;
+  st.inFunction = false;
   const late = lateWrite();
   if (late) return late;
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
@@ -9122,9 +9218,13 @@ function fillContent(req) {
 const trapWhys = new WeakMap();
 // With `emptyInCollections`, the key is one a computed function sets once the collections are
 // made: a collection callback of the config, which 11ty runs before that, reads `""`.
-function trapKey(o, k, why, emptyInCollections = false) {
+//
+// With `emptyAtStart`, a computed function that reads the collections may find it `""` too, for as
+// long as `emptyForNow` says.
+function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   const get = () => {
     if (emptyInCollections && itemWrites !== null) return "";
+    if (emptyAtStart && emptyForNow(o)) return "";
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
       if (id !== undefined) S().itemTrapIds.add(id);
@@ -9141,6 +9241,58 @@ function trapKey(o, k, why, emptyInCollections = false) {
     enumerable: true,
     configurable: true,
   });
+}
+
+// Whether a key that the computed function of the page with data `o` sets is still `""` in 11ty, for
+// the running computed function. 11ty starts the first of every page at once and only then goes on,
+// so it is for a function that hasn't waited yet. One that has finds what the others did in the
+// meantime. Brrrty's build runs them one after another and takes it that none was done; the order
+// check, which starts them at once too (see `together`), finds whether one was.
+function emptyForNow(o) {
+  const c = S().computed;
+  if (c === null || c.late === undefined) return false;
+  if (!c.returned) return true;
+  if (c.late !== "steps") return false;
+  const steps = c.group === null ? c.steps : c.group.steps;
+  // After a wait for something else than a promise nothing is certain.
+  if (steps === null || steps.now === null || (c.group !== null && !c.group.finds(o))) {
+    c.foundDone = c.group !== null;
+    return false;
+  }
+  c.readLate = true;
+  return true;
+}
+
+// The computed functions `together` started, of the pages with the items' data `pages`: which are
+// done, and whether one looked at a page in the very step its function was done in, before that:
+// there another order of the pages has it after.
+function startedAtOnce(pages) {
+  const done = new Set();
+  const found = new Map();
+  const steps = promiseSteps(() => {});
+  return {
+    steps,
+    tied: false,
+    finds(o) {
+      if (!pages.has(o) || done.has(o)) return false;
+      found.set(o, steps.now);
+      return true;
+    },
+    // The first function of the page with `o` gave `value`: 11ty sets the key once it has waited
+    // for that, whatever it is (`ComputedData._setupDataEntry`).
+    async ends(o, value) {
+      // Waiting for anything else with a `then` would call that twice.
+      if (utilTypes.isPromise(value)) {
+        try {
+          await value;
+        } catch {}
+      } else if (!isObject(value) || typeof value.then !== "function") {
+        await null;
+      }
+      done.add(o);
+      if (found.has(o) && (steps.now === null || found.get(o) === steps.now)) this.tied = true;
+    },
+  };
 }
 
 // A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
@@ -9551,6 +9703,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     throw new Error(`a call must say what to do with a returned SafeString, not ${JSON.stringify(safeString)}`);
   }
   S().refusedInCall = null;
+  S().inFunction = true;
   // What the call before it in the expression made and no one else holds, as this call's input.
   const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : undefined;
   // One that was lent has gone to Brrrty another way by now, where a change wouldn't show: the call
@@ -9606,6 +9759,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = navigationFns.has(fn) ? callNavigation(fn, self, handed) : fn.apply(self, handed);
       S().follower?.returns(value);
+      if (page !== null) S().computed?.ends?.(value);
       // Only ever set: a filter the function calls after a wait comes through here too.
       if (S().computed && stillWaits(value)) S().computed.waits = true;
     } finally {
@@ -10248,6 +10402,49 @@ function siteSafeString() {
   return safeStringClass;
 }
 
+// The call that runs, and what it left running (a timer, a promise nothing waits for), where it was
+// handed Maps inside its arguments' objects (`sealedMaps`): `{ fn, over }`.
+const sealedCall = new AsyncLocalStorage();
+const SEALED_MAP = "reads or changes a Map from JavaScript data that it was given inside other data, which Brrrty can't follow; convert it in the data file: `Object.fromEntries(map)` or `[...map]`";
+// The refusal of a use such a call made of a Map once it was over, for the next `lateWrite`.
+let lateMapUse = null;
+
+// Such a call uses a Map. It goes on, with what the Map holds: the use may be in a callback nothing
+// waits for, where an error would end Node, and the site's code may catch one.
+function noteMapUse() {
+  const call = sealedCall.getStore();
+  if (call === undefined) return;
+  if (call.over) lateMapUse ??= `${describeFn(call.fn)}, after it returned (in a timer, or a promise nothing waits for), ${SEALED_MAP}`;
+  else refuse(SEALED_MAP);
+}
+
+// What a Map made from Brrrty's entries has of its own: the methods that say it is used. They
+// are in `sealedMethods`.
+const sealedProperties = (() => {
+  const sealed = (method, writes) => {
+    const f = function (...args) {
+      if (sentMaps.has(this)) {
+        noteMapUse();
+        if (writes) mapWritten(this);
+      }
+      return method.apply(this, args);
+    };
+    sealedMethods.add(f);
+    return f;
+  };
+  const all = {};
+  const add = (key, writes) => {
+    const method = Map.prototype[key];
+    if (typeof method === "function") all[key] = { value: sealed(method, writes), writable: true, configurable: true };
+  };
+  for (const key of ["get", "has", "forEach", "entries", "keys", "values"]) add(key, false);
+  for (const key of ["set", "delete", "clear", "getOrInsert", "getOrInsertComputed"]) add(key, true);
+  // `for (const x of map)` and `entries` are one method.
+  all[Symbol.iterator] = all.entries;
+  all.size = { get: sealed(Object.getOwnPropertyDescriptor(Map.prototype, "size").get, false), configurable: true };
+  return all;
+})();
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -10310,11 +10507,18 @@ function callFunction(req) {
   }
   const given = unit === null ? undefined : givenByRender.get(unit);
   if (given !== undefined) beforeOwnCall(given);
-  const r = runOnce(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
+  const sealed = req.sealedMaps === true ? { fn, over: false } : null;
+  if (sealed !== null) {
+    if (mapChangedByTemplate) return { refused: `${describeFn(fn)} is given data with a Map that a JavaScript template changed, which Brrrty can't follow` };
+    mapsSealed = true;
+  }
+  const run = sealed !== null ? (...a) => sealedCall.run(sealed, runOnce, ...a) : runOnce;
+  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);
   const reply = (r) => {
+    if (sealed !== null) sealed.over = true;
     // Others may have run beside it.
     if (waited && follows) codeRan++;
     if (unit === null) return callReply(r);
@@ -10812,7 +11016,8 @@ function quickReply(req) {
 // One call of a page's function. `follower`: what follows its writes, when that isn't for the request
 // to say, and `send` what takes the reply in the step the function ends in, instead of the caller
 // (see `together`).
-function pageCall(req, follower = null, send = null) {
+// `group` and `item`: see `startedAtOnce`, for the first of the page's.
+function pageCall(req, follower = null, send = null, group = null, item = undefined) {
   const p = getPage(req.page);
   const handle = getHandle(req.handle);
   // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
@@ -10828,25 +11033,34 @@ function pageCall(req, follower = null, send = null) {
   };
   const state = S();
   state.follower = follower;
-  const computed = req.at === undefined ? null : { waits: false };
+  const computed = req.at === undefined ? null : { waits: false, late: req.late, returned: false, steps: null, group, readLate: false, foundDone: false };
+  if (group !== null && item !== undefined) computed.ends = (value) => void group.ends(item, value);
   state.computed = computed;
   if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
+    if (computed?.steps) computed.steps.done = true;
     if (adds) follower.close();
+  };
+  // For the order check, a refusal because another page's function was done.
+  const orLate = (reply) => {
+    if (computed?.foundDone) reply.late = true;
+    return reply;
   };
   const threw = (e) => {
     done();
     if (e instanceof Stale) throw e;
     linkerCalled(fn);
-    const reply = without(failedReply(e));
+    const reply = orLate(without(failedReply(e)));
     return send === null ? reply : send(reply);
   };
   const then = (r) => {
     done();
     const reply = pageCalled(req, p, fn, adds, follower, without, r);
     if (computed?.waits) reply.waits = true;
+    if (computed?.readLate) reply.readLate = true;
+    orLate(reply);
     return send === null ? reply : send(reply);
   };
   let r;
@@ -10856,6 +11070,10 @@ function pageCall(req, follower = null, send = null) {
     return threw(e);
   }
   if (!utilTypes.isPromise(r)) return then(r);
+  if (computed !== null) {
+    computed.returned = true;
+    if (computed.late === "steps" && group === null) computed.steps = promiseSteps(() => {});
+  }
   return r.then(send === null ? then : undefined, threw);
 }
 
@@ -11354,6 +11572,9 @@ async function handle(req) {
       {
         const late = lateWrite();
         if (late) return { refused: late.refused, impure: true };
+        if (handedMapChanged()) {
+          return { refused: "a function that was given data with a Map changes the Map after it returns, which 11ty's pages then show; Brrrty can't follow that", impure: true };
+        }
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
@@ -11762,7 +11983,7 @@ function provenCall(req) {
   if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
   if (req.t !== undefined && req.t === staleTicket) return false;
   // What something left running did is found before the next call.
-  if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0) return false;
+  if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
   const fn = handles[req.handle];
   if (isPureFunction(fn) !== true) return false;
   const args = [];
@@ -11963,6 +12184,7 @@ function beginRequest(req, overlapped) {
   const savedFeed = s.clockFeed;
   if (!calling && Array.isArray(req.feed)) s.clockFeed = feedOf(req.feed);
   s.turn = ++turns;
+  s.inFunction = false;
   s.mentionedMade = false;
   s.stateFree = false;
   s.imagePass = false;
@@ -12101,6 +12323,7 @@ function finishRequest(req, run, reply) {
     if (s.wrote) baseState.wrote = true;
     for (const t of s.writes) baseState.writes.add(t);
     for (const [d, t] of s.touchedDates) if (!baseState.touchedDates.has(d)) baseState.touchedDates.set(d, t);
+    for (const m of s.touchedMaps) baseState.touchedMaps.add(m);
   }
 }
 

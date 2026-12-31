@@ -2,6 +2,7 @@
 //! process began, so a slow site can be profiled from a log.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub fn enabled() -> bool {
@@ -29,4 +30,17 @@ pub fn note(what: impl FnOnce() -> String) {
     if on() {
         eprintln!("note: {}", what());
     }
+}
+
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Count `n` values compared with, or pages asked about, something a refused call changed.
+pub fn looked(n: usize) {
+    LOOKS.fetch_add(n, Ordering::Relaxed);
+}
+
+/// Say how many [`looked`] counted since this was last asked.
+pub fn looks() {
+    let n = LOOKS.swap(0, Ordering::Relaxed);
+    note(|| format!("looked for what refused calls changed {n} times"));
 }

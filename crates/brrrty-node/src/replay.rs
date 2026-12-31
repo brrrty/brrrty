@@ -48,6 +48,10 @@
 //! more than two orders, others make only these calls ([`Orders::only_start`]).
 //! What a function takes from another page's call, by whatever way, differs in
 //! one of them.
+//! That is also how it is known what a function finds under a key that another
+//! page's function sets: `""` until that one is done. The build takes it that none
+//! is, and a start in which one was, or may be in another order, is a
+//! [`Failure::Late`]: the build is made again, and refuses such a read by name.
 //!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
@@ -234,6 +238,9 @@ pub(crate) enum Failure {
     /// A reply differed: why, for the build's problem, and the first run's
     /// handle of the function called, when it was a call, to name it.
     Differs(String, Option<u64>),
+    /// A computed function read another page's key once that page's function was done, or in the
+    /// very step it was: the build gave it `""` (see [`brrrty_js::traps::LateReads::Steps`]).
+    Late,
     /// A replay's Node couldn't run.
     Runtime(RuntimeFailure),
     /// A replay's worker asks for the build to be run again, walking (see
@@ -766,6 +773,7 @@ fn unsure(f: Failure) -> Failure {
     Failure::Unsure(match f {
         Failure::Unsure(why) | Failure::Differs(why, _) => why,
         Failure::Runtime(f) => f.message,
+        Failure::Late => "a computed function reads another page's key late".to_string(),
         Failure::Again(walk) => walk.why,
     })
 }
@@ -1128,6 +1136,9 @@ impl<'a> AtOnce<'a> {
             if let Some((place, i)) = self.waiting.remove(&got.id) {
                 self.compare(place, i, &got.body, &mut same)?;
             } else if got.id == self.id {
+                if got.head.get("late").is_some() {
+                    return Err(Failure::Late);
+                }
                 self.compare_left(&got.body)?;
                 return Ok(got);
             } else {
@@ -1147,7 +1158,11 @@ impl<'a> AtOnce<'a> {
         note_kept(got);
         // The very same text says all, and a large one takes long to read. One that names what the
         // call added is never the same: here that isn't in it.
-        let gave = [r#"{"ok":"#, r#"{"waits":true,"ok":"#];
+        let gave = [
+            r#"{"ok":"#,
+            r#"{"waits":true,"ok":"#,
+            r#"{"waits":true,"readLate":true,"ok":"#,
+        ];
         if r.body.is(got) && !r.made && gave.iter().any(|ok| got.starts_with(ok)) {
             return Ok(());
         }
@@ -1160,7 +1175,11 @@ impl<'a> AtOnce<'a> {
         }
         let (first, adds) = apart(first);
         self.added[place] = adds;
-        if !r.unchecked && !same(&first, &result(got)) {
+        let got_now = result(got);
+        if got_now.get("late").is_some() {
+            return Err(Failure::Late);
+        }
+        if !r.unchecked && !same(&first, &got_now) {
             return Err(Failure::Differs(
                 difference(r, got),
                 r.handle.map(u64::from),
@@ -2282,6 +2301,7 @@ fn result(body: &str) -> Json {
         o.remove("itemKeys");
         // What a call kept from an earlier one may spare it the wait; what it gives is compared.
         o.remove("waits");
+        o.remove("readLate");
         // Which list of the site's own a filter gave, and what the next did with it.
         o.remove("lent");
         o.remove("took");

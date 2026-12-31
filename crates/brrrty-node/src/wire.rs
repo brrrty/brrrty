@@ -608,11 +608,12 @@ fn trap_on_use(out: &mut String, why: &str) {
 }
 
 /// A key that is `""` while the config's collection callbacks run, and a trap after: a computed
-/// function sets it once the collections are made.
-fn trap_after_collections(out: &mut String, why: &str) {
+/// function sets it once the collections are made. `at_start`: such functions may find it `""` too
+/// (see [`brrrty_js::traps::LateReads`]).
+fn trap_after_collections(out: &mut String, why: &str, at_start: bool) {
     out.push_str("{\"$t\":");
     string(out, why);
-    out.push_str(",\"u\":2}");
+    let _ = write!(out, ",\"u\":{}}}", if at_start { 3 } else { 2 });
 }
 
 /// Why reading a [`Value::Refused`] refuses.
@@ -1201,8 +1202,8 @@ impl Writer<'_> {
             let empty = brrrty_js::traps::empty_until_run_keys(o);
             for k in keys.iter().filter(|k| !o.contains_key(k.as_str())) {
                 entry(out, k);
-                if empty.as_ref().is_some_and(|e| e.contains(k)) {
-                    trap_after_collections(out, &withheld_reason(k));
+                if let Some(e) = empty.as_ref().filter(|e| e.keys.contains(k)) {
+                    trap_after_collections(out, &withheld_reason(k), e.at_start);
                 } else {
                     trap(out, &withheld_reason(k));
                 }
