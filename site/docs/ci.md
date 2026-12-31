@@ -107,4 +107,11 @@ The check runs again if:
 
 ## What to expect
 
-TIMES
+Measured on GitHub's `ubuntu-latest` runners on 2026-12-31: each job cloned the site into the folder the job before it used, installed it again, restored the cache, added a line to one page and built. Medians of five builds, from [this run](https://github.com/brrrty/corpus/actions/runs/52990971204):
+
+| Site | 11ty | Brrrty, no cache | Restored with `actions/cache` | Restored into `.cache` |
+|---|---|---|---|---|
+| [datainkio/portfolio-frontend](https://github.com/datainkio/portfolio-frontend), 686 files | 3.4 s | 5.7 s | 2.8 s | 2.8 s |
+| [DFE-Digital/bat-design-history](https://github.com/DFE-Digital/bat-design-history), 7,417 files | 6.2 s | 20.1 s | 5.2 s | 5.1 s |
+
+The `.cache` column is the command for Vercel and Cloudflare Pages, run on a GitHub runner, not on those hosts.
