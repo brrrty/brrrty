@@ -2281,6 +2281,8 @@ fn a_result_a_function_remembers_is_found_before_the_pages_are_made() {
         let out = text(&build);
         assert!(out.contains("collection `spelled` failed"), "{out}");
         assert!(!out.contains("the build is made again"), "{out}");
+        // Not in the replay check either, which only makes the call for what it leaves.
+        assert!(!out.contains("collection spelled tried in"), "{out}");
         assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
         assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
         assert_eq!(written(&t, "spelled/Law.txt"), None, "{out}");
