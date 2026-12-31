@@ -86,6 +86,9 @@ pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
 /// when that can't be told: one of them reads the disk or has no known place, or there are too many
 /// sets to go through. The others may wait for the disk. They have loaded all they load by then, so
 /// they change nothing for a template that comes after them.
+///
+/// Of the others only what they load matters, so one of each class in a set stands for the rest: the
+/// first to start is the one that asks.
 pub(crate) fn orders_among(site: &Site, of: &[usize]) -> Option<Vec<Vec<usize>>> {
     let placed = site.templates.iter().all(|t| t.unplaced.is_none())
         && of.iter().all(|&t| !site.templates[t].waits(site.timing));
@@ -94,7 +97,13 @@ pub(crate) fn orders_among(site: &Site, of: &[usize]) -> Option<Vec<Vec<usize>>>
         return None;
     }
     let of: HashSet<usize> = of.iter().copied().collect();
-    let mut orders = every_order(site, &first, &sets);
+    let needed = |set: &Vec<usize>| -> Vec<usize> {
+        let (own, others): (Vec<usize>, Vec<usize>) = set.iter().partition(|t| of.contains(t));
+        let others = blocks(site, &others).into_iter().map(|b| b[0]);
+        own.into_iter().chain(others).collect()
+    };
+    let sets: Vec<Vec<usize>> = sets.iter().map(needed).collect();
+    let mut orders = every_order(site, &needed(&first), &sets);
     for order in &mut orders {
         order.retain(|t| of.contains(t));
     }
@@ -514,6 +523,46 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(of(&layouts, "b/"), both("b/2 b/1", "b/1 b/2"));
+    }
+
+    /// Leaving out pages that load what another does changes no order of the ones asked for.
+    #[test]
+    fn the_orders_among_some_pages_are_those_of_the_whole_site() {
+        let (long, short) = ("long.njk", "short.njk");
+        let pages = [
+            ("a/1.md", long),
+            ("a/2.md", long),
+            ("a/3.njk", short),
+            ("a/4.md", ""),
+            ("a/5.md", ""),
+            ("b/1.html", short),
+            ("b/2.html", short),
+            ("b/3.md", long),
+            ("c/1.njk", ""),
+            ("c/2.njk", long),
+            ("c/3.njk", long),
+            ("n1.md", short),
+            ("n2.md", short),
+        ];
+        let mut site = site(&pages, &[(long, short), (short, "")]);
+        let (first, sets) = by_set(&site);
+        let every = every_order(&site, &first, &sets);
+        let same = |site: &Site, of: &[usize]| {
+            let mut whole = every.clone();
+            whole.iter_mut().for_each(|o| o.retain(|t| of.contains(t)));
+            let among = orders_among(site, of).expect("orders");
+            assert_eq!(names(site, &among), names(site, &whole), "{of:?}");
+        };
+        for a in 0..pages.len() {
+            for b in a + 1..pages.len() {
+                same(&site, &[a, b]);
+                same(&site, &[a, b, (b + 4) % pages.len()]);
+            }
+        }
+        // One that waits for the disk has a place only as far as it isn't asked for.
+        site.templates[0].date = DateSource::File;
+        assert_eq!(orders_among(&site, &[0, 1]), None);
+        assert!(orders_among(&site, &[1, 2]).is_some());
     }
 
     /// Every order 11ty 3.1.8 gave when each data file took 0, 150 or 300 ms to import, in every
