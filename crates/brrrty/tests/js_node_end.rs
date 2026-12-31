@@ -55,6 +55,22 @@ const FILTER: &str = "  c.addFilter(\"up\", (s) => s.toUpperCase());";
 /// Its last words don't end their line.
 const AT_EXIT: &str = "process.on(\"exit\", () => { fs.writeFileSync(\"ended.txt\", \"yes\"); process.stderr.write(\"one more line\\nand then some\"); });";
 
+/// Whether both lines [`AT_EXIT`] writes are in `err`.
+fn shows_last_words(err: &str) -> bool {
+    err.contains("one more line\nand then some")
+}
+
+/// Brrrty writes its own lines as Node's arrive, so one can come between two of Node's.
+#[test]
+fn a_trace_line_may_fall_between_nodes_lines() {
+    let between = "one more line\nbrrrty: phase: build done at 142 ms\nand then some";
+    assert!(shows_last_words("one more line\nand then some"));
+    assert!(shows_last_words(between));
+    assert!(!shows_last_words("and then some\none more line\n"));
+    assert!(!shows_last_words("one more line\n"));
+    assert!(!shows_last_words("and then some"));
+}
+
 #[test]
 #[cfg(unix)]
 fn the_end_of_node_isnt_waited_for() {
@@ -64,7 +80,7 @@ fn the_end_of_node_isnt_waited_for() {
     let (err, ended) = build(AT_EXIT, FILTER, &[]);
     assert!(err.contains(LEFT), "{err}");
     assert_eq!(ended, "yes");
-    assert!(err.contains("one more line\nand then some"), "{err}");
+    assert!(shows_last_words(&err), "{err}");
     assert!(!err.contains('\u{1e}'), "{err}");
 }
 
