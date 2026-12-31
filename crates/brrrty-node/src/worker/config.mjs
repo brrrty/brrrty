@@ -2224,11 +2224,40 @@ function configRecorder() {
       }
       return result;
     };
+    // 11ty makes one call, so what the trials leave in the config's variables must reach no later
+    // one. A replay tries that: it makes one more call before the trials and one after, each with
+    // the pages the other way round. A later call that reads what they left (a memo, a counter)
+    // then gives something else than in the build, which refuses it. What these calls give or
+    // throw is dropped, with all they would otherwise add to the reply.
+    const shake = async ([items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths, undatedTags, [dates, datesWhy], lostTags]) => {
+      const st = S();
+      const { lost, refusedInCall, clockFeed } = st;
+      st.lost = { ...lost, log: [], changedLists: [] };
+      // The clock and random values the build read are for the calls it made.
+      if (clockFeed !== null) st.clockFeed = { ...clockFeed };
+      const last = items.length - 1;
+      const turned = (list) => Array.from(list, (i) => last - i);
+      const reversed = (list) => Array.from(list).reverse();
+      try {
+        await once(reversed(items), turned(sorted), reversed(tags), unordered, turned(byDate), tiedDates, trial, undatedPaths, undatedTags, [turned(dates), datesWhy], lostTags);
+      } catch {
+        // The trials say what is wrong with the callback.
+      } finally {
+        Object.assign(st, { lost, refusedInCall, clockFeed });
+      }
+    };
     const run = (orders, ...input) => {
       S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)), heldSince: heldSince(String(name)) };
-      return orders ? inEveryOrder(orders, ...input) : once(...input);
+      if (!orders) return once(...input);
+      if (!REPLAY_ROLE) return inEveryOrder(orders, ...input);
+      return shake(input).then(async () => {
+        const result = await inEveryOrder(orders, ...input);
+        await shake(input);
+        return result;
+      });
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
+    Object.defineProperty(run, "brrrtyCollection", { value: String(name) });
     functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn), mayWrite: mayWriteOntoPages(fn) });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
