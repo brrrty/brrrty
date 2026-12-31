@@ -22,8 +22,10 @@
 //! override, the page could be included or used as a layout, the file is
 //! data), both Liquid and Nunjucks count as reading it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
@@ -146,6 +148,25 @@ struct File {
 }
 
 impl File {
+    /// The file at `full`; None when it is binary, or can't be read.
+    fn of(full: PathBuf, input: &Path, input_rel: &Path) -> Option<File> {
+        let text = text_of(fs::File::open(&full).ok()?)?;
+        let rel = full.strip_prefix(input).unwrap_or(&full).to_path_buf();
+        Some(File {
+            shown: input_rel.join(&rel),
+            rel,
+            text,
+            body_at: 0,
+            front: Readers::default(),
+            body: Readers::default(),
+        })
+    }
+
+    /// All of its text.
+    fn whole(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.text)
+    }
+
     fn read(&self) -> bool {
         self.front.some() || self.body.some()
     }
@@ -166,22 +187,10 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
     let mut paths = Vec::new();
     walk(input, skip, &mut paths);
     paths.sort();
-    let mut files = Vec::new();
-    for full in paths {
-        let Ok(bytes) = fs::read(&full) else { continue };
-        if bytes.iter().take(8192).any(|&b| b == 0) {
-            continue;
-        }
-        let rel = full.strip_prefix(input).unwrap_or(&full).to_path_buf();
-        files.push(File {
-            shown: input_rel.join(&rel),
-            rel,
-            text: String::from_utf8_lossy(&bytes).into_owned(),
-            body_at: 0,
-            front: Readers::default(),
-            body: Readers::default(),
-        });
-    }
+    let mut files: Vec<File> = paths
+        .into_iter()
+        .filter_map(|full| File::of(full, input, input_rel))
+        .collect();
     let global = Global::of(&files, cx.global_data, cx.data);
     for f in &mut files {
         decide(f, input, input_rel, &cx, &global);
@@ -217,6 +226,16 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
         }
     }
     out
+}
+
+/// A file's text; None for a binary file, which has a NUL byte near its start.
+fn text_of(mut file: impl Read) -> Option<String> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    if bytes.iter().take(8192).any(|&b| b == 0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// What the global data could set, before it is loaded.
@@ -1173,6 +1192,73 @@ mod tests {
     }
 
     const BOTH: (bool, bool) = (true, true);
+
+    /// Counts the bytes taken from it.
+    struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.set(self.1.get() + n);
+            Ok(n)
+        }
+    }
+
+    /// A site's pictures are often most of its bytes: one with 3,400 of them had 2 GB read here
+    /// on every build.
+    #[test]
+    fn a_picture_is_read_no_further_than_its_start() {
+        let read = std::cell::Cell::new(0);
+        let picture = [&b"\xff\xd8\xff\xe0\0"[..], &[7; 100_000]].concat();
+        assert_eq!(text_of(Counted(&picture, &read)), None);
+        assert!(read.get() <= 8192, "{} bytes were read", read.get());
+
+        // A NUL byte further on doesn't make a file binary, and a cut character is no end.
+        let mut long = "é".repeat(8000).into_bytes();
+        long.insert(1, b'x');
+        long.extend(b"\0 end \xff.");
+        let text = text_of(Counted(&long, &read)).expect("it is text");
+        assert_eq!(text, String::from_utf8_lossy(&long));
+    }
+
+    /// GPS tracks, tables and the like can be hundreds of megabytes that no template reads.
+    #[test]
+    fn a_text_nothing_is_looked_for_in_is_not_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kept = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).expect("write");
+            let f = File::of(path, dir.path(), Path::new("src")).expect("it is text");
+            assert_eq!(*f.whole(), *text, "{name}");
+            f.text == text
+        };
+        assert!(!kept("a.gpx", "<trkpt lat=\"1\"/>"));
+        assert!(!kept("a.toml", "layout = \"post\""));
+        for text in ["{% highlight js %}", "```js", "~~~js"] {
+            assert!(kept("a.txt", text), "{text}");
+        }
+        for name in ["a.md", "a.njk", "a.JSON", "a.js"] {
+            assert!(kept(name, "layout"), "{name}");
+        }
+    }
+
+    /// A data file in a format of the site's own can still set the name an include is of.
+    #[test]
+    fn a_text_that_is_not_kept_can_still_set_a_variable() {
+        let page = "---\npart: a.txt\n---\n{% include part %}";
+        let include = "{% highlight regex %}";
+        let site = |toml: &str| {
+            let files = [
+                ("index.njk", page),
+                ("a.txt", ""),
+                ("b.txt", include),
+                ("d.toml", toml),
+            ];
+            found_in(&files, None, BOTH, &Data::new())
+        };
+        assert_eq!(site("other = 1"), Vec::<String>::new());
+        assert_eq!(site("part = \"b.txt\""), ["src/b.txt:1"]);
+    }
 
     /// A changelog that quotes tags, in a site where Markdown runs no
     /// template language: nothing reads them.
