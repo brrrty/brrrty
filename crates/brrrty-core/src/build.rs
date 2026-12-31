@@ -4803,6 +4803,7 @@ fn build_once(
                 engines: opts.config.template_engines,
                 liquid_tag: p.options.has_format("liquid"),
                 nunjucks_tag: p.options.has_format("njk"),
+                trim_blocks: opts.config.nunjucks_lex.trim_blocks,
                 global_data: &opts.config.global_data,
                 includes: Path::new(opts.config.includes_dir()),
                 layouts: Path::new(opts.config.layouts_dir()),

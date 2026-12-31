@@ -400,7 +400,8 @@ impl SyntaxHighlight {
     /// fence's grammar. It also notes what each fence changes for other pages.
     pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
         let mut page = self.page();
-        for (_, info) in scan::fences(source) {
+        // Its templates have run, so no tag takes a line break any more.
+        for (_, info) in scan::fences(source, false) {
             let language = info.split('/').next().unwrap_or("");
             page.at(file, 0);
             page.diff_order(language)
