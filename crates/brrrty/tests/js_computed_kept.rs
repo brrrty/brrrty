@@ -25,12 +25,23 @@ fn build_config(
     build_with(data_files, keys, post, &[])
 }
 
-/// The same with `extra` files.
+/// The same with `more` files.
 fn build_with(
     data_files: &[&str],
     keys: &str,
     post: &str,
-    extra: &[(&str, &str)],
+    more: &[(&str, &str)],
+) -> Option<Result<[String; 4], String>> {
+    build_site(data_files, keys, post, "liquid", more)
+}
+
+/// [`build_config`] with `markdown` as the engine of the posts and `more` files.
+fn build_site(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+    markdown: &str,
+    more: &[(&str, &str)],
 ) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
@@ -42,7 +53,7 @@ fn build_with(
         "module.exports = (c) => {{
   let last;
   {keys}
-  return {{ dir: {{ input: \"src\" }} }};
+  return {{ dir: {{ input: \"src\" }}, markdownTemplateEngine: \"{markdown}\" }};
 }};
 "
     );
@@ -64,7 +75,7 @@ fn build_with(
             format!("---\ndate: 2020-01-0{day}\n---\n{post}\n"),
         )
     }));
-    files.extend(extra.iter().map(|(f, b)| (f.to_string(), b.to_string())));
+    files.extend(more.iter().map(|(p, t)| (p.to_string(), t.to_string())));
     for (rel, body) in files {
         let p = t.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -370,7 +381,8 @@ fn a_loop_over_items_the_config_made_is_refused() {
     }
 }
 
-/// But one that holds 11ty's own items is as a tag's.
+/// But one that holds 11ty's own items is as a tag's (probe `w1557-picked`,
+/// https://github.com/brrrty/corpus/actions/runs/52949663230).
 #[test]
 fn a_loop_over_11tys_items_that_the_config_picked_is_built() {
     let picked = "c.addCollection(\"w\", (api) => api.getFilteredByTag(\"post\").reverse());";
@@ -385,6 +397,8 @@ fn a_loop_over_11tys_items_that_the_config_picked_is_built() {
 }
 
 /// Nor does a key that the config wrote onto 11ty's items count as plain: here it is the list.
+/// Real 11ty 3.1.8 shows the whole list (probes `w1557-wrote-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52949663230).
 #[test]
 fn a_loop_that_shows_what_the_config_wrote_onto_the_items_is_refused() {
     let set = "c.addCollection(\"w\", (api) => {
@@ -405,6 +419,95 @@ fn a_loop_that_shows_what_the_config_wrote_onto_the_items_is_refused() {
                 (Err(err), "first") => assert!(err.contains("changes it later"), "{post}: {err}"),
                 (built, _) => panic!("{post}: {built:?}"),
             }
+        }
+    }
+}
+
+/// Refused: real 11ty 3.1.8 shows the whole list (probes `r1539b-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52811712431).
+fn refused_for_reading_items(keys: &str, post: &str, more: &[(&str, &str)]) {
+    let keys = keeps("", "list") + "\n  " + keys;
+    match build_site(ONE, &keys, post, "njk", more) {
+        Some(Ok(pages)) => panic!("built: {pages:?}"),
+        Some(Err(err)) => assert!(err.contains("changes it later"), "{err}"),
+        None => {}
+    }
+}
+
+const FIRST: &str = "c.addShortcode(\"first\", function () {
+    return String(this.ctx.collections.post[0].data.a);
+  });";
+
+#[test]
+fn a_shortcode_that_reads_a_collection_items_data_is_refused() {
+    refused_for_reading_items(FIRST, "{% first %}", &[]);
+}
+
+#[test]
+fn a_shortcode_that_reads_items_is_refused_on_a_page_that_shows_the_length() {
+    refused_for_reading_items(FIRST, "{{ collections.post.length }}{% first %}", &[]);
+}
+
+/// A page over `collections.post` that hands `list` to a filter that reads each item's `a`.
+fn refused_over_a_pagination(list: &str) {
+    let filter =
+        "c.addFilter(\"as\", (l) => l.map((i) => [].concat(i.data.a).join()).join(\"/\"));";
+    let index = format!(
+        "---
+pagination:
+  data: collections.post
+  size: 2
+  alias: posts
+permalink: \"/idx-{{{{ pagination.pageNumber }}}}/\"
+tags: other
+eleventyExcludeFromCollections: true
+---
+{{{{ {list} | as }}}}
+"
+    );
+    refused_for_reading_items(filter, "x", &[("src/idx.njk", &index)]);
+}
+
+#[test]
+fn a_filter_over_a_pagination_alias_of_a_collection_is_refused() {
+    refused_over_a_pagination("posts");
+}
+
+#[test]
+fn a_filter_over_the_items_of_a_pagination_is_refused() {
+    refused_over_a_pagination("pagination.items");
+}
+
+/// A function that finds the items by itself is refused for what it reads of them, whatever the
+/// page's own loop shows. Real 11ty 3.1.8 shows the whole list (probes `rev1643-fctx`,
+/// `rev1643-sctx` and `rev1643-lctx`,
+/// https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_function_that_finds_the_items_by_itself_beside_a_loop_is_refused() {
+    let first = "collections.post[0].data.a + \"]\"; });";
+    let ctx = "function (v) { return \"[\" + this.ctx.";
+    let environments = "function (v) { return \"[\" + this.context.environments.";
+    for (function, post, extra) in [
+        (
+            format!("c.addFilter(\"g\", {ctx}{first}"),
+            "{% for p in collections.post %}{{ p.url | g }}{% endfor %}",
+            &[NJK][..],
+        ),
+        (
+            format!("c.addShortcode(\"s\", {ctx}{first}"),
+            "{% for p in collections.post %}{{ p.url }}{% s \"x\" %}{% endfor %}",
+            &[NJK],
+        ),
+        (
+            format!("c.addFilter(\"g\", {environments}{first}"),
+            "{{ \"x\" | g }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+            &[],
+        ),
+    ] {
+        match build_with(ONE, &format!("{EARLY}\n  {function}"), post, extra) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
         }
     }
 }

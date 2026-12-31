@@ -166,8 +166,9 @@ pub(crate) fn run(
         items_as_they_are,
     );
     let asynchronous = matches!(filter, Filter::User(_)) && r.engine.async_calls.contains(name);
-    // A macro or a `caller` is cut there, so no other item starts inside it.
-    if asynchronous && r.interleaved > 0 && !matches!(r.lexical, Lexical::Macro | Lexical::Caller) {
+    // A macro or a `caller` is cut there, so no other item starts inside it, unless 11ty waits.
+    let cut = !r.engine.waits_everywhere && matches!(r.lexical, Lexical::Macro | Lexical::Caller);
+    if asynchronous && r.interleaved > 0 && !cut {
         let name = name
             .strip_prefix(crate::parser::SHORTCODE_PREFIX)
             .unwrap_or(name);

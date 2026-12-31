@@ -476,6 +476,9 @@ pub fn clear_shared_writes() {
     if let Ok(mut v) = VARS_READ.write() {
         v.clear();
     }
+    if let Ok(mut r) = ITEM_VARS_READ.write() {
+        *r = Reads::default();
+    }
     if let Ok(mut v) = COLLECTION_LISTS.write() {
         v.clear();
     }
@@ -703,9 +706,35 @@ fn note_build_key(key: Option<&str>) {
     });
 }
 
+/// What functions called by the pages' renders read of collection items' `data`.
+static ITEM_VARS_READ: LazyLock<RwLock<Reads>> = LazyLock::new(RwLock::default);
+
+/// Note [`note_item_key`]'s read for [`item_vars_read`], where a page's render made it.
+fn note_item_var(key: &str) {
+    if crate::functions::unit().is_none_or(|u| u.page.is_none())
+        || ITEM_VARS_READ.read().is_ok_and(|r| r.reads(key))
+    {
+        return;
+    }
+    if let Ok(mut r) = ITEM_VARS_READ.write() {
+        if key == EVERY_KEY {
+            r.all = true;
+        } else {
+            r.names.insert(key.to_string());
+        }
+    }
+}
+
+/// Whether a function that a page's render called read `key` of a collection item's `data`, or may
+/// have. Which page it was isn't told: a later one may be answered with what that call gave.
+pub fn item_vars_read(key: &str) -> bool {
+    ITEM_VARS_READ.read().map_or(true, |r| r.reads(key))
+}
+
 /// Note that the site's code read the list or object `key` of a collection item's `data`, for the
 /// render on this thread.
 pub fn note_item_key(key: &str) {
+    note_item_var(key);
     note_build_key(Some(key).filter(|k| *k != EVERY_KEY));
     ITEM_DATA.with(|d| {
         if let Some(d) = d.borrow_mut().as_mut()

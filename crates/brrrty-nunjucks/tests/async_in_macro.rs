@@ -13,6 +13,13 @@ impl Loader for Files {
     fn load(&self, name: &str) -> Result<(String, String), LoadError> {
         match name {
             "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
+            "outer" => Ok(("/outer".into(), "o{% include 'inc' %}".into())),
+            "back" => Ok(("/back".into(), "i{{ 1 | called_back }}j".into())),
+            "plain" => Ok(("/plain".into(), "p".into())),
+            "macro" => Ok((
+                "/macro".into(),
+                "{% macro m() %}a{{ 1 | later }}b{% endmacro %}[{{ m() }}]z".into(),
+            )),
             "pushes" => Ok(("/pushes".into(), "{{ 1 | later }}{{ arr.push(1) }}".into())),
             "sets_in_loop" => Ok((
                 "/sets_in_loop".into(),
@@ -208,6 +215,92 @@ fn a_refusal_says_what_11ty_does_there() {
     }
 }
 
+/// Nunjucks ends an `if` or a `for` with nothing asynchronous written in it before what an
+/// include, block or import there is waiting for has finished, so 11ty leaves that out.
+#[test]
+fn a_file_that_waits_in_a_synchronous_if_or_for_is_refused() {
+    for tpl in [
+        "{% if true %}b{% include 'inc' %}c{% endif %}",
+        "{% for i in [1, 2] %}b{% include 'inc' %}c{% endfor %}",
+        "{% if false %}{% else %}{% include 'inc' %}{% endif %}",
+        "{% if true %}b{% block x %}{% include 'inc' %}{% endblock %}c{% endif %}",
+        "{% if true %}b{% from 'inc' import y %}c{% endif %}",
+        "{% if true %}b{% import 'inc' as y %}c{% endif %}",
+        "{% if true %}{% include 'outer' %}{% endif %}",
+        "{% for i in [1] %}{% if true %}{% include 'inc' %}{% endif %}{% endfor %}",
+    ] {
+        let err = render(tpl).expect_err(tpl);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {err}");
+        assert!(err.to_string().contains("`later`"), "{tpl}: {err}");
+    }
+}
+
+/// 11ty writes all of it when the filter calls back before it returns.
+#[test]
+fn a_callback_filter_in_such_a_file_is_refused_as_one_that_may_be_written() {
+    for tpl in [
+        "{% if true %}b{% include 'back' %}c{% endif %}",
+        "{% for i in [1, 2] %}b{% include 'back' %}c{% endfor %}",
+    ] {
+        let err = render(tpl).expect_err(tpl);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {err}");
+        assert!(
+            err.message
+                .contains("`called_back`, which takes a callback, in a file or block"),
+            "{tpl}: {err}"
+        );
+        assert!(!err.message.contains("leaves it out"), "{tpl}: {err}");
+    }
+}
+
+#[test]
+fn a_file_that_is_waited_for_in_an_if_or_for_is_written() {
+    for (tpl, out) in [
+        ("{% include 'inc' %}", "i1j"),
+        ("{% block x %}{% include 'inc' %}{% endblock %}", "i1j"),
+        // Something asynchronous is written in the statement.
+        (
+            "{% if true %}{% include 'inc' %}{{ 2 | later }}{% endif %}",
+            "i1j2",
+        ),
+        (
+            "{% for i in [1] %}{% include 'inc' %}{{ i | later }}{% endfor %}",
+            "i1j1",
+        ),
+        (
+            "{% asyncAll i in [1] %}{% include 'inc' %}{% endall %}",
+            "i1j",
+        ),
+        // Nothing waits, or only a macro, which is cut by itself.
+        ("{% if true %}{% include 'plain' %}{% endif %}", "p"),
+        ("{% if true %}{% include 'macro' %}{% endif %}", "[a]z"),
+        ("{% if false %}{% include 'inc' %}{% endif %}z", "z"),
+        (
+            "{% if true %}{% include 'plain' %}{% endif %}{% include 'inc' %}",
+            "pi1j",
+        ),
+    ] {
+        assert_eq!(render(tpl).expect(tpl), out, "{tpl}");
+    }
+}
+
+/// Every item of an `asyncAll` starts before the first one's call is done, in a macro too when
+/// 11ty waits there.
+#[test]
+fn where_11ty_waits_a_macro_in_an_async_all_is_refused_like_the_loop_itself() {
+    let mut e = engine();
+    e.set_waits_everywhere(true);
+    let run = |tpl: &str| {
+        let t = e.compile("t", tpl).unwrap();
+        e.render(&t, &Value::from_json(&serde_json::json!({})), &Files)
+    };
+    let m = "{% macro m(x) %}a{{ x | later }}b{% endmacro %}";
+    assert_eq!(run(&format!("{m}{{{{ m(1) }}}}")).unwrap(), "a1b");
+    let all = format!("{m}{{% asyncAll i in [1, 2] %}}{{{{ m(i) }}}}{{% endall %}}");
+    let err = run(&all).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
+}
+
 /// 11ty runs the rest of a cut function once the call finishes, so a change there shows up
 /// after a later asynchronous call. Brrrty never runs it, and says so.
 #[test]
@@ -393,4 +486,16 @@ fn a_cut_off_part_that_changes_nothing_outside_is_still_cut() {
         .unwrap(),
         "a11"
     );
+}
+
+/// Nothing is cut when 11ty waits there, so a change after the call is made in its turn.
+#[test]
+fn where_11ty_waits_a_change_after_the_call_is_made() {
+    let mut e = engine();
+    e.set_waits_everywhere(true);
+    let tpl = "{% set arr = [] %}{% macro m() %}a{{ 'x' | later }}{{ arr.push(1) }}b{% endmacro %}\
+               [{{ m() }}{{ 'q' | later }}{{ arr.length }}]";
+    let t = e.compile("t", tpl).unwrap();
+    let out = e.render(&t, &Value::from_json(&serde_json::json!({})), &Files);
+    assert_eq!(out.unwrap(), "[ax1bq1]");
 }
