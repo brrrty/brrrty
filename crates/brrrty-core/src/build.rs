@@ -9546,14 +9546,14 @@ fn first_transforms(
         .js_truthy()
         .then(|| on.base_href.to_js_string());
     let page_url = page_string("url");
+    let prefix = config.path_prefix.as_deref().unwrap_or("/");
     let html_base = match &given {
         Some(base) => {
             config
                 .has_html_base()
-                .then_some((base.as_str(), "/", Some(page_url.as_str())))
+                .then_some((base.as_str(), prefix, Some(page_url.as_str())))
         }
         None => config.html_base.and_then(|plugin| {
-            let prefix = config.path_prefix.as_deref().unwrap_or("/");
             let href = plugin.href(prefix);
             (href != "/").then_some((href, prefix, None))
         }),
