@@ -1042,14 +1042,9 @@ fn a_compile_that_keeps_nothing_runs_a_few_times_not_once_per_page() {
     );
 }
 
-/// A `compile` whose function has the same code each time, but shows how often `compile` ran. The
-/// order check finds that the pages follow the order, and the build that renders them one at a time
-/// runs `compile` for every `renderFile`, as 11ty does.
-#[test]
-fn a_compile_that_counts_its_calls_counts_every_render_file() {
-    if !has_node() {
-        return;
-    }
+/// Six pages that print one file with `renderFile`, through a `compile` whose function has the same
+/// code each time, but shows how often `compile` ran.
+fn counting_site() -> tempfile::TempDir {
     let t = render_file_site("---\npermalink: /home/\n---\n");
     let config = fs::read_to_string(t.path().join("eleventy.config.js")).unwrap();
     let config = config
@@ -1073,13 +1068,67 @@ fn a_compile_that_counts_its_calls_counts_every_render_file() {
             format!("---\npermalink: /p{i}.html\n---\n{{% renderFile \"parts/style.css2\" %}}");
         fs::write(t.path().join(format!("src/p{i}.njk")), page).unwrap();
     }
-    let o = build(t.path());
-    assert!(o.status.success(), "{}", text(&o));
+    t
+}
+
+/// Asserts that the pages of [`counting_site`] show `call 1` to `call 6`, as 11ty's do.
+fn assert_counted(t: &Path, o: &Output) {
+    assert!(o.status.success(), "{}", text(o));
     let pages: Vec<String> = (1..=6)
-        .map(|i| fs::read_to_string(t.path().join(format!("_site/p{i}.html"))).unwrap())
+        .map(|i| fs::read_to_string(t.join(format!("_site/p{i}.html"))).unwrap())
         .collect();
     let expected: Vec<String> = (1..=6).map(|i| format!("call {i}")).collect();
-    assert_eq!(pages, expected, "{}", text(&o));
+    assert_eq!(pages, expected, "{}", text(o));
+}
+
+/// The order check finds that the pages follow the order, and the build that renders them one at a
+/// time runs `compile` for every `renderFile`, as 11ty does.
+#[test]
+fn a_compile_that_counts_its_calls_counts_every_render_file() {
+    if !has_node() {
+        return;
+    }
+    let t = counting_site();
+    assert_counted(t.path(), &build(t.path()));
+}
+
+/// A build after a content edit skips the order check, and knows from the last one's record that a
+/// function keeps state. It reads that while Node starts: with this many files in the project, Node
+/// has started before it is known.
+#[test]
+fn a_compile_that_counts_its_calls_does_so_when_the_order_check_is_skipped() {
+    if !has_node() {
+        return;
+    }
+    let t = counting_site();
+    let cache = tempfile::tempdir().unwrap();
+    fs::write(t.path().join("src/note.md"), "one\n").unwrap();
+    fs::create_dir(t.path().join("other")).unwrap();
+    for i in 0..6000 {
+        fs::write(t.path().join(format!("other/{i}.txt")), "text").unwrap();
+    }
+    // A file written just before a build starts may be one written while it ran.
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(40));
+    let build = || {
+        settle();
+        Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--input", "src"])
+            .env("XDG_CACHE_HOME", cache.path())
+            .env_remove("BRRRTY_NODE")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .output()
+            .expect("run brrrty")
+    };
+    assert_counted(t.path(), &build());
+    fs::write(t.path().join("src/note.md"), "two\n").unwrap();
+    let o = build();
+    assert!(
+        text(&o).contains("only content changed since the order check last passed"),
+        "{}",
+        text(&o)
+    );
+    assert_counted(t.path(), &o);
 }
 
 #[test]
