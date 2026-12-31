@@ -21,6 +21,30 @@ Held by:
 - `crates/brrrty/tests/fixtures.rs::every_fixture_matches_reference_output`, run by `ci.yml` on every push, compares each fixture's build with files from real 11ty, and `crates/brrrty/tests/init.rs::ported_fixtures_match_eleventy` does the same with the configs `brrrty init` writes, where the whole config becomes Rhai. Only identical bytes pass: `crates/brrrty/tests/fixtures.rs::a_whitespace_difference_fails_the_comparison`. `crates/brrrty/tests/stability.rs::no_fixture_is_marked_as_written_by_hand` fails on a fixture that says its files came from anywhere else.
 - The daily [corpus run](/docs/corpus/), which compares public sites with their own 11ty. It fails when [a site stops being identical](#public-sites).
 
+### The order check
+
+The output promise has a limit on sites whose JavaScript runs in Node. 11ty builds pages in one order and Brrrty in another, so a function that keeps something from one page to the next can give a different result. Before it writes anything, Brrrty runs the site's JavaScript again in other orders, and compares the results. For some differences it builds again one page at a time, in the order it takes to be 11ty's, and writes that if it passes the check (`crates/brrrty/tests/js_templates.rs::state_kept_between_renders_follows_11tys_page_order`). Any other difference it finds is refused (`crates/brrrty/tests/js_computed_waits.rs::a_difference_that_only_one_order_shows_is_refused`).
+
+It tries some orders, not every one, and the order it takes to be 11ty's can be wrong. So a function that shares a variable between pages, or with another function, can give a page that 11ty may not write, with no error. These do, for example:
+
+- a computed function that [waits and caches its result, or remembers the first page](https://github.com/brrrty/brrrty/issues/1529);
+- [a variable one folder's page sets and another's reads](https://github.com/brrrty/brrrty/issues/1530);
+- [a filter in a computed text and a computed function](https://github.com/brrrty/brrrty/issues/1520) that share a variable;
+- [two transforms](https://github.com/brrrty/brrrty/issues/1046) that share a variable.
+
+The first two were found on sites with several folders that have their own data files; the last two need no such folders. The [open issues](https://github.com/brrrty/brrrty/issues) have others.
+
+The check runs:
+
+- on a site's first build (`crates/brrrty/tests/js_order_check_record.rs::a_content_edit_skips_the_check`), and so on every CI build that doesn't keep Brrrty's cache folder;
+- after a change to anything but content, such as code or the config (`crates/brrrty/tests/js_order_check_record.rs::any_other_change_runs_the_check`);
+- when you ask, with `--order-check` or `config.set_order_check(true)` (`crates/brrrty/tests/js_order_check_record.rs::the_flags_and_the_config_say_whether_it_runs`);
+- in `brrrty doctor`, always (`crates/brrrty/tests/js_order_check_record.rs::doctor_checks_whatever_is_kept`).
+
+A build where only content changed since the check last passed usually leaves it out, so [a content edit can go unchecked](/docs/configuration/#javascript-data) until the next check. `--no-order-check` and `config.set_order_check(false)` turn it off for builds (`crates/brrrty/tests/js_data.rs::the_order_check_can_be_skipped_and_doctor_still_runs_it`).
+
+To stay clear of all this, work a value out from the function's arguments and the page's own data, and keep nothing between calls (`crates/brrrty/tests/js_computed_waits.rs::a_function_that_waits_and_keeps_nothing_is_built`). For a value that depends on the other pages, such as a number in a series, sort a copy of the collection by something fixed, like date and then input path, and work it out from that each time (`crates/brrrty/tests/js_computed_waits.rs::a_function_that_sorts_a_copy_of_the_collection_is_built`).
+
 ## Refusals
 
 Brrrty [refuses](/docs/refusals/) what it can't match. A release may build what an earlier one refused.

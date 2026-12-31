@@ -3147,6 +3147,8 @@ function textsOf(value) {
 async function together(req) {
   // Each page's data as its own function has it, by its item's: one object in 11ty.
   const ownOf = new Map();
+  // By the item's data too, what its functions set (see `startedAtOnce`).
+  const pages = new Map();
   // The keys written, by item's data, with the item.
   const written = new Map();
   const calls = req.calls.map((call) => {
@@ -3154,18 +3156,33 @@ async function together(req) {
     const { items, byPage } = collectionPages(own);
     const me = dataKeyOf(own);
     const self = me === null ? undefined : byPage.get(me);
-    if (self !== undefined) ownOf.set(self, own);
+    if (self !== undefined) {
+      ownOf.set(self, own);
+      if (!pages.has(self)) pages.set(self, { own, keys: new Set(), refused: false });
+      pages.get(self).keys.add(call.set);
+    }
     return { call, own, self, items };
   });
   // A call that failed after it wrote made the worker forget the values it was sent.
   let dropShared;
-  const group = calls.some((c) => c.call.late === "steps") ? startedAtOnce(new Set(ownOf.keys())) : null;
-  const run = async ({ call, own, self, items }) => {
+  const group = calls.some((c) => c.call.late === "steps") ? startedAtOnce(pages) : null;
+  // Makes a call. `ended` runs in the very step 11ty goes on from it in, when it has set the key.
+  const run = async ({ call, own, self, items }, ended) => {
     let gaveUp = false;
+    // Whether the function is still running, before it has given anything.
+    let running = true;
+    const goOn = () => {
+      if (self !== undefined) group?.ends(self, call.set);
+      ended();
+    };
     const send = (reply) => {
       if (gaveUp) return;
       if (reply.dropShared) dropShared = true;
+      if (reply.okText === undefined && self !== undefined) group?.fails(self);
       frame("r", call.id, reply, null, call.handle);
+      // 11ty waits for what the function gives, a promise or not: a step for any other value.
+      if (running) Promise.resolve().then(goOn);
+      else goOn();
     };
     const { followable } = writtenValues(items, call.set);
     const follower = {
@@ -3195,7 +3212,9 @@ async function together(req) {
       try {
         // Where the build followed no writes this doesn't either, and so looks at no more of what
         // the function returns than the build did.
-        await pageCall(call, call.writes === undefined ? null : follower, send, group, call.late === undefined ? undefined : self);
+        const made = pageCall(call, call.writes === undefined ? null : follower, send, group);
+        running = false;
+        await made;
       } catch (e) {
         if (e instanceof Stale) throw e;
         send(failedReply(e));
@@ -3209,22 +3228,31 @@ async function together(req) {
   };
   const states = [];
   const before = activeKinds();
-  const start = (c) => {
+  const start = (c, ended) => {
     const s = freshState();
     s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
     states.push(s);
-    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c, ended);
   };
-  // The pages start at once, but each page's own keys run one after another, as a later one may
-  // read an earlier one.
-  const last = new Map();
+  // The pages start at once, and each page's next key in the step its last one is set in, as in 11ty's
+  // `ComputedData._setupDataEntry`.
+  const ofPage = new Map();
+  for (const c of calls) {
+    const own = ofPage.get(c.call.page);
+    if (own === undefined) ofPage.set(c.call.page, [c]);
+    else own.push(c);
+  }
   await Promise.all(
-    calls.map((c) => {
-      const earlier = last.get(c.call.page);
-      const ended = earlier === undefined ? start(c) : earlier.then(() => start(c));
-      last.set(c.call.page, ended);
-      return ended;
-    }),
+    [...ofPage.values()].map(
+      (own) =>
+        new Promise((resolve, reject) => {
+          const next = (n) => {
+            if (n === own.length) resolve();
+            else start(own[n], () => next(n + 1)).catch(reject);
+          };
+          next(0);
+        }),
+    ),
   );
   if (group !== null) group.steps.done = true;
   // What they left running writes to the base state from here on (see `handleRequest`).
@@ -4571,38 +4599,124 @@ function withUnsteadyLists(renders) {
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
-let listsWereGiven = false;
 
 // Notes a list that a function of the config, or one of a page, gave: the only place that says what
 // "given again" means. One call may give a new list several times: a filter gives it to the computed
-// function that called it, which returns it. `passedIn`: the caller had the list already.
-function noteListGiven(list, passedIn = false) {
-  listsWereGiven = true;
-  const { turn } = S();
+// function that called it, which returns it. `passedIn`: the caller had the list already. `late`: it
+// is noted when the page may have changed it already, so the order now says nothing.
+function noteListGiven(list, passedIn = false, turn = S().turn, late = false) {
   const first = listsGivenOnce.get(list);
   if (first === undefined) {
     // The config may keep one that was passed in too, from here on.
-    listsGivenOnce.set(list, { order: list.slice(), turn });
+    listsGivenOnce.set(list, { order: list.slice(), turn, late });
     return;
   }
   const again = listsGivenAgain.get(list);
   if (passedIn || (again === undefined && first.turn === turn)) return;
   const order = again ?? first.order;
-  listsGivenChanged ||= !sameOrder(list, order);
+  listsGivenChanged ||= late || first.late || !sameOrder(list, order);
   listsGivenAgain.set(list, order);
 }
 
 // A `.11ty.js` template (or a permalink or computed function) calls the config's functions itself,
 // outside `runOnce`: the list one gives is noted the same way (#1448).
-//
-// A promise is handed on as it is, and the list it gives isn't noted: one derived from it would be
-// another object, settling later, and a `then` on the side would hide a rejection that nothing
-// waits for.
 function callNotingList(fn, self, args) {
   const result = fn.apply(self, args);
-  const list = unwrapProxy(result);
-  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+  const { turn } = S();
+  const note = (value, late) => {
+    const list = unwrapProxy(value);
+    noteListOfCall(fn, args, list);
+    if (!Array.isArray(list) || Object.isFrozen(list)) return;
+    noteListGiven(list, args.some((a) => unwrapProxy(a) === list), turn, late);
+  };
+  if (utilTypes.isPromise(result)) notePromised(result, note);
+  else note(result, false);
   return result;
+}
+
+// A promise is handed on as it is (one derived from it would be another object, settling later). The
+// list of one that has its value is noted before the caller gets the promise, as a list given
+// without one is: the caller may change it before it waits (#1564). Otherwise a `then` on the side
+// notes it. That `then` handles a rejection, so there is none until the promise is seen to have
+// given a value: a rejection nothing waits for stays unhandled.
+const NativePromise = Promise;
+const nativeThen = Promise.prototype.then;
+const inspect = util.inspect;
+const unsettled = new Map();
+let stopSettled = null;
+
+function showPromise(promise) {
+  return inspect(promise, { depth: 0, breakLength: Infinity, maxArrayLength: 0, maxStringLength: 0, customInspect: false, colors: false });
+}
+
+function promiseState(shown) {
+  return /^[^{]*\{\s*<(pending|rejected)>/.exec(shown)?.[1] ?? "fulfilled";
+}
+
+// The list a fulfilled promise has, read without waiting: Node has no public call for it, but
+// `inspect` looks into the promise and hands the value to its `inspect.custom`. Undefined when there
+// is none, or none that can be read this way (one of another realm or an array class).
+function listInPromise(promise, shown) {
+  // Only for a plain array: `inspect.custom` of anything else could be the site's.
+  if (!/^[^{]*\{\s*\[(?:Array)?\]/.test(shown)) return undefined;
+  const { custom } = inspect;
+  const own = Object.getOwnPropertyDescriptor(Array.prototype, custom);
+  let list;
+  try {
+    Object.defineProperty(Array.prototype, custom, {
+      configurable: true,
+      value() {
+        list ??= this;
+        return "";
+      },
+    });
+  } catch {
+    // The site has frozen it.
+    return undefined;
+  }
+  try {
+    inspect(promise, { depth: 0, customInspect: true });
+  } finally {
+    if (own) Object.defineProperty(Array.prototype, custom, own);
+    else delete Array.prototype[custom];
+  }
+  return list;
+}
+
+// `note(value, late)`: at once for a list the promise already has. Any other comes after the caller
+// has the promise, and may have changed the list: `late`.
+function notePromised(promise, note) {
+  // The `then` of a subclass would run the site's code.
+  if (Object.getPrototypeOf(promise) !== NativePromise.prototype || Object.hasOwn(promise, "constructor")) return;
+  const shown = showPromise(promise);
+  const state = promiseState(shown);
+  if (state === "fulfilled") {
+    const list = listInPromise(promise, shown);
+    if (list === undefined) nativeThen.call(promise, (value) => note(value, true));
+    else note(list, false);
+  }
+  if (state !== "pending") return;
+  let notes = unsettled.get(promise);
+  if (notes === undefined) unsettled.set(promise, (notes = []));
+  notes.push(note);
+  stopSettled ??= v8.promiseHooks.onSettled(promiseSettled);
+}
+
+// Runs as `promise` is being settled, before it has its state.
+function promiseSettled(promise) {
+  if (!unsettled.has(promise)) return;
+  queueMicrotask(() => {
+    const notes = unsettled.get(promise);
+    // Resolved with another promise, it is pending yet, and settles once more.
+    const state = notes && promiseState(showPromise(promise));
+    if (notes === undefined || state === "pending") return;
+    unsettled.delete(promise);
+    if (unsettled.size === 0) {
+      stopSettled();
+      stopSettled = null;
+    }
+    if (state === "fulfilled") nativeThen.call(promise, (value) => notes.forEach((note) => note(value, true)));
+  });
 }
 
 // Whether a list the config keeps has changed, as far as the orders it was given in and is in now
@@ -7506,20 +7620,217 @@ let configHandles = 0;
 // Those of them that calls have run, whichever way (`callFunction`, `provenCall`, a chain): which way
 // one goes differs from build to build, and the next build looks for those that aren't here.
 const configCalled = new Set();
+// Those called in a way not proven to touch no state.
+const configTouched = new Set();
 // Where the build leaves the order check out, those the build that last ran it called, and the first
-// call of another: it may sort a list that only one page is given, which nothing shows to be kept.
+// call of another that may change state: what it keeps (a list, a count, an object) no check has seen
+// change.
 let configChecked = null;
 let uncheckedCall = null;
 
+// The lists the config's functions gave for plain arguments (and the plain objects, which may hold
+// one), as a fingerprint of the call and one of what the list held, when it was given and once the
+// pages' calls are over. A function called with a new argument may change a list it keeps that only
+// one page is given (#1567): the same call then gives, or ends with, another list than the last check
+// saw. A call no build saw says nothing.
+const listCalls = new Map();
+const listsSeen = new Set();
+// Where the build leaves the order check out, those of the build that last ran it, by call.
+let listsChecked = null;
+let otherList = null;
+// How many calls are kept track of, how many lists of one call are looked at again at the end, how
+// many different ones it may give before it is left alone, and how much of one is read.
+const LIST_CALLS = 5000;
+const LISTS_AGAIN = 16;
+const LISTS_DIFFERENT = 32;
+const LIST_PARTS = 2000;
+
+const fingerprint = (text) => nodeCrypto.createHash("sha1").update(text).digest("base64").slice(0, 12);
+
+// What `value` holds, as text. Never nothing: what can't be read here (a function, a getter, a
+// private field) leaves a mark, and so does the rest where the budget ends, so the parts beside it
+// still count. Only `budget.brrrtys` says that the text is of no use: some of it is Brrrty's data,
+// which changes with the content, and that is no change the site's code made.
+function textOf(value, budget) {
+  const v = unwrapProxy(value);
+  if (--budget.left < 0) return "...";
+  if (typeof v === "string") {
+    budget.left -= v.length >> 6;
+    return JSON.stringify(v);
+  }
+  if (typeof v === "function" || typeof v === "symbol") return typeof v;
+  if (v === null || typeof v !== "object") return `${typeof v} ${v}`;
+  if (idOf.has(v) || frozenByUs.has(v)) {
+    budget.brrrtys = true;
+    return "...";
+  }
+  // Reading one would run the site's code.
+  if (utilTypes.isProxy(v)) return "proxy";
+  if (utilTypes.isDate(v)) return `date ${dateTime.call(v)}`;
+  // Its keys are its bytes.
+  if (ArrayBuffer.isView(v)) return `bytes ${v.byteLength}`;
+  if (budget.within.has(v)) return "itself";
+  budget.within.add(v);
+  const parts = [];
+  // Whether there is room for more.
+  const add = (part) => {
+    parts.push(part);
+    return budget.left >= 0 && !budget.brrrtys;
+  };
+  if (utilTypes.isMap(v)) mapEach.call(v, (held, key) => budget.left < 0 || add(`${textOf(key, budget)}=>${textOf(held, budget)}`));
+  else if (utilTypes.isSet(v)) setEach.call(v, (held) => budget.left < 0 || add(textOf(held, budget)));
+  for (const key of Object.keys(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, key);
+    if (!add(`${JSON.stringify(key)}:${"value" in d ? textOf(d.value, budget) : "getter"}`)) break;
+  }
+  budget.within.delete(v);
+  return `${Array.isArray(v) ? v.length : "o"}{${parts.join()}}`;
+}
+const dateTime = Date.prototype.getTime;
+const mapEach = Map.prototype.forEach;
+const setEach = Set.prototype.forEach;
+
+const readBudget = () => ({ left: LIST_PARTS, within: new Set(), brrrtys: false });
+
+// Arguments that are texts, numbers and lists of them, whoever's the list is.
+function plainArguments(args) {
+  const budget = readBudget();
+  const one = (x) => {
+    if (typeof x === "symbol" || typeof x === "function" || (x !== null && typeof x === "object")) return undefined;
+    const text = textOf(x, budget);
+    // Two calls whose arguments are alike only as far as they are read aren't the same call.
+    return budget.left < 0 ? undefined : text;
+  };
+  const parts = [];
+  for (const arg of args) {
+    const a = unwrapProxy(arg);
+    let text;
+    if (!Array.isArray(a)) text = one(a);
+    else if (a.length <= budget.left) {
+      const held = [];
+      // No further than the first item that isn't plain: most lists here are collections.
+      for (let i = 0; i < a.length && held.length === i; i++) {
+        const item = one(a[i]);
+        if (item !== undefined) held.push(item);
+      }
+      if (held.length === a.length) text = `[${held.join()}]`;
+    }
+    if (text === undefined) return undefined;
+    parts.push(text);
+  }
+  return parts.join();
+}
+
+function listHolds(given) {
+  // Most lists are of texts and numbers, which are read in one go.
+  const flat = Array.isArray(given) && given.length <= LIST_PARTS && given.every((x) => typeof x === "string" || typeof x === "number" || typeof x === "boolean");
+  if (flat) return fingerprint(JSON.stringify(given));
+  const budget = readBudget();
+  const text = textOf(given, budget);
+  return budget.brrrtys ? undefined : fingerprint(text);
+}
+
+// Notes that `list` is held as `call` gave it. Where the check is left out and the last one saw the
+// call give other lists only, the build needs it.
+function noteListHeld(call, at, list) {
+  const holds = listHolds(list);
+  if (holds === undefined) return;
+  listsSeen.add(`${call} ${holds}`);
+  at.different.add(holds);
+  const checked = listsChecked?.get(call);
+  if (otherList === null && checked !== undefined && !checked.has(holds)) otherList = at.handle;
+}
+
+// `given`: a list, frozen or not, or a plain object, which may hold one (any other is a text marked
+// safe, a promise or the like, and its text may be new in each build, as an id's is). Each is read
+// when the call first gives it and once more at the end, not every time: a kept list may be long,
+// and given to every page. That gives up a change that is undone again before the end.
+function noteListOfCall(fn, args, given) {
+  if (!Array.isArray(given) && !isPlainObject11ty(given)) return;
+  const handle = handleOf.get(fn);
+  if (handle === undefined || handle >= configHandles) return;
+  const plain = plainArguments(args);
+  if (plain === undefined) return;
+  const call = fingerprint(`${handle} ${plain}`);
+  let at = listCalls.get(call);
+  if (at === undefined) {
+    if (listCalls.size >= LIST_CALLS) return;
+    at = { handle, read: new WeakSet(), lists: new Set(), different: new Set() };
+    listCalls.set(call, at);
+  }
+  // One that gives too many different lists is left alone (see `listsOfCalls`).
+  if (at.read.has(given) || at.different.size > LISTS_DIFFERENT) return;
+  at.read.add(given);
+  if (at.lists.size < LISTS_AGAIN) at.lists.add(given);
+  noteListHeld(call, at, given);
+}
+
+// Those lists as they are once the pages' calls are over, and every call's fingerprints.
+function listsOfCalls() {
+  for (const [call, at] of listCalls) for (const list of at.lists) noteListHeld(call, at, list);
+  return [...listsSeen].filter((seen) => listCalls.get(seen.split(" ")[0]).different.size <= LISTS_DIFFERENT);
+}
+
+// A call of the config's function `handle`, which may change state.
 function noteConfigCall(handle) {
   if (handle >= configHandles) return;
   configCalled.add(handle);
+  configTouched.add(handle);
   if (configChecked !== null && uncheckedCall === null && !configChecked.has(handle)) uncheckedCall = handle;
 }
 
-// What that call is of, once there is such a list: the build has to run again, with the check.
+// A call of it that is proven to touch no state.
+function noteFreeCall(handle) {
+  if (handle < configHandles) configCalled.add(handle);
+}
+
+// A call with `args`, whichever way it goes. `free`: it is proven to touch no state. One that only
+// reads the lists and objects it is given touches none either, if reading them runs no code.
+function noteCallWith(handle, fn, args, free) {
+  if (free || (callMayCount(handle) && readsArgumentsOnly(fn) && args.every(readsWithoutCode))) noteFreeCall(handle);
+  else noteConfigCall(handle);
+}
+
+// Whether `noteConfigCall` would change what the build does, now or once the pages' calls begin: the
+// arguments are only looked through where it would.
+function callMayCount(handle) {
+  if (handle >= configHandles || configTouched.has(handle)) return false;
+  return configChecked === null ? clockPhase !== "calls" : uncheckedCall === null && !configChecked.has(handle);
+}
+
+// How many more values a build looks at for that. Past it a call counts as one that may change state.
+let readsLeft = 100000;
+
+// Whether nothing done with `v` can run code of the site's: it is a plain value, or a list or object
+// that holds only such, with no function (its own `toString`, `toJSON` or `join`), no getter and no
+// class of its own. Looking runs none either.
+function readsWithoutCode(v) {
+  const todo = [v];
+  const seen = new Set();
+  while (todo.length > 0) {
+    const x = todo.pop();
+    if (typeof x === "function") return false;
+    if (x === null || typeof x !== "object" || seen.has(x)) continue;
+    if (utilTypes.isProxy(x)) return false;
+    seen.add(x);
+    const proto = Object.getPrototypeOf(x);
+    if (proto !== null && proto !== Object.prototype && proto !== Array.prototype) return false;
+    const keys = Reflect.ownKeys(x);
+    readsLeft -= keys.length + 1;
+    if (readsLeft < 0) return false;
+    for (const key of keys) {
+      const own = Object.getOwnPropertyDescriptor(x, key);
+      if (!("value" in own)) return false;
+      todo.push(own.value);
+    }
+  }
+  return true;
+}
+
+// What that call is of, if there was one: the build has to run again, with the check.
 function needsCheckFor() {
-  return uncheckedCall !== null && listsWereGiven ? describeFn(handles[uncheckedCall]) : undefined;
+  if (uncheckedCall !== null) return `${describeFn(handles[uncheckedCall])} is called, which the last check didn't see`;
+  return otherList === null ? undefined : `${describeFn(handles[otherList])} gives a list or an object that isn't as the last check saw it`;
 }
 
 function register(fn) {
@@ -9276,11 +9587,14 @@ const trapWhys = new WeakMap();
 // made: a collection callback of the config, which 11ty runs before that, reads `""`.
 //
 // With `emptyAtStart`, a computed function that reads the collections may find it `""` too, for as
-// long as `emptyForNow` says.
+// long as `lateValue` says.
 function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   const get = () => {
     if (emptyInCollections && itemWrites !== null) return "";
-    if (emptyAtStart && emptyForNow(o)) return "";
+    if (emptyAtStart) {
+      const now = lateValue(o, k);
+      if (now !== null) return now.value;
+    }
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
       if (id !== undefined) S().itemTrapIds.add(id);
@@ -9299,54 +9613,64 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   });
 }
 
-// Whether a key that the computed function of the page with data `o` sets is still `""` in 11ty, for
-// the running computed function. 11ty starts the first of every page at once and only then goes on,
-// so it is for a function that hasn't waited yet. One that has finds what the others did in the
-// meantime. Brrrty's build runs them one after another and takes it that none was done; the order
-// check, which starts them at once too (see `together`), finds whether one was.
-function emptyForNow(o) {
+const STILL_EMPTY = { value: "" };
+
+// What 11ty has under the key `k`, which a computed function of the page with data `o` sets, for the
+// running computed function: `{ value }`, or null when that can't be told. 11ty starts the first of
+// every page at once and only then goes on, so it is `""` for a first one that hasn't waited yet. One
+// that has, and a page's later ones, find what the others did in the meantime. Brrrty's build runs
+// them one after another and takes it that none was done; the order check, which starts them at once
+// too (see `together`), hands over the value of one that was, and compares what the function gives.
+function lateValue(o, k) {
   const c = S().computed;
-  if (c === null || c.late === undefined) return false;
-  if (!c.returned) return true;
-  if (c.late !== "steps") return false;
+  if (c === null || c.late === undefined) return null;
+  const later = c.late === "later";
+  if (!c.returned && !later) return STILL_EMPTY;
+  if (c.late === "start") return null;
+  // (In the build, a later one that hasn't waited has no steps of its own yet.)
   const steps = c.group === null ? c.steps : c.group.steps;
   // After a wait for something else than a promise nothing is certain.
-  if (steps === null || steps.now === null || (c.group !== null && !c.group.finds(o))) {
-    c.foundDone = c.group !== null;
-    return false;
-  }
-  c.readLate = true;
-  return true;
+  const unsure = steps === null ? c.returned : steps.now === null;
+  const now = unsure ? null : c.group === null ? STILL_EMPTY : c.group.finds(o, k, later);
+  if (now === null) c.foundDone = c.group !== null;
+  else c.readLate = true;
+  return now;
 }
 
-// The computed functions `together` started, of the pages with the items' data `pages`: which are
-// done, and whether one looked at a page in the very step its function was done in, before that:
-// there another order of the pages has it after.
+// The computed functions `together` started, of the pages with the items' data `pages` (each with
+// the page's own data and the keys its functions set): which are done, and whether a page's first
+// function looked at a page in the very step that one's was done in, before that: there another order
+// of the pages has it after.
 function startedAtOnce(pages) {
-  const done = new Set();
+  // By page, the keys that are set.
+  const done = new Map([...pages.keys()].map((o) => [o, new Set()]));
   const found = new Map();
   const steps = promiseSteps(() => {});
   return {
     steps,
     tied: false,
-    finds(o) {
-      if (!pages.has(o) || done.has(o)) return false;
-      found.set(o, steps.now);
-      return true;
-    },
-    // The first function of the page with `o` gave `value`: 11ty sets the key once it has waited
-    // for that, whatever it is (`ComputedData._setupDataEntry`).
-    async ends(o, value) {
-      // Waiting for anything else with a `then` would call that twice.
-      if (utilTypes.isPromise(value)) {
-        try {
-          await value;
-        } catch {}
-      } else if (!isObject(value) || typeof value.then !== "function") {
-        await null;
+    finds(o, k, later) {
+      const page = pages.get(o);
+      if (page === undefined) return null;
+      const set = done.get(o);
+      if (set.has(k)) {
+        // One whose function was refused was never set: 11ty has a value there.
+        const held = ownDescriptor(page.own, k);
+        return page.refused || held === undefined || !("value" in held) ? null : { value: unwrapProxy(held.value) };
       }
-      done.add(o);
+      // Of a key whose function the build didn't come to nothing tells when it is done.
+      if (!page.keys.has(k) && set.size === page.keys.size) return null;
+      if (!later) found.set(o, steps.now);
+      return STILL_EMPTY;
+    },
+    // A function of the page with `o` is done, and 11ty sets its `key` in this step.
+    ends(o, key) {
+      done.get(o).add(key);
       if (found.has(o) && (steps.now === null || found.get(o) === steps.now)) this.tied = true;
+    },
+    // A function of the page with `o` gave nothing Brrrty can use.
+    fails(o) {
+      pages.get(o).refused = true;
     },
   };
 }
@@ -9815,7 +10139,6 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = navigationFns.has(fn) ? callNavigation(fn, self, handed) : fn.apply(self, handed);
       S().follower?.returns(value);
-      if (page !== null) S().computed?.ends?.(value);
       // Only ever set: a filter the function calls after a wait comes through here too.
       if (S().computed && stillWaits(value)) S().computed.waits = true;
     } finally {
@@ -9867,6 +10190,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     const result = unwrapProxy(value);
     // One the call took from the call before it in the expression is only passed on.
     if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
+    if (result !== ownedObj) noteListOfCall(fn, args, result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -10505,7 +10829,6 @@ const sealedProperties = (() => {
 // something to wait for (see `runOnce`).
 function callFunction(req) {
   const fn = getHandle(req.handle);
-  noteConfigCall(req.handle);
   // It crossed before a page's own too large data marked it. The config's
   // own functions aren't data.
   if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
@@ -10545,6 +10868,7 @@ function callFunction(req) {
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args, req.proven === true);
+  noteCallWith(req.handle, fn, args, free);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -11072,8 +11396,8 @@ function quickReply(req) {
 // One call of a page's function. `follower`: what follows its writes, when that isn't for the request
 // to say, and `send` what takes the reply in the step the function ends in, instead of the caller
 // (see `together`).
-// `group` and `item`: see `startedAtOnce`, for the first of the page's.
-function pageCall(req, follower = null, send = null, group = null, item = undefined) {
+// `group`: see `startedAtOnce`.
+function pageCall(req, follower = null, send = null, group = null) {
   const p = getPage(req.page);
   const handle = getHandle(req.handle);
   // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
@@ -11090,7 +11414,6 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   const state = S();
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false, late: req.late, returned: false, steps: null, group, readLate: false, foundDone: false };
-  if (group !== null && item !== undefined) computed.ends = (value) => void group.ends(item, value);
   state.computed = computed;
   if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
@@ -11101,6 +11424,7 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   };
   // For the order check, a refusal because another page's function was done.
   const orLate = (reply) => {
+    if (computed?.readLate) reply.readLate = true;
     if (computed?.foundDone) reply.late = true;
     return reply;
   };
@@ -11115,7 +11439,6 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
     done();
     const reply = pageCalled(req, p, fn, adds, follower, without, r);
     if (computed?.waits) reply.waits = true;
-    if (computed?.readLate) reply.readLate = true;
     orLate(reply);
     return send === null ? reply : send(reply);
   };
@@ -11128,7 +11451,7 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   if (!utilTypes.isPromise(r)) return then(r);
   if (computed !== null) {
     computed.returned = true;
-    if (computed.late === "steps" && group === null) computed.steps = promiseSteps(() => {});
+    if ((computed.late === "steps" || computed.late === "later") && group === null) computed.steps = promiseSteps(() => {});
   }
   return r.then(send === null ? then : undefined, threw);
 }
@@ -11438,7 +11761,7 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
-      req.handles.forEach(noteConfigCall);
+      for (const handle of req.handles) noteConfigCall(handle);
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
@@ -11508,7 +11831,15 @@ async function handle(req) {
     case "callsBegin": {
       if (Array.isArray(req.checked)) {
         configChecked = new Set(req.checked);
-        for (const handle of configCalled) noteConfigCall(handle);
+        for (const handle of configTouched) noteConfigCall(handle);
+      }
+      if (Array.isArray(req.lists)) {
+        listsChecked = new Map();
+        for (const seen of req.lists) {
+          const [call, holds] = seen.split(" ");
+          if (!listsChecked.has(call)) listsChecked.set(call, new Set());
+          listsChecked.get(call).add(holds);
+        }
       }
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
@@ -11716,14 +12047,18 @@ async function handle(req) {
     case "returnedChanged":
       return returnedChanged();
     case "keptListsChange": {
+      const lists = listsOfCalls();
       const unchecked = needsCheckFor();
       // The pages' calls are over: what the `eleventy.after` handlers run is no page's.
       configChecked = null;
       uncheckedCall = null;
+      listsChecked = null;
+      otherList = null;
       return {
         ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
         unchecked,
         called: [...configCalled],
+        lists,
       };
     }
     case "pageSet":
@@ -12055,7 +12390,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
-  noteConfigCall(req.handle);
+  noteCallWith(req.handle, fn, args, !shared);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
@@ -12275,7 +12610,7 @@ function finishRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
-  else if (uncheckedCall !== null && calling) reply.unchecked = needsCheckFor();
+  else if ((uncheckedCall !== null || otherList !== null) && calling) reply.unchecked = needsCheckFor();
   const { lost, onto } = s;
   s.lost = null;
   s.onto = null;
