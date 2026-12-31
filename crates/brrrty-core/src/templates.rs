@@ -783,11 +783,12 @@ impl Langs<'_> {
 
     /// Compiles and renders a string of the page `page`, such as its
     /// permalink, adding what it read undefined to `undefined`. A `./` or `../` partial is
-    /// looked for next to that file. `data` is the
+    /// looked for next to that file. `name` is what messages about the text itself call it. `data` is the
     /// page's, so its `page` is the `this.page` of what the text calls.
     pub fn render_string(
         &self,
         lang: Lang,
+        name: &str,
         page: &Path,
         source: &str,
         data: &Value,
@@ -799,6 +800,10 @@ impl Langs<'_> {
             // value-wildcard-ok: a page's data is an object
             _ => None,
         };
+        // The first name a text is noted by is the one kept.
+        if let Some(texts) = &self.texts {
+            texts.note(name, source);
+        }
         let t = self.compile(lang, &page.display().to_string(), None, source)?;
         let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
