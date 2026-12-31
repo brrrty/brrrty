@@ -244,6 +244,31 @@ function isTable(object, name, uses, declared, script) {
   return !script.uses.loose.has(name);
 }
 
+// Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
+// do, where later ones give no value. Found out the first time it matters.
+let uninitializedReadsAsUndefined;
+function readsAsUndefined(ask, own) {
+  globalThis.__brrrtyFunction = (() => {
+    let read;
+    try {
+      read = () => later;
+      throw null;
+      const later = null;
+    } catch {
+      // `later` is left uninitialized.
+    }
+    return read;
+  })();
+  const { objectId } = ask("Runtime.evaluate", { expression: "globalThis.__brrrtyFunction" }).result;
+  const scopes = own(objectId).internalProperties.find((p) => p.name === "[[Scopes]]").value.objectId;
+  for (const { value: scope } of own(scopes).result) {
+    const later = own(scope.objectId).result.find((p) => p.name === "later");
+    if (later !== undefined) return later.value !== undefined;
+  }
+  // Not found out: take it that it does.
+  return true;
+}
+
 // The helpers among the names around `fn` in `names`, each with the ways `fn` uses it, or null when one
 // of the names isn't the same in every call.
 function helpersAround(fn, names) {
@@ -276,6 +301,8 @@ function helpersAround(fn, names) {
         if (!left.has(name)) continue;
         // (No value: a `const` the code hasn't come to yet.)
         if (!value) return null;
+        // Where one reads as `undefined`, a name that holds `undefined` may be one.
+        if (value.type === "undefined" && (uninitializedReadsAsUndefined ??= readsAsUndefined(ask, own))) return null;
         left.delete(name);
         if (PRIMITIVES.has(value.type) || value.subtype === "null") continue;
         // Other scripts see the names of the scope they share.

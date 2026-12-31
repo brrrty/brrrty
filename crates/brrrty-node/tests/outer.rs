@@ -100,10 +100,16 @@ const CASES: &[(&str, bool)] = &[
 
 #[test]
 fn only_a_const_that_holds_a_primitive_is_a_constant() {
-    let Ok(_) = Command::new("node").arg("--version").output() else {
+    let Ok(version) = Command::new("node").arg("--version").output() else {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         return;
     };
+    // Node 20 and older give `undefined` for a `const` the code hasn't come to, so there a name
+    // that holds `undefined` isn't taken for a constant.
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let old = ["v18.", "v19.", "v20.", "v21."]
+        .iter()
+        .any(|v| version.starts_with(v));
     let dir = tempfile::tempdir().unwrap();
     let mut script = format!(
         "{START}{}\nimport {{ createRequire }} from \"node:module\";\nconst require = createRequire(import.meta.url);\nlet given;\nglobalThis.out = (f) => {{ given = f; }};\nconst got = [];\n",
@@ -120,7 +126,8 @@ fn only_a_const_that_holds_a_primitive_is_a_constant() {
             script.push_str(&format!(
                 "{load}(\"./c{i}.{ext}\");\ngot.push(helpersAround(given, new Map([[\"x\", new Set([\"value\"])]])) !== null);\n"
             ));
-            wanted.push((format!("{ext}: {text}"), *want));
+            let want = *want && !(old && text.starts_with("const x = undefined;"));
+            wanted.push((format!("{ext}: {text}"), want));
         }
     }
     script.push_str("console.log(JSON.stringify([got, \"__brrrtyFunction\" in globalThis]));\n");
