@@ -67,6 +67,8 @@ pub struct Engine {
     pub(crate) async_calls: std::collections::HashSet<String>,
     /// Those of `async_calls` that take a callback.
     pub(crate) callback_calls: std::collections::HashSet<String>,
+    /// See [`Engine::set_waits_everywhere`].
+    pub(crate) waits_everywhere: bool,
     pub(crate) globals: HashMap<String, Value>,
     /// The tags the config's shortcodes add.
     pub(crate) shortcodes: crate::parser::Shortcodes,
@@ -101,6 +103,7 @@ impl Engine {
             steady: Default::default(),
             async_calls: Default::default(),
             callback_calls: Default::default(),
+            waits_everywhere: false,
             globals: HashMap::new(),
             shortcodes: HashMap::new(),
             output_limit: OUTPUT_LIMIT,
@@ -178,6 +181,13 @@ impl Engine {
     /// site's `nunjucks` is older than 3.2.4.
     pub fn set_escape_backslash(&mut self, escape: bool) {
         self.escape_backslash = escape;
+    }
+
+    /// Whether an asynchronous call is waited for wherever it is, as 11ty does from
+    /// 4.0.0-alpha.9. Otherwise one in a macro, a `{% set %}` block or a file an `if` loads
+    /// cuts the output or is refused, as Nunjucks 3 doesn't wait there.
+    pub fn set_waits_everywhere(&mut self, waits: bool) {
+        self.waits_everywhere = waits;
     }
 
     /// Turns on 11ty's `setAsync` tag.

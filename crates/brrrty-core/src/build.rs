@@ -4878,6 +4878,7 @@ fn build_once(
     nunjucks.enable_set_async();
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
+    nunjucks.set_waits_everywhere(brrrty_js::eleventy_version(&root).nunjucks_waits_everywhere());
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();
@@ -7589,9 +7590,12 @@ fn build_once(
                             || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key)))
                     })
             };
-            let shown = changed
-                .iter()
-                .find(|(key, _)| (0..prepared.len()).any(|i| shows(i, key)));
+            let shown = changed.iter().find(|(key, _)| {
+                // A function may get the items from anywhere, a pagination over them say, so
+                // what it read of their data is told by the worker, not by the templates.
+                traps::item_vars_read(key.split('.').next().unwrap_or(key))
+                    || (0..prepared.len()).any(|i| shows(i, key))
+            });
             shown.map(|(_, why)| why.clone())
         });
     }
