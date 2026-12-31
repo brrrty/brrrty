@@ -17728,6 +17728,55 @@ fn js_collection_list_a_getter_gives_later_is_followed() {
     );
 }
 
+/// A callback Brrrty tries in several orders (`getAll()` beside a `.11ty.js` page) can't carry what
+/// it changed under a getter, so it is refused rather than leave the old value on the page. One
+/// that changes nothing builds, after a callback that did too.
+#[test]
+fn js_collection_getter_changed_by_a_callback_tried_in_orders_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let build = |d3: &str| {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  let n = 0;
+  c.addCollection("d1", () => ({{ get first() {{ return n; }} }}));
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", (col) => {{ {d3} return col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date); }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                (
+                    "src/x.11ty.js",
+                    "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+                ),
+                (
+                    "src/first.njk",
+                    "---\npermalink: /first.txt\n---\n{{ collections.d1.first }} {{ collections.d3 | length }}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let (t, o) = build("");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+        "5 2"
+    );
+    let (t, o) = build("n = 6;");
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a getter in collection `d1`"), "{out}");
+    assert!(!t.path().join("_site/first.txt").exists(), "{out}");
+}
+
 /// A getter that gives the same after the later callback, as a new value each time it is read
 /// too, builds.
 #[test]

@@ -1790,7 +1790,8 @@ function configRecorder() {
     }
     return lists;
   };
-  // The earlier collections whose lists were sorted since they were returned, as `[name, value]`.
+  // The earlier collections whose lists were sorted since they were returned, or whose getters
+  // give something else, as `[name, value]`.
   // Once sorted, a collection is sent with every later result: Brrrty may not have been able to
   // use the one that would have carried it. A `trial` call is one 11ty doesn't make, so it may
   // sort none (`last` is each list's order when a callback last returned).
@@ -1811,9 +1812,15 @@ function configRecorder() {
         was.sorted = true;
         was.last.set(list, list.slice());
       }
-      // 11ty runs a getter when a page reads it. A list it gives again is followed above.
+      // 11ty runs a getter when a page reads it, so what it gives now is sent, and watched from here.
       if (was.getters.some(gaveOther)) {
-        throw new Error(`this callback, or one before it, changed what a getter in collection \`${other}\` gives; 11ty runs the getter when a page reads it, and Brrrty only follows a sort or reverse of the list it gives: return the value itself instead of a getter`);
+        if (trial) {
+          throw new Error(`this callback, or one before it, changed what a getter in collection \`${other}\` gives, and its result may follow the order 11ty added the pages in`);
+        }
+        was.sorted = true;
+        was.getters = [];
+        was.lists = listsIn(was.value, was.getters);
+        was.last.clear();
       }
       if (was.sorted && !trial) out.push([other, was.value]);
     }
