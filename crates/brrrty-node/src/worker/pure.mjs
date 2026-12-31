@@ -906,7 +906,14 @@ const provenLate = new WeakSet();
 // Whether each of these names is, for this function, a constant around it, given how it uses them: then
 // the helpers among them, which have to be proven too, and null when one isn't. `helpersAround` of
 // outer.mjs, which main.mjs puts here. `top` is the function the proof is for.
-let outerHelpers = (_fn, _names, _top) => null;
+let outerHelpers = (_fn, _names, _top, _inside) => null;
+
+// The `Map` a function keeps in what it reads from files, and its text without the statement that does
+// (`keptAround` of kept.mjs, which main.mjs puts here), and what to do with it once all is proven.
+let outerKept = (_fn, _top) => null;
+let watchesKept = (_fn, _keeps) => {};
+// Whether that is worth asking: the text has what it takes.
+const mayKeepFiles = (fn) => ["readFileSync", ".has(", ".set("].every((s) => Function.prototype.toString.call(fn).includes(s));
 
 // The functions of `pureCache` that may be given a `Date`.
 const dateSafe = new WeakSet();
@@ -917,6 +924,11 @@ const readsOnly = new WeakSet();
 
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
+
+// Of the proven ones, those that keep what they read from files (see kept.mjs, which main.mjs puts
+// here), and whether something they kept isn't the same whatever the order of the calls.
+let keepsFiles = (_fn) => false;
+let keptUnsure = (_fn) => false;
 
 // Whether the site promised that `fn`'s result follows from its arguments. What `this` holds (the
 // page) isn't one of them, so a function that may read it is called every time all the same.
@@ -935,7 +947,8 @@ function touchesNoState(fn, args, proven) {
   if (args.some((a) => a !== null && (typeof a === "object" || typeof a === "function"))) return false;
   if (typeof fn !== "function") return false;
   // A transform runs in the worker's wrapper, which may hand it a Buffer the call before it left.
-  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn) === true;
+  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn) === true && !keepsFiles(fn.brrrtyUserFn);
+  if (keptUnsure(fn)) return false;
   const known = isPureFunction(fn);
   return known === UNPROVEN || provenLate.has(fn) ? proven : known;
 }
@@ -953,16 +966,28 @@ function isPureFunction(fn, prove = false) {
       const group = {};
       // The function, then the helpers it calls, and theirs.
       const all = new Set([fn]);
+      const keeps = [];
       known = true;
       for (const one of all) {
         const outer = new Map();
         let helpers = null;
-        if (!one.brrrtyUserFn && analyzePure(one, undefined, undefined, group, outer)) {
+        let kept = null;
+        if (!one.brrrtyUserFn && mayKeepFiles(one)) {
+          if (!prove) {
+            pureCache.set(fn, UNPROVEN);
+            return UNPROVEN;
+          }
+          kept = outerKept(one, fn);
+          if (kept !== null) keeps.push([one, kept]);
+        }
+        if (!one.brrrtyUserFn && analyzePure(one, kept?.src, undefined, group, outer)) {
+          // What it does with that `Map` is proven already.
+          if (kept !== null) outer.delete(kept.name);
           if (outer.size > 0 && !prove) {
             pureCache.set(fn, UNPROVEN);
             return UNPROVEN;
           }
-          helpers = outer.size === 0 ? [] : outerHelpers(one, outer, fn);
+          helpers = outer.size === 0 ? [] : outerHelpers(one, outer, fn, kept?.holder);
         }
         if (helpers === null) {
           known = false;
@@ -971,6 +996,13 @@ function isPureFunction(fn, prove = false) {
         for (const helper of helpers) all.add(helper);
       }
       if (known && prove) provenLate.add(fn);
+      if (known && keeps.length > 0) {
+        // The proof is for plain arguments alone, and those of its own calls: no `Date`, no list.
+        watchesKept(fn, keeps);
+        if (group.usesZone) timeZoneCounts = true;
+        pureCache.set(fn, known);
+        return known;
+      }
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;

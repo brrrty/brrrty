@@ -885,6 +885,7 @@ process.argv = [
 
 function note(p) {
   const file = pathGiven(p);
+  noteAsked(file);
   if (file === null) return;
   reads.add(file);
   if (!indexes.writing) indexes.touched.add(file);
@@ -916,6 +917,7 @@ function wrap(obj, name) {
     return original.call(this, p, ...rest);
   };
   Object.defineProperty(wrapped, "name", { value: original.name });
+  readsNoted.add(wrapped);
   obj[name] = wrapped;
 }
 
@@ -1448,7 +1450,9 @@ function pathHash(file) {
 // Only for the functions the config gave as it loaded, before there was a page. One made later may
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
-outerHelpers = (fn, names, top) => (handleOf.get(top) < configHandles ? helpersAround(fn, names) : null);
+outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
+outputFolder = () => resolvedConfig("directories").output;
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
@@ -11143,12 +11147,21 @@ function callFunction(req) {
   const run = sealed !== null ? (...a) => sealedCall.run(sealed, runOnce, ...a) : runOnce;
   const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
+  // What it kept from a file may not be what it would have kept in another order of the calls.
+  const unsettled = keepsFiles(fn) && (keptUnsure(fn) || args.some(isObject));
+  if (unsettled) {
+    S().stateFree = false;
+    noteConfigCall(req.handle);
+    // The last check may have left its calls out.
+    if (configChecked !== null) uncheckedCall ??= req.handle;
+  }
   if (follows) othersChanged();
   if (waited && given !== undefined) startsWait(given);
   const reply = (r) => {
     if (sealed !== null) sealed.over = true;
     // Others may have run beside it.
     if (waited && follows) codeRan++;
+    if (unsettled) r = { ...r, unsettled: true };
     if (unit === null) return callReply(r);
     if (given !== undefined) {
       const who = afterOwnCall(given, fn, waited);
@@ -11538,8 +11551,8 @@ function renderOver(req) {
 }
 
 function callReply(r) {
-  const { lent, took, resorted, outdated, mixed, changedGiven, noted } = r;
-  const lists = { took, resorted, outdated, mixed, changedGiven, noted };
+  const { lent, took, resorted, outdated, mixed, changedGiven, noted, unsettled } = r;
+  const lists = { took, resorted, outdated, mixed, changedGiven, noted, unsettled };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
   // Text, and asked for as it is (`raw`).
   if (r.okText === undefined) return { rawText: r.value, ...lists };
@@ -12284,7 +12297,10 @@ async function handle(req) {
         return { ok: reads === null || Array.isArray(reads) ? reads : { $o: Object.entries(reads) } };
       }
       // A transform runs once a page: there are no calls to save, and the check runs it again.
-      if (req.transform === true) return { ok: isPureFunction(getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle)) === true };
+      if (req.transform === true) {
+        const own = getHandle(req.handle).brrrtyUserFn ?? getHandle(req.handle);
+        return { ok: isPureFunction(own) === true && !keepsFiles(own) };
+      }
       if (isPureFunction(getHandle(req.handle), req.prove === true) === UNPROVEN) return { ok: UNPROVEN };
       if (takesDates(getHandle(req.handle))) return { ok: "dates" };
       if (looksUpVariable(getHandle(req.handle))) return { ok: "lookup" };
@@ -12329,7 +12345,9 @@ async function handle(req) {
       return returnedChanged();
     case "keptListsChange": {
       const lists = listsOfCalls();
-      const unchecked = needsCheckFor();
+      const changed = reliedChanged();
+      const relied = changed && `the file ${relFile(changed)} changed after a function had read and kept it`;
+      const unchecked = needsCheckFor() ?? (configChecked === null ? undefined : relied);
       // The pages' calls are over: what the `eleventy.after` handlers run is no page's.
       configChecked = null;
       uncheckedCall = null;
@@ -12338,6 +12356,7 @@ async function handle(req) {
       return {
         ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
         unchecked,
+        relied,
         called: [...configCalled],
         lists,
       };
@@ -12658,7 +12677,7 @@ function provenCall(req) {
   // What something left running did is found before the next call.
   if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
   const fn = handles[req.handle];
-  if (isPureFunction(fn) !== true) return false;
+  if (isPureFunction(fn) !== true || keepsFiles(fn)) return false;
   const args = [];
   let shared = false;
   for (const a of req.args) {
