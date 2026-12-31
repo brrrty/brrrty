@@ -273,7 +273,8 @@ fn a_shortcode_that_reads_items_is_refused_on_a_page_that_shows_the_length() {
 
 /// A page over `collections.post` that hands `list` to a filter that reads each item's `a`.
 fn refused_over_a_pagination(list: &str) {
-    let filter = "c.addFilter(\"as\", (l) => l.map((i) => [].concat(i.data.a).join()).join(\"/\"));";
+    let filter =
+        "c.addFilter(\"as\", (l) => l.map((i) => [].concat(i.data.a).join()).join(\"/\"));";
     let index = format!(
         "---
 pagination:
