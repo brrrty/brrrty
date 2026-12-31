@@ -2026,6 +2026,463 @@ fn an_unsorted_get_all_list_beside_a_javascript_template_is_warned_about() {
     assert!(!t.path().join("_site/list.json").exists(), "{out}");
 }
 
+/// A site with the config's `collections`, posts whose dates are the other way round than their names,
+/// and a `.11ty.js` template with `data`.
+fn beside_javascript(collections: &str, data: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let config = format!(
+        "module.exports = function (c) {{\n  {collections}\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
+    );
+    let js = format!("module.exports = {{ data: {{ {data} }}, render: () => 'x' }};\n");
+    let base = [
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config.as_str()),
+        ("src/x.11ty.js", js.as_str()),
+        (
+            "src/a.md",
+            "---\ntitle: A\ndate: 2024-01-03\ntopic: t\n---\n",
+        ),
+        (
+            "src/b.md",
+            "---\ntitle: B\ndate: 2024-01-02\ntopic: u\n---\n",
+        ),
+        (
+            "src/c.md",
+            "---\ntitle: C\ndate: 2024-01-01\ntopic: t\n---\n",
+        ),
+    ];
+    for (rel, body) in base.iter().chain(files) {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+/// Two collections made from `getAll()`, each with the same result in any order of the pages.
+const TOPICS_AND_SORTED: &str = "c.addCollection('topics', (api) => [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort());\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+
+/// A template with a page for each entry of the collection `of`, which shows `shown`.
+fn paginator(of: &str, shown: &str, more: &str) -> String {
+    format!(
+        "---\npagination:\n  data: collections.{of}\n  size: 1\n  alias: x\npermalink: /{of}/{{{{ {shown} }}}}.txt\n{more}---\n{{{{ {shown} }}}}"
+    )
+}
+
+/// Which of two collections 11ty makes first follows the order it adds their paginators in, so a
+/// callback may be given the pages of the other's paginator or not. Where those are in no list, or
+/// change nothing in the result, it is the same each time (#1673).
+#[test]
+fn a_result_is_written_when_the_pages_of_other_paginators_do_not_change_it() {
+    if !has_node() {
+        return;
+    }
+    let left_out = "eleventyExcludeFromCollections: true\n";
+    for (topics, sorted) in [
+        (left_out, left_out),
+        (left_out, ""),
+        ("", left_out),
+        ("", ""),
+    ] {
+        let what = format!("{topics:?} {sorted:?}");
+        let topics = paginator("topics", "x", topics);
+        let sorted = paginator("sorted", "x.data.title", sorted);
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(TOPICS_AND_SORTED, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(build.status.success(), "{what}: {out}");
+        for (file, body) in [
+            ("topics/t.txt", "t"),
+            ("topics/u.txt", "u"),
+            ("sorted/A.txt", "A"),
+            ("sorted/C.txt", "C"),
+        ] {
+            assert_eq!(
+                written(&t, file).as_deref(),
+                Some(body),
+                "{what} {file}: {out}"
+            );
+        }
+    }
+}
+
+/// A callback made later may write onto the pages the first one was given, and 11ty may also make it
+/// before that one. A result the write doesn't reach is taken; one that shows it is refused.
+#[test]
+fn a_result_beside_other_paginators_is_tried_with_what_a_later_callback_writes() {
+    if !has_node() {
+        return;
+    }
+    for (key, taken) in [("other", true), ("topic", false)] {
+        let config = format!(
+            "{TOPICS_AND_SORTED}\n  c.addCollection('written', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.{key} = 'w'; }}); return list; }});"
+        );
+        let topics = paginator("topics", "x", "");
+        let sorted = paginator("sorted", "x.data.title", "");
+        let written_by = paginator("written", "x.data.title", "");
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+            ("src/written.njk", &written_by),
+        ];
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let out = text(&brrrty(&t, &["build"]));
+        assert_eq!(!out.contains(REFUSED), taken, "{key}: {out}");
+        let page = written(&t, "topics/t.txt");
+        assert_eq!(page.as_deref(), taken.then_some("t"), "{key}: {out}");
+    }
+}
+
+/// What the later callback writes may be links to other pages, and the pages of a paginator are left
+/// out of some of the tries. The link to such a page is still the one that was written: no try has
+/// changed it.
+#[test]
+fn a_result_is_tried_without_pages_that_a_later_callback_linked_to() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{TOPICS_AND_SORTED}\n  c.addCollection('written', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = {{ pages: api.getFilteredByGlob('src/*.njk'), days: api.getFilteredByGlob('src/*.md').map((o) => o.data.day) }}; }}); return list; }});"
+    );
+    let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
+        (
+            "src/d.md",
+            "---\ntitle: D\ndate: 2024-01-04\nday: 2024-02-01\n---\n",
+        ),
+    ];
+    // With one that writes onto the first page there is, and is refused for it, and one whose result
+    // Brrrty can't take, the values sent before may be old from then on. The tries of the others don't
+    // read those: Brrrty does, to see whether what was written has changed.
+    let first = "c.addCollection('first', (api) => api.getAll().reduce((all, p) => { all[p.url] = p; return all; }));\n  c.addCollection('odd', (api) => Object.assign(api.getFilteredByGlob('src/a.md'), { more: [] }));";
+    for (more, passes) in [("", true), (first, false)] {
+        let t = beside_javascript(
+            &format!("{more}\n  {config}"),
+            "permalink: '/x.txt'",
+            &files,
+        );
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert_eq!(build.status.success(), passes, "{out}");
+        for (file, body) in [("topics/t.txt", "t"), ("sorted/A.txt", "A")] {
+            assert_eq!(written(&t, file).as_deref(), Some(body), "{file}: {out}");
+        }
+    }
+}
+
+/// A callback writes links and a date onto pages, and then another is refused for what it writes: all
+/// pages are sent to the worker again, and the links still hold the ones sent before. They are links to
+/// the same pages, so no later callback has changed them, be it called or tried (#1673).
+#[test]
+fn links_written_before_a_refused_callback_are_not_a_change_of_a_later_one() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{TOPICS_AND_SORTED}\n  c.addCollection('linked', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = api.getFilteredByGlob('src/c.md'); p.data.used = new Date(p.date.getTime()); }}); return list; }});\n  c.addCollection('first', (api) => api.getAll().reduce((all, p) => {{ all[p.url] = p; return all; }}));\n  c.addCollection('later', (api) => api.getFilteredByGlob('src/*.md').map((p) => p.data.title));"
+    );
+    let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let linked = paginator("linked", "x.data.others[0].data.title", "");
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/linked.njk", &linked),
+        (
+            "src/later.njk",
+            "---\neleventyExcludeFromCollections: true\npermalink: /later.txt\n---\n{{ collections.later | join }}",
+        ),
+    ];
+    let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(out.contains("collection `first` failed"), "{out}");
+    assert!(!out.contains("changes the data it is given"), "{out}");
+    for (file, body) in [
+        ("later.txt", "CBA"),
+        ("linked/C.txt", "C"),
+        ("sorted/A.txt", "A"),
+        ("topics/t.txt", "t"),
+    ] {
+        assert_eq!(written(&t, file).as_deref(), Some(body), "{file}: {out}");
+    }
+}
+
+/// A function that remembers its first answer gives that for every order Brrrty tries, so they all
+/// agree. So its callback isn't tried, and only that collection is refused, not the whole build.
+#[test]
+fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
+    if !has_node() {
+        return;
+    }
+    // Kept by the sorted titles, which are the same in any order; what it gives is in the first one's.
+    let config = format!(
+        "const memo = new Map();\n  const kept = (list) => {{ const key = [...list].sort().join(); if (!memo.has(key)) memo.set(key, list); return memo.get(key); }};\n  {TOPICS_AND_SORTED}\n  c.addCollection('first', (api) => [kept(api.getAll().map((p) => p.data.title).filter(Boolean))[0]]);"
+    );
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let first = paginator("first", "x", excluded);
+    // Tried in every order, and where the other paginator is listed with and without its page.
+    for listed in [excluded, ""] {
+        let sorted = paginator("sorted", "x.data.title", listed);
+        let files = [
+            ("src/first.njk", first.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{out}");
+        assert!(out.contains("collection `first` failed"), "{out}");
+        assert_eq!(written(&t, "first/A.txt"), None, "{out}");
+        assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+        assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
+    }
+}
+
+/// The first spelling of each topic, from a function that remembers its answer by the sorted topics.
+/// Every order Brrrty knows of gives the same topics, so all of them would agree, and be wrong. The
+/// function may keep what it is given, so the callback isn't tried, in the build or in the replay
+/// check, and only its collection is refused (#1673).
+#[test]
+fn a_callback_that_calls_a_function_which_remembers_is_not_tried() {
+    if !has_node() {
+        return;
+    }
+    let config = "const memo = new Map();\n  const kept = (list) => { const key = [...list].sort().join(); if (!memo.has(key)) memo.set(key, list); return memo.get(key); };\n  c.addCollection('spelled', (api) => { const by = new Map(); for (const s of kept(api.getAll().flatMap((p) => p.data.spelled || []))) if (!by.has(s.toLowerCase())) by.set(s.toLowerCase(), s); return [...by.values()].sort(); });\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+    let spelled = paginator("spelled", "x", "eleventyExcludeFromCollections: true\n");
+    let sorted = paginator("sorted", "x.data.title", "");
+    // Made after the pages of the other paginator, and before there are any.
+    for name in ["src/spelled.njk", "src/1.njk"] {
+        let files = [
+            (name, spelled.as_str()),
+            ("src/sorted.njk", &sorted),
+            ("src/d.md", "---\nspelled: [Law, Land]\n---\n"),
+            ("src/e.md", "---\nspelled: [law]\n---\n"),
+        ];
+        let t = beside_javascript(config, "permalink: '/x.txt'", &files);
+        let build = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .env_remove("BRRRTY_NODE")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        let out = text(&build);
+        assert!(out.contains("collection `spelled` failed"), "{out}");
+        assert!(!out.contains("collection spelled tried in"), "{out}");
+        assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+        assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
+        assert_eq!(written(&t, "spelled/Law.txt"), None, "{out}");
+    }
+}
+
+/// Topics by how many pages have them. The try that gives pages more than once gives all of them
+/// equally often: with only some, the counts change, and a result that is certain looks as if it
+/// followed the order (#1673).
+#[test]
+fn a_result_that_counts_pages_beside_other_paginators_is_written() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addCollection('counted', (api) => { const n = new Map(); api.getAll().forEach((p) => p.data.topic && n.set(p.data.topic, (n.get(p.data.topic) ?? 0) + 1)); return [...n].sort(([a, i], [b, j]) => j - i || a.localeCompare(b)).map(([t], i) => `${i}${t}`); });\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let counted = paginator("counted", "x", excluded);
+    let sorted = paginator("sorted", "x.data.title", "");
+    // `t` and `u` have two pages each, `w` and `v` one, wherever in the list these are.
+    let files = [
+        ("src/counted.njk", counted.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/d.md", "---\ntopic: u\n---\n"),
+        ("src/e.md", "---\ntopic: v\n---\n"),
+        ("src/f.md", "---\ntopic: w\n---\n"),
+    ];
+    let t = beside_javascript(config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    for page in ["0t", "1u", "2v", "3w"] {
+        let file = format!("counted/{page}.txt");
+        assert_eq!(written(&t, &file).as_deref(), Some(page), "{out}");
+    }
+}
+
+/// 11ty makes one call, and Brrrty's tries may give the callback pages that call doesn't have. What a
+/// callback keeps of those must reach no page: one that may keep anything isn't tried so, and is
+/// refused as it was (#1673). The filter `known` tells what the config kept.
+#[test]
+fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
+    if !has_node() {
+        return;
+    }
+    let topics = "c.addCollection('topics', (api) => { KEEP return [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort(); });";
+    let sorted = "c.addCollection('sorted', (api) => { KEEP return api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)); });";
+    // Where it is kept, the callback that does, how, what the page shows of it, and what that would be
+    // with the pages of the tries.
+    let cases = [
+        // From the second try, made when the other paginator has its pages.
+        (
+            "const byPath = new Map();",
+            "sorted",
+            "api.getAll().forEach((p) => byPath.set(p.inputPath, p.url));",
+            "byPath.has('./src/topics.njk') ? 'yes' : 'no'",
+            "yes",
+        ),
+        (
+            "const seen = new Set();",
+            "sorted",
+            "api.getAll().forEach((p) => seen.add(p.inputPath));",
+            "[...seen].sort().join()",
+            "./src/a.md,./src/b.md,./src/c.md,./src/topics.njk,./src/x.11ty.js",
+        ),
+        // From a try with fewer pages.
+        (
+            "let least = Infinity;",
+            "topics",
+            "least = Math.min(least, api.getAll().length);",
+            "String(least)",
+            "4",
+        ),
+        // Where all code finds it.
+        (
+            "globalThis.least1673 = Infinity;",
+            "topics",
+            "globalThis.least1673 = Math.min(globalThis.least1673, api.getAll().length);",
+            "String(globalThis.least1673)",
+            "4",
+        ),
+        // By way of a function of the config's.
+        (
+            "let least = Infinity; const note = (n) => { least = Math.min(least, n); };",
+            "topics",
+            "note(api.getAll().length);",
+            "String(least)",
+            "4",
+        ),
+    ];
+    let topics_page = paginator("topics", "x", "");
+    let sorted_page = paginator("sorted", "x.data.title", "");
+    let files = [
+        ("src/topics.njk", topics_page.as_str()),
+        ("src/sorted.njk", &sorted_page),
+        (
+            "src/show.njk",
+            "---\neleventyExcludeFromCollections: true\npermalink: /show.txt\n---\n{{ 'x' | known }}",
+        ),
+    ];
+    for (declared, of, keep, shown, leak) in cases {
+        let kept_by = |name: &str, callback: &str| {
+            callback.replace("KEEP", if of == name { keep } else { "" })
+        };
+        let config = format!(
+            "{declared}\n  c.addFilter('known', () => {shown});\n  {}\n  {}",
+            kept_by("topics", topics),
+            kept_by("sorted", sorted)
+        );
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{keep}: {out}");
+        let page = if of == "topics" {
+            "topics/t.txt"
+        } else {
+            "sorted/A.txt"
+        };
+        assert_eq!(written(&t, page), None, "{keep}: {out}");
+        let show = written(&t, "show.txt");
+        assert_ne!(show.as_deref(), Some(leak), "{keep}: {out}");
+    }
+}
+
+/// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
+/// that only a tried result lets Brrrty build are refused instead, and the rest is written: once the check
+/// has the pages rendered one at a time, no result is taken that needs the other paginator's pages.
+#[test]
+fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "let last = '';\n  c.addFilter('kept', (list) => {{ const before = last; last = list.join(''); return before; }});\n  {TOPICS_AND_SORTED}"
+    );
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let page = |name: &str, list: &str| {
+        format!(
+            "---\n{excluded}permalink: /{name}.txt\nlayout: kept.njk\n---\n{{{{ collections.sorted.length }}}}{{{{ {list} | kept }}}}"
+        )
+    };
+    let (one, two) = (page("one", "['a', 'b']"), page("two", "['b', 'a']"));
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
+        (
+            "src/_includes/kept.njk",
+            "{{ content }}{{ ['c', page.url] | kept }}",
+        ),
+        ("src/one.njk", &one),
+        ("src/two.njk", &two),
+    ];
+    let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+    let build = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&build);
+    assert!(!build.status.success(), "{out}");
+    // Once, one page at a time, and that build doesn't take the result: there is no third one.
+    assert_eq!(out.matches("the build is made again").count(), 1, "{out}");
+    assert!(out.contains("collection `sorted` failed"), "{out}");
+    assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+    assert_eq!(written(&t, "one.txt"), None, "{out}");
+    assert_eq!(written(&t, "two.txt"), None, "{out}");
+}
+
+/// Where the paginator's page would be in the result, that changes with the order: whether Brrrty
+/// has the page by then (`topics` is made after `sorted.njk`) or not yet (`sorted` before
+/// `topics.njk`).
+#[test]
+fn a_result_that_holds_the_page_of_another_paginator_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (topics, sorted, refused, kept) in [
+        ("", "topic: v\n", "topics/t.txt", "sorted/A.txt"),
+        ("title: T\n", "", "sorted/A.txt", "topics/t.txt"),
+    ] {
+        let topics = paginator("topics", "x", topics);
+        let sorted = paginator("sorted", "x.data.title", sorted);
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(TOPICS_AND_SORTED, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{out}");
+        assert!(out.contains(REFUSED), "{out}");
+        assert_eq!(written(&t, refused), None, "{out}");
+        // The other is refused too where the refused one's paginator is in the lists: its pages
+        // can't be made.
+        if let Some(page) = written(&t, kept) {
+            assert_eq!(page.len(), 1, "{out}");
+        }
+    }
+}
+
 /// A callback that keeps what `getAll()` gave it and counts its calls. Brrrty tries it in more than
 /// one order to tell whether its list follows the order, and 11ty calls it once: what the other
 /// calls leave must not reach a later collection (#966).
