@@ -947,12 +947,14 @@ fn transforms_11ty_cannot_run_are_refused() {
         ),
         (
             "c.addPlugin(b, { transforms: [() => Buffer.from([255])] });",
-            "returns a Buffer",
+            "a Buffer that isn't valid UTF-8 text",
         ),
     ] {
         let (ok, out) = added_bundle_package(config);
         assert!(!ok, "{config}: {out}");
-        assert!(out.contains(expected), "{config}: {out}");
+        // The report wraps the reason wherever the temporary path's length puts it.
+        let words: Vec<&str> = out.split_whitespace().filter(|w| *w != "│").collect();
+        assert!(words.join(" ").contains(expected), "{config}: {out}");
     }
 }
 
