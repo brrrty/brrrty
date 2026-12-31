@@ -946,8 +946,8 @@ fn transforms_11ty_cannot_run_are_refused() {
             "no minifier",
         ),
         (
-            "c.addPlugin(b, { transforms: [() => Buffer.from([255])] });",
-            "a Buffer that isn't valid UTF-8 text",
+            "c.addPlugin(b, { transforms: [() => new Uint16Array(1)] });",
+            "a Uint16Array object",
         ),
     ] {
         let (ok, out) = added_bundle_package(config);
@@ -1811,4 +1811,69 @@ fn a_bundle_transform_may_return_a_buffer() {
         fs::read_to_string(out.join("grsX894sfv.css")).unwrap(),
         "é{}"
     );
+}
+
+/// What a bundle's `transforms` gives as bytes goes into the page as `String(bytes)`, and into the
+/// bundle's file as the bytes themselves, named by the hash of that same string. Empty bytes are
+/// truthy, so 11ty writes an empty file. Expected output is real 11ty 3.1.8's.
+#[test]
+fn a_bundle_transforms_bytes_differ_between_the_page_and_the_file() {
+    if !has_node() {
+        return;
+    }
+    let cases: [(&str, &str, &str, &[u8]); 6] = [
+        (
+            "(code) => new Uint8Array(Buffer.from(code))",
+            "99,123,125",
+            "SEoJ4tqDi9",
+            b"c{}",
+        ),
+        ("() => new Uint8Array(0)", "", "47DEQpj8HB", b""),
+        ("() => Buffer.from('')", "", "47DEQpj8HB", b""),
+        (
+            "(code) => Buffer.from('\\ufeffa{}')",
+            "\u{feff}a{}",
+            "UW4EHJxNlH",
+            "\u{feff}a{}".as_bytes(),
+        ),
+        (
+            "() => Buffer.from([97, 255, 98])",
+            "a\u{fffd}b",
+            "Ac4CQdKg5x",
+            b"a\xffb",
+        ),
+        (
+            "() => new Uint8Array([97, 255, 98])",
+            "97,255,98",
+            "_BFBqDQTdX",
+            b"a\xffb",
+        ),
+    ];
+    for (transform, page, hash, file) in cases {
+        let config = format!(
+            "module.exports = (c) => {{ c.addBundle(\"css\", {{ transforms: [{transform}] }}); }};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", &config),
+            ("package.json", "{}"),
+            (
+                "index.njk",
+                "{% css %}c{}{% endcss %}[{% getBundle \"css\" %}]<link href=\"{% getBundleFileUrl \"css\" %}\">\n",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{transform}: {}", text(&o));
+        let out = t.path().join("_site");
+        assert_eq!(
+            fs::read_to_string(out.join("index.html")).unwrap(),
+            format!("[{page}]<link href=\"/{hash}.css\">\n"),
+            "{transform}"
+        );
+        assert_eq!(
+            fs::read(out.join(format!("{hash}.css"))).unwrap(),
+            file,
+            "{transform}"
+        );
+    }
 }
