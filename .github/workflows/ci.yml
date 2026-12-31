@@ -63,6 +63,8 @@ jobs:
             js-templates-collections js-config-events js-config-path-prefix
             js-config-url-transform js-config-template-content
             js-config-passthrough-filter js-config-filter-class-instances
+      # What the worker reads from V8's inspector differs by Node version.
+      - run: cargo test -p brrrty-node --test outer
 
   oldest-rust:
     runs-on: ubuntu-latest
