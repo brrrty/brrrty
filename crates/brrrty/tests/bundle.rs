@@ -946,7 +946,7 @@ fn transforms_11ty_cannot_run_are_refused() {
             "no minifier",
         ),
         (
-            "c.addBundle('css', { transforms: [() => Buffer.from([255])] });",
+            "c.addPlugin(b, { transforms: [() => Buffer.from([255])] });",
             "a Buffer that isn't valid UTF-8 text",
         ),
     ] {
