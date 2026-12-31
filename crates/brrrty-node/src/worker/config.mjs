@@ -2587,11 +2587,17 @@ function configRecorder() {
   };
   // 11ty 3.1.8 `CodeManager.runTransforms`: each in turn, awaited, with the same `this`
   // (`page`, `type`, `buckets`), handed what the one before gave. The list is read at each call.
-  // 11ty joins what the last one gave into a string: a Buffer's text, a Uint8Array's `99,123`.
+  // Brrrty is told when the last one gave bytes (a Buffer or a Uint8Array): the page gets their
+  // string, a bundle's file the bytes. The reply is then `[string, bytes, whether it is a Buffer]`,
+  // a character a byte; a list is `[list]`, and anything else is itself (read by `bundle_code` in
+  // js_config.rs).
   const bundleTransforms = (list) => async function (content) {
     for (const transform of list) content = await transform.call(this, content);
-    if (Buffer.isBuffer(content)) return utf8Text(content);
-    return util.types.isUint8Array(content) ? String(content) : content;
+    if (util.types.isUint8Array(content)) {
+      const bytes = Buffer.from(content.buffer, content.byteOffset, content.byteLength);
+      return [String(content), bytes.toString("latin1"), Buffer.isBuffer(content)];
+    }
+    return Array.isArray(content) ? [content] : content;
   };
   // 11ty's bundle plugin: four options are read (in Rust); any other is recorded as unsupported.
   // 11ty keeps the lists of bundle 3 (`eleventyConfig.addBundle`, one manager a name, the first

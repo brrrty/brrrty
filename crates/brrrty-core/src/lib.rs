@@ -59,11 +59,11 @@ pub use filters::{register_nunjucks_filters, register_nunjucks_shortcodes};
 pub use frontmatter::split_front_matter;
 pub use js::js_truthy;
 pub use options::{
-    BuildOptions, BundleReads, BundleTransform, BundleTransformFn, Changed, CollectionError,
-    CollectionFailure, CollectionFn, CollectionInput, CollectionOutput, CollectionPage,
-    ConfigCollection, ConfigFilter, ConfigOptions, ContentMapFn, CustomExtension, DataFn,
-    DataRequest, DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine, FormatEngine,
-    FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
+    BuildOptions, BundleCode, BundleReads, BundleTransform, BundleTransformFn, Changed,
+    CollectionError, CollectionFailure, CollectionFn, CollectionInput, CollectionOutput,
+    CollectionPage, ConfigCollection, ConfigFilter, ConfigOptions, ContentMapFn, CustomExtension,
+    DataFn, DataRequest, DataRunner, DateParsingFn, EventsFn, FileReads, FilterEngine,
+    FormatEngine, FrontMatterDelimiters, FrontMatterExcerpt, ItemWrite, JsBundle, JsConfigFilter,
     JsConfigShortcode, JsConfigTransform, JsContent, JsContentMap, JsData, JsDataSource,
     JsDateParsing, JsEvents, JsFunctionStats, JsLateEvents, JsLiquid, JsLiquidShortcode,
     JsMarkdown, JsNjk, JsNode, JsNodeMissing, JsOptions, JsPosthtml, JsPosthtmlPlugin,

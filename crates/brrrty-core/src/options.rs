@@ -1222,9 +1222,22 @@ pub struct JsBundle {
 #[derive(Clone)]
 pub struct BundleTransform(pub std::sync::Arc<BundleTransformFn>);
 
-pub type BundleTransformFn = dyn Fn(&str, &brrrty_js::Value, brrrty_js::Value) -> Result<brrrty_js::Value, String>
-    + Send
-    + Sync;
+pub type BundleTransformFn =
+    dyn Fn(&str, &brrrty_js::Value, brrrty_js::Value) -> Result<BundleCode, String> + Send + Sync;
+
+/// What a bundle's `transforms` gave. 11ty joins it into the page as a string, but writes it to a
+/// bundle's file as it is, so the two are only told apart where the code is used.
+#[derive(Debug, Clone)]
+pub enum BundleCode {
+    Value(brrrty_js::Value),
+    /// A Buffer or a Uint8Array: `String(it)`, and its bytes.
+    Bytes {
+        string: String,
+        bytes: Vec<u8>,
+        /// 11ty names a Buffer's file by the hash of its bytes, a Uint8Array's by its string's.
+        buffer: bool,
+    },
+}
 
 impl std::fmt::Debug for BundleTransform {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
