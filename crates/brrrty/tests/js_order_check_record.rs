@@ -665,7 +665,7 @@ module.exports = (c) => {
         ("proj/parts/dot.txt", "dot"),
         ("proj/parts/made.txt", "new"),
         ("proj/a.njk", "{% write \"new\" %}a"),
-        ("proj/b.njk", "{% mark \"dot\" %}{% mark \"dot\" %}"),
+        ("proj/b.md", "{% mark \"dot\" %}{% mark \"dot\" %}"),
     ]);
     let build = || {
         let (ok, text) = s.run(s.command(&["build"]).env("BRRRTY_JS_PROOF_MS", "0"));
@@ -673,14 +673,14 @@ module.exports = (c) => {
         text
     };
     assert!(!build().contains(SKIPPED));
-    s.write("proj/b.njk", "{% mark \"dot\" %} edited");
+    s.write("proj/b.md", "{% mark \"dot\" %} edited");
     let text = build();
     assert!(text.contains(SKIPPED), "{text}");
-    s.write("proj/b.njk", "{% mark \"made\" %}");
+    s.write("proj/b.md", "{% mark \"made\" %}");
     let text = build();
     assert!(!text.contains(SKIPPED), "{text}");
     let page = fs::read_to_string(s.dir.path().join("proj/_site/b/index.html")).unwrap();
-    assert_eq!(page, "new");
+    assert_eq!(page.trim(), "<p>new</p>");
 }
 
 /// Whether the outer layout shows the same from a list the inner one sorted (#1167).
