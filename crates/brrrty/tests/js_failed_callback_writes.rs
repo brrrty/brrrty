@@ -1577,6 +1577,13 @@ const KEEPS_ITEMS: &str = r#"module.exports = (c) => {
   const listed = (api, name) => (lists[name] ??= api.getFilteredByGlob("src/p/*.md").sort((a, b) => a.date - b.date));
   c.addCollection("posts", (api) => listed(api, "p"));
   c.addCollection("again", (api) => listed(api, "p"));
+  c.addCollection("years", (api) => {
+    const years = {};
+    for (const p of listed(api, "p")) (years[p.data.page.date.getUTCFullYear()] ??= []).push(p);
+    return years;
+  });
+  c.addCollection("slugs", (api) => listed(api, "p").map((p) => p.data.origin.data.settings.iso.slug));
+  c.addCollection("numbered", (api) => listed(api, "p").map((p) => p.data.origin.data.settings.iso.number));
   const trails = {};
   c.addFilter("trail", (list, url) => {
     const known = trails[url];
@@ -1611,6 +1618,17 @@ fn a_page_given_items_a_function_kept_after_a_failed_callback_is_written() {
         ("c1.njk", "{% for p in collections.posts %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
         ("c2.njk", "{% for p in collections.again %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
     ]);
+    files.extend([
+        (
+            "c3.njk",
+            "{% for y, l in collections.years %}{% for p in l %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}{% endfor %}",
+        ),
+        (
+            "c4.njk",
+            "{% for s in collections.slugs %}[{{ s }}]{% endfor %}",
+        ),
+        ("n3.njk", "{{ collections.numbered | length }}"),
+    ]);
     let (page, out) = built_from(KEEPS_ITEMS, &files, &[]);
     let two = "[iso-100][iso-100]";
     assert_eq!(
@@ -1618,11 +1636,59 @@ fn a_page_given_items_a_function_kept_after_a_failed_callback_is_written() {
         Some(&*format!("{two}{two}")),
         "{out}"
     );
-    for name in ["t2", "t3", "c1", "c2"] {
+    for name in ["t2", "t3", "c1", "c2", "c3", "c4"] {
         assert_eq!(page(name).as_deref(), Some(two), "{name}: {out}");
     }
     // The key itself is still unknown, whoever reads it.
-    for name in ["n1", "n2"] {
+    for name in ["n1", "n2", "n3"] {
         assert_eq!(page(name), None, "{name}: {out}");
+    }
+}
+
+/// Items kept after one failed callback lack what the next one writes: nothing says so on them.
+#[test]
+fn an_item_kept_between_two_failed_callbacks_is_not_read() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let kept = [];
+  const fails = (name, set) => c.addCollection(name, (api) => {
+    const p = api.getFilteredByTag("post")[0];
+    set(p);
+    p.fn = () => 1;
+    return [];
+  });
+  fails("a", (p) => { p.data.first = 1; });
+  c.addCollection("b", (api) => { kept = api.getFilteredByTag("post"); return [kept.length]; });
+  fails("c", (p) => { p.data.second = 2; });
+  fails("d", (p) => { p.data.meta.n = 3; });
+  c.addFilter("kept", (x, key) => String(kept[0].data[key]));
+  c.addFilter("keptN", () => String(kept[0].data.meta.n));
+  c.addFilter("keptAgain", () => kept);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (page, out) = built_from(
+        config,
+        &[
+            ("k1.njk", "{{ 1 | kept('first') }}"),
+            ("k2.njk", "{{ 1 | kept('second') }}"),
+            ("k3.njk", "{{ 1 | keptN }}"),
+            (
+                "k4.njk",
+                "{% for p in 1 | keptAgain %}{{ p.data.second }},{{ p.data.meta.n }}{% endfor %}",
+            ),
+            URLS,
+        ],
+        &[],
+    );
+    assert!(page("y").is_some(), "{out}");
+    for (name, eleventy) in [("k1", "1"), ("k2", "2"), ("k3", "3"), ("k4", "2,3,0")] {
+        let got = page(name);
+        assert!(
+            got.as_deref().is_none_or(|got| got == eleventy),
+            "{name}: 11ty has {eleventy}, got {got:?}: {out}"
+        );
     }
 }
