@@ -60,6 +60,8 @@ function freshState() {
     imageOnly: false,
     // The files an `imagePass` was told aren't there, until it ends (see `fileMisses`).
     imageMisses: null,
+    // Where a large reply is kept, to name it when it comes again (see `frame`).
+    slot: undefined,
     wrote: false,
     // What it wrote to, `null` for something that isn't known (see `wroteTo`).
     writes: new Set(),
@@ -240,7 +242,8 @@ function writeOut(bytes) {
 
 // From how many characters on a reply is large.
 const LARGE_REPLY = 4096;
-// The last large reply of each computed function, by its handle.
+// The last large reply of each slot: a computed function's is its handle, a custom string's its
+// own (`stringSlot`).
 const lastLarge = new Map();
 
 // A reply whose `ok` is the text `raw`, which goes after the rest of it as it is (`<rest>&<raw>`
@@ -263,8 +266,6 @@ function frameRaw(kind, id, rest, clock, raw) {
 // id, and the clock and random values it read); the body is the rest, so
 // the replay check compares bodies as text.
 function frame(kind, id, obj, clock, slot) {
-  // A value already encoded as JSON text goes in as it is.
-  let json;
   if (obj.rawText !== undefined) {
     const { rawText, ...rest } = obj;
     if (rawText.length >= LARGE_REPLY) {
@@ -273,27 +274,29 @@ function frame(kind, id, obj, clock, slot) {
     }
     obj = { ...rest, okText: JSON.stringify(rawText) };
   }
-  if (obj.okText !== undefined) {
-    const { okText, ...rest } = obj;
-    const head = JSON.stringify(rest);
-    json = head === "{}" ? `{"ok":${okText}}` : `${head.slice(0, -1)},"ok":${okText}}`;
-  } else {
-    json = JSON.stringify(obj);
-  }
+  // A value already encoded as JSON text goes in as it is.
+  const { okText = "", ...rest } = obj;
+  const head = JSON.stringify(rest);
   const clockText = clock && clock.length ? JSON.stringify(clock) : "";
   // A large reply is kept, and named (`=slot`) where it comes again: a computed function that
-  // describes the whole site (a graph, a file tree) gives the same on every page.
+  // describes the whole site (a graph, a file tree) gives the same on every page, and so does a
+  // stylesheet each page prints with `renderFile`. Its parts are compared, not put together for it.
+  const large = head.length + okText.length >= LARGE_REPLY;
+  const last = slot !== undefined && large ? lastLarge.get(slot) : undefined;
+  let json = "";
   let size = null;
-  const large = json.length >= LARGE_REPLY;
-  if (slot !== undefined && large && lastLarge.get(slot) === json) {
-    json = "";
+  let body = null;
+  if (last !== undefined && last.okText === okText && last.head === head) {
     size = `=${slot}`;
-  }
-  // The length in bytes takes as long to find as the bytes do to make: those are made once.
-  const body = large && size === null ? Buffer.from(json, "utf8") : null;
-  if (slot !== undefined && body !== null) {
-    lastLarge.set(slot, json);
-    size = `${body.length}+${slot}`;
+  } else {
+    if (okText === "") json = head;
+    else json = head === "{}" ? `{"ok":${okText}}` : `${head.slice(0, -1)},"ok":${okText}}`;
+    // The length in bytes takes as long to find as the bytes do to make: those are made once.
+    if (large) body = Buffer.from(json, "utf8");
+    if (slot !== undefined && large) {
+      lastLarge.set(slot, { head, okText });
+      size = `${body.length}+${slot}`;
+    }
   }
   // A question goes at once: the worker waits for its answer.
   out(
@@ -8868,6 +8871,15 @@ async function runCustomInit(entry) {
 
 // The instances `renderString` made, by extension, file and string.
 const customStrings = new Map();
+// The slots their large replies are kept in (see `frame`): above every handle. One rendered once,
+// as a page's own content is, has none: its text would be kept for nothing.
+const STRING_SLOTS = 2 ** 31;
+let stringSlots = 0;
+function stringSlot(t) {
+  t.renders = (t.renders ?? 0) + 1;
+  if (t.renders === 2) t.slot = STRING_SLOTS + stringSlots++;
+  return t.slot;
+}
 
 // What an aliased file's module made: once per file, by the replay check's preload when it
 // ran (in the reordered order) or by the first load or render.
@@ -9470,8 +9482,15 @@ async function renderWith(t, data, first, scope, follows) {
   if (failed) return failed;
   let text;
   try {
-    const encoded = encodeValue(unwrapProxy(value), register);
-    text = JSON.stringify(isBuffer ? { $b: encoded } : encoded);
+    // Writing a long text as JSON takes most of a call that gives it again: that is kept with it.
+    const again = typeof value === "string" && !isBuffer && t.slot !== undefined;
+    if (again && t.gave?.value === value) {
+      text = t.gave.text;
+    } else {
+      const encoded = encodeValue(unwrapProxy(value), register);
+      text = JSON.stringify(isBuffer ? { $b: encoded } : encoded);
+      if (again) t.gave = text.length >= LARGE_REPLY ? { value, text } : undefined;
+    }
   } catch (e) {
     if (e && e.brrrtyRefusal) return { refused: `${describeRender(inst)} returns something that ${e.brrrtyRefusal}` };
     throw e;
@@ -12355,6 +12374,7 @@ async function handle(req) {
         t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }
+      S().slot = stringSlot(t);
       const data = fromWire(req.data);
       for (const [k, why] of req.traps || []) trapKey(data, k, why);
       // A copy of the data (`{ ...d }`) reads every key and never looks inside, so
@@ -12793,6 +12813,7 @@ function beginRequest(req, overlapped) {
   s.imagePass = false;
   s.imageOnly = false;
   s.imageMisses = null;
+  s.slot = undefined;
   s.pageOwner = null;
   s.reached = new WeakSet();
   if (sentMayBeOld) {
@@ -12897,7 +12918,7 @@ function finishRequest(req, run, reply) {
     s.imageMisses = null;
   }
   run.sent = true;
-  frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : undefined);
+  frame(kind, req.id, reply, clock, req.op === "pageCall" ? req.handle : s.slot);
   if (afterReply !== null) {
     const after = afterReply;
     afterReply = null;
