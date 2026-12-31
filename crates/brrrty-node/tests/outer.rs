@@ -24,7 +24,6 @@ const CASES: &[(&str, bool)] = &[
     ("const x = 'a'; out((u) => u + x);", true),
     ("const x = 1, y = 2; out((u) => u + x);", true),
     ("const x = null; out((u) => u + x);", true),
-    ("const x = undefined; out((u) => u + x);", true),
     ("const { a: x } = { a: 'a' }; out((u) => u + x);", true),
     (
         "const { b: [, x = 3] } = { b: [] }; out((u) => u + x);",
@@ -85,11 +84,6 @@ const CASES: &[(&str, bool)] = &[
     ("const x = { a: 1 }; out((u) => u + x);", false),
     ("const x = ['a']; out((u) => u + x);", false),
     ("const x = () => 1; out((u) => u + x);", false),
-    // one that has no value yet
-    (
-        "try { out((u) => u + x); throw 1; const x = {}; } catch {}",
-        false,
-    ),
     // one of no file
     (
         "const x = 'a'; out(new Function('x', 'return (u) => u + x')('b'));",
@@ -98,14 +92,127 @@ const CASES: &[(&str, bool)] = &[
     ("const x = 'a'; out(((u) => u + x).bind(null));", false),
 ];
 
+/// Files whose `x` holds `undefined`, or nothing yet. Node 21 and older don't tell those apart, so
+/// there it is a constant only where its declaration is certain to have run: the last column.
+const UNDEFINED: &[(&str, bool, bool)] = &[
+    // the function is made after the declaration
+    ("const x = undefined; out((u) => u + x);", true, true),
+    ("const { x } = {}; out((u) => u + x);", true, true),
+    (
+        "const { x } = {}; const f = (c) => { c((u) => u + x); }; f(out);",
+        true,
+        true,
+    ),
+    (
+        "const { x } = {}; { function f(u) { return u + x; } out(f); }",
+        true,
+        true,
+    ),
+    (
+        "for (const x of [undefined]) out((u) => u + x);",
+        true,
+        true,
+    ),
+    (
+        "try { const x = undefined; out((u) => u + x); throw 1; } catch {}",
+        true,
+        true,
+    ),
+    // a function declaration that nothing names before the declaration
+    (
+        "const { x } = {}; function f(c) { c((u) => u + x); } f(out);",
+        true,
+        true,
+    ),
+    (
+        "function f(u) { return u + x; } const { x } = {}; out(f);",
+        true,
+        true,
+    ),
+    (
+        "function g(c) { const { x } = {}; c(f); function f(u) { return u + x; } } g(out);",
+        true,
+        true,
+    ),
+    (
+        "import \"node:fs\"; const { x } = {}; out(f); function f(u) { return u + x; }",
+        true,
+        true,
+    ),
+    // a file it imports could import it back, and have the function before its code runs
+    (
+        "import \"./c0.mjs\"; const { x } = {}; out(f); function f(u) { return u + x; }",
+        true,
+        false,
+    ),
+    // named before it, though nothing goes wrong
+    (
+        "const l = [f]; const { x } = {}; out(l[0]); function f(u) { return u + x; }",
+        true,
+        false,
+    ),
+    // made before it, though nothing goes wrong
+    (
+        "const f = (u) => u + x; const x = undefined; out(f);",
+        true,
+        false,
+    ),
+    // the code never came to it
+    (
+        "try { out((u) => u + x); throw 1; const x = {}; } catch {}",
+        false,
+        false,
+    ),
+    (
+        "try { out(f); throw 1; const x = {}; function f(u) { return u + x; } } catch {}",
+        false,
+        false,
+    ),
+    (
+        "try { function f(u) { return u + x; } throw 1; const x = {}; } catch { out(f); }",
+        false,
+        false,
+    ),
+    (
+        "function g() { out(f); return; const x = {}; function f(u) { return u + x; } } g();",
+        false,
+        false,
+    ),
+    (
+        "function g() { h(); return; const x = {}; function h() { out((u) => u + x); } } g();",
+        false,
+        false,
+    ),
+    (
+        "switch (1) { case 0: const x = {}; case 1: out((u) => u + x); }",
+        false,
+        false,
+    ),
+    (
+        "try { const x = (out((u) => u + x), null.a); } catch {}",
+        false,
+        false,
+    ),
+    (
+        "try { const { a = out((u) => u + x), x = null.a } = {}; } catch {}",
+        false,
+        false,
+    ),
+    (
+        "try { for (const x of [out((u) => u + x), null.a]) { } } catch {}",
+        false,
+        false,
+    ),
+    // not a `const`
+    ("let x; out((u) => u + x);", false, false),
+];
+
 #[test]
 fn only_a_const_that_holds_a_primitive_is_a_constant() {
     let Ok(version) = Command::new("node").arg("--version").output() else {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         return;
     };
-    // Node 20 and older give `undefined` for a `const` the code hasn't come to, so there a name
-    // that holds `undefined` isn't taken for a constant.
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
     let old = ["v18.", "v19.", "v20.", "v21."]
         .iter()
@@ -117,16 +224,23 @@ fn only_a_const_that_holds_a_primitive_is_a_constant() {
     );
     // Each as CommonJS, and as an ES module where that is strict enough to load it.
     let mut wanted = Vec::new();
-    for (i, (text, want)) in CASES.iter().enumerate() {
+    let cases = CASES.iter().copied().chain(
+        UNDEFINED
+            .iter()
+            .map(|&(text, want, on_old)| (text, if old { on_old } else { want })),
+    );
+    for (i, (text, want)) in cases.enumerate() {
         for (ext, load) in [("cjs", "require"), ("mjs", "await import")] {
-            if ext == "mjs" && (text.contains("with (") || text.contains("eval(")) {
+            let sloppy = ["with (", "eval(", "catch { out(f)"];
+            if ext == "mjs" && sloppy.iter().any(|s| text.contains(s))
+                || ext == "cjs" && text.starts_with("import")
+            {
                 continue;
             }
             std::fs::write(dir.path().join(format!("c{i}.{ext}")), text).unwrap();
             script.push_str(&format!(
                 "{load}(\"./c{i}.{ext}\");\ngot.push(helpersAround(given, new Map([[\"x\", new Set([\"value\"])]])) !== null);\n"
             ));
-            let want = *want && !(old && text.starts_with("const x = undefined;"));
             wanted.push((format!("{ext}: {text}"), want));
         }
     }

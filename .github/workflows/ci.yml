@@ -65,6 +65,8 @@ jobs:
             js-config-passthrough-filter js-config-filter-class-instances
       # What the worker reads from V8's inspector differs by Node version.
       - run: cargo test -p brrrty-node --test outer
+      # How often a filter is called rests on that too.
+      - run: cargo test -p brrrty --test js_quick_calls
 
   oldest-rust:
     runs-on: ubuntu-latest
