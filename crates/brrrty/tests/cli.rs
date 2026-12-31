@@ -1410,3 +1410,36 @@ fn a_feed_template_of_the_sites_own_can_call_render_transforms() {
         );
     }
 }
+
+/// 11ty's `TemplateFileSlug` means to drop a leading `./` with `^.\/`, so the dot takes any one
+/// UTF-16 unit: a top folder with such a name is not in `filePathStem` or an index's `fileSlug`.
+#[test]
+fn a_one_character_top_folder_is_not_in_file_path_stem_or_file_slug() {
+    let shown = "{{ page.filePathStem }} {{ page.fileSlug }}|\n";
+    let cases = [
+        ("p/a", "/a a|"),
+        ("p/index", "/index |"),
+        ("p/deep/b", "/deep/b b|"),
+        ("posts/p/c", "/posts/p/c c|"),
+        ("pp/index", "/pp/index pp|"),
+        ("é/e", "/e e|"),
+        // Two UTF-16 units, so the folder stays.
+        ("𝕏/d", "/𝕏/d d|"),
+    ];
+    let files: Vec<(String, &str)> = cases
+        .iter()
+        .map(|(name, _)| (format!("src/{name}.njk"), shown))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, b)| (f.as_str(), *b)).collect();
+    let dir = site(&files);
+    let out = run_in(dir.path(), &["build", "--input", "src"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    for (name, expected) in cases {
+        let page = match name.strip_suffix("/index") {
+            Some(folder) => format!("_site/{folder}/index.html"),
+            None => format!("_site/{name}/index.html"),
+        };
+        let text = std::fs::read_to_string(dir.path().join(page)).unwrap();
+        assert_eq!(text.trim(), expected, "{name}");
+    }
+}

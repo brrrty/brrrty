@@ -1,5 +1,6 @@
 //! A discovered template file: its slug, date, data, and body.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -79,9 +80,28 @@ fn strip_date(name: &str) -> &str {
         .map_or(name, |m| m.as_str())
 }
 
+/// The folders of `rel_to_input` that 11ty's `TemplateFileSlug` sees. It means to drop a leading
+/// `./` with `replace(/^.\//, "")`, and the unescaped dot takes any one UTF-16 unit but a line
+/// terminator, so a top folder with such a name goes too.
+fn slug_dirs(rel_to_input: &Path) -> impl Iterator<Item = Cow<'_, str>> {
+    let dropped = |name: &str| {
+        let mut chars = name.chars();
+        matches!((chars.next(), chars.next()), (Some(c), None)
+            if c.len_utf16() == 1 && !matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+    };
+    rel_to_input
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|c| c.as_os_str().to_string_lossy())
+        .enumerate()
+        .filter(move |(i, name)| *i > 0 || !dropped(name))
+        .map(|(_, name)| name)
+}
+
 /// The slug of a file like 11ty: its stem with everything up to and including the first
 /// `YYYY-MM-DD-` removed, or the parent folder name (same strip) for `index.*` files
-/// (`""` at the input root).
+/// (`""` at the input root, or in a folder [`slug_dirs`] drops).
 pub fn file_slug(rel_to_input: &Path) -> String {
     file_slug_of(rel_to_input, &[])
 }
@@ -91,12 +111,9 @@ pub fn file_slug_of(rel_to_input: &Path, custom: &[CustomExtension]) -> String {
     let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
     let stem = strip_date(&stem);
     if stem == "index" {
-        return rel_to_input
-            .parent()
-            .and_then(Path::file_name)
-            .map_or_else(String::new, |n| {
-                strip_date(&n.to_string_lossy()).to_string()
-            });
+        return slug_dirs(rel_to_input)
+            .last()
+            .map_or_else(String::new, |n| strip_date(&n).to_string());
     }
     stem.to_string()
 }
@@ -110,12 +127,7 @@ pub fn file_path_stem(rel_to_input: &Path) -> String {
 
 /// [`file_path_stem`] under a config that added the extensions `custom`.
 pub fn file_path_stem_of(rel_to_input: &Path, custom: &[CustomExtension]) -> String {
-    let mut parts: Vec<String> = rel_to_input
-        .parent()
-        .into_iter()
-        .flat_map(|p| p.components())
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
+    let mut parts: Vec<String> = slug_dirs(rel_to_input).map(Cow::into_owned).collect();
     let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
     parts.push(strip_date(&stem).to_string());
     format!("/{}", parts.join("/"))
