@@ -273,8 +273,10 @@ fn take_own_writes(v: &mut Value) -> Vec<OwnWrite> {
                     value: value.clone(),
                     listed: *listed,
                 }),
+                // value-wildcard-ok: the worker sends no other shape.
                 _ => None,
             },
+            // value-wildcard-ok: the worker sends no other shape.
             _ => None,
         })
         .collect();
