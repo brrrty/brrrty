@@ -2026,6 +2026,125 @@ fn an_unsorted_get_all_list_beside_a_javascript_template_is_warned_about() {
     assert!(!t.path().join("_site/list.json").exists(), "{out}");
 }
 
+/// A site with the config's `collections`, posts whose dates are the other way round than their names,
+/// and a `.11ty.js` template with `data`.
+fn beside_javascript(collections: &str, data: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let config = format!(
+        "module.exports = function (c) {{\n  {collections}\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
+    );
+    let js = format!("module.exports = {{ data: {{ {data} }}, render: () => 'x' }};\n");
+    let base = [
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.js", config.as_str()),
+        ("src/x.11ty.js", js.as_str()),
+        (
+            "src/a.md",
+            "---\ntitle: A\ndate: 2024-01-03\ntopic: t\n---\n",
+        ),
+        (
+            "src/b.md",
+            "---\ntitle: B\ndate: 2024-01-02\ntopic: u\n---\n",
+        ),
+        (
+            "src/c.md",
+            "---\ntitle: C\ndate: 2024-01-01\ntopic: t\n---\n",
+        ),
+    ];
+    for (rel, body) in base.iter().chain(files) {
+        let p = t.path().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+    t
+}
+
+/// Two collections made from `getAll()`, each with the same result in any order of the pages.
+const TOPICS_AND_SORTED: &str = "c.addCollection('topics', (api) => [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort());\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+
+/// A template with a page for each entry of the collection `of`, which shows `shown`.
+fn paginator(of: &str, shown: &str, more: &str) -> String {
+    format!(
+        "---\npagination:\n  data: collections.{of}\n  size: 1\n  alias: x\npermalink: /{of}/{{{{ {shown} }}}}.txt\n{more}---\n{{{{ {shown} }}}}"
+    )
+}
+
+/// Which of two collections 11ty makes first follows the order it adds their paginators in, so a
+/// callback may be given the pages of the other's paginator or not. Where those are in no list, or
+/// change nothing in the result, it is the same each time (#1673).
+#[test]
+fn a_result_is_written_when_the_pages_of_other_paginators_do_not_change_it() {
+    if !has_node() {
+        return;
+    }
+    let left_out = "eleventyExcludeFromCollections: true\n";
+    for (topics, sorted) in [
+        (left_out, left_out),
+        (left_out, ""),
+        ("", left_out),
+        ("", ""),
+    ] {
+        let what = format!("{topics:?} {sorted:?}");
+        let topics = paginator("topics", "x", topics);
+        let sorted = paginator("sorted", "x.data.title", sorted);
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(TOPICS_AND_SORTED, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(build.status.success(), "{what}: {out}");
+        for (file, body) in [
+            ("topics/t.txt", "t"),
+            ("topics/u.txt", "u"),
+            ("sorted/A.txt", "A"),
+            ("sorted/C.txt", "C"),
+        ] {
+            assert_eq!(
+                written(&t, file).as_deref(),
+                Some(body),
+                "{what} {file}: {out}"
+            );
+        }
+    }
+}
+
+/// Where the paginator's page would be in the result, that changes with the order: whether Brrrty
+/// has the page by then (`topics` is made after `sorted.njk`) or not yet (`sorted` before
+/// `topics.njk`).
+#[test]
+fn a_result_that_holds_the_page_of_another_paginator_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (topics, sorted, refused, kept) in [
+        ("", "topic: v\n", "topics/t.txt", "sorted/A.txt"),
+        ("title: T\n", "", "sorted/A.txt", "topics/t.txt"),
+    ] {
+        let topics = paginator("topics", "x", topics);
+        let sorted = paginator("sorted", "x.data.title", sorted);
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(TOPICS_AND_SORTED, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{out}");
+        assert!(out.contains(REFUSED), "{out}");
+        assert_eq!(written(&t, refused), None, "{out}");
+        // The other is refused too where the refused one's paginator is in the lists: its pages
+        // can't be made.
+        if let Some(page) = written(&t, kept) {
+            assert_eq!(page.len(), 1, "{out}");
+        }
+    }
+}
+
 /// A callback that keeps what `getAll()` gave it and counts its calls. Brrrty tries it in more than
 /// one order to tell whether its list follows the order, and 11ty calls it once: what the other
 /// calls leave must not reach a later collection (#966).
