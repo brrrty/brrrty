@@ -313,6 +313,32 @@ mod tests {
         assert!(m("a]", "a]"));
     }
 
+    /// minimatch writes a held `*`, `?`, `+`, `@` or `!` after a `]` or `|`
+    /// that follows it, so these match other files than they seem to.
+    #[test]
+    fn a_bracket_or_bar_after_a_held_character_is_refused() {
+        for glob in [
+            "*]", "?]", "+]*", "@]*", "a!]*", "*|", "?|", "+|*", "@|*", "a/**]", "[a]*]",
+            "[a-c]*|", "{*,b}]", "*{],b}",
+        ] {
+            assert!(Glob::new(glob).is_err(), "{glob:?}");
+        }
+        for glob in [
+            "a]",
+            "a|",
+            "*a]",
+            "[*]]",
+            "[?]|",
+            "*/]",
+            "[a]]",
+            "[[:alpha:]]",
+            "*[|]",
+            "]*",
+        ] {
+            assert!(Glob::new(glob).is_ok(), "{glob:?}");
+        }
+    }
+
     #[test]
     fn what_is_not_read_is_refused() {
         for glob in [
