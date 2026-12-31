@@ -22,6 +22,17 @@ fn build_config(
     keys: &str,
     post: &str,
 ) -> Option<Result<[String; 4], String>> {
+    build_site(data_files, keys, post, "liquid", &[])
+}
+
+/// [`build_config`] with `markdown` as the engine of the posts and `more` files.
+fn build_site(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+    markdown: &str,
+    more: &[(&str, &str)],
+) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -32,7 +43,7 @@ fn build_config(
         "module.exports = (c) => {{
   let last;
   {keys}
-  return {{ dir: {{ input: \"src\" }} }};
+  return {{ dir: {{ input: \"src\" }}, markdownTemplateEngine: \"{markdown}\" }};
 }};
 "
     );
@@ -54,6 +65,7 @@ fn build_config(
             format!("---\ndate: 2020-01-0{day}\n---\n{post}\n"),
         )
     }));
+    files.extend(more.iter().map(|(p, t)| (p.to_string(), t.to_string())));
     for (rel, body) in files {
         let p = t.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -232,4 +244,59 @@ fn a_copy_of_the_list_is_built() {
         };
         assert_eq!(built.unwrap(), ["a1", "a1,a2", "a1,a2,b1", ALL]);
     }
+}
+
+/// Refused: real 11ty 3.1.8 shows the whole list (probes `r1539b-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52811712431).
+fn refused_for_reading_items(keys: &str, post: &str, more: &[(&str, &str)]) {
+    let keys = keeps("", "list") + "\n  " + keys;
+    match build_site(ONE, &keys, post, "njk", more) {
+        Some(Ok(pages)) => panic!("built: {pages:?}"),
+        Some(Err(err)) => assert!(err.contains("changes it later"), "{err}"),
+        None => {}
+    }
+}
+
+const FIRST: &str = "c.addShortcode(\"first\", function () {
+    return String(this.ctx.collections.post[0].data.a);
+  });";
+
+#[test]
+fn a_shortcode_that_reads_a_collection_items_data_is_refused() {
+    refused_for_reading_items(FIRST, "{% first %}", &[]);
+}
+
+#[test]
+fn a_shortcode_that_reads_items_is_refused_on_a_page_that_shows_the_length() {
+    refused_for_reading_items(FIRST, "{{ collections.post.length }}{% first %}", &[]);
+}
+
+/// A page over `collections.post` that hands `list` to a filter that reads each item's `a`.
+fn refused_over_a_pagination(list: &str) {
+    let filter =
+        "c.addFilter(\"as\", (l) => l.map((i) => [].concat(i.data.a).join()).join(\"/\"));";
+    let index = format!(
+        "---
+pagination:
+  data: collections.post
+  size: 2
+  alias: posts
+permalink: \"/idx-{{{{ pagination.pageNumber }}}}/\"
+tags: other
+eleventyExcludeFromCollections: true
+---
+{{{{ {list} | as }}}}
+"
+    );
+    refused_for_reading_items(filter, "x", &[("src/idx.njk", &index)]);
+}
+
+#[test]
+fn a_filter_over_a_pagination_alias_of_a_collection_is_refused() {
+    refused_over_a_pagination("posts");
+}
+
+#[test]
+fn a_filter_over_the_items_of_a_pagination_is_refused() {
+    refused_over_a_pagination("pagination.items");
 }

@@ -7589,9 +7589,12 @@ fn build_once(
                             || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key)))
                     })
             };
-            let shown = changed
-                .iter()
-                .find(|(key, _)| (0..prepared.len()).any(|i| shows(i, key)));
+            let shown = changed.iter().find(|(key, _)| {
+                // A function may get the items from anywhere, a pagination over them say, so
+                // what it read of their data is told by the worker, not by the templates.
+                traps::item_vars_read(key.split('.').next().unwrap_or(key))
+                    || (0..prepared.len()).any(|i| shows(i, key))
+            });
             shown.map(|(_, why)| why.clone())
         });
     }
