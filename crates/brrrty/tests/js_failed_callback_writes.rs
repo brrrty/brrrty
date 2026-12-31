@@ -1745,6 +1745,13 @@ fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written()
   };
   c.addCollection("isos", (api) => statistics(api));"#,
         &[
+            // Another object has text under the name of one on the way to the key.
+            (
+                "_data/eleventyComputed.js",
+                "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { dates: { iso: \"2020\" }, settings: { iso: { slug: \"iso-100\" } }, title: \"T\" } })
+  : null };\n",
+            ),
             (
                 "z.njk",
                 "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}",
@@ -1824,7 +1831,11 @@ fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page(
             "(p.url === '/p/one/' ? p.data.origin.data.settings : p.data.origin.data.list[0]).k = 1".to_string(),
             "data.origin.data.list[0].k".to_string(),
         ),
-        // The object it is set in is made on the page that has none.
+        // The object it is set in is made on the page that has none, or nothing there.
+        (
+            "(p.data.origin.data.settings.none ??= {}).k = 1".to_string(),
+            "data.origin.data.settings.none.k".to_string(),
+        ),
         (
             "(p.data.origin.data.settings.more ??= {}).k = 1".to_string(),
             "data.origin.data.settings.more.k".to_string(),
@@ -1850,7 +1861,7 @@ fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page(
                     (
                         "_data/eleventyComputed.js",
                         "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
-  ? ({ data: { settings: { iso: { slug: \"iso-100\" }, ...(data.page.inputPath.includes(\"one\") ? { more: {} } : {}) }, other: { b: 1 }, list: [{ a: 1 }], title: \"T\" } })
+  ? ({ data: { settings: { iso: { slug: \"iso-100\" }, ...(data.page.inputPath.includes(\"one\") ? { more: {}, none: {} } : { none: null }) }, other: { b: 1 }, list: [{ a: 1 }], title: \"T\" } })
   : null };\n",
                     ),
                 ],
