@@ -4599,9 +4599,9 @@ function callNotingList(fn, self, args) {
   const { turn } = S();
   const note = (value, late) => {
     const list = unwrapProxy(value);
+    noteListOfCall(fn, args, list);
     if (!Array.isArray(list) || Object.isFrozen(list)) return;
     noteListGiven(list, args.some((a) => unwrapProxy(a) === list), turn, late);
-    noteListOfCall(fn, args, list);
   };
   if (utilTypes.isPromise(result)) notePromised(result, note);
   else note(result, false);
@@ -7599,10 +7599,11 @@ const configCalled = new Set();
 let configChecked = null;
 let uncheckedCall = null;
 
-// The lists the config's functions gave for plain arguments, as a fingerprint of the call and one of
-// what the list held, when it was given and once the pages' calls are over. A function called with a
-// new argument may change a list it keeps that only one page is given (#1567): the same call then
-// gives, or ends with, another list than the last check saw. A call no build saw says nothing.
+// The lists the config's functions gave for plain arguments (and the plain objects, which may hold
+// one), as a fingerprint of the call and one of what the list held, when it was given and once the
+// pages' calls are over. A function called with a new argument may change a list it keeps that only
+// one page is given (#1567): the same call then gives, or ends with, another list than the last check
+// saw. A call no build saw says nothing.
 const listCalls = new Map();
 const listsSeen = new Set();
 // Where the build leaves the order check out, those of the build that last ran it, by call.
@@ -7617,34 +7618,60 @@ const LIST_PARTS = 2000;
 
 const fingerprint = (text) => nodeCrypto.createHash("sha1").update(text).digest("base64").slice(0, 12);
 
-// What `value` holds as text, for plain values of the site's own. `undefined` for anything else:
-// Brrrty's data changes with the content, which is no change the site's code made.
-function listText(value, budget) {
+// What `value` holds, as text. Never nothing: what can't be read here (a function, a getter, a
+// private field) leaves a mark, and so does the rest where the budget ends, so the parts beside it
+// still count. Only `budget.brrrtys` says that the text is of no use: some of it is Brrrty's data,
+// which changes with the content, and that is no change the site's code made.
+function textOf(value, budget) {
   const v = unwrapProxy(value);
-  if (--budget.left < 0) return undefined;
-  if (v === null || typeof v !== "object") {
-    if (typeof v === "function" || typeof v === "symbol") return undefined;
-    if (typeof v !== "string") return `${typeof v} ${v}`;
+  if (--budget.left < 0) return "...";
+  if (typeof v === "string") {
     budget.left -= v.length >> 6;
     return JSON.stringify(v);
   }
-  if (utilTypes.isProxy(v) || idOf.has(v)) return undefined;
-  const list = Array.isArray(v);
-  if (!list && !isPlainObject11ty(v)) return undefined;
+  if (typeof v === "function" || typeof v === "symbol") return typeof v;
+  if (v === null || typeof v !== "object") return `${typeof v} ${v}`;
+  if (idOf.has(v) || frozenByUs.has(v)) {
+    budget.brrrtys = true;
+    return "...";
+  }
+  // Reading one would run the site's code.
+  if (utilTypes.isProxy(v)) return "proxy";
+  if (utilTypes.isDate(v)) return `date ${dateTime.call(v)}`;
+  // Its keys are its bytes.
+  if (ArrayBuffer.isView(v)) return `bytes ${v.byteLength}`;
+  if (budget.within.has(v)) return "itself";
+  budget.within.add(v);
   const parts = [];
+  // Whether there is room for more.
+  const add = (part) => {
+    parts.push(part);
+    return budget.left >= 0 && !budget.brrrtys;
+  };
+  if (utilTypes.isMap(v)) mapEach.call(v, (held, key) => budget.left < 0 || add(`${textOf(key, budget)}=>${textOf(held, budget)}`));
+  else if (utilTypes.isSet(v)) setEach.call(v, (held) => budget.left < 0 || add(textOf(held, budget)));
   for (const key of Object.keys(v)) {
     const d = Object.getOwnPropertyDescriptor(v, key);
-    const held = "value" in d ? listText(d.value, budget) : undefined;
-    if (held === undefined) return undefined;
-    parts.push(`${JSON.stringify(key)}:${held}`);
+    if (!add(`${JSON.stringify(key)}:${"value" in d ? textOf(d.value, budget) : "getter"}`)) break;
   }
-  return `${list ? v.length : "o"}{${parts.join()}}`;
+  budget.within.delete(v);
+  return `${Array.isArray(v) ? v.length : "o"}{${parts.join()}}`;
 }
+const dateTime = Date.prototype.getTime;
+const mapEach = Map.prototype.forEach;
+const setEach = Set.prototype.forEach;
+
+const readBudget = () => ({ left: LIST_PARTS, within: new Set(), brrrtys: false });
 
 // Arguments that are texts, numbers and lists of them, whoever's the list is.
 function plainArguments(args) {
-  const budget = { left: LIST_PARTS };
-  const one = (x) => (x === null || (typeof x !== "object" && typeof x !== "function") ? listText(x, budget) : undefined);
+  const budget = readBudget();
+  const one = (x) => {
+    if (typeof x === "symbol" || typeof x === "function" || (x !== null && typeof x === "object")) return undefined;
+    const text = textOf(x, budget);
+    // Two calls whose arguments are alike only as far as they are read aren't the same call.
+    return budget.left < 0 ? undefined : text;
+  };
   const parts = [];
   for (const arg of args) {
     const a = unwrapProxy(arg);
@@ -7665,11 +7692,13 @@ function plainArguments(args) {
   return parts.join();
 }
 
-function listHolds(list) {
+function listHolds(given) {
   // Most lists are of texts and numbers, which are read in one go.
-  const flat = list.length <= LIST_PARTS && list.every((x) => typeof x === "string" || typeof x === "number" || typeof x === "boolean");
-  const text = flat ? JSON.stringify(list) : listText(list, { left: LIST_PARTS });
-  return text === undefined ? undefined : fingerprint(text);
+  const flat = Array.isArray(given) && given.length <= LIST_PARTS && given.every((x) => typeof x === "string" || typeof x === "number" || typeof x === "boolean");
+  if (flat) return fingerprint(JSON.stringify(given));
+  const budget = readBudget();
+  const text = textOf(given, budget);
+  return budget.brrrtys ? undefined : fingerprint(text);
 }
 
 // Notes that `list` is held as `call` gave it. Where the check is left out and the last one saw the
@@ -7683,20 +7712,28 @@ function noteListHeld(call, at, list) {
   if (otherList === null && checked !== undefined && !checked.has(holds)) otherList = at.handle;
 }
 
-function noteListOfCall(fn, args, list) {
+// `given`: a list, frozen or not, or a plain object, which may hold one (any other is a text marked
+// safe, a promise or the like, and its text may be new in each build, as an id's is). Each is read
+// when the call first gives it and once more at the end, not every time: a kept list may be long,
+// and given to every page. That gives up a change that is undone again before the end.
+function noteListOfCall(fn, args, given) {
+  if (!Array.isArray(given) && !isPlainObject11ty(given)) return;
   const handle = handleOf.get(fn);
   if (handle === undefined || handle >= configHandles) return;
-  const given = plainArguments(args);
-  if (given === undefined) return;
-  const call = fingerprint(`${handle} ${given}`);
+  const plain = plainArguments(args);
+  if (plain === undefined) return;
+  const call = fingerprint(`${handle} ${plain}`);
   let at = listCalls.get(call);
   if (at === undefined) {
     if (listCalls.size >= LIST_CALLS) return;
-    at = { handle, lists: new Set(), different: new Set() };
+    at = { handle, read: new WeakSet(), lists: new Set(), different: new Set() };
     listCalls.set(call, at);
   }
-  if (at.lists.size < LISTS_AGAIN) at.lists.add(list);
-  noteListHeld(call, at, list);
+  // One that gives too many different lists is left alone (see `listsOfCalls`).
+  if (at.read.has(given) || at.different.size > LISTS_DIFFERENT) return;
+  at.read.add(given);
+  if (at.lists.size < LISTS_AGAIN) at.lists.add(given);
+  noteListHeld(call, at, given);
 }
 
 // Those lists as they are once the pages' calls are over, and every call's fingerprints.
@@ -7714,7 +7751,7 @@ function noteConfigCall(handle) {
 // What that call is of, once there is such a list: the build has to run again, with the check.
 function needsCheckFor() {
   if (uncheckedCall !== null && listsWereGiven) return `${describeFn(handles[uncheckedCall])} is called, which the last check didn't see`;
-  return otherList === null ? undefined : `${describeFn(handles[otherList])} gives a list that isn't as the last check saw it`;
+  return otherList === null ? undefined : `${describeFn(handles[otherList])} gives a list or an object that isn't as the last check saw it`;
 }
 
 function register(fn) {
@@ -10061,10 +10098,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
     // One the call took from the call before it in the expression is only passed on.
-    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) {
-      noteListGiven(result);
-      noteListOfCall(fn, args, result);
-    }
+    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
+    if (result !== ownedObj) noteListOfCall(fn, args, result);
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
