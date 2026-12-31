@@ -1604,6 +1604,8 @@ fn what_a_refused_page_hands_its_later_calls() {
         "{% extends 'base.njk' %}{% block c %}{{ super() }}{% endblock %}",
         "{{ nums.list | push9 }}{% include 'part.njk' %}",
         "{{ nums.list | push9 }}{% macro m() %}{{ nums.rows | push9 }}{% endmacro %}{{ m() }}",
+        // The outer macro's argument hides nothing from the inner one.
+        "{{ nums.list | push9 }}{% macro o(nums) %}{% macro m() %}{{ nums.rows | push9 }}{% endmacro %}{{ m() }}{% endmacro %}{{ o('x') }}",
         "{{ nums.list | push9 }}{% set x %}{{ nums.rows | push9 }}{% endset %}",
         "{{ nums.list | push9 }}{{ nums.rows.push(9) }}",
     ] {

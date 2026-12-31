@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.214 - 2026-12-31
+
+- Changes output: in Nunjucks, a macro that changes something after an async call is now refused. 11ty makes the change once the call finishes, where Brrrty silently lost it (#1549, #1612).
+- Changes output: an include or import that waits for an async filter or shortcode inside an `if` or `for` now does what your version of 11ty does. Up to 4.0.0-alpha.8 it is refused, where 11ty leaves it out and Brrrty printed it. From 4.0.0-alpha.9 it is written in full, as are macros and `set` blocks that Brrrty cut before (#1550, #1637, #1635).
+- Changes output: a filter or shortcode that reads a changed computed list through a collection's items now stops the build, where the page got the old list with no error (#1561, #1641).
+- Changes output: a counter or memo that Brrrty's extra calls of a collection callback change now stops the build, where pages got the wrong value with no error. This isn't checked with `--no-order-check` (#966, #1654).
+- Changes output: a config function that changes a shared object through a borrowed method, such as `[].push.call(x, 1)`, is now run in page order. Before, pages could be wrong with no error (#993, #1662).
+- Changes output: a later collection callback's changes now show through a getter in a collection's result, where the old value was written with no error. A getter that leaves its list in another order when read is now refused, including some that were written right before (#967, #1653).
+- Changes output: with your own markdown-it, code blocks whose highlighting depends on which page renders first are now highlighted in 11ty's page order, or refused where that order isn't known (#964, #1646).
+- Changes output: pages refused since 0.2.212 after a failed collection callback are written again. One test site gets 1,216 files back (#1615, #1621).
+- Changes output: `brrrty init` now carries every `NAME=value` setting before the 11ty command into `build` and `start`, not only `TZ` (#985, #1661).
+- Fixed a picture written with the wrong options when one file was asked for with different options at the same time (#1565, #1642).
+- Faster builds where a layout prints the same large CSS or JavaScript with `renderFile` on every page: a made-up 1,100-page site takes 4.2 s where it took 19.2 s (#1657).
+- Faster starts and less memory for syntax highlighting sites with large pictures or data files in the input folder (#1647).
+
 ## 0.2.213 - 2026-12-31
 
 - Changes output: a shortcode in a Nunjucks computed text now builds, where the page was refused with "unknown block tag". A shortcode or filter in a computed text or a `permalink` now gets `this.page`. Before, such a permalink could put a page in the wrong place (#1038, #1486, #1602).
