@@ -1378,25 +1378,24 @@ impl StoppedCallbacks {
         pages: usize,
         failed_after: bool,
     ) -> Vec<brrrty_js::functions::LostWrite> {
-        use brrrty_js::functions::{Inside, LostWrite, NewNames};
+        use brrrty_js::functions::{Inside, LostWrite};
         let mut s = self.lock();
         let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();
         };
         // `None`: all of the key's value is unknown.
-        let mut keys: std::collections::BTreeMap<(bool, &String), Option<NewNames>> =
-            std::collections::BTreeMap::new();
+        let mut keys: std::collections::BTreeMap<
+            (bool, &String),
+            Option<std::collections::BTreeSet<String>>,
+        > = std::collections::BTreeMap::new();
         for w in learned {
             let names = keys
                 .entry((w.in_data, &w.key))
-                .or_insert_with(|| Some(NewNames::default()));
+                .or_insert_with(|| Some(std::collections::BTreeSet::new()));
             match (&w.inside, names.as_mut()) {
                 (Inside::Paths(paths), Some(names)) if failed_after => {
-                    for (last, on_way) in paths.iter().filter_map(|path| path.split_last()) {
-                        names.set.insert(last.clone());
-                        names.on_way.extend(on_way.iter().cloned());
-                    }
+                    names.extend(paths.iter().filter_map(|path| path.last().cloned()));
                 }
                 _ => *names = None,
             }

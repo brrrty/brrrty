@@ -1265,7 +1265,7 @@ impl ItemWrites {
                         }
                     }
                     Inside::Anywhere(names) => {
-                        for key in &names.set {
+                        for key in names {
                             note(key, why);
                         }
                     }

@@ -264,17 +264,9 @@ pub enum Inside {
     Whole,
     /// Only new keys inside it: the path of each from the value, in the order their object lists them.
     Paths(Vec<Vec<String>>),
-    /// Only new keys somewhere inside it: which page they were written on, and where, isn't known.
-    Anywhere(NewNames),
-}
-
-/// The names of keys that may have been set anywhere inside a value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct NewNames {
-    /// Those set.
-    pub set: BTreeSet<String>,
-    /// Those of the objects on the way to them, which may have been made for it.
-    pub on_way: BTreeSet<String>,
+    /// Only new keys of these names, on objects inside it that no function made: which page they were
+    /// written on, and which of its objects, isn't known.
+    Anywhere(BTreeSet<String>),
 }
 
 /// Keys of a collection item, and of its `data`, that a lost write leaves as they were: Brrrty

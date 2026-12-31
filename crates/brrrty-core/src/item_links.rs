@@ -8,10 +8,10 @@
 //! ([`traps::link`]), not in it: so each item is made once, however many lead to it, and is the
 //! same object by every way to it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use brrrty_js::functions::{Inside, NewNames};
+use brrrty_js::functions::Inside;
 use brrrty_js::{Value, copies, traps};
 use indexmap::IndexMap;
 
@@ -222,12 +222,11 @@ impl Remade {
     }
 
     /// `v`, an object or a list, where every object in it lacks each of `names` that it doesn't have.
-    /// `None` also where one has a name that may have been set, or has one on the way to it with
-    /// a falsy value: an object may have been put there.
+    /// `None` also where one has one of them.
     fn carve_all(
         &mut self,
         v: &Value,
-        names: &NewNames,
+        names: &BTreeSet<String>,
         lost: &Inside,
         by: &mut Carver,
     ) -> Option<Value> {
@@ -251,11 +250,9 @@ impl Remade {
             return made.map(|l| Value::Array(Arc::new(l)));
         }
         let o = object(v)?;
-        let filled = |k: &String| o.get(k).is_none_or(Value::js_truthy);
         if traps::is_guarded_object(o)
             || traps::links(o).is_some()
-            || names.set.iter().any(|k| o.contains_key(k))
-            || !names.on_way.iter().all(filled)
+            || names.iter().any(|k| o.contains_key(k))
         {
             return None;
         }
@@ -264,8 +261,7 @@ impl Remade {
             new.insert(k.clone(), inner(v)?);
         }
         let new = Arc::new(new);
-        let on_way = names.on_way.iter().filter(|k| !o.contains_key(*k));
-        let lacks: Vec<String> = names.set.iter().chain(on_way).cloned().collect();
+        let lacks: Vec<String> = names.iter().cloned().collect();
         if let Some(keys) = with_lost(traps::withheld_keys(o), &lacks) {
             traps::withhold(traps::object_id(&new), keys);
             self.lacking.0.push(new.clone());
