@@ -1066,6 +1066,9 @@ impl std::fmt::Debug for JsEvents {
 pub struct JsMarkdown {
     /// `run(source, page)`: the library's `render(source, { page })`.
     pub run: MarkdownFn,
+    /// Whether something else than `run` had the plugin's highlighter highlight code so far (a
+    /// filter that shares the library), or why that can't be told.
+    pub highlighted_elsewhere: std::sync::Arc<dyn Fn() -> Result<bool, String> + Send + Sync>,
     /// The function `run` calls, by which the runtime sets the library up.
     pub library: brrrty_js::FnHandle,
     /// `brrrty.config.rhai` set a syntax highlighter that the 11ty config's own
