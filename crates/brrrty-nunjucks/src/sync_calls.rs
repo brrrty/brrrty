@@ -18,6 +18,10 @@
 //! `caller` makes JavaScript that fails. In a `{% set %}` block or a macro's default it isn't
 //! lifted, so 11ty fails or writes the promise. Brrrty refuses the page in all four. Compared
 //! with 11ty 3.1.8 and nunjucks 3.2.4.
+//!
+//! From 4.0.0-alpha.9, 11ty waits in all of these, and none of this applies
+//! ([`Engine::set_waits_everywhere`](crate::Engine::set_waits_everywhere)):
+//! [`Renderer::asynchronous_call`] is the one place that decides.
 
 use std::rc::Rc;
 
@@ -59,21 +63,18 @@ impl Renderer<'_> {
     /// prefix), once it is made: nothing where Nunjucks waits for it, a cut of the function
     /// it is in, or a refusal.
     pub(crate) fn asynchronous_call(&mut self, name: &str) -> R<()> {
-        let short = name.strip_prefix(SHORTCODE_PREFIX);
-        let shown = short.unwrap_or(name);
-        if self.sync == 0 {
-            // The file is finished after the `if` or `for` has gone on without it.
-            if self.loaded_in_sync_arm {
-                return Err(jsops::unsupported(format!(
-                    "Brrrty doesn't run the asynchronous `{shown}` in a file or block that an \
-                     `if` or a `for` includes or imports: 11ty leaves it out, with the rest of \
-                     the statement"
-                ))
-                .with_help("move the include, block or import out of the `if` or `for`"));
-            }
+        // A file or block an `if` or `for` loads is finished after that has gone on without it.
+        let loaded = self.sync == 0 && self.loaded_in_sync_arm;
+        if self.engine.waits_everywhere || (self.sync == 0 && !loaded) {
             return Ok(());
         }
-        let place = self.lexical.place();
+        let short = name.strip_prefix(SHORTCODE_PREFIX);
+        let shown = short.unwrap_or(name);
+        let place = if loaded {
+            "a file or block that an `if` or a `for` includes or imports"
+        } else {
+            self.lexical.place()
+        };
         if self.engine.callback_calls.contains(name) {
             return Err(jsops::unsupported(format!(
                 "Brrrty doesn't run `{shown}`, which takes a callback, in {place}"
@@ -82,6 +83,13 @@ impl Renderer<'_> {
                 "11ty writes its result there only if it calls the callback before it returns, \
                  which Brrrty can't tell; add it with `addAsyncFilter`, or call it outside",
             ));
+        }
+        if loaded {
+            return Err(jsops::unsupported(format!(
+                "Brrrty doesn't run the asynchronous `{shown}` in {place}: 11ty leaves it out, \
+                 with the rest of the statement"
+            ))
+            .with_help("move the include, block or import out of the `if` or `for`"));
         }
         let eleventy = match self.lexical {
             Lexical::Template | Lexical::Macro => None,

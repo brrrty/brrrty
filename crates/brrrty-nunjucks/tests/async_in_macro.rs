@@ -264,3 +264,20 @@ fn a_file_that_is_waited_for_in_an_if_or_for_is_written() {
         assert_eq!(render(tpl).expect(tpl), out, "{tpl}");
     }
 }
+
+/// Every item of an `asyncAll` starts before the first one's call is done, in a macro too when
+/// 11ty waits there.
+#[test]
+fn where_11ty_waits_a_macro_in_an_async_all_is_refused_like_the_loop_itself() {
+    let mut e = engine();
+    e.set_waits_everywhere(true);
+    let run = |tpl: &str| {
+        let t = e.compile("t", tpl).unwrap();
+        e.render(&t, &Value::from_json(&serde_json::json!({})), &Files)
+    };
+    let m = "{% macro m(x) %}a{{ x | later }}b{% endmacro %}";
+    assert_eq!(run(&format!("{m}{{{{ m(1) }}}}")).unwrap(), "a1b");
+    let all = format!("{m}{{% asyncAll i in [1, 2] %}}{{{{ m(i) }}}}{{% endall %}}");
+    let err = run(&all).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported, "{err}");
+}
