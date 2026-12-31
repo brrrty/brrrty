@@ -936,8 +936,12 @@ pub(crate) fn exempt_from_replay(worker: &mut brrrty_node::Worker, v: &Value) {
     if let Some(Value::Array(fns)) = get(v, "functions") {
         for f in fns.iter() {
             // `{ brrrtyPure: true }` on a filter: the site's promise (see config.mjs).
-            let exempt = text(get(f, "kind")).as_deref() == Some("filter")
-                && matches!(get(f, "brrrtyPure"), Some(Value::Bool(true)));
+            let exempt = match text(get(f, "kind")).as_deref() {
+                Some("filter") => matches!(get(f, "brrrtyPure"), Some(Value::Bool(true))),
+                // Asked of the build's own library: a replay renders no Markdown.
+                Some("highlightedElsewhere") => true,
+                _ => false,
+            };
             if let (true, Some(Value::Function(h))) = (exempt, get(f, "fn")) {
                 worker.skip_replay_of(h.0);
             }
@@ -1026,6 +1030,7 @@ fn add_filters(
     let mut preprocess_runner = None;
     let mut events_runner = None;
     let mut markdown_runner = None;
+    let mut highlighted_elsewhere = None;
     let mut njk_runner = None;
     let mut liquid_runner = None;
     let mut date_runner = None;
@@ -1036,6 +1041,12 @@ fn add_filters(
             Some("markdownRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     markdown_runner = Some(*h);
+                }
+                continue;
+            }
+            Some("highlightedElsewhere") => {
+                if let Some(Value::Function(h)) = get(f, "fn") {
+                    highlighted_elsewhere = Some(*h);
                 }
                 continue;
             }
@@ -1407,11 +1418,17 @@ fn add_filters(
             run,
         });
     }
-    if let Some(runner) = markdown_runner {
+    if let (Some(runner), Some(elsewhere)) = (markdown_runner, highlighted_elsewhere) {
         let stats = std::sync::Arc::new(brrrty_core::JsFunctionStats::new("markdown", "markdown"));
         config.js_functions.push(stats.clone());
         config.js_markdown = Some(brrrty_core::JsMarkdown {
             run: markdown_run(runner, shown, stats),
+            highlighted_elsewhere: std::sync::Arc::new(move || {
+                use brrrty_js::functions::{Settle, This};
+                let caller = brrrty_js::functions::installed().ok_or("Node isn't running")?;
+                let this = This::Value(&Value::Undefined);
+                Ok(caller.call(elsewhere, this, &[], Settle::Await)? != Value::Bool(false))
+            }),
             library: runner,
             rhai_highlight_unused: false,
         });

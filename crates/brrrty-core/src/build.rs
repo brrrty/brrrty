@@ -4803,6 +4803,7 @@ fn build_once(
                 engines: opts.config.template_engines,
                 liquid_tag: p.options.has_format("liquid"),
                 nunjucks_tag: p.options.has_format("njk"),
+                trim_blocks: opts.config.nunjucks_lex.trim_blocks,
                 global_data: &opts.config.global_data,
                 includes: Path::new(opts.config.includes_dir()),
                 layouts: Path::new(opts.config.layouts_dir()),
@@ -6975,12 +6976,19 @@ fn build_once(
             };
             reorders::Turns::new(followed, jobs.len())
         });
+    // One that doesn't may have code that 11ty highlights.
+    let all_pages_render =
+        !has_error(&report) && report.refused.is_empty() && layout_refusals.is_empty();
     let contents = content::render_all(
         content::With {
             pipeline: &pipeline,
             names: names.as_ref(),
             check: &check,
             bundles: bundles.as_deref(),
+            library_in_order: all_pages_render
+                && order_unknown.pages.is_none()
+                && names.is_none()
+                && highlight.as_ref().is_some_and(|p| p.changes_grammars()),
         },
         highlight.as_ref(),
         &jobs,

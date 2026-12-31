@@ -92,6 +92,8 @@ pub struct Context<'a> {
     pub liquid_tag: bool,
     /// Whether Nunjucks has it (`templateFormats` has `njk`).
     pub nunjucks_tag: bool,
+    /// Nunjucks' `trimBlocks`: a tag takes the line break after it.
+    pub trim_blocks: bool,
     /// The config's global data (`addGlobalData`).
     pub global_data: &'a Data,
     /// The includes and layouts folders, relative to the input folder.
@@ -226,7 +228,7 @@ pub fn scan(input: &Path, input_rel: &Path, skip: &Path, cx: Context<'_>) -> Vec
                 });
             }
         };
-        let mut found = fences(&f.text);
+        let mut found = fences(&f.text, cx.trim_blocks);
         for (text, offset, readers) in f.parts() {
             let liquid = readers.liquid && cx.liquid_tag;
             let nunjucks = readers.nunjucks && cx.nunjucks_tag;
@@ -938,15 +940,18 @@ pub(crate) fn changes(
 /// anywhere in a line counts. A word with a backslash left in it counts
 /// both whole and cut there, as a string in a data file would be read.
 /// Also reads the Markdown a site's own markdown-it is about to render.
-pub(super) fn fences(text: &str) -> Vec<(usize, String)> {
+/// The tags of a raw block aren't part of the word ([`without_raw_tags`],
+/// which `trim_blocks` is for).
+pub(super) fn fences(text: &str, trim_blocks: bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         for fence in ["```", "~~~"] {
             let mut rest = line;
             while let Some(at) = rest.find(fence) {
                 let after = rest[at..].trim_start_matches(fence.as_bytes()[0] as char);
-                let info = after.trim_start_matches([' ', '\t']);
+                let info = without_raw_tags(after, trim_blocks);
                 let word: &str = info
+                    .trim_start_matches([' ', '\t'])
                     .split(|c: char| c.is_whitespace() || (fence == "```" && c == '`'))
                     .next()
                     .unwrap_or("");
@@ -958,6 +963,43 @@ pub(super) fn fences(text: &str) -> Vec<(usize, String)> {
         }
     }
     out
+}
+
+/// The tags around text that Liquid and Nunjucks (`verbatim` too) write as it is.
+const RAW_TAGS: [&str; 4] = ["raw", "endraw", "verbatim", "endverbatim"];
+
+/// The rest of a fence's line without the tags of raw blocks, which write nothing, and the blanks
+/// their `-` takes. A tag that also takes the line break after it (`-%}`, or any with Nunjucks'
+/// `trimBlocks`) joins the next line to this one: a `{%` stays in its place, so that a word it
+/// ends could be any language.
+fn without_raw_tags(info: &str, trim_blocks: bool) -> Cow<'_, str> {
+    if !info.contains("{%") {
+        return Cow::Borrowed(info);
+    }
+    let mut out = String::with_capacity(info.len());
+    let mut rest = info;
+    while let Some((before, tag)) = rest.split_once("{%") {
+        out.push_str(before);
+        let raw = tag
+            .split_once("%}")
+            .filter(|(name, _)| RAW_TAGS.contains(&name.trim_matches('-').trim()));
+        let Some((name, after)) = raw else {
+            out.push_str("{%");
+            rest = tag;
+            continue;
+        };
+        if name.starts_with('-') {
+            out.truncate(out.trim_end().len());
+        }
+        let trims = name.ends_with('-');
+        rest = if trims { after.trim_start() } else { after };
+        // In a string in a data file, the line break is a `\n`.
+        if (trims || trim_blocks) && (rest.is_empty() || rest.starts_with('\\')) {
+            out.push_str("{%");
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 fn add_word(out: &mut Vec<(usize, String)>, line: usize, word: &str) {
@@ -1011,7 +1053,7 @@ fn tags(text: &str, nunjucks: bool) -> Vec<(usize, String)> {
 /// [`fences`] and [`tags`], in line order.
 #[cfg(test)]
 fn languages(text: &str, nunjucks: bool) -> Vec<(usize, String)> {
-    let mut out = fences(text);
+    let mut out = fences(text, false);
     out.extend(tags(text, nunjucks));
     out.sort_by_key(|(line, _)| *line);
     out
@@ -1101,6 +1143,54 @@ mod tests {
             languages(r"```reg\-ex", false),
             vec![(1, "reg-ex".to_string())]
         );
+    }
+
+    /// The tags of a raw block write nothing, so a fence's language is what is around them. A tag
+    /// that takes the line break after it joins the next line to the word: any language.
+    #[test]
+    fn raw_tags_in_a_fence_s_info_string_are_not_part_of_its_language() {
+        let read = |info: &str, trim_blocks: bool| -> Vec<String> {
+            let found = fences(&format!("```{info}\nregex\n"), trim_blocks);
+            found.into_iter().map(|(_, l)| l).collect()
+        };
+        let words = |info: &str| read(info, false);
+        let any = |l: &String| {
+            changes(l, DiffPlugin::Always, grammars())
+                .is_some_and(|k| k.iter().any(|k| k == "javascript"))
+        };
+        for (info, language) in [
+            ("html{% raw %}", "html"),
+            ("html{%raw%}", "html"),
+            ("html {% raw %}", "html"),
+            ("html{%- raw %}", "html"),
+            ("regex{% raw %}", "regex"),
+            ("{% raw %}regex", "regex"),
+            ("{% raw %} regex", "regex"),
+            ("reg{% raw -%} ex", "regex"),
+            ("reg {%- raw %}ex", "regex"),
+            ("js/1{% verbatim %}", "js/1"),
+            ("js{% raw %}{% endraw %}", "js"),
+            ("html {% raw -%}", "html"),
+        ] {
+            assert_eq!(words(info), [language], "{info}");
+        }
+        for info in ["{% raw %}", "{%raw %}", " {% raw %}", "{% endraw %}"] {
+            assert!(words(info).is_empty(), "{info}");
+        }
+        for info in [
+            "{%- raw -%}",
+            "html{% raw -%}",
+            "html {%- raw -%}",
+            "html{% raw",
+            "{% if x %}js{% endif %}",
+            "{% raw %}{% endraw %}{{ lang }}",
+            "{%}",
+        ] {
+            assert!(words(info).iter().any(any), "{info}");
+        }
+        // With `trimBlocks` every tag takes the line break after it.
+        assert!(read("html{% raw %}", true).iter().any(any));
+        assert_eq!(read("html{% raw %} x", true), ["html"]);
     }
 
     #[test]
@@ -1202,6 +1292,7 @@ mod tests {
             },
             liquid_tag: formats.0,
             nunjucks_tag: formats.1,
+            trim_blocks: false,
             global_data: global,
             includes: Path::new("_includes"),
             layouts: Path::new("_includes"),
