@@ -1,0 +1,1 @@
+k=Red,z own=Red s=Blue

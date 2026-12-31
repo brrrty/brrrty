@@ -633,3 +633,74 @@ fn nested_computed_keys_11ty_2_shares_between_pages_are_refused() {
         assert_eq!(read(t.path(), "p/index.html"), p);
     }
 }
+
+/// A paginated page on 11ty `version`, with `computed` as its `eleventyComputed`.
+fn paginated(version: &str, ext: &str, computed: &str) -> (tempfile::TempDir, BuildReport) {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "node_modules/@11ty/eleventy/package.json",
+        &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+    );
+    write(
+        t.path(),
+        &format!("src/x.{ext}"),
+        &format!(
+            "---\nlist: [Red, Blue]\npagination:\n  data: list\n  size: 1\n  alias: tag\npermalink: \"x/{{{{ tag }}}}.txt\"\neleventyComputed:\n{computed}---\n{{{{ k[0] }}}} {{{{ eleventyComputed.k[0] }}}}\n"
+        ),
+    );
+    let r = run(t.path());
+    (t, r)
+}
+
+/// From 3.1.2, 11ty renders a computed array in place, and every page of a pagination has the same
+/// one: all show the first page's text. Before that each page gets its own, and `eleventyComputed`
+/// keeps the strings as written (probed on 2.0.1, 3.0.0, 3.1.1, 3.1.2, 3.1.8 and 4.0.0-alpha.10).
+#[test]
+fn a_computed_array_is_shared_between_pages_from_11ty_3_1_2() {
+    const ARRAY: &str = "  k: [\"{{ tag }}\", z]\n";
+    for ext in ["njk", "liquid"] {
+        for (version, red, blue) in [
+            ("2.0.1", "Red {{ tag }}\n", "Blue {{ tag }}\n"),
+            ("3.0.0", "Red {{ tag }}\n", "Blue {{ tag }}\n"),
+            ("3.1.1", "Red {{ tag }}\n", "Blue {{ tag }}\n"),
+            ("3.1.2-beta.1", "Red Red\n", "Red Red\n"),
+            ("3.1.8", "Red Red\n", "Red Red\n"),
+            ("4.0.0-alpha.10", "Red Red\n", "Red Red\n"),
+        ] {
+            let (t, r) = paginated(version, ext, ARRAY);
+            assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+            assert_eq!(read(t.path(), "x/Red.txt"), red, "{version} {ext}");
+            assert_eq!(read(t.path(), "x/Blue.txt"), blue, "{version} {ext}");
+        }
+    }
+}
+
+/// Where the shared array still holds template syntax after the first page, or is made once the
+/// collections are, 11ty shows a later page's text on the earlier ones. Brrrty refuses that.
+#[test]
+fn a_shared_computed_array_that_a_later_page_would_change_is_refused() {
+    for computed in [
+        "  k: [\"{% raw %}{{ tag }}{% endraw %}\", z]\n",
+        "  k: [\"{{ tag }}\", \"{{ collections.all[0].url }}\"]\n",
+    ] {
+        for ext in ["njk", "liquid"] {
+            let (t, r) = paginated("3.1.8", ext, computed);
+            let e = only_error(&r);
+            assert_eq!(e.code, codes::COMPUTED_UNSUPPORTED, "{e:?}");
+            assert!(e.message.contains("`k`"), "{}", e.message);
+            assert!(!exists(t.path(), "x/Red.txt"));
+            // Each page has its own before 3.1.2.
+            let (_t, r) = paginated("3.0.0", ext, computed);
+            assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+        }
+    }
+    // Made after the collections, and the same on every page.
+    let (t, r) = paginated("3.1.8", "njk", "  k: [\"{{ collections.all.length }}\"]\n");
+    assert!(errors(&r).is_empty(), "{:#?}", r.problems);
+    let red = read(t.path(), "x/Red.txt");
+    // `eleventyComputed` shows the rendered string too.
+    let (k, own) = red.trim_end().split_once(' ').unwrap();
+    assert_eq!(k, own, "{red}");
+    assert_eq!(read(t.path(), "x/Blue.txt"), red);
+}

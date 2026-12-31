@@ -327,6 +327,19 @@ impl EleventyVersion {
         self.major() >= 4 && alpha.is_none_or(|n| n >= 9)
     }
 
+    /// Whether 11ty renders a computed array in place, in the one `eleventyComputed` that every
+    /// page of a pagination has: from 3.1.2 and its betas (`#renderComputedUnit` in `Template.js`
+    /// of each published version; probed on 2.0.1, 3.0.0, 3.1.1, 3.1.2, 3.1.8 and
+    /// 4.0.0-alpha.10).
+    pub fn renders_computed_arrays_in_place(&self) -> bool {
+        let mut parts = self
+            .coerced
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0);
+        (next(), next(), next()) >= (3, 1, 2)
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw
