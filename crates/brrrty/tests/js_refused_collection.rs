@@ -2211,6 +2211,41 @@ fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
     }
 }
 
+/// The first spelling of each topic, from a function that remembers its answer by the sorted topics.
+/// Every order Brrrty knows of gives the same topics, so all of them agree. With the pages given twice
+/// the function has to look again: then one call tells what else takes every order, and the replay
+/// check of a whole build, to find (#1673). The callback writes nothing, so no pass is made to learn
+/// what it writes.
+#[test]
+fn a_result_a_function_remembers_is_found_before_the_pages_are_made() {
+    if !has_node() {
+        return;
+    }
+    let config = "const memo = new Map();\n  const kept = (list) => { const key = [...list].sort().join(); if (!memo.has(key)) memo.set(key, list); return memo.get(key); };\n  c.addCollection('spelled', (api) => { const by = new Map(); for (const s of kept(api.getAll().flatMap((p) => p.data.spelled || []))) if (!by.has(s.toLowerCase())) by.set(s.toLowerCase(), s); return [...by.values()].sort(); });\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+    let spelled = paginator("spelled", "x", "eleventyExcludeFromCollections: true\n");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let files = [
+        ("src/spelled.njk", spelled.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/d.md", "---\nspelled: [Law, Land]\n---\n"),
+        ("src/e.md", "---\nspelled: [law]\n---\n"),
+    ];
+    let t = beside_javascript(config, "permalink: '/x.txt'", &files);
+    let build = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let out = text(&build);
+    assert!(out.contains("collection `spelled` failed"), "{out}");
+    assert!(!out.contains("the build is made again"), "{out}");
+    assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+    assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
+    assert_eq!(written(&t, "spelled/Law.txt"), None, "{out}");
+}
+
 /// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
 /// that only a tried result lets Brrrty build are refused again instead, and the rest is written.
 #[test]
