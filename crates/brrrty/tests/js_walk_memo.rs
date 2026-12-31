@@ -117,14 +117,14 @@ fn a_walk_the_user_asked_for_isnt_kept() {
     assert!(looks_ahead(t.path(), cache.path(), &[]));
 }
 
-/// A build writes only its output in the project.
+/// A build writes only its output in the project, but for a cache folder set to be in its `.cache`.
 #[test]
 fn nothing_is_kept_in_the_project() {
     if !has_node() {
         return;
     }
     let t = site();
-    let inside = t.path().join(".cache");
+    let inside = t.path().join("kept");
     assert!(looks_ahead(t.path(), &inside, &[]));
     assert!(!inside.exists());
 }

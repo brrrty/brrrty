@@ -208,12 +208,27 @@ fn a_cache_folder_inside_the_project_is_not_used() {
         return;
     }
     let t = site();
-    let inside = t.path().join(".cache");
+    let inside = t.path().join("kept");
     assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &inside)]);
     assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", t.path())]);
     // Also when the folder is there already.
     fs::create_dir(&inside).unwrap();
     assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &inside)]);
+}
+
+/// Vercel and Cloudflare Pages keep only folders of the project between builds, `.cache` for an
+/// 11ty site (#1663).
+#[test]
+fn a_cache_folder_in_the_projects_dot_cache_is_used() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let cache = t.path().join(".cache");
+    for _ in 0..2 {
+        assert_eq!(build(t.path(), &cache, &[]), "A[]\n");
+    }
+    assert!(files(&cache.join("brrrty/order-check")) > 0);
 }
 
 #[cfg(unix)]
@@ -244,7 +259,7 @@ fn a_link_into_the_project_is_followed_before_the_cache_folder_is_used() {
     symlink(t.path(), cache.join("brrrty")).unwrap();
     assert_nothing_kept_in(t.path(), &[("XDG_CACHE_HOME", &cache)]);
     // The project reached through a link is the same project.
-    let env = [("XDG_CACHE_HOME", t.path().join(".cache"))];
+    let env = [("XDG_CACHE_HOME", t.path().join("kept"))];
     let before = paths(t.path());
     build_env(&link, &env.each_ref().map(|(k, v)| (*k, v.as_path())));
     assert_eq!(paths(t.path()), before);
@@ -266,28 +281,15 @@ fn a_cache_folder_beside_the_project_is_used() {
     }
 }
 
-/// The input folder may be outside the project folder, and is only known once the config has
-/// loaded, so a cache folder can still be inside it: `serve` must not take what Node writes
-/// there for an edit.
-#[test]
-fn serve_does_not_rebuild_for_the_cache_in_an_input_folder_beside_the_project() {
+/// Start `serve` in `project` and fail if it builds again with nothing edited.
+fn serves_without_rebuilding(project: &Path, input: &str, cache: &Path) {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
-    if !has_node() {
-        return;
-    }
-    let (t, outer) = (site(), tempfile::tempdir().unwrap());
-    let project = outer.path().join("site");
-    fs::rename(t.keep(), &project).unwrap();
-    let content = outer.path().join("content");
-    let cache = content.join(".cache");
-    fs::create_dir_all(cache.join("brrrty")).unwrap();
-    fs::rename(project.join("index.njk"), content.join("index.njk")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_brrrty"))
-        .current_dir(&project)
-        .args(["serve", "--input", "../content", "--port", "0"])
-        .env("XDG_CACHE_HOME", &cache)
+        .current_dir(project)
+        .args(["serve", "--input", input, "--port", "0"])
+        .env("XDG_CACHE_HOME", cache)
         .env_remove("NODE_COMPILE_CACHE")
         .env_remove("NODE_DISABLE_COMPILE_CACHE")
         .env_remove("BRRRTY_NODE")
@@ -313,12 +315,42 @@ fn serve_does_not_rebuild_for_the_cache_in_an_input_folder_beside_the_project() 
     }
     let _ = child.kill();
     let _ = child.wait();
-    assert!(files(&cache) > 0, "nothing kept: the test shows nothing");
+    assert!(files(cache) > 0, "nothing kept: the test shows nothing");
     assert!(seen.iter().any(|l| l.starts_with("Watching")), "{seen:?}");
     assert!(
         !seen.iter().any(|l| l.starts_with("File changed")),
         "{seen:?}"
     );
+}
+
+/// The input folder may be outside the project folder, and is only known once the config has
+/// loaded, so a cache folder can still be inside it: `serve` must not take what Node writes
+/// there for an edit.
+#[test]
+fn serve_does_not_rebuild_for_the_cache_in_an_input_folder_beside_the_project() {
+    if !has_node() {
+        return;
+    }
+    let (t, outer) = (site(), tempfile::tempdir().unwrap());
+    let project = outer.path().join("site");
+    fs::rename(t.keep(), &project).unwrap();
+    let content = outer.path().join("content");
+    let cache = content.join(".cache");
+    fs::create_dir_all(cache.join("brrrty")).unwrap();
+    fs::rename(project.join("index.njk"), content.join("index.njk")).unwrap();
+    serves_without_rebuilding(&project, "../content", &cache);
+}
+
+/// The input is the project, and the cache is in its `.cache` (#1663): `serve` must not take what
+/// it writes there for an edit.
+#[test]
+fn serve_does_not_rebuild_for_the_cache_in_the_projects_dot_cache() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let cache = t.path().join(".cache");
+    serves_without_rebuilding(t.path(), ".", &cache);
 }
 
 /// An unchanged site is built again from the cache, so it adds nothing to it: Node keeps an ES
