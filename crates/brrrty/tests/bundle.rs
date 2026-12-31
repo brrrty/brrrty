@@ -1814,8 +1814,9 @@ fn a_bundle_transform_may_return_a_buffer() {
 }
 
 /// What a bundle's `transforms` gives as bytes goes into the page as `String(bytes)`, and into the
-/// bundle's file as the bytes themselves, named by the hash of that same string. Empty bytes are
-/// truthy, so 11ty writes an empty file. Expected output is real 11ty 3.1.8's.
+/// bundle's file as the bytes themselves, named by the hash of a Buffer's bytes but of a
+/// Uint8Array's string. Empty bytes are truthy, so 11ty writes an empty file. Expected output is
+/// real 11ty 3.1.8's.
 #[test]
 fn a_bundle_transforms_bytes_differ_between_the_page_and_the_file() {
     if !has_node() {
@@ -1874,6 +1875,36 @@ fn a_bundle_transforms_bytes_differ_between_the_page_and_the_file() {
             fs::read(out.join(format!("{hash}.css"))).unwrap(),
             file,
             "{transform}"
+        );
+    }
+}
+
+/// A list a bundle's `transforms` gives prints as its string, even one that looks like the reply
+/// Brrrty's worker makes for bytes. The first is checked against real 11ty 3.1.8.
+#[test]
+fn a_bundle_transform_may_return_a_list() {
+    if !has_node() {
+        return;
+    }
+    for (list, page) in [("['x', 'y']", "x,y"), ("['x', 'y', true]", "x,y,true")] {
+        let config = format!(
+            "module.exports = (c) => {{ c.addBundle(\"css\", {{ transforms: [() => {list}] }}); }};\n"
+        );
+        let t = site(&[
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("eleventy.config.js", &config),
+            ("package.json", "{}"),
+            (
+                "index.njk",
+                "{% css %}a{}{% endcss %}[{% getBundle \"css\" %}]\n",
+            ),
+        ]);
+        let o = run(t.path(), "build");
+        assert!(o.status.success(), "{list}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/index.html")).unwrap(),
+            format!("[{page}]\n"),
+            "{list}"
         );
     }
 }
