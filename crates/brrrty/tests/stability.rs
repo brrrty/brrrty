@@ -582,7 +582,7 @@ fn every_test_and_job_the_page_names_exists() {
 
 /// The check tries some orders, not every one, so the page that promises the output
 /// says so. The known misses change with every issue, so it gives examples, one kind of function
-/// each, and points to the open issues for the rest: a count, or a kind of site they are all on,
+/// each, and points to the open issues for others: a count, or a kind of site they are all on,
 /// would tell the others they are safe.
 #[test]
 fn the_page_says_the_order_check_can_miss_an_order() {

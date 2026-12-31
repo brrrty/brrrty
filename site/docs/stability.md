@@ -23,9 +23,16 @@ Held by:
 
 ### The order check
 
-The output promise has a limit on sites whose JavaScript runs in Node. 11ty builds pages in one order and Brrrty in another, so a function that keeps something from one page to the next can give a different result. Before it writes anything, Brrrty runs the site's JavaScript again in other orders, and refuses what comes out different (`crates/brrrty/tests/js_computed_waits.rs::a_difference_that_only_one_order_shows_is_refused`).
+The output promise has a limit on sites whose JavaScript runs in Node. 11ty builds pages in one order and Brrrty in another, so a function that keeps something from one page to the next can give a different result. Before it writes anything, Brrrty runs the site's JavaScript again in other orders, and compares the results. For some differences it builds again one page at a time, in the order it takes to be 11ty's, and writes that if it passes the check (`crates/brrrty/tests/js_templates.rs::state_kept_between_renders_follows_11tys_page_order`). Any other difference it finds is refused (`crates/brrrty/tests/js_computed_waits.rs::a_difference_that_only_one_order_shows_is_refused`).
 
-It tries some orders, not every one. A function that shares a variable between pages can, in rare shapes, give a page that 11ty may not write, with no error. Two we know of, both on sites with three or more folders that have their own data files: a function that [waits and caches its result or remembers the first page](https://github.com/brrrty/brrrty/issues/1529), and [a variable one folder's page sets and another's reads](https://github.com/brrrty/brrrty/issues/1530).
+It tries some orders, not every one, and the order it takes to be 11ty's can be wrong. So a function that shares a variable between pages, or with another function, can give a page that 11ty may not write, with no error. These do, for example:
+
+- a computed function that [waits and caches its result, or remembers the first page](https://github.com/brrrty/brrrty/issues/1529);
+- [a variable one folder's page sets and another's reads](https://github.com/brrrty/brrrty/issues/1530);
+- [a filter in a computed text and a computed function](https://github.com/brrrty/brrrty/issues/1520) that share a variable;
+- [two transforms](https://github.com/brrrty/brrrty/issues/1046) that share a variable.
+
+The first two were found on sites with several folders that have their own data files; the last two need no such folders. The [open issues](https://github.com/brrrty/brrrty/issues) have others.
 
 The check runs:
 
