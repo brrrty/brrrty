@@ -2338,6 +2338,7 @@ const KEEPS_ITEMS: &str = r#"module.exports = function (c) {
   c.addFilter("kept", () => kept ?? Symbol("nothing kept"));
   c.addFilter("reverse2", (l) => { l.reverse(); return ""; });
   c.addFilter("setMap", (m) => { m.set("k", 9); return ""; });
+  c.addFilter("js", (how) => (kept === undefined ? Symbol("nothing kept") : String(new Function("p", `return ${how}`)(kept[0]))));
   c.addFilter("year", (d) => d.getUTCFullYear());
   return { dir: { input: "src" } };
 };
@@ -2382,6 +2383,12 @@ fn what_a_page_shows_of_items_a_function_kept() {
             "p.data.o.k = 9",
             "p.data.o.k",
             "9",
+        ),
+        (
+            "collections.post[0].data.o | setK",
+            "p.data.o.k = 9",
+            "p.data.o | dump",
+            "{&quot;a&quot;:1,&quot;k&quot;:9}",
         ),
         ("collections.post[0] | setK", "p.k = 9", "p.k", "9"),
         (
@@ -2444,6 +2451,15 @@ fn what_a_page_shows_of_items_a_function_kept() {
         for (a, add) in [page(filter), callback(code)] {
             let config =
                 KEEPS_ITEMS.replace("  return { dir", &format!("  {add}\n  return {{ dir"));
+            // The same read by a function.
+            let how = match read.split_once(" | ") {
+                Some((date, "year")) => format!("{date}.getUTCFullYear()"),
+                Some((value, _)) => {
+                    format!("JSON.stringify({value}).replaceAll('\\\"', '&quot;')")
+                }
+                None => read.to_string(),
+            };
+            let e = format!("{{{{ \"{how}\" | js | safe }}}}");
             let c = format!("{{% for p in 1 | kept %}}{{{{ {read} }}}}{{% endfor %}}");
             let (w, err) = build(
                 &[
@@ -2463,14 +2479,15 @@ fn what_a_page_shows_of_items_a_function_kept() {
                     ("src/a.njk", &a),
                     ("src/b.njk", "{{ collections.post | keep }}"),
                     ("src/c.njk", &c),
+                    ("src/e.njk", &e),
                     (
                         "src/d.njk",
                         "{% for p in 1 | kept %}{{ p.data.title }}{% endfor %}",
                     ),
                 ],
-                &["c", "d"],
+                &["c", "d", "e"],
             );
-            if w[0].as_ref().is_some_and(|w| w != want) {
+            if [&w[0], &w[2]].into_iter().flatten().any(|w| w != want) {
                 wrong.push(format!(
                     "{filter} / {add}: {read}: 11ty has {want}, got {w:?}\n{err}"
                 ));
