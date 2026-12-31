@@ -1692,3 +1692,110 @@ fn an_item_kept_between_two_failed_callbacks_is_not_read() {
         );
     }
 }
+
+/// A callback that Brrrty stops, as the order it asks for isn't known, and `rest` after it, over two
+/// posts whose `origin` a computed function gives.
+fn built_after_a_stopped_callback(
+    rest: &str,
+    files: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let flag;
+  c.addCollection("stopped", (api) => {{
+    const l = api.getAll();
+    l[0].data.seen = l.length;
+    flag = true;
+    l[0].fn = () => 1;
+    return [l[0].url];
+  }});
+  {rest}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = WITH_ORIGIN.to_vec();
+    all.extend([
+        (
+            "js.11ty.js",
+            "module.exports = { data: { permalink: \"/js/\" }, render: () => \"js\" };",
+        ),
+        URLS,
+    ]);
+    all.extend_from_slice(files);
+    built_from(&config, &all, &[])
+}
+
+/// brrrty#1615, after nhoizey/nicolas-hoizey.photo: a stopped callback is no reason to withhold all
+/// of the value another one, which ran to its end, added a key in.
+#[test]
+fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_after_a_stopped_callback(
+        r#"let stats;
+  const statistics = (api) => {
+    if (stats !== undefined) return stats;
+    const iso = api.getFilteredByGlob("src/p/*.md")[0].data.origin.data.settings.iso;
+    iso.number = 2;
+    return (stats = [iso]);
+  };
+  c.addCollection("isos", (api) => statistics(api));"#,
+        &[
+            (
+                "z.njk",
+                "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}",
+            ),
+            (
+                "n.njk",
+                "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.number }}]{% endfor %}",
+            ),
+            (
+                "s.njk",
+                "{% for p in collections.post %}[{{ p.data.seen }}]{% endfor %}",
+            ),
+        ],
+    );
+    assert!(out.contains("collection `stopped` failed"), "{out}");
+    assert!(out.contains("collection `isos` failed"), "{out}");
+    for name in ["p/one", "p/two"] {
+        assert_eq!(page(name).as_deref(), Some("<iso-100|T>"), "{name}: {out}");
+    }
+    assert_eq!(page("z").as_deref(), Some("[iso-100][iso-100]"), "{out}");
+    assert_eq!(page("n"), None, "{out}");
+    assert_eq!(page("s"), None, "{out}");
+}
+
+/// Running to its end isn't enough: it may write more where the stopped one ran on, as 11ty's does.
+#[test]
+fn what_a_callback_sets_only_after_a_stopped_one_ran_on_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    for (set, read) in [
+        ("p.k = 1", "p.k"),
+        ("p.data.k = 1", "p.data.k"),
+        (
+            "p.data.origin.data.settings.iso.more = 1",
+            "p.data.origin.data.settings.iso.more",
+        ),
+        ("p['k' + ''] = 1", "p.k"),
+    ] {
+        let z = format!("{{% for p in collections.post %}}[{{{{ {read} }}}}]{{% endfor %}}");
+        let (page, out) = built_after_a_stopped_callback(
+            &format!(
+                r#"c.addCollection("isos", (api) => {{
+    for (const p of api.getFilteredByGlob("src/p/*.md")) {{
+      p.data.origin.data.settings.iso.number = 2;
+      if (flag) {set};
+    }}
+    return [];
+  }});"#
+            ),
+            &[("z.njk", &z)],
+        );
+        assert_eq!(page("z"), None, "{set}: {out}");
+        assert!(page("y").is_some(), "{set}: {out}");
+    }
+}
