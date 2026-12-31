@@ -4571,14 +4571,12 @@ function withUnsteadyLists(renders) {
 const listsGivenOnce = new WeakMap();
 const listsGivenAgain = new Map();
 let listsGivenChanged = false;
-let listsWereGiven = false;
 
 // Notes a list that a function of the config, or one of a page, gave: the only place that says what
 // "given again" means. One call may give a new list several times: a filter gives it to the computed
 // function that called it, which returns it. `passedIn`: the caller had the list already. `late`: it
 // is noted when the page may have changed it already, so the order now says nothing.
 function noteListGiven(list, passedIn = false, turn = S().turn, late = false) {
-  listsWereGiven = true;
   const first = listsGivenOnce.get(list);
   if (first === undefined) {
     // The config may keep one that was passed in too, from here on.
@@ -7594,8 +7592,11 @@ let configHandles = 0;
 // Those of them that calls have run, whichever way (`callFunction`, `provenCall`, a chain): which way
 // one goes differs from build to build, and the next build looks for those that aren't here.
 const configCalled = new Set();
+// Those called in a way not proven to touch no state.
+const configTouched = new Set();
 // Where the build leaves the order check out, those the build that last ran it called, and the first
-// call of another: it may sort a list that only one page is given, which nothing shows to be kept.
+// call of another that may change state: what it keeps (a list, a count, an object) no check has seen
+// change.
 let configChecked = null;
 let uncheckedCall = null;
 
@@ -7742,15 +7743,65 @@ function listsOfCalls() {
   return [...listsSeen].filter((seen) => listCalls.get(seen.split(" ")[0]).different.size <= LISTS_DIFFERENT);
 }
 
+// A call of the config's function `handle`, which may change state.
 function noteConfigCall(handle) {
   if (handle >= configHandles) return;
   configCalled.add(handle);
+  configTouched.add(handle);
   if (configChecked !== null && uncheckedCall === null && !configChecked.has(handle)) uncheckedCall = handle;
 }
 
-// What that call is of, once there is such a list: the build has to run again, with the check.
+// A call of it that is proven to touch no state.
+function noteFreeCall(handle) {
+  if (handle < configHandles) configCalled.add(handle);
+}
+
+// A call with `args`, whichever way it goes. `free`: it is proven to touch no state. One that only
+// reads the lists and objects it is given touches none either, if reading them runs no code.
+function noteCallWith(handle, fn, args, free) {
+  if (free || (callMayCount(handle) && readsArgumentsOnly(fn) && args.every(readsWithoutCode))) noteFreeCall(handle);
+  else noteConfigCall(handle);
+}
+
+// Whether `noteConfigCall` would change what the build does, now or once the pages' calls begin: the
+// arguments are only looked through where it would.
+function callMayCount(handle) {
+  if (handle >= configHandles || configTouched.has(handle)) return false;
+  return configChecked === null ? clockPhase !== "calls" : uncheckedCall === null && !configChecked.has(handle);
+}
+
+// How many more values a build looks at for that. Past it a call counts as one that may change state.
+let readsLeft = 100000;
+
+// Whether nothing done with `v` can run code of the site's: it is a plain value, or a list or object
+// that holds only such, with no function (its own `toString`, `toJSON` or `join`), no getter and no
+// class of its own. Looking runs none either.
+function readsWithoutCode(v) {
+  const todo = [v];
+  const seen = new Set();
+  while (todo.length > 0) {
+    const x = todo.pop();
+    if (typeof x === "function") return false;
+    if (x === null || typeof x !== "object" || seen.has(x)) continue;
+    if (utilTypes.isProxy(x)) return false;
+    seen.add(x);
+    const proto = Object.getPrototypeOf(x);
+    if (proto !== null && proto !== Object.prototype && proto !== Array.prototype) return false;
+    const keys = Reflect.ownKeys(x);
+    readsLeft -= keys.length + 1;
+    if (readsLeft < 0) return false;
+    for (const key of keys) {
+      const own = Object.getOwnPropertyDescriptor(x, key);
+      if (!("value" in own)) return false;
+      todo.push(own.value);
+    }
+  }
+  return true;
+}
+
+// What that call is of, if there was one: the build has to run again, with the check.
 function needsCheckFor() {
-  if (uncheckedCall !== null && listsWereGiven) return `${describeFn(handles[uncheckedCall])} is called, which the last check didn't see`;
+  if (uncheckedCall !== null) return `${describeFn(handles[uncheckedCall])} is called, which the last check didn't see`;
   return otherList === null ? undefined : `${describeFn(handles[otherList])} gives a list or an object that isn't as the last check saw it`;
 }
 
@@ -10738,7 +10789,6 @@ const sealedProperties = (() => {
 // something to wait for (see `runOnce`).
 function callFunction(req) {
   const fn = getHandle(req.handle);
-  noteConfigCall(req.handle);
   // It crossed before a page's own too large data marked it. The config's
   // own functions aren't data.
   if (req.handle >= configHandles && uncheckable.has(fn)) return { refused: `${describeFn(fn)} is part of ${uncheckable.get(fn)}` };
@@ -10778,6 +10828,7 @@ function callFunction(req) {
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args, req.proven === true);
+  noteCallWith(req.handle, fn, args, free);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -11671,7 +11722,7 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
-      req.handles.forEach(noteConfigCall);
+      for (const handle of req.handles) noteConfigCall(handle);
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
@@ -11741,7 +11792,7 @@ async function handle(req) {
     case "callsBegin": {
       if (Array.isArray(req.checked)) {
         configChecked = new Set(req.checked);
-        for (const handle of configCalled) noteConfigCall(handle);
+        for (const handle of configTouched) noteConfigCall(handle);
       }
       if (Array.isArray(req.lists)) {
         listsChecked = new Map();
@@ -12300,7 +12351,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
-  noteConfigCall(req.handle);
+  noteCallWith(req.handle, fn, args, !shared);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
