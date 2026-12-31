@@ -45,8 +45,18 @@ pub fn from_files(
     installed: Option<&str>,
     package: Option<&str>,
 ) -> Option<String> {
-    let [locked] = locked(lock, &[PACKAGE]);
-    version_of(PACKAGE, locked, installed, package)
+    from_files_of(PACKAGE, lock, installed, package)
+}
+
+/// [`from_files`] for the package `name`.
+pub fn from_files_of(
+    name: &str,
+    lock: Option<&str>,
+    installed: Option<&str>,
+    package: Option<&str>,
+) -> Option<String> {
+    let [locked] = locked(lock, &[name]);
+    version_of(name, locked, installed, package)
 }
 
 fn json(text: Option<&str>) -> Option<serde_json::Value> {

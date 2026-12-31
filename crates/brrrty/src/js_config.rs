@@ -602,8 +602,9 @@ pub fn apply(
         }
     }
 
-    // Template formats: a Rhai `set_template_formats` (or returned list) wins; otherwise the JS
-    // set (or the defaults) plus both sides' additions.
+    // Template formats, as in 11ty a `setTemplateFormats` call before a returned list: the Rhai
+    // call, the JS call, the Rhai returned list, the JS returned list, else the defaults; plus
+    // both sides' additions.
     let fmt_err = |m: String| vec![problem(m, Some(&shown), None)];
     let js_returned = get(v, "returned");
     let custom: Vec<brrrty_core::CustomExtension> = match val("extensions") {
@@ -689,12 +690,15 @@ pub fn apply(
             added.extend(normalize("`addTemplateFormats`", x)?);
         }
     }
-    let base = if config.template_formats_set {
+    use brrrty_core::FormatsFrom;
+    let from = config.template_formats_from;
+    let base = if from == FormatsFrom::Call {
         config.template_formats.take()
     } else {
         added.extend(config.added_template_formats.iter().cloned());
         match val("templateFormats") {
             Some(f) => Some(normalize("`setTemplateFormats`", f)?),
+            None if from == FormatsFrom::Returned => config.template_formats.take(),
             None => match js_returned.and_then(|r| get(r, "templateFormats")) {
                 Some(f) => Some(normalize("`templateFormats`", f)?),
                 None => None,
@@ -719,7 +723,7 @@ pub fn apply(
         f
     });
     // An empty list the Rhai config set stays what it set.
-    let set = config.template_formats_set;
+    let set = from != FormatsFrom::Unset;
     config.template_formats = formats.filter(|f| set || !f.is_empty());
 
     // Template engines from the returned object, unless the Rhai config changed them.

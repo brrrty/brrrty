@@ -18470,6 +18470,7 @@ fn a_plugins_set_template_formats_counts_only_before_11ty_3() {
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(built(&t), ["a/index.html", "b/index.html", "c/index.html"]);
 
+    files.push(("node_modules/@11ty/eleventy/index.js", ""));
     files.push((
         "node_modules/@11ty/eleventy/package.json",
         r#"{ "name": "@11ty/eleventy", "version": "2.0.1" }"#,
@@ -18568,6 +18569,10 @@ fn init_ports_a_plugins_set_template_formats_only_before_11ty_3() {
         let o = run(t.path(), "init", &["-y"]);
         assert!(o.status.success(), "{}", text(&o));
         let rhai = fs::read_to_string(t.path().join("brrrty.config.rhai")).unwrap();
-        assert_eq!(rhai.contains("set_template_formats"), ported, "{range}: {rhai}");
+        assert_eq!(
+            rhai.contains("set_template_formats"),
+            ported,
+            "{range}: {rhai}"
+        );
     }
 }
