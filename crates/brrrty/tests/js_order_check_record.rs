@@ -1350,6 +1350,68 @@ module.exports = (c) => {
     }
 }
 
+/// A function that every page of the last check called is given a new argument, and changes a kept
+/// list that only one page shows (#1567). Whether that page is given it before or after the change
+/// differs from build to build. Real 11ty 3.1.8: corpus probe `r1563-calledarg`.
+#[test]
+fn an_edit_that_has_a_called_function_sort_a_list_only_one_page_is_given_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "const early = [{ t: 'a' }, { t: 'b' }, { t: 'c' }];
+module.exports = (c) => {
+  c.addFilter('early', () => early);
+  c.addShortcode('maybe', (x) => { if (x) early.reverse(); return 'flipped'; });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let mut pages = ["plain\n"; 8];
+    pages[1] = "{% maybe false %}\n";
+    pages[6] = "{% for p in [1] | early %}{{ p.t }},{% endfor %}\n";
+    let s = keeps_a_list(&pages);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "a kept list that never changes needs none");
+    s.write("proj/src/q02.md", "{% maybe true %}\n");
+    let mut all = ["plain"; 8];
+    (all[1], all[2], all[6]) = ("flipped", "flipped", "c,b,a,");
+    checks_and_shows(&s, &all);
+    for _ in 0..3 {
+        shows_pages(&s, &all);
+    }
+}
+
+/// A function that may keep something is given each page's title, and gives a list: a new title is a
+/// new call, which says nothing of a list it gave before (#1567).
+#[test]
+fn an_edit_of_a_title_given_to_a_function_that_gives_a_list_skips_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = "let calls = 0;
+module.exports = (c) => {
+  c.addFilter('words', (s) => { calls++; return s.split(' '); });
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let page = |title: &str, body: &str| {
+        format!("---\ntitle: {title}\n---\n{body} {{% for w in title | words %}}{{{{ w }}}};{{% endfor %}}\n")
+    };
+    let pages = [page("one here", "x"), page("two here", "x")];
+    let s = keeps_a_list(&[&pages[0], &pages[1]]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]));
+    for (edited, want) in [
+        (page("two there", "x"), "x two;there;"),
+        (page("two there", "y"), "y two;there;"),
+    ] {
+        s.write("proj/src/q01.md", &edited);
+        let text = shows_pages(&s, &["x one;here;", want]);
+        assert!(text.contains(SKIPPED), "no kept list changes:\n{text}");
+    }
+}
+
 /// A call of a function that only reads its arguments is answered on a shorter way, but not each
 /// time: the first call of a build isn't. The record has the function either way, so it isn't new to
 /// the build after an edit (#1584).
