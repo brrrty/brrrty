@@ -1233,6 +1233,30 @@ fn linked(o: &IndexMap<String, Value>, key: &str, found: Option<&Value>) -> Opti
     links(o)?.get(key).cloned()
 }
 
+/// Whether what `o` has under `key` can hold no list or object: it is text, a number, a boolean, a
+/// date or nothing. False when that isn't known. Looking isn't noted as a read.
+pub fn is_plain(o: &IndexMap<String, Value>, key: &str) -> bool {
+    match o.get(key) {
+        Some(
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Date(_),
+        ) => true,
+        // What stands in for something else, or `undefined` itself.
+        Some(Value::Undefined) => {
+            !TRAP_KEYS.contains(&key) && links(o).is_none_or(|l| !l.contains_key(key))
+        }
+        Some(
+            Value::Array(_)
+            | Value::Object(_)
+            | Value::Map(_)
+            | Value::Function(_)
+            | Value::Url(_)
+            | Value::Printable(_)
+            | Value::Refused(_),
+        ) => false,
+        None => !withholds(o, key) && partial_reason(o).is_none() && !is_open(o),
+    }
+}
+
 /// The keys `o` was registered as lacking with [`withhold`], if it was.
 pub fn withheld_keys(o: &IndexMap<String, Value>) -> Option<Arc<[String]>> {
     withheld(o)

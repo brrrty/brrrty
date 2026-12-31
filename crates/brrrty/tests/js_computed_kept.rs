@@ -22,7 +22,17 @@ fn build_config(
     keys: &str,
     post: &str,
 ) -> Option<Result<[String; 4], String>> {
-    build_site(data_files, keys, post, "liquid", &[])
+    build_with(data_files, keys, post, &[])
+}
+
+/// The same with `more` files.
+fn build_with(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+    more: &[(&str, &str)],
+) -> Option<Result<[String; 4], String>> {
+    build_site(data_files, keys, post, "liquid", more)
 }
 
 /// [`build_config`] with `markdown` as the engine of the posts and `more` files.
@@ -246,6 +256,270 @@ fn a_copy_of_the_list_is_built() {
     }
 }
 
+/// The posts rendered with Nunjucks, not Liquid.
+const NJK: (&str, &str) = (
+    "src/src.11tydata.js",
+    "module.exports = { tags: \"post\", templateEngineOverride: \"njk,md\" };",
+);
+const PARTIAL: (&str, &str) = ("src/_includes/x.html", "{{ p | f }}");
+
+/// Listing the items' own properties shows nothing of a key the page doesn't name (brrrty#1557):
+/// real 11ty 3.1.8 writes `/a1/;/a2/;` in probe `r1539-unshown-coll`,
+/// https://github.com/brrrty/corpus/actions/runs/52799845475.
+#[test]
+fn a_page_that_lists_a_collections_items_without_the_key_is_built() {
+    let urls = "/a/a1/;/a/a2/;/b/b1/;/b/b2/;";
+    let liquid = [
+        "{% for p in collections.post %}{{ p.url }};{% endfor %}",
+        "{% for p in collections[\"post\"] %}{{ p.url | downcase }};{% else %}none{% endfor %}",
+        "{% for p in collections.post %}{% if p.data.title %}t{% endif %}{{ p[\"url\"] }};{% endfor %}",
+    ];
+    let njk = [
+        "{% for p in collections.post %}{{ p.url }};{% endfor %}",
+        "{% for p in collections.post %}{{ p.data.title }}{{ p.url | lower }};{% endfor %}",
+    ];
+    let posts = liquid.map(|p| (p, &[][..])).into_iter();
+    for (post, extra) in posts.chain(njk.map(|p| (p, &[NJK][..]))) {
+        let Some(built) = build_with(ONE, &keeps("", "list"), post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), [urls; 4], "{post}");
+    }
+}
+
+/// The key itself, or anything that may hand it on.
+#[test]
+fn a_loop_over_a_collection_that_may_show_the_key_is_refused() {
+    let keys = "c.addFilter(\"f\", (v) => \"\");\n  c.addShortcode(\"s\", () => \"\");\n  "
+        .to_string()
+        + &keeps("", "list");
+    let liquid = [
+        "{% for p in collections.post %}{{ p.data.a | join: \",\" }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.data[\"a\"] | join: \",\" }}{% endfor %}",
+        "{% for p in collections.post %}{{ p | f }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.data | f }}{% endfor %}",
+        "{% for p in collections.post %}{% assign q = p %}{{ q.data.title }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.url }}{% s %}{% endfor %}",
+        "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
+        "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+    ];
+    let njk = [
+        "{% for p in collections.post %}{{ p.data.a | join }}{% endfor %}",
+        "{% for p in collections.post %}{{ p | f }}{% endfor %}",
+        "{% for p in collections.post %}{% set q = p.data %}{{ q.title }}{% endfor %}",
+        "{% macro m(v) %}{% endmacro %}{% for p in collections.post %}{{ m(p) }}{% endfor %}",
+        "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
+        "{% for p in collections.post %}{{ p.templateContent }}{% endfor %}",
+        "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+        "{% for p in collections.post | reverse %}{{ p.url }}{% endfor %}",
+    ];
+    let posts = liquid.map(|p| (p, &[PARTIAL][..])).into_iter();
+    for (post, extra) in posts.chain(njk.map(|p| (p, &[NJK, PARTIAL][..]))) {
+        match build_with(ONE, &keys, post, extra) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
+        }
+    }
+}
+
+/// The list kept by a function that reads no collection, so the config's own collections see it.
+const EARLY: &str = "const list = [];
+  c.addGlobalData(\"eleventyComputed.a\", () => (data) => { list.push(data.page.fileSlug); return list; });";
+
+/// A macro's argument hides the key of its name. Real 11ty 3.1.8 writes `x`, and the URLs of the
+/// loop (probes `rev1643-*`, https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_macros_argument_named_like_the_key_is_built() {
+    let urls = "/a/a1//a/a2//b/b1//b/b2/";
+    for (post, eleventy) in [
+        (
+            "{% macro card(a) %}{{ a }}{% endmacro %}{{ card(\"x\") }}",
+            "x",
+        ),
+        (
+            "{% macro card(a) %}{{ a }}{% endmacro %}{% for p in collections.post %}{{ card(p.url) }}{% endfor %}",
+            urls,
+        ),
+    ] {
+        let Some(built) = build_with(ONE, &keeps("", "list"), post, &[NJK]) else {
+            return;
+        };
+        assert_eq!(built.expect(post), [eleventy; 4], "{post}");
+    }
+}
+
+/// A macro sees nothing of the macro it is in, whose arguments hide nothing from it. Real 11ty 3.1.8
+/// shows the whole list (probes `rev4x1643-ownnested` and `rev4x1643-nestedcoll`,
+/// https://github.com/brrrty/corpus/actions/runs/52970979933).
+#[test]
+fn a_macro_inside_one_with_an_argument_named_like_the_key_is_refused() {
+    for post in [
+        "{% macro outer(a) %}{% macro inner() %}[{{ a }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        "{% macro outer(collections) %}{% macro inner() %}{% for p in collections.post %}[{{ p.data.a }}]{% endfor %}{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        // The same in the default of an argument, and one macro further in.
+        "{% macro outer(a) %}{% macro inner(v=a) %}[{{ v }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        "{% macro outer(a) %}{% macro mid(a) %}{% macro inner() %}[{{ a }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ mid(\"x\") }}{% endmacro %}{{ outer(\"x\") }}",
+    ] {
+        match build_with(ONE, &keeps("", "list"), post, &[NJK]) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
+        }
+    }
+}
+
+/// But the inner macro's own argument does hide the key from it.
+#[test]
+fn a_macro_inside_one_with_its_own_argument_named_like_the_key_is_built() {
+    let post = "{% macro outer(v) %}{% macro inner(a) %}[{{ a }}]{% endmacro %}{{ inner(v) }}{% endmacro %}{{ outer(\"x\") }}";
+    let Some(built) = build_with(ONE, &keeps("", "list"), post, &[NJK]) else {
+        return;
+    };
+    assert_eq!(built.expect(post), ["[x]"; 4]);
+}
+
+/// A collection the config makes can hold anything: here what an item gives as its `url` or under
+/// another key shows the list (real 11ty 3.1.8 shows the whole list, probes `rev1643-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_loop_over_items_the_config_made_is_refused() {
+    let filter = "c.addFilter(\"f\", (v) => String(v.data.a));";
+    let url = "c.addCollection(\"w\", (api) => api.getAll().map((i) => ({
+    get url() { return \"[\" + i.data.a + \"]\"; }
+  })));";
+    let first = "c.addCollection(\"w\", (api) => api.getAll().map((i) => ({
+    url: i.url, data: { first: i }
+  })));";
+    let mixed = "c.addCollection(\"w\", (api) => [...api.getAll(), {
+    get url() { return \"[\" + api.getAll()[0].data.a + \"]\"; }
+  }]);";
+    for (made, show) in [
+        (url, "{{ p.url }}"),
+        (mixed, "{{ p.url }}"),
+        (first, "{{ p.data.first | f }}"),
+    ] {
+        let keys = format!("{filter}\n  {made}\n  {}", EARLY);
+        let post = format!("{{% for p in collections.w %}}{show}{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            match build_with(ONE, &keys, &post, extra) {
+                Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+                Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+                None => return,
+            }
+        }
+    }
+}
+
+/// But one that holds 11ty's own items is as a tag's (probe `w1557-picked`,
+/// https://github.com/brrrty/corpus/actions/runs/52949663230).
+#[test]
+fn a_loop_over_11tys_items_that_the_config_picked_is_built() {
+    let picked = "c.addCollection(\"w\", (api) => api.getFilteredByTag(\"post\").reverse());";
+    let keys = format!("{picked}\n  {}", keeps("", "list"));
+    let post = "{% for p in collections.w %}{{ p.url }};{% endfor %}";
+    for extra in [&[][..], &[NJK]] {
+        let Some(built) = build_with(ONE, &keys, post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), ["/b/b2/;/b/b1/;/a/a2/;/a/a1/;"; 4]);
+    }
+}
+
+/// Nor does a key that the config wrote onto 11ty's items count as plain: here it is the list.
+/// Real 11ty 3.1.8 shows the whole list (probes `w1557-wrote-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52949663230).
+#[test]
+fn a_loop_that_shows_what_the_config_wrote_onto_the_items_is_refused() {
+    let set = "c.addCollection(\"w\", (api) => {
+    const l = api.getFilteredByTag(\"post\");
+    for (const i of l) i.data.first = i.data.a;
+    return l;
+  });";
+    let keys = format!("{set}\n  {EARLY}");
+    for (of, show) in [("w", "first"), ("post", "first"), ("post", "title")] {
+        let post =
+            format!("{{% for p in collections.{of} %}}{{{{ p.data.{show} }}}}{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            let Some(built) = build_with(ONE, &keys, &post, extra) else {
+                return;
+            };
+            match (built, show) {
+                (Ok(pages), "title") => assert_eq!(pages, [""; 4], "{post}"),
+                (Err(err), "first") => assert!(err.contains("changes it later"), "{post}: {err}"),
+                (built, _) => panic!("{post}: {built:?}"),
+            }
+        }
+    }
+}
+
+/// Nor does another computed key that holds the list, whoever wrote it: what counts is what the
+/// items have there. Real 11ty 3.1.8 shows the whole list (probes `rev2x1643-*` and `rev3x1643-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52958034419 and
+/// https://github.com/brrrty/corpus/actions/runs/52958683287).
+#[test]
+fn a_loop_that_shows_another_key_that_holds_the_list_is_refused() {
+    for (gives, show) in [
+        ("({ l: d.a })", "p.data.b.l"),
+        ("[d.a, 1]", "p.data.b[0]"),
+        // On one page only.
+        (
+            "d.page.fileSlug === \"b2\" ? { l: d.a } : \"x\"",
+            "p.data.b.l",
+        ),
+    ] {
+        let keys =
+            format!("{EARLY}\n  c.addGlobalData(\"eleventyComputed.b\", () => (d) => {gives});");
+        let post = format!("{{% for p in collections.post %}}[{{{{ {show} }}}}]{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            match build_with(ONE, &keys, &post, extra) {
+                Some(Err(err)) => assert!(err.contains("changes it later"), "{gives}: {err}"),
+                Some(Ok(pages)) => panic!("{gives}: built {pages:?}"),
+                None => return,
+            }
+        }
+    }
+}
+
+/// But one that is text, or nothing, on every item shows nothing of the list.
+#[test]
+fn a_loop_that_shows_another_computed_key_that_is_text_is_built() {
+    let keys = format!(
+        "{EARLY}
+  c.addGlobalData(\"eleventyComputed.b\", () => (d) => d.page.fileSlug === \"b2\" ? undefined : \"x\" + d.page.fileSlug);"
+    );
+    let post = "{% for p in collections.post %}[{{ p.data.b }}]{% endfor %}";
+    for extra in [&[][..], &[NJK]] {
+        let Some(built) = build_with(ONE, &keys, post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), ["[xa1][xa2][xb1][]"; 4]);
+    }
+}
+
+/// Liquid's `*_exp` filters read the loop's variables from a string (real 11ty 3.1.8 sees the whole
+/// list, https://github.com/brrrty/corpus/actions/runs/52958683287).
+#[test]
+fn an_expression_filter_in_a_loop_over_a_collection_is_refused() {
+    for filter in [
+        "where_exp",
+        "reject_exp",
+        "group_by_exp",
+        "has_exp",
+        "find_exp",
+        "find_index_exp",
+    ] {
+        let post = format!(
+            "{{% for p in collections.post %}}{{{{ p.url | split: \",\" | {filter}: \"x\", \"p.data.a.size > 2\" | json }}}}{{% endfor %}}"
+        );
+        match build_with(ONE, EARLY, &post, &[]) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{filter}: {err}"),
+            Some(Ok(pages)) => panic!("{filter}: built {pages:?}"),
+            None => return,
+        }
+    }
+}
+
 /// Refused: real 11ty 3.1.8 shows the whole list (probes `r1539b-*`,
 /// https://github.com/brrrty/corpus/actions/runs/52811712431).
 fn refused_for_reading_items(keys: &str, post: &str, more: &[(&str, &str)]) {
@@ -299,4 +573,38 @@ fn a_filter_over_a_pagination_alias_of_a_collection_is_refused() {
 #[test]
 fn a_filter_over_the_items_of_a_pagination_is_refused() {
     refused_over_a_pagination("pagination.items");
+}
+
+/// A function that finds the items by itself is refused for what it reads of them, whatever the
+/// page's own loop shows. Real 11ty 3.1.8 shows the whole list (probes `rev1643-fctx`,
+/// `rev1643-sctx` and `rev1643-lctx`,
+/// https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_function_that_finds_the_items_by_itself_beside_a_loop_is_refused() {
+    let first = "collections.post[0].data.a + \"]\"; });";
+    let ctx = "function (v) { return \"[\" + this.ctx.";
+    let environments = "function (v) { return \"[\" + this.context.environments.";
+    for (function, post, extra) in [
+        (
+            format!("c.addFilter(\"g\", {ctx}{first}"),
+            "{% for p in collections.post %}{{ p.url | g }}{% endfor %}",
+            &[NJK][..],
+        ),
+        (
+            format!("c.addShortcode(\"s\", {ctx}{first}"),
+            "{% for p in collections.post %}{{ p.url }}{% s \"x\" %}{% endfor %}",
+            &[NJK],
+        ),
+        (
+            format!("c.addFilter(\"g\", {environments}{first}"),
+            "{{ \"x\" | g }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+            &[],
+        ),
+    ] {
+        match build_with(ONE, &format!("{EARLY}\n  {function}"), post, extra) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
+        }
+    }
 }
