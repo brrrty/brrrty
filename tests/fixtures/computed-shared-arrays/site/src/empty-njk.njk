@@ -1,0 +1,11 @@
+---
+list: [Red, Blue, Green]
+pagination:
+  data: list
+  size: 1
+  alias: tag
+permalink: "empty-njk/{{ tag }}.txt"
+eleventyComputed:
+  k: ["{% if tag == 'Red' %}{% else %}{{ tag }}{% endif %}", "z"]
+---
+k={{ k[0] }},{{ k[1] }} own={{ eleventyComputed.k[0] }}

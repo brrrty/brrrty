@@ -27,6 +27,8 @@ const PURE_GLOBALS = new Map([
   ["Array", { call: true, members: ["isArray", "from", "of"] }],
   ["Object", { call: true, members: ["keys", "values", "entries", "fromEntries", "hasOwn", "is"] }],
   ["Set", { call: true }],
+  // Only for a collection callback (see `keepsNothing`).
+  ["Map", { call: true, callback: true }],
   // `RegExp.$1` is shared state.
   ["RegExp", { call: true }],
   ["parseInt", { call: true }],
@@ -465,6 +467,7 @@ const NEVER = ["this", "arguments", "eval", "super", "with", "yield", "await", "
 // `group` is one object for all the functions that are proven together, a function and its helpers: what
 // one makes or gets, another may be handed, so what no single one of them may do, they may not do
 // between them. `group.changesDates` is set unless they may be given a `Date` as well.
+// `group.callback`: it is a collection callback, which `keepsNothing` asks about.
 // `outer` gets the names it uses that nothing in it declares, each with the ways it is used (see
 // `outerUse`): the proof then holds only if each is a constant. Without it, such a name ends the proof.
 function analyzePure(fn, src = undefined, member = undefined, group = {}, outer = undefined) {
@@ -501,12 +504,12 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const members = [];
   const readsMember = (k) => {
     if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v) || borrows(tokens, k)) return false;
-    if (member !== undefined && !member(tokens, k, isMade)) return false;
+    if (member !== undefined && !member(tokens, k, isMade, isFresh)) return false;
     members.push(k);
     return true;
   };
   // (`member`: it is given pages, and what a pattern takes out of one isn't followed.)
-  const patterns = member === undefined ? readsMember : undefined;
+  const patterns = member === undefined || group.callback ? readsMember : undefined;
   // Where the `=` or `of` after a declared pattern is.
   const afterPattern = new Set();
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
@@ -603,7 +606,11 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
       const date = past > 0 && (tokens[past + 1] === undefined || (tokens[past + 1].t === "p" && [";", ",", "}"].includes(tokens[past + 1].v)) || (startsStatement(tokens, past + 1) && !["in", "instanceof"].includes(tokens[past + 1].v)));
       if (parts === null) {
         if (t.v === "var") hoisted.add(next.v);
-        declare(next.v, k, to, made ? "made" : date ? "date" : "local");
+        // `const seen = new Set()`: what is put in it is in nothing else.
+        const fills = group.callback && opens && t.v === "const" && opens.v === "new" && ["Map", "Set"].includes(tokens[k + 4]?.v) && tokens[k + 5]?.v === "(";
+        const filled = fills ? pureClose(tokens, k + 5) : -1;
+        const fresh = filled > 0 && (tokens[filled + 1]?.v === ";" || startsStatement(tokens, filled + 1));
+        declare(next.v, k, to, made ? "made" : date ? "date" : fresh ? "fresh" : "local");
       }
       // `let a = 1, b = 2`: a name after a comma at this level is declared as well.
       let depth = 0;
@@ -659,6 +666,10 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const isMade = (k) => {
     const t = tokens[k];
     return t !== undefined && t.t === "id" && !isMember(tokens, k) && isOnly(t.v, k, "made");
+  };
+  const isFresh = (k) => {
+    const t = tokens[k];
+    return t !== undefined && t.t === "id" && !isMember(tokens, k) && isOnly(t.v, k, "fresh");
   };
   // Which argument `name` is, when it can only be what the call was given there: a plain parameter of
   // the function, which nothing declares again or assigns. -1 otherwise.
@@ -819,7 +830,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
       continue;
     }
     const allowed = PURE_GLOBALS.get(t.v);
-    if (allowed === undefined) {
+    if (allowed === undefined || (allowed.callback && !group.callback)) {
       // A name declared anywhere in it may be that one here (`var`), so only one that isn't is taken
       // to be from outside.
       if (!isOuter(k)) return false;
@@ -1317,6 +1328,44 @@ function letsParameterGo(fn, i) {
     }
   }
   return true;
+}
+
+// What a collection callback may call besides what `harmlessMember` knows: what 11ty hands it, and what
+// reads a date or a `Map`.
+const CALLBACK_READS = new Set(["getAll", "getAllSorted", "getFilteredByGlob", "getFilteredByTag", "getFilteredByTags", "getSortedByDate",
+  "getTime", "getFullYear", "getMonth", "getDate", "getDay", "getUTCFullYear", "getUTCMonth", "getUTCDate", "toISOString", "get"]);
+
+// Whether a collection callback provably leaves nothing behind that a later call could find, and gives
+// the same for the same pages whatever was called before: Brrrty may then call it with other pages than
+// 11ty does. It names nothing from outside but built-ins, changes only what it made itself, and no
+// code of the site's is in the data under a name it uses.
+function keepsNothing(fn) {
+  if (typeof fn !== "function" || fn.brrrtyUserFn) return false;
+  if (getterKeys.size > 0 || looseCode) return false;
+  if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return false;
+  if (["get", "set", "has"].some((m) => !isNative(Map.prototype[m])) || !isNative(Map.prototype[Symbol.iterator])) return false;
+  const member = (tokens, k, isMade, isFresh) => {
+    const name = tokens[k].v;
+    const called = tokens[k + 1]?.v === "(";
+    if (called && CALLBACK_READS.has(name)) return true;
+    // `seen.set(key, value)`, on what this call made.
+    if (called && ["add", "set", "delete", "clear"].includes(name)) return tokens[k - 1].v === "." && isFresh(k - 2);
+    return harmlessMember(tokens, k, isMade);
+  };
+  try {
+    const src = Function.prototype.toString.call(fn);
+    if (!analyzePure(fn, src, member, { callback: true })) return false;
+    // A function in the data is reached by its name, by going over an object's keys, or by a key that
+    // is only known as it runs.
+    if (codeKeys.size === 0) return true;
+    const tokens = pureTokens(src);
+    return !tokens.some((t, k) => {
+      if (t.t === "id") return codeKeys.has(t.v) || t.v === "Object" || t.v === "in";
+      return t.v === "[" && t.t === "p" && k > 0 && endsValue(tokens, k - 1) && tokens[k + 1]?.v !== "n";
+    });
+  } catch {
+    return false;
+  }
 }
 
 // Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:

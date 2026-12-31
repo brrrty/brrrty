@@ -23,8 +23,8 @@ use crate::content::{self, ContentPage};
 use crate::data::{
     Added, AfterCollections, Applied, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
     JsSession, JsTemplateLoad, Local, OVERRIDE_PREFIX, PageWrite, clean_tags, config_global,
-    frozen_keys, frozen_problem, is_js, js_help, js_object, key_line, load_global, merge,
-    page_data, reserved_keys, reserved_problem, run_deferred,
+    frozen_keys, frozen_problem, is_js, js_help, js_object, key_line, load_global, lodash_get,
+    merge, page_data, reserved_keys, reserved_problem, run_deferred, shared_array_problem,
 };
 use crate::discover::{PLUGIN_ONLY_EXTS, discover};
 use crate::frontmatter::{Data, FrontJs, split_front_matter_js};
@@ -581,6 +581,8 @@ struct Shared<'a> {
     /// Whether the site's 11ty hides from Nunjucks what computed data sets over the template's
     /// data on a paginated page: 2.x.
     computed_hides: bool,
+    /// Whether the site's 11ty renders a computed array in place.
+    computed_arrays_in_place: bool,
     langs: &'a Langs<'a>,
     /// `markdownTemplateEngine` and `htmlTemplateEngine`.
     template_engines: TemplateEngines,
@@ -2417,6 +2419,7 @@ fn load_page_inner(
             data_engine,
             shared.langs.nunjucks,
             extension,
+            shared.computed_arrays_in_place,
         )?
     } else {
         computed_plan(
@@ -2426,6 +2429,7 @@ fn load_page_inner(
             data_engine,
             shared.langs.nunjucks,
             extension,
+            shared.computed_arrays_in_place,
         )?
     };
     let mut values = js_object(&data);
@@ -2950,19 +2954,24 @@ impl Place<'_, '_> {
                 .collect(),
         );
 
-        let pages: Vec<Result<Generated, Problem>> = first
-            .into_par_iter()
-            .enumerate()
-            .map(|(n, (found, _, placed))| {
+        // The arrays 11ty renders in the one `eleventyComputed` of these pages: the first page
+        // renders them, and each later one renders what it left there.
+        let arrays: Vec<&[String]> =
+            (self.plan.iter().flat_map(|plan| plan.shared_arrays())).collect();
+        let make =
+            |n: usize, (found, _, placed): First, shared: Option<&Value>| -> Result<_, Problem> {
                 let _unit = UnitGuard::enter(format!("3 page {} {n}", self.source.shown.display()));
                 let _clock = StopGuard::at(stopped);
                 let draws = PageGuard::enter(
                     &self.source.shown,
                     format!("page {} {n}", self.source.shown.display()),
                 );
-                let data = paging
+                let mut data = paging
                     .page_data(&base, n, Some(&links))
                     .map_err(on_page(n))?;
+                if let Some(shared) = shared {
+                    data.insert("eleventyComputed".into(), shared.clone());
+                }
                 // 11ty sets `page.url` and `page.outputPath` from the first
                 // location; computed data runs them again in its order.
                 let data = with_location(data, &found);
@@ -3015,8 +3024,25 @@ impl Place<'_, '_> {
                     places: None,
                 });
                 Ok((page, undefined))
-            })
-            .collect();
+            };
+        let mut first = first.into_iter().enumerate();
+        let mut pages: Vec<Result<Generated, Problem>> = Vec::with_capacity(paging.len());
+        let mut shared = None;
+        if !arrays.is_empty()
+            && let Some((n, located)) = first.next()
+        {
+            let (page, u) = make(n, located, None)?;
+            shared = page
+                .as_ref()
+                .and_then(|p| p.data.get("eleventyComputed"))
+                .cloned();
+            pages.push(Ok((page, u)));
+        }
+        pages.par_extend(
+            (first.collect::<Vec<_>>())
+                .into_par_iter()
+                .map(|(n, located)| make(n, located, shared.as_ref())),
+        );
         let mut out = Vec::with_capacity(pages.len());
         let mut undefined = BTreeSet::new();
         for page in pages {
@@ -3025,6 +3051,21 @@ impl Place<'_, '_> {
             out.extend(page);
         }
         self.check_undefined(&undefined)?;
+        if let Some(first) = &shared {
+            for path in arrays {
+                let rendered = |own: &Value| match own {
+                    Value::Object(o) => lodash_get(o, path),
+                    // value-wildcard-ok: `eleventyComputed` is an object where there is a plan.
+                    _ => None,
+                };
+                let same = |p: &Prepared| {
+                    p.data.get("eleventyComputed").and_then(rendered) == rendered(first)
+                };
+                if !out.iter().all(same) {
+                    return Err(shared_array_problem(path).with_path(&self.source.shown));
+                }
+            }
+        }
         if let (Some(plan), Some(under)) = (self.plan, &fallback)
             && let Some(key) = plan
                 .shared_between_pages(under, out.iter().map(|p| (&p.data, p.deferred.as_slice())))
@@ -3274,6 +3315,25 @@ fn check_custom_override(
     Ok(())
 }
 
+/// For each paginated template whose pages made different values of an array they share on 11ty
+/// ([`AfterCollections::is_shared_array`]): its first page, and the array's path.
+fn differing_shared_arrays(pages: &[Prepared], refused: &[bool]) -> Vec<(usize, Vec<String>)> {
+    let mut firsts: HashMap<*const Source, usize> = HashMap::new();
+    let mut found: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (i, p) in pages.iter().enumerate() {
+        if refused[i] || p.page_number.is_none() {
+            continue;
+        }
+        for d in p.deferred.iter().filter(|d| d.is_shared_array()) {
+            let first = *firsts.entry(Arc::as_ptr(&p.source)).or_insert(i);
+            if lodash_get(&pages[first].data, d.path()) != lodash_get(&p.data, d.path()) {
+                found.entry(first).or_insert_with(|| d.path().to_vec());
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// The page's computed data, if it has any: refused when 11ty would abort,
 /// or when it sets something Brrrty can't follow yet.
 fn computed_plan(
@@ -3283,6 +3343,7 @@ fn computed_plan(
     engine: DataEngine,
     nunjucks: &brrrty_nunjucks::Engine,
     extension: Option<(String, std::path::PathBuf)>,
+    arrays_in_place: bool,
 ) -> Result<Option<ComputedPlan>, Problem> {
     let line = key_line(text, "eleventyComputed");
     if let Some(Value::Object(computed)) = data.get("eleventyComputed") {
@@ -3291,7 +3352,7 @@ fn computed_plan(
             return Err(at(reserved_problem(&reserved).with_path(shown), line));
         }
     }
-    ComputedPlan::new(data, engine, nunjucks, extension, shown)
+    ComputedPlan::new(data, engine, nunjucks, extension, arrays_in_place, shown)
         .map_err(|p| at(p.with_path(shown), line))
 }
 
@@ -5590,6 +5651,8 @@ fn build_once(
     let javascript = &javascript;
     let shared = Shared {
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
+        computed_arrays_in_place: brrrty_js::eleventy_version(&root)
+            .renders_computed_arrays_in_place(),
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
         before_gets_functions: brrrty_js::eleventy_version(&root)
             .pagination_before_gets_functions(),
@@ -5856,8 +5919,12 @@ fn build_once(
                     why,
                     orders,
                     names: order_unknown.names.is_some(),
+                    // The pages that only such a result lets Brrrty build may be what the replay
+                    // check found, and a build that failed it too would be made once more.
+                    tries_some: tries_orders,
                 }),
             graphs,
+            |name| opts.config.js_stopped.follows_order(name),
             // Why each key a failed callback wrote is left out of the items.
             |key, why| {
                 lock(&shared.items_withheld)
@@ -5966,9 +6033,14 @@ fn build_once(
             },
         );
         // The runtime's own ask for another pass comes first: it ended this one.
-        if !rerun.load(std::sync::atomic::Ordering::SeqCst) && opts.config.js_stopped.start_over() {
-            *learns = true;
-            return report;
+        if !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+            let stopped = &opts.config.js_stopped;
+            // What a stopped callback writes isn't known in a pass that is made again to learn it,
+            // so a result that fails its second try there may pass in the next one.
+            if stopped.start_over() || stopped.found_to_follow_order(&built.follow_order) {
+                *learns = true;
+                return report;
+            }
         }
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
@@ -6473,6 +6545,30 @@ fn build_once(
                     refused[i] = true;
                 }
             }
+        }
+        // The arrays made just now that the pages of a pagination share on 11ty: all at once, so
+        // every page shows what the last one wrote.
+        for (at, path) in differing_shared_arrays(&prepared, &refused) {
+            let source = prepared[at].source.clone();
+            let problem = shared_array_problem(&path).with_path(&source.shown);
+            let why = problem.message.clone();
+            for (i, p) in prepared.iter_mut().enumerate() {
+                if !Arc::ptr_eq(&p.source, &source) {
+                    continue;
+                }
+                refused[i] = true;
+                p.data.shift_remove(&path[0]);
+                p.lost
+                    .push((path[0].clone(), Withheld::Computed(why.clone())));
+            }
+            (lock(&shared.items_withheld).reasons)
+                .entry(path[0].clone())
+                .or_insert(Withheld::Computed(why));
+            if let Some(log) = log {
+                log.refused(&source.shown);
+                log.problem(&source.shown, &problem);
+            }
+            report.problems.push(problem);
         }
         let read_late = js_calls.as_ref().is_some_and(|c| c.computed_read_late());
         if (checked && wrote || read_late) && needs_check(&root, rerun) {

@@ -1,0 +1,14 @@
+---
+list: [Red, Blue, Green]
+pagination:
+  data: list
+  size: 1
+  alias: tag
+permalink: "nest-liquid/{{ tag }}.txt"
+eleventyComputed:
+  o:
+    k: [{t: "{{ tag }}", l: ["{{ tag }}"]}, ["{{ tag }}"]]
+  p:
+    s: "{{ tag }}"
+---
+{{ o.k[0].t }} {{ o.k[0].l[0] }} {{ o.k[1][0] }} {{ p.s }} own={{ eleventyComputed.o.k[0].t }}

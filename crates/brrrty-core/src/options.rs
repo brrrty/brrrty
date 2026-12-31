@@ -1382,6 +1382,9 @@ impl std::fmt::Debug for ConfigCollection {
 /// A build with such a callback has three passes, however many there are: one finds them, the next
 /// runs each of them to its end in the place 11ty calls it, and the last is the build. One that is
 /// only seen to fail once the keys of another are withheld adds a pass to learn its own.
+///
+/// It also starts over when a result that was taken turns out to follow the order 11ty adds the pages
+/// in: that shows only when all of them are made, and others have been made from the result by then.
 #[derive(Debug, Default)]
 pub struct StoppedCallbacks(std::sync::Mutex<Stopped>);
 
@@ -1395,6 +1398,10 @@ struct Stopped {
     wrote: std::collections::BTreeMap<String, Vec<brrrty_js::functions::LostWrite>>,
     /// The earlier collections whose lists each changes.
     lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Those whose result follows the order the pages are added in, found once all pages were made.
+    follow_order: std::collections::BTreeSet<String>,
+    /// Those that were run to their end when they were tried, and write nothing.
+    write_nothing: std::collections::BTreeSet<String>,
 }
 
 impl StoppedCallbacks {
@@ -1418,6 +1425,19 @@ impl StoppedCallbacks {
     pub fn any(&self) -> bool {
         let s = self.lock();
         !s.found.is_empty() || !s.wrote.is_empty()
+    }
+
+    /// A try ran collection `name` to its end, and it wrote nothing: no pass is needed to learn that.
+    /// Not after a callback that was stopped, as it may write where that one's keys are.
+    pub fn wrote_nothing(&self, name: &str) {
+        if !self.any() {
+            self.lock().write_nothing.insert(name.to_string());
+        }
+    }
+
+    /// Collection `name` follows the order: it isn't tried in a later pass.
+    pub fn refused_its_order(&self, name: &str) {
+        self.lock().follow_order.insert(name.to_string());
     }
 
     /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
@@ -1449,7 +1469,11 @@ impl StoppedCallbacks {
         failed_after: bool,
     ) -> Vec<brrrty_js::functions::LostWrite> {
         use brrrty_js::functions::{Inside, LostWrite};
+        let any = self.any();
         let mut s = self.lock();
+        if !any && s.write_nothing.contains(name) {
+            return Vec::new();
+        }
         let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();
@@ -1486,9 +1510,22 @@ impl StoppedCallbacks {
         self.lock().lists.get(name).cloned().unwrap_or_default()
     }
 
+    /// Whether an earlier pass found that the result of collection `name` follows the order.
+    pub(crate) fn follows_order(&self, name: &str) -> bool {
+        self.lock().follow_order.contains(name)
+    }
+
+    /// The same of these. Whether it wasn't known of any: the build has to start over.
+    pub(crate) fn found_to_follow_order(&self, names: &[String]) -> bool {
+        let mut s = self.lock();
+        let known = s.follow_order.len();
+        s.follow_order.extend(names.iter().cloned());
+        s.follow_order.len() > known
+    }
+
     /// The collections are made. Whether the build has to start over: to learn what a callback
-    /// writes, or because this pass was for that. Each learning pass knows of more callbacks than
-    /// the one before, so this ends.
+    /// writes, or because this pass was for that. Each such pass knows of more callbacks than the one
+    /// before, so this ends.
     pub(crate) fn start_over(&self) -> bool {
         let mut s = self.lock();
         let learned = std::mem::take(&mut s.learning);
@@ -1521,6 +1558,9 @@ pub struct CollectionOutput {
     /// What it wrote onto the pages it was given. 11ty hands it the live
     /// pages, so the page is written with these.
     pub writes: Vec<ItemWrite>,
+    /// The callback asked for an order that isn't known, and this is its result in all of
+    /// [`CollectionInput::other_orders`] or [`CollectionInput::orders_of_some`].
+    pub tried: bool,
 }
 
 /// A key a config collection's function set on one of its items.
@@ -1541,6 +1581,7 @@ impl From<brrrty_js::Value> for CollectionOutput {
             value,
             sorted: Vec::new(),
             writes: Vec::new(),
+            tried: false,
         }
     }
 }
@@ -1585,6 +1626,12 @@ pub struct CollectionInput {
     pub unordered: Option<String>,
     /// The other orders, when `unordered` is set.
     pub(crate) orders: Option<crate::collections::OtherOrders>,
+    /// An earlier pass of the build found that the result follows the order: it isn't tried.
+    pub(crate) follows_order: bool,
+    /// See [`Unordered::tries_some`](crate::collections::Unordered::tries_some).
+    pub(crate) tries_some: bool,
+    /// See [`CollectionInput::again`].
+    pub(crate) again: Option<Vec<Vec<usize>>>,
 }
 
 impl CollectionInput {
@@ -1594,7 +1641,26 @@ impl CollectionInput {
     /// They have any two pages both ways round where 11ty can: enough for a result that is the same
     /// in all of them (a total sort, a set of names). For a list that differs, see `orders_cover`.
     pub fn other_orders(&self) -> Option<Vec<Vec<usize>>> {
-        self.orders.as_ref()?.of_pages()
+        self.orders
+            .as_ref()
+            .filter(|_| !self.follows_order)?
+            .of_pages(false)
+    }
+
+    /// Where `other_orders` can't be told because 11ty may make the collection when it has other pages:
+    /// the orders, each with those of `pages` it has by then. A result that is the same in all of them
+    /// is given with `tried`, and tried once more when the pages that come later are made. 11ty's one
+    /// call may not have these pages, so only a callback that provably keeps nothing of them is tried
+    /// (`keepsNothing` in the worker).
+    pub fn orders_of_some(&self) -> Option<Vec<Vec<usize>>> {
+        let tried = self.tries_some && !self.follows_order;
+        let orders = self.orders.as_ref().filter(|_| tried)?;
+        orders.of_pages(true).or_else(|| orders.of_present())
+    }
+
+    /// The orders for that second time: the callback is only to be tried in these.
+    pub fn again(&self) -> Option<Vec<Vec<usize>>> {
+        self.again.clone()
     }
 
     /// Whether `other_orders` cover what a page can tell of a list of these `pages`, such as which two

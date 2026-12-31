@@ -1967,7 +1967,8 @@ function configRecorder() {
       }
     }
   };
-  const writeFollower = (items) => {
+  // `trial`: nothing of the call is sent, only whether it changed anything.
+  const writeFollower = (items, trial) => {
     const written = new Map();
     let places = null;
     const placesOf = () => {
@@ -1984,12 +1985,15 @@ function configRecorder() {
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
     // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
     // to be so already, as one list may be written onto every page. Without `links`, no items:
-    // Brrrty makes a link anew only where it is in `data`.
-    const followable = (v, known, links, inside = new Set()) => {
+    // Brrrty makes a link anew only where it is in `data`. With `named`, also a page that isn't one
+    // of `items` but was linked to by an earlier call: a try may lack it, and a page that was sent
+    // again since is another object here. That does to tell whether a value is as it was, not to send it.
+    const followable = (v, known, links, named = false, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
       const at = placesOf().get(v);
       if (at !== undefined) return links && !at.data;
+      if (named && itemNames.has(v)) return links;
       if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
@@ -1997,7 +2001,7 @@ function configRecorder() {
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && followable(d.value, known, links, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, known, links, named, inside);
       });
       inside.delete(v);
       if (ok) known.add(v);
@@ -2006,7 +2010,7 @@ function configRecorder() {
     // The text of a followable value, an item in it by its name.
     const textOf = (value) => JSON.stringify(value, (k, v) => {
       const raw = isObject(v) ? unwrapProxy(v) : v;
-      if (!isObject(raw) || !placesOf().has(raw)) return v;
+      if (!isObject(raw) || !(placesOf().has(raw) || itemNames.has(raw))) return v;
       if (!itemNames.has(raw)) itemNames.set(raw, ++itemsNamed);
       return { "brrrty:item": itemNames.get(raw) };
     });
@@ -2048,17 +2052,32 @@ function configRecorder() {
       },
       // Every write of the call, and the earlier values it changed where they are.
       done() {
-        const known = new WeakSet();
-        const knownOwn = new WeakSet();
+        // By whether it is to be sent, and whether a link can be in it.
+        const known = [new WeakSet(), new WeakSet(), new WeakSet(), new WeakSet()];
         const texts = new Map();
         for (const [id, was] of writtenObjects) {
           const { at, key, value } = was;
           // Looked at for each place it is in: an item's own property can't hold a link.
-          if (!followable(value, at.data ? known : knownOwn, at.data)) throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-          let text = texts.get(value);
-          if (text === undefined) texts.set(value, (text = textOf(value)));
-          if (text === was.text) continue;
-          was.text = text;
+          const check = (sent) => {
+            if (followable(value, known[2 * Number(sent) + Number(at.data)], at.data, !sent)) return;
+            throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          };
+          check(false);
+          let now = texts.get(value);
+          if (now === undefined) {
+            // Brrrty reads it here, not the callback. That something in it may be old matters only
+            // when it is sent.
+            const before = S().refusedInCall;
+            const text = textOf(value);
+            texts.set(value, (now = { text, refused: S().refusedInCall }));
+            S().refusedInCall = before;
+          }
+          if (now.text === was.text) continue;
+          if (!trial) {
+            check(true);
+            S().refusedInCall ??= now.refused;
+          }
+          was.text = now.text;
           written.set(id, [at.i, at.data, key, value]);
         }
         return [...written.values()];
@@ -2215,7 +2234,7 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
       listsGiven.set(String(name), { lists: [], entries: 0 });
-      const follower = writeFollower(items);
+      const follower = writeFollower(items, trial);
       // Whether a call for writes got to the end of the callback by itself.
       let ended = false;
       const failed = (e) => {
@@ -2273,7 +2292,7 @@ function configRecorder() {
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
     // With `orders` (each the index of every item, in another order they could have been added
-    // in), the callback is tried in each, and its result is given only when all agree: then it
+    // in, or of those there may be by then), the callback is tried in each, and its result is given only when all agree: then it
     // doesn't depend on the order. Trying them here takes one request however many there are.
     // When they don't agree, and the callback does nothing but list pages, Brrrty gets every list:
     // the pages that read the collection are then tried with each. `lists` holds the different
@@ -2298,7 +2317,7 @@ function configRecorder() {
       const inOrder = (order) => {
         const place = [];
         order.forEach((was, now) => (place[was] = now));
-        const moved = (list) => list.map((i) => place[i]);
+        const moved = (list) => list.map((i) => place[i]).filter((i) => i !== undefined);
         const at = (list) => order.map((i) => list[i]);
         const [tiedDates, trial, undatedPaths, undatedTags, [dates, datesWhy], lostTags] = rest;
         const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), tiedDates, trial, undatedPaths, undatedTags, [moved(Array.from(dates)), datesWhy], lostTags);
@@ -2310,7 +2329,8 @@ function configRecorder() {
       // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if
       // what it calls answers alike each time. The pages the other way round are tried still, to
       // see that it does: not one of `orders`, whose first may be the usual one again.
-      let sorts = orders.length > 1 ? sortsAll(fn) : null;
+      // A sort says nothing of a result with fewer items.
+      let sorts = orders.length > 1 && orders.every((o) => o.length === items.length) ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOfResult(firstResult);
@@ -2338,8 +2358,9 @@ function configRecorder() {
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
         // page that reads the collection can show it.
-        const keeps = onlyListsPages(fn, heldIn(items));
-        if (!keeps) throw new Error("the result follows the order the pages were added in");
+        // (Not with some of the pages: no page could be tried with every list.)
+        const keeps = rest[1] !== "some" && onlyListsPages(fn, heldIn(items));
+        if (!keeps) throw new Error(FOLLOWS);
         const at = new Map(items.map((item, i) => [item, i]));
         const lists = [];
         const byOrder = [];
@@ -2389,6 +2410,13 @@ function configRecorder() {
       }
     };
     const run = (orders, ...input) => {
+      // Tried with other pages than 11ty's one call has (`trial`): what it kept of them, no replay could
+      // tell from what 11ty's keeps. A replay takes the build's word, as other code may have crossed by now.
+      if (orders && input[6] === "some") {
+        const s = S();
+        if (!REPLAY_ROLE) s.unproven = !keepsNothing(fn);
+        if (s.unproven) throw new Error("Brrrty can't tell that the callback keeps nothing of the pages it is given");
+      }
       S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)), heldSince: heldSince(String(name)) };
       if (!orders) return once(...input);
       if (!REPLAY_ROLE) return inEveryOrder(orders, ...input);

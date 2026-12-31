@@ -1632,6 +1632,8 @@ fn js_collection(
         First,
         /// In each of these orders the pages may have been added in.
         Trial(Vec<Vec<usize>>),
+        /// The same, where 11ty may make the collection when it has other pages.
+        TrialOfSome(Vec<Vec<usize>>),
         /// Only for what it writes: its result is always a failure.
         Writes,
     }
@@ -1719,11 +1721,17 @@ fn js_collection(
         // The orders to try the callback in, when this is a trial.
         let (orders, trial) = match kind {
             Call::First => (Value::Undefined, Value::Bool(false)),
-            Call::Trial(orders) => {
+            Call::Trial(ref orders) | Call::TrialOfSome(ref orders) => {
                 let numbers =
-                    |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
-                let orders = list(orders.into_iter().map(numbers).collect());
-                (orders, Value::Bool(true))
+                    |o: &Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
+                let orders = list(orders.iter().map(numbers).collect());
+                let of_some = matches!(kind, Call::TrialOfSome(_));
+                let trial = if of_some {
+                    Value::String("some".into())
+                } else {
+                    Value::Bool(true)
+                };
+                (orders, trial)
             }
             Call::Writes => (Value::Undefined, Value::String("writes".into())),
         };
@@ -1778,7 +1786,9 @@ fn js_collection(
     #[allow(clippy::result_large_err)]
     let attempt = |call: &CallOf<'_>,
                    input: &brrrty_core::CollectionInput,
-                   was_stopped: &mut bool| {
+                   was_stopped: &mut bool,
+                   follows: &mut bool,
+                   ran_whole: &mut bool| {
         let only_the_list = |refused: Result<_, CollectionFailure>, lists| match refused {
             Err(CollectionFailure::Failed(p)) => Err(CollectionFailure::OnlyTheList(p, lists)),
             other => other,
@@ -1807,7 +1817,27 @@ fn js_collection(
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
         let Some(orders) = input.other_orders() else {
-            return first;
+            // 11ty may make it when it has other pages. Then only a result that is the same without
+            // them will do: of a list that isn't, no page could be tried in every order.
+            let Some(orders) = input.orders_of_some().filter(|_| !wrote_first) else {
+                return first;
+            };
+            return match call(input, Call::TrialOfSome(orders)) {
+                Ok(tried) if is_plain(&tried) => {
+                    *ran_whole = true;
+                    Ok(brrrty_core::CollectionOutput {
+                        tried: true,
+                        ..tried
+                    })
+                }
+                // It ran to its end each time, with nothing written.
+                Err(CollectionFailure::Failed(p)) if p.message.contains(FOLLOWS_ORDER) => {
+                    *follows = true;
+                    *ran_whole = true;
+                    first
+                }
+                _ => first,
+            };
         };
         match call(input, Call::Trial(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
@@ -1841,7 +1871,13 @@ fn js_collection(
                 }
                 // The first call is 11ty's, and what it wrote is lost.
                 None if wrote_first => first,
-                None => Ok(tried),
+                None => {
+                    *ran_whole = is_plain(&tried);
+                    Ok(brrrty_core::CollectionOutput {
+                        tried: true,
+                        ..tried
+                    })
+                }
             },
             Err(_) => first,
         }
@@ -1853,6 +1889,27 @@ fn js_collection(
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
         take_changed_lists();
+        if let Some(orders) = input.again() {
+            let _own = brrrty_js::functions::UnitGuard::enter("");
+            let result = call(input, Call::TrialOfSome(orders));
+            let lost = take_lost_writes();
+            let changed_lists = take_changed_lists();
+            let why = match result {
+                Ok(tried) if is_plain(&tried) && lost.is_empty() && changed_lists.is_empty() => {
+                    return Ok(tried);
+                }
+                Ok(_) => CollectionFailure::Failed(Problem::error(
+                    codes::CONFIG_ERROR,
+                    format!("collection `{of}` failed: its result follows the order"),
+                )),
+                Err(why) => why,
+            };
+            return Err(CollectionError {
+                why,
+                lost,
+                changed_lists,
+            });
+        }
         if let Some(s) = stopped.as_ref().filter(|s| s.learns(&of)) {
             // In the place of the call 11ty makes, so it finds what 11ty's does. No page is made of
             // this pass.
@@ -1866,12 +1923,20 @@ fn js_collection(
                 changed_lists,
             });
         }
-        let mut was_stopped = false;
-        let result = attempt(&call, input, &mut was_stopped);
+        let (mut was_stopped, mut follows, mut ran_whole) = (false, false, false);
+        let result = attempt(&call, input, &mut was_stopped, &mut follows, &mut ran_whole);
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let mut lost = take_lost_writes();
         // A result that is taken carries the new order of each list itself.
         let mut changed_lists = take_changed_lists();
+        if let Some(s) = &stopped {
+            if follows {
+                s.refused_its_order(&of);
+            }
+            if ran_whole && lost.is_empty() && changed_lists.is_empty() {
+                s.wrote_nothing(&of);
+            }
+        }
         // The callback didn't get to all it writes, and 11ty runs all of it. After one that was
         // stopped, any failure may be for a key that one didn't set.
         if let Some(s) = stopped
@@ -1896,6 +1961,14 @@ fn js_collection(
         })
     };
     std::sync::Arc::new(run)
+}
+
+/// What the worker's `inEveryOrder` says of a result that isn't the same in all of them.
+const FOLLOWS_ORDER: &str = "the result follows the order the pages were added in";
+
+/// Whether a trial gave one result for all its orders, and its callback did nothing else.
+fn is_plain(tried: &brrrty_core::CollectionOutput) -> bool {
+    tried.sorted.is_empty() && tried.writes.is_empty() && lists_in_orders(&tried.value).is_none()
 }
 
 /// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config), and
@@ -1947,6 +2020,7 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                 Some((name.to_string(), v.clone()))
             })
             .collect(),
+        tried: false,
         writes: writes
             .iter()
             .filter_map(|w| {
