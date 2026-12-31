@@ -1563,3 +1563,365 @@ fn a_key_a_callback_sets_after_a_page_brrrty_cant_build_is_withheld() {
         );
     }
 }
+
+/// brrrty#1615, after nhoizey/nicolas-hoizey.photo: a failed callback adds a key deep in an item's
+/// data, and a filter and a collection keep lists of items by name and give them again later.
+/// Nothing they do reads the key.
+const KEEPS_ITEMS: &str = r#"module.exports = (c) => {
+  c.addCollection("isos", (api) => {
+    const iso = api.getFilteredByTag("post")[0].data.origin.data.settings.iso;
+    iso.number = 2;
+    return [iso, () => 1];
+  });
+  const lists = {};
+  const listed = (api, name) => (lists[name] ??= api.getFilteredByGlob("src/p/*.md").sort((a, b) => a.date - b.date));
+  c.addCollection("posts", (api) => listed(api, "p"));
+  c.addCollection("again", (api) => listed(api, "p"));
+  c.addCollection("years", (api) => {
+    const years = {};
+    for (const p of listed(api, "p")) (years[p.data.page.date.getUTCFullYear()] ??= []).push(p);
+    return years;
+  });
+  c.addCollection("slugs", (api) => listed(api, "p").map((p) => p.data.origin.data.settings.iso.slug));
+  c.addCollection("numbered", (api) => listed(api, "p").map((p) => p.data.origin.data.settings.iso.number));
+  const trails = {};
+  c.addFilter("trail", (list, url) => {
+    const known = trails[url];
+    if (known !== undefined) return known;
+    trails[url] = list.filter((p) => p.page.url !== url).sort((a, b) => a.url.length - b.url.length);
+    return trails[url];
+  });
+  c.addFilter("numbers", (list, url) => trails[url].map((p) => p.data.origin.data.settings.iso.number).join());
+  return { dir: { input: "src" } };
+};
+"#;
+
+#[test]
+fn a_page_given_items_a_function_kept_after_a_failed_callback_is_written() {
+    if !has_node() {
+        return;
+    }
+    let trail = |read: &str| {
+        format!(
+            "{{% for p in collections.post | trail('/x/') %}}[{{{{ p.data.origin.data.settings.iso.{read} }}}}]{{% endfor %}}"
+        )
+    };
+    let (slug, number) = (trail("slug"), trail("number"));
+    let twice = format!("{slug}{slug}");
+    let mut files = WITH_ORIGIN.to_vec();
+    files.extend([
+        ("t1.njk", &*twice),
+        ("t2.njk", &*slug),
+        ("t3.njk", &*slug),
+        ("n1.njk", &*number),
+        ("n2.njk", "{{ collections.post | trail('/x/') | length }}{{ collections.post | numbers('/x/') }}"),
+        ("c1.njk", "{% for p in collections.posts %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
+        ("c2.njk", "{% for p in collections.again %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}"),
+    ]);
+    files.extend([
+        (
+            "c3.njk",
+            "{% for y, l in collections.years %}{% for p in l %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}{% endfor %}",
+        ),
+        (
+            "c4.njk",
+            "{% for s in collections.slugs %}[{{ s }}]{% endfor %}",
+        ),
+        ("n3.njk", "{{ collections.numbered | length }}"),
+    ]);
+    let (page, out) = built_from(KEEPS_ITEMS, &files, &[]);
+    let two = "[iso-100][iso-100]";
+    assert_eq!(
+        page("t1").as_deref(),
+        Some(&*format!("{two}{two}")),
+        "{out}"
+    );
+    for name in ["t2", "t3", "c1", "c2", "c3", "c4"] {
+        assert_eq!(page(name).as_deref(), Some(two), "{name}: {out}");
+    }
+    // The key itself is still unknown, whoever reads it.
+    for name in ["n1", "n2", "n3"] {
+        assert_eq!(page(name), None, "{name}: {out}");
+    }
+}
+
+/// Items kept after one failed callback lack what the next one writes: nothing says so on them.
+#[test]
+fn an_item_kept_between_two_failed_callbacks_is_not_read() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let kept = [];
+  const fails = (name, set) => c.addCollection(name, (api) => {
+    const p = api.getFilteredByTag("post")[0];
+    set(p);
+    p.fn = () => 1;
+    return [];
+  });
+  fails("a", (p) => { p.data.first = 1; });
+  c.addCollection("b", (api) => { kept = api.getFilteredByTag("post"); return [kept.length]; });
+  fails("c", (p) => { p.data.second = 2; });
+  fails("d", (p) => { p.data.meta.n = 3; });
+  c.addFilter("kept", (x, key) => String(kept[0].data[key]));
+  c.addFilter("keptN", () => String(kept[0].data.meta.n));
+  c.addFilter("keptAgain", () => kept);
+  return { dir: { input: "src" } };
+};
+"#;
+    let (page, out) = built_from(
+        config,
+        &[
+            ("k1.njk", "{{ 1 | kept('first') }}"),
+            ("k2.njk", "{{ 1 | kept('second') }}"),
+            ("k3.njk", "{{ 1 | keptN }}"),
+            (
+                "k4.njk",
+                "{% for p in 1 | keptAgain %}{{ p.data.second }},{{ p.data.meta.n }}{% endfor %}",
+            ),
+            URLS,
+        ],
+        &[],
+    );
+    assert!(page("y").is_some(), "{out}");
+    for (name, eleventy) in [("k1", "1"), ("k2", "2"), ("k3", "3"), ("k4", "2,3,0")] {
+        let got = page(name);
+        assert!(
+            got.as_deref().is_none_or(|got| got == eleventy),
+            "{name}: 11ty has {eleventy}, got {got:?}: {out}"
+        );
+    }
+}
+
+/// A callback that Brrrty stops, as the order it asks for isn't known, and `rest` after it, over two
+/// posts whose `origin` a computed function gives.
+fn built_after_a_stopped_callback(
+    rest: &str,
+    files: &[(&str, &str)],
+) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let flag, first;
+  c.addCollection("stopped", (api) => {{
+    const l = api.getSortedByDate();
+    l[0].data.seen = l.length;
+    flag = true;
+    first = l[0].url;
+    return [l[0].url];
+  }});
+  {rest}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut all = WITH_ORIGIN.to_vec();
+    all.extend([
+        ("p/one.md", "---\ntags: post\ndate: 2020-01-01\n---\none\n"),
+        ("p/two.md", "---\ntags: post\ndate: 2020-01-01\n---\ntwo\n"),
+        (
+            "js.11ty.js",
+            "module.exports = { data: { permalink: \"/js/\" }, render: () => \"js\" };",
+        ),
+        URLS,
+    ]);
+    all.extend_from_slice(files);
+    built_from(&config, &all, &[])
+}
+
+/// brrrty#1615, after nhoizey/nicolas-hoizey.photo: a stopped callback is no reason to withhold all
+/// of the value another one, which ran to its end, added a key in.
+#[test]
+fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_after_a_stopped_callback(
+        r#"let stats;
+  const statistics = (api) => {
+    if (stats !== undefined) return stats;
+    const iso = api.getFilteredByGlob("src/p/*.md")[0].data.origin.data.settings.iso;
+    iso.number = 2;
+    return (stats = [iso]);
+  };
+  c.addCollection("isos", (api) => statistics(api));"#,
+        &[
+            // Another object has text under the name of one on the way to the key.
+            (
+                "_data/eleventyComputed.js",
+                "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { dates: { iso: \"2020\" }, settings: data.page.inputPath.includes(\"three\") ? {} : { iso: { slug: \"iso-100\" } }, title: \"T\" } })
+  : null };\n",
+            ),
+            // An item without the object that another's key was set in.
+            (
+                "p/three.md",
+                "---\ntags: other\ndate: 2020-01-02\n---\nthree\n",
+            ),
+            (
+                "none.njk",
+                "{% for p in collections.other %}[{% if p.data.origin.data.settings.iso %}iso{% else %}no{% endif %}]{% endfor %}",
+            ),
+            // `origin` is null here: nothing can be set inside it.
+            ("null.njk", "[{{ origin }}]"),
+            (
+                "z.njk",
+                "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.slug }}]{% endfor %}",
+            ),
+            (
+                "n.njk",
+                "{% for p in collections.post %}[{{ p.data.origin.data.settings.iso.number }}]{% endfor %}",
+            ),
+            (
+                "s.njk",
+                "{% for p in collections.post %}[{{ p.data.seen }}]{% endfor %}",
+            ),
+        ],
+    );
+    assert!(out.contains("collection `stopped` failed"), "{out}");
+    assert!(out.contains("collection `isos` failed"), "{out}");
+    for name in ["p/one", "p/two"] {
+        assert_eq!(page(name).as_deref(), Some("<iso-100|T>"), "{name}: {out}");
+    }
+    assert_eq!(page("z").as_deref(), Some("[iso-100][iso-100]"), "{out}");
+    assert_eq!(page("none").as_deref(), Some("[no]"), "{out}");
+    assert_eq!(page("null").as_deref(), Some("[]"), "{out}");
+    assert_eq!(page("n"), None, "{out}");
+    assert_eq!(page("s"), None, "{out}");
+}
+
+/// Running to its end isn't enough: it may write more where the stopped one ran on, as 11ty's does.
+#[test]
+fn what_a_callback_sets_only_after_a_stopped_one_ran_on_is_withheld() {
+    if !has_node() {
+        return;
+    }
+    for (set, read) in [
+        ("p.k = 1", "p.k"),
+        ("p.data.k = 1", "p.data.k"),
+        (
+            "p.data.origin.data.settings.iso.more = 1",
+            "p.data.origin.data.settings.iso.more",
+        ),
+        ("p['k' + ''] = 1", "p.k"),
+    ] {
+        let z = format!("{{% for p in collections.post %}}[{{{{ {read} }}}}]{{% endfor %}}");
+        let (page, out) = built_after_a_stopped_callback(
+            &format!(
+                r#"c.addCollection("isos", (api) => {{
+    for (const p of api.getFilteredByGlob("src/p/*.md")) {{
+      p.data.origin.data.settings.iso.number = 2;
+      if (flag) {set};
+    }}
+    return [];
+  }});"#
+            ),
+            &[("z.njk", &z)],
+        );
+        assert_eq!(page("z"), None, "{set}: {out}");
+        assert!(page("y").is_some(), "{set}: {out}");
+    }
+}
+
+/// brrrty#1615: which page a callback writes to, and where in its data, may follow what a stopped one
+/// before it found. The call that learns what it writes finds that in one order, 11ty in another.
+#[test]
+fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page() {
+    if !has_node() {
+        return;
+    }
+    // Whichever of the two is written to here, 11ty may write to the other.
+    const ISO: &str = "data.origin.data.settings.iso";
+    for (set, read) in [
+        ("p.k = 1".to_string(), "k".to_string()),
+        ("p.data.k = 1".to_string(), "data.k".to_string()),
+        (format!("p.{ISO}.k = 1"), format!("{ISO}.k")),
+        // Elsewhere in the value, on the other page.
+        (
+            "p.data.origin.data[p.url === '/p/one/' ? 'settings' : 'other'].k = 1".to_string(),
+            "data.origin.data.other.k".to_string(),
+        ),
+        (
+            "(p.url === '/p/one/' ? p.data.origin.data.settings : p.data.origin.data.list[0]).k = 1".to_string(),
+            "data.origin.data.list[0].k".to_string(),
+        ),
+        // The object it is set in is made on the page that has none, or nothing there.
+        (
+            "(p.data.origin.data.settings.none ??= {}).k = 1".to_string(),
+            "data.origin.data.settings.none.k".to_string(),
+        ),
+        (
+            "(p.data.origin.data.settings.more ??= {}).k = 1".to_string(),
+            "data.origin.data.settings.more.k".to_string(),
+        ),
+    ] {
+        for one in ["/p/one/", "/p/two/"] {
+            let z = format!(
+                "{{% for p in collections.post %}}{{% if p.url == '{one}' %}}[{{{{ p.{read} }}}}]{{% endif %}}{{% endfor %}}"
+            );
+            let beside = format!("{{% for p in collections.post %}}[{{{{ p.{ISO}.slug }}}}]{{% endfor %}}");
+            let (page, out) = built_after_a_stopped_callback(
+                &format!(
+                    r#"c.addCollection("isos", (api) => {{
+    const p = api.getFilteredByGlob("src/p/*.md").find((p) => p.url === (first ?? "/p/one/"));
+    {set};
+    p.fn = () => 1;
+    return [];
+  }});"#
+                ),
+                &[
+                    ("z.njk", &z),
+                    ("b.njk", &beside),
+                    (
+                        "_data/eleventyComputed.js",
+                        "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
+  ? ({ data: { settings: { iso: { slug: \"iso-100\" }, ...(data.page.inputPath.includes(\"one\") ? { more: {}, none: {} } : { none: null }) }, other: { b: 1 }, list: [{ a: 1 }], title: \"T\" } })
+  : null };\n",
+                    ),
+                ],
+            );
+            assert_eq!(page("z"), None, "{set}, on {one}: {out}");
+            // Where the function may make an object, all of the value is withheld.
+            if set.contains("??=") {
+                continue;
+            }
+            assert_eq!(page("b").as_deref(), Some("[iso-100][iso-100]"), "{set}: {out}");
+        }
+    }
+}
+
+/// Nothing can be set inside a value that isn't there, but the callback may make one first: then all of
+/// the key is unknown, on a page that has none too.
+#[test]
+fn a_value_that_a_callback_may_make_after_a_stopped_one_is_withheld_where_there_is_none() {
+    if !has_node() {
+        return;
+    }
+    for make in [
+        "(p.data.origin ??= {}).k = 1;",
+        "p.data.origin ||= {}; p.data.origin.k = 1;",
+        "if (!p.data.origin) p.data['origin'] = {}; p.data.origin.k = 1;",
+    ] {
+        let (page, out) = built_after_a_stopped_callback(
+            &format!(
+                r#"const mark = (p) => {{ {make} }};
+  c.addCollection("isos", (api) => {{
+    mark(api.getFilteredByGlob("src/p/*.md").find((p) => p.url === (first ?? "/p/one/")));
+    return [() => 1];
+  }});"#
+            ),
+            &[
+                (
+                    "_data/eleventyComputed.js",
+                    "module.exports = { origin: (data) => data.page.inputPath.includes(\"one\") ? { a: 1 } : null };\n",
+                ),
+                ("_includes/post.njk", "x"),
+                (
+                    "z.njk",
+                    "{% for p in collections.post %}{% if p.url == '/p/two/' %}[{{ p.data.origin.k }}]{% endif %}{% endfor %}",
+                ),
+            ],
+        );
+        assert_eq!(page("z"), None, "{make}: {out}");
+        assert!(page("y").is_some(), "{make}: {out}");
+    }
+}

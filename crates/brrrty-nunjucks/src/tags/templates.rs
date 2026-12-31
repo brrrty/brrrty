@@ -27,6 +27,7 @@ use crate::context::{BlockRef, Context, Frame, Scope, TplEnv};
 use crate::error::ErrorKind;
 use crate::jsops::{self, Hint};
 use crate::render::{R, RenderErr, Renderer, error};
+use crate::sync_calls::Lexical;
 use crate::value::{Obj, Val};
 
 impl Renderer<'_> {
@@ -174,7 +175,12 @@ impl Renderer<'_> {
                 let s = self.invoke_block(&next, context, tpl.frame())?;
                 scope.put(0, slot, Val::safe(s));
             }
-            self.capture(&def.body.stmts, &scope)
+            let r = self.capture(&def.body.stmts, &scope);
+            // The block's own rest is lost with the cut.
+            if matches!(r, Err(RenderErr::Cut)) {
+                self.lost_change(Lexical::Template, &def.body.stmts, &scope)?;
+            }
+            r
         })();
         self.templates -= 1;
         self.lexical = outer;

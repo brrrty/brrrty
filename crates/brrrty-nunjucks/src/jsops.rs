@@ -589,7 +589,7 @@ const STRING_PROTO: &[&str] = &[
     "toUpperCase",
     "valueOf",
 ];
-const ARRAY_PROTO: &[&str] = &[
+pub(crate) const ARRAY_PROTO: &[&str] = &[
     "constructor",
     "at",
     "concat",
@@ -653,7 +653,7 @@ pub(crate) const OBJECT_PROTO: &[&str] = &[
     "valueOf",
     "toLocaleString",
 ];
-const DATE_PROTO: &[&str] = &[
+pub(crate) const DATE_PROTO: &[&str] = &[
     "constructor",
     "toString",
     "toDateString",

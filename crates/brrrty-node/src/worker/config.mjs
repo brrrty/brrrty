@@ -2080,7 +2080,11 @@ function configRecorder() {
         itemWrites = null;
         // Where it didn't, or it lacked pages, what it wrote isn't all 11ty's writes: the keys its
         // source sets count as written too.
-        if (forWrites && (!ended || undatedPaths.length || datesMoved.length || lostTags.length)) noteAssigned(fn, items);
+        if (forWrites) {
+          S().lost.learns = true;
+          if (!ended || undatedPaths.length || datesMoved.length || lostTags.length) noteAssigned(fn, items);
+          else if (S().refusedInCall === null) S().lost.ended = true;
+        }
         // What it wrote is on the worker's items, and Brrrty won't take it: they are sent again.
         if (follower.any()) noteWrite();
         throw orderAsked ?? e;
