@@ -423,6 +423,73 @@ fn a_loop_that_shows_what_the_config_wrote_onto_the_items_is_refused() {
     }
 }
 
+/// Nor does another computed key that holds the list, whoever wrote it: what counts is what the
+/// items have there. Real 11ty 3.1.8 shows the whole list (probes `rev2x1643-*` and `rev3x1643-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52958034419 and
+/// https://github.com/brrrty/corpus/actions/runs/52958683287).
+#[test]
+fn a_loop_that_shows_another_key_that_holds_the_list_is_refused() {
+    for (gives, show) in [
+        ("({ l: d.a })", "p.data.b.l"),
+        ("[d.a, 1]", "p.data.b[0]"),
+        // On one page only.
+        (
+            "d.page.fileSlug === \"b2\" ? { l: d.a } : \"x\"",
+            "p.data.b.l",
+        ),
+    ] {
+        let keys =
+            format!("{EARLY}\n  c.addGlobalData(\"eleventyComputed.b\", () => (d) => {gives});");
+        let post = format!("{{% for p in collections.post %}}[{{{{ {show} }}}}]{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            match build_with(ONE, &keys, &post, extra) {
+                Some(Err(err)) => assert!(err.contains("changes it later"), "{gives}: {err}"),
+                Some(Ok(pages)) => panic!("{gives}: built {pages:?}"),
+                None => return,
+            }
+        }
+    }
+}
+
+/// But one that is text, or nothing, on every item shows nothing of the list.
+#[test]
+fn a_loop_that_shows_another_computed_key_that_is_text_is_built() {
+    let keys = format!(
+        "{EARLY}
+  c.addGlobalData(\"eleventyComputed.b\", () => (d) => d.page.fileSlug === \"b2\" ? undefined : \"x\" + d.page.fileSlug);"
+    );
+    let post = "{% for p in collections.post %}[{{ p.data.b }}]{% endfor %}";
+    for extra in [&[][..], &[NJK]] {
+        let Some(built) = build_with(ONE, &keys, post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), ["[xa1][xa2][xb1][]"; 4]);
+    }
+}
+
+/// Liquid's `*_exp` filters read the loop's variables from a string (real 11ty 3.1.8 sees the whole
+/// list, https://github.com/brrrty/corpus/actions/runs/52958683287).
+#[test]
+fn an_expression_filter_in_a_loop_over_a_collection_is_refused() {
+    for filter in [
+        "where_exp",
+        "reject_exp",
+        "group_by_exp",
+        "has_exp",
+        "find_exp",
+        "find_index_exp",
+    ] {
+        let post = format!(
+            "{{% for p in collections.post %}}{{{{ p.url | split: \",\" | {filter}: \"x\", \"p.data.a.size > 2\" | json }}}}{{% endfor %}}"
+        );
+        match build_with(ONE, EARLY, &post, &[]) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{filter}: {err}"),
+            Some(Ok(pages)) => panic!("{filter}: built {pages:?}"),
+            None => return,
+        }
+    }
+}
+
 /// Refused: real 11ty 3.1.8 shows the whole list (probes `r1539b-*`,
 /// https://github.com/brrrty/corpus/actions/runs/52811712431).
 fn refused_for_reading_items(keys: &str, post: &str, more: &[(&str, &str)]) {
