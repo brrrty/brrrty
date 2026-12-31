@@ -4606,28 +4606,67 @@ function callNotingList(fn, self, args) {
   return result;
 }
 
-// A promise is handed on as it is (one derived from it would be another object, settling later),
-// and what it gives is noted by a `then` on the side (#1564). That `then` handles a rejection, so
-// there is none until the promise is seen to have given a value: a rejection nothing waits for
-// stays unhandled.
+// A promise is handed on as it is (one derived from it would be another object, settling later). The
+// list of one that has its value is noted before the caller gets the promise, as a list given
+// without one is: the caller may change it before it waits (#1564). Otherwise a `then` on the side
+// notes it. That `then` handles a rejection, so there is none until the promise is seen to have
+// given a value: a rejection nothing waits for stays unhandled.
 const NativePromise = Promise;
 const nativeThen = Promise.prototype.then;
 const inspect = util.inspect;
 const unsettled = new Map();
 let stopSettled = null;
 
-function promiseState(promise) {
-  const shown = inspect(promise, { depth: 0, breakLength: Infinity, maxArrayLength: 0, maxStringLength: 0, customInspect: false, colors: false });
+function showPromise(promise) {
+  return inspect(promise, { depth: 0, breakLength: Infinity, maxArrayLength: 0, maxStringLength: 0, customInspect: false, colors: false });
+}
+
+function promiseState(shown) {
   return /^[^{]*\{\s*<(pending|rejected)>/.exec(shown)?.[1] ?? "fulfilled";
 }
 
-// `note(value, late)`: at once for a promise that has its value, which puts the `then` ahead of
-// the caller's. For one that is still pending it comes after whoever waits for it: `late`.
+// The list a fulfilled promise has, read without waiting: Node has no public call for it, but
+// `inspect` looks into the promise and hands the value to its `inspect.custom`. Undefined when there
+// is none, or none that can be read this way (one of another realm or an array class).
+function listInPromise(promise, shown) {
+  // Only for a plain array: `inspect.custom` of anything else could be the site's.
+  if (!/^[^{]*\{\s*\[(?:Array)?\]/.test(shown)) return undefined;
+  const { custom } = inspect;
+  const own = Object.getOwnPropertyDescriptor(Array.prototype, custom);
+  let list;
+  try {
+    Object.defineProperty(Array.prototype, custom, {
+      configurable: true,
+      value() {
+        list ??= this;
+        return "";
+      },
+    });
+  } catch {
+    // The site has frozen it.
+    return undefined;
+  }
+  try {
+    inspect(promise, { depth: 0, customInspect: true });
+  } finally {
+    if (own) Object.defineProperty(Array.prototype, custom, own);
+    else delete Array.prototype[custom];
+  }
+  return list;
+}
+
+// `note(value, late)`: at once for a list the promise already has. Any other comes after the caller
+// has the promise, and may have changed the list: `late`.
 function notePromised(promise, note) {
   // The `then` of a subclass would run the site's code.
   if (Object.getPrototypeOf(promise) !== NativePromise.prototype || Object.hasOwn(promise, "constructor")) return;
-  const state = promiseState(promise);
-  if (state === "fulfilled") nativeThen.call(promise, (value) => note(value, false));
+  const shown = showPromise(promise);
+  const state = promiseState(shown);
+  if (state === "fulfilled") {
+    const list = listInPromise(promise, shown);
+    if (list === undefined) nativeThen.call(promise, (value) => note(value, true));
+    else note(list, false);
+  }
   if (state !== "pending") return;
   let notes = unsettled.get(promise);
   if (notes === undefined) unsettled.set(promise, (notes = []));
@@ -4641,7 +4680,7 @@ function promiseSettled(promise) {
   queueMicrotask(() => {
     const notes = unsettled.get(promise);
     // Resolved with another promise, it is pending yet, and settles once more.
-    const state = notes && promiseState(promise);
+    const state = notes && promiseState(showPromise(promise));
     if (notes === undefined || state === "pending") return;
     unsettled.delete(promise);
     if (unsettled.size === 0) {
