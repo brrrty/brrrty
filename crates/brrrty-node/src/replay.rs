@@ -2449,6 +2449,7 @@ fn difference(r: &Record, got: &str) -> String {
         )
     };
     let what = match r.op {
+        "call" if r.moment == Moment::Collection => "{fn}",
         "call" => "{fn}, which a template calls,",
         "pageCall" | "pageVars" => "{fn}, a computed or permalink function,",
         "render" => "a JavaScript template's render",

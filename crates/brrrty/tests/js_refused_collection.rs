@@ -2023,6 +2023,7 @@ fn what_the_tries_of_a_callback_leave_reaches_no_page() {
     let out = text(&build);
     let written = fs::read_to_string(t.path().join("_site/out.txt")).unwrap_or_default();
     assert!(!build.status.success(), "{out}{written}");
+    assert!(out.contains("the callback of collection `"), "{out}");
     assert!(written.is_empty(), "{written}: {out}");
 }
 
