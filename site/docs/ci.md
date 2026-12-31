@@ -8,7 +8,7 @@ lead: A site whose JavaScript runs in Node is checked on its first build, which 
 
 This page is for sites with `config.set_js_config("node")` or `config.set_js_data("node")` in `brrrty.config.rhai`. A config ported to Rhai, with no other JavaScript, has no order check and nothing to cache.
 
-You need Brrrty 0.2.214 or later. Earlier releases run the check on every CI build, whatever you cache.
+You need Brrrty 0.2.215 or later. Earlier releases run the check on every CI build, whatever you cache.
 
 The record is in `brrrty/` in your cache folder: `~/.cache` on Linux, or `XDG_CACHE_HOME` where that is set. [Configuration](/docs/configuration/#javascript-data) says what counts as a content edit.
 
