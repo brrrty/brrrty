@@ -2232,9 +2232,16 @@ impl Worker {
                 let never = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("never").is_some());
+                // It found that the callback remembers its answer: a replay's needn't find that either.
+                let remembers = frame
+                    .as_ref()
+                    .is_some_and(|f| f.head.get("remembers").is_some());
                 let mut last = self.last_texts.remove(&unit);
                 let text = if never {
                     let text = req.text.replacen('{', "{\"never\":true,", 1);
+                    held::request(text.into(), &mut last)
+                } else if remembers {
+                    let text = req.text.replacen('{', "{\"remembers\":true,", 1);
                     held::request(text.into(), &mut last)
                 } else if let Some(text) = same_text {
                     text.into()

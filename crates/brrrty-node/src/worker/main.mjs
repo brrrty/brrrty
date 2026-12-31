@@ -53,6 +53,8 @@ function freshState() {
     // share the base one, and each gets a number of its own (see `beginRequest`).
     turn: ++turns,
     mentionedMade: false,
+    // A replay's: the build found that the collection's callback remembers its answer, and refused it.
+    remembers: false,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
     imagePass: false,
@@ -12910,6 +12912,7 @@ function beginRequest(req, overlapped) {
   s.turn = ++turns;
   s.inFunction = false;
   s.mentionedMade = false;
+  s.remembers = req.remembers === true;
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;

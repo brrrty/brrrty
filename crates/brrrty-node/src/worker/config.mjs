@@ -2404,10 +2404,20 @@ function configRecorder() {
         Object.assign(st, { lost, refusedInCall, clockFeed });
       }
     };
+    // What a refused callback remembers by now is all that a replay needs of it.
+    const onlyRemember = async (input) => {
+      try {
+        await once(...input);
+      } catch {
+        // It is refused all the same.
+      }
+      throw new Error(FOLLOWS);
+    };
     const run = (orders, ...input) => {
       S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)), heldSince: heldSince(String(name)) };
       if (!orders) return once(...input);
       if (!REPLAY_ROLE) return inEveryOrder(orders, ...input);
+      if (S().remembers) return onlyRemember(input);
       return shake(input).then(async () => {
         const result = await inEveryOrder(orders, ...input);
         await shake(input);
