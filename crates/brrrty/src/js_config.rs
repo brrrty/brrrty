@@ -1830,8 +1830,12 @@ fn js_collection(
         let mut lost = take_lost_writes();
         // A result that is taken carries the new order of each list itself.
         let mut changed_lists = take_changed_lists();
-        // The callback didn't get to all it writes, and 11ty runs all of it.
-        if let Some(s) = stopped.as_ref().filter(|_| was_stopped && result.is_err()) {
+        // The callback didn't get to all it writes, and 11ty runs all of it. After one that was
+        // stopped, any failure may be for a key that one didn't set.
+        if let Some(s) = stopped
+            .as_ref()
+            .filter(|s| result.is_err() && (was_stopped || s.any()))
+        {
             lost.extend(s.stopped(&of, input.pages.len()));
             changed_lists.extend(s.changed_lists(&of));
         }

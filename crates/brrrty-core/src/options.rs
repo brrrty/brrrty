@@ -1310,14 +1310,15 @@ impl std::fmt::Debug for ConfigCollection {
 /// pages: the build then starts over with the config loaded again, and only the keys are kept.
 ///
 /// A build with such a callback has three passes, however many there are: one finds them, the next
-/// runs each of them to its end in the place 11ty calls it, and the last is the build.
+/// runs each of them to its end in the place 11ty calls it, and the last is the build. One that is
+/// only seen to fail once the keys of another are withheld adds a pass to learn its own.
 #[derive(Debug, Default)]
 pub struct StoppedCallbacks(std::sync::Mutex<Stopped>);
 
 #[derive(Debug, Default)]
 struct Stopped {
-    /// This pass is the one that runs them to their end.
-    learning: bool,
+    /// Those this pass runs to their end: none unless it is for that.
+    learning: std::collections::BTreeSet<String>,
     /// Those stopped whose writes aren't known yet.
     found: std::collections::BTreeSet<String>,
     /// The keys each writes, and whether each is one of the page's `data`.
@@ -1339,7 +1340,14 @@ impl StoppedCallbacks {
     /// Whether collection `name` is to be called only for what it writes.
     pub fn learns(&self, name: &str) -> bool {
         let s = self.lock();
-        s.learning && s.found.contains(name)
+        s.learning.contains(name)
+    }
+
+    /// Whether a callback was stopped: one that fails after it may have failed for what that one
+    /// didn't set, and would set more in 11ty.
+    pub fn any(&self) -> bool {
+        let s = self.lock();
+        !s.found.is_empty() || !s.keys.is_empty()
     }
 
     /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
@@ -1383,20 +1391,20 @@ impl StoppedCallbacks {
     }
 
     /// The collections are made. Whether the build has to start over: to learn what a callback
-    /// writes, or because this pass was for that. Each time but the first knows of more callbacks,
-    /// so this ends.
+    /// writes, or because this pass was for that. Each learning pass knows of more callbacks than
+    /// the one before, so this ends.
     pub(crate) fn start_over(&self) -> bool {
         let mut s = self.lock();
-        if s.learning {
-            s.learning = false;
+        let learned = std::mem::take(&mut s.learning);
+        if !learned.is_empty() {
             // One that wasn't called this time writes nothing.
-            for name in std::mem::take(&mut s.found) {
+            for name in learned {
                 s.keys.entry(name).or_default();
             }
             return true;
         }
-        s.learning = !s.found.is_empty();
-        s.learning
+        s.learning = std::mem::take(&mut s.found);
+        !s.learning.is_empty()
     }
 }
 
