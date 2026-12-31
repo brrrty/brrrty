@@ -22,6 +22,16 @@ fn build_config(
     keys: &str,
     post: &str,
 ) -> Option<Result<[String; 4], String>> {
+    build_with(data_files, keys, post, &[])
+}
+
+/// The same with `extra` files.
+fn build_with(
+    data_files: &[&str],
+    keys: &str,
+    post: &str,
+    extra: &[(&str, &str)],
+) -> Option<Result<[String; 4], String>> {
     if Command::new("node").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI needs Node");
         eprintln!("skipped: no node on PATH");
@@ -54,6 +64,7 @@ fn build_config(
             format!("---\ndate: 2020-01-0{day}\n---\n{post}\n"),
         )
     }));
+    files.extend(extra.iter().map(|(f, b)| (f.to_string(), b.to_string())));
     for (rel, body) in files {
         let p = t.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -231,5 +242,72 @@ fn a_copy_of_the_list_is_built() {
             return;
         };
         assert_eq!(built.unwrap(), ["a1", "a1,a2", "a1,a2,b1", ALL]);
+    }
+}
+
+/// The posts rendered with Nunjucks, not Liquid.
+const NJK: (&str, &str) = (
+    "src/src.11tydata.js",
+    "module.exports = { tags: \"post\", templateEngineOverride: \"njk,md\" };",
+);
+const PARTIAL: (&str, &str) = ("src/_includes/x.html", "{{ p | f }}");
+
+/// Listing the items' own properties shows nothing of a key the page doesn't name (brrrty#1557):
+/// real 11ty 3.1.8 writes `/a1/;/a2/;` in probe `r1539-unshown-coll`,
+/// https://github.com/brrrty/corpus/actions/runs/52799845475.
+#[test]
+fn a_page_that_lists_a_collections_items_without_the_key_is_built() {
+    let urls = "/a/a1/;/a/a2/;/b/b1/;/b/b2/;";
+    let liquid = [
+        "{% for p in collections.post %}{{ p.url }};{% endfor %}",
+        "{% for p in collections[\"post\"] %}{{ p.url | downcase }};{% else %}none{% endfor %}",
+        "{% for p in collections.post %}{% if p.data.title %}t{% endif %}{{ p[\"url\"] }};{% endfor %}",
+    ];
+    let njk = [
+        "{% for p in collections.post %}{{ p.url }};{% endfor %}",
+        "{% for p in collections.post %}{{ p.data.title }}{{ p.url | lower }};{% endfor %}",
+    ];
+    let posts = liquid.map(|p| (p, &[][..])).into_iter();
+    for (post, extra) in posts.chain(njk.map(|p| (p, &[NJK][..]))) {
+        let Some(built) = build_with(ONE, &keeps("", "list"), post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), [urls; 4], "{post}");
+    }
+}
+
+/// The key itself, or anything that may hand it on.
+#[test]
+fn a_loop_over_a_collection_that_may_show_the_key_is_refused() {
+    let keys = "c.addFilter(\"f\", (v) => \"\");\n  c.addShortcode(\"s\", () => \"\");\n  "
+        .to_string()
+        + &keeps("", "list");
+    let liquid = [
+        "{% for p in collections.post %}{{ p.data.a | join: \",\" }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.data[\"a\"] | join: \",\" }}{% endfor %}",
+        "{% for p in collections.post %}{{ p | f }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.data | f }}{% endfor %}",
+        "{% for p in collections.post %}{% assign q = p %}{{ q.data.title }}{% endfor %}",
+        "{% for p in collections.post %}{{ p.url }}{% s %}{% endfor %}",
+        "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
+        "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+        "{% for p in collections.post | reverse %}{{ p.url }}{% endfor %}",
+    ];
+    let njk = [
+        "{% for p in collections.post %}{{ p.data.a | join }}{% endfor %}",
+        "{% for p in collections.post %}{{ p | f }}{% endfor %}",
+        "{% for p in collections.post %}{% set q = p.data %}{{ q.title }}{% endfor %}",
+        "{% macro m(v) %}{% endmacro %}{% for p in collections.post %}{{ m(p) }}{% endfor %}",
+        "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
+        "{% for p in collections.post %}{{ p.templateContent }}{% endfor %}",
+        "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+    ];
+    let posts = liquid.map(|p| (p, &[PARTIAL][..])).into_iter();
+    for (post, extra) in posts.chain(njk.map(|p| (p, &[NJK, PARTIAL][..]))) {
+        match build_with(ONE, &keys, post, extra) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
+        }
     }
 }
