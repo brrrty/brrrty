@@ -17606,3 +17606,99 @@ fn a_later_plugins_filter_replaces_the_rss_plugins() {
         assert_eq!(out, want, "{page}");
     }
 }
+
+/// The collections of the getter fixtures (brrrty#967): `d1` returns `first`, `d2` sorts the
+/// list `g` by title, last first, and `d1.l` and `d2` are printed.
+fn built_over_a_getter(first: &str) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let g;
+  c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ g.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return g.slice(0, 1); }});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    build_with(
+        &[
+            ("eleventy.config.js", &config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
+            (
+                "src/getter.njk",
+                "---\npermalink: /getter.txt\n---\nd1={{ collections.d1.l | t }} d2={{ collections.d2 | t }}",
+            ),
+        ],
+        &[],
+    )
+}
+
+/// Expected from 11ty 3.1.8 (probe `coll-sort-shared-edges`): a list behind a getter in a
+/// collection's result is the same list, so a later sort in place shows through it.
+#[test]
+fn js_collection_in_place_sort_shows_through_a_getter() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get l() { return g; } }",
+        "{ get l() { return g; }, x: 1 }",
+        "({ get l() { return ({ get l() { return g; } }).l; } })",
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+            "d1=DCBA d2=D",
+            "{first}"
+        );
+    }
+}
+
+/// 11ty runs a getter when a page reads it, after every callback. One that then gives something
+/// else than it did when its collection was returned, other than by a sort of the list it gives,
+/// is refused.
+#[test]
+fn js_collection_getter_changed_by_a_later_callback_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get l() { return g.slice(); } }",
+        "{ get l() { return g.filter(() => true); } }",
+        "{ l: [], get first() { return g[0].data.title; } }",
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        let out = text(&o);
+        assert!(!o.status.success(), "{first}: {out}");
+        assert!(
+            out.contains("getter") && out.contains("collection `d1`"),
+            "{first}: {out}"
+        );
+        assert!(!t.path().join("_site/getter.txt").exists(), "{out}");
+    }
+}
+
+/// A getter that gives the same after the later callback, as a new value each time it is read
+/// too, builds.
+#[test]
+fn js_collection_getter_a_later_callback_leaves_alone_builds() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get l() { return [...g].sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); } }",
+        "{ l: g, get n() { return { at: new Date(0), size: g.length, items: [g.length] }; } }",
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+            "d1=DCBA d2=D",
+            "{first}"
+        );
+    }
+}
