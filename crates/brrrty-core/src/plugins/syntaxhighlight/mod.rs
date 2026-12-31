@@ -22,6 +22,10 @@
 //! that would depend on the rest. A language Brrrty doesn't have can also
 //! change the grammars of ones it has, for every page rendered after; see
 //! [`scan`].
+//!
+//! The site's own markdown-it highlights in Node, with the installed plugin and
+//! its Prism, which does have the changed grammars: what it gives is right when
+//! it is given the pages in 11ty's order (`content.rs` sees to that).
 
 mod lines;
 pub mod scan;
@@ -29,6 +33,7 @@ pub mod scan;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
@@ -311,6 +316,11 @@ pub struct SyntaxHighlight {
     asked: Arc<Mutex<Vec<scan::Found>>>,
     /// The YAML loaded outside a page's own content.
     yaml: Arc<YamlLoads>,
+    /// How often the site's own markdown-it was given Markdown with fences.
+    library: Arc<AtomicUsize>,
+    /// Brrrty highlighted a tag's code itself: the Prism in Node, which the site's markdown-it
+    /// uses, hasn't loaded what 11ty's has.
+    native: Arc<AtomicBool>,
 }
 
 impl SyntaxHighlight {
@@ -323,6 +333,8 @@ impl SyntaxHighlight {
             mutated: Arc::default(),
             asked: Arc::default(),
             yaml: Arc::default(),
+            library: Arc::default(),
+            native: Arc::default(),
         };
         plugin.loaded = plugin.options.grammars.base_keys.iter().cloned().collect();
         let mut page = plugin.page();
@@ -349,6 +361,8 @@ impl SyntaxHighlight {
             mutated: Arc::new(scan::by_key(found)),
             asked: Arc::default(),
             yaml: Arc::default(),
+            library: Arc::default(),
+            native: Arc::default(),
             ..self.clone()
         }
     }
@@ -378,6 +392,7 @@ impl SyntaxHighlight {
             options: &self.options,
             asked: &self.asked,
             yaml: &self.yaml,
+            native: &self.native,
             at: None,
             unplaced: scan::Place::Tag,
             error_on_invalid: self.options.error_on_invalid_language,
@@ -394,21 +409,48 @@ impl SyntaxHighlight {
         }
     }
 
-    /// Refuses Markdown the site's own markdown-it highlights, with the installed plugin, when
-    /// a fence in it depends on the pages rendered before: Brrrty's order isn't 11ty's. Either
-    /// another page loads Prism's diff plugin for it, or loads a language that changes the
-    /// fence's grammar. It also notes what each fence changes for other pages.
+    /// Checks Markdown that the site's own markdown-it is about to highlight, with the installed
+    /// plugin, for fences that depend on the pages rendered before. One that does because another
+    /// page loads Prism's diff plugin is refused. So is one whose grammar another page changes,
+    /// but in a page's content that is only recorded ([`Record::library`]): it is right if the
+    /// pages turn out to have rendered in 11ty's order. It also notes what each fence changes for
+    /// other pages.
     pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
         let mut page = self.page();
+        page.at(file, 0);
         // Its templates have run, so no tag takes a line break any more.
-        for (_, info) in scan::fences(source, false) {
-            let language = info.split('/').next().unwrap_or("");
-            page.at(file, 0);
-            page.diff_order(language)
-                .and_then(|()| page.unchanged_grammar(language))
-                .map_err(|e| (language.to_string(), e))?;
+        let fences = scan::fences(source, false);
+        if fences.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let mut refused = None;
+        for (_, info) in fences {
+            let language = info.split('/').next().unwrap_or("");
+            let named = |e| (language.to_string(), e);
+            page.diff_order(language).map_err(named)?;
+            if refused.is_none() {
+                refused = page.unchanged_grammar(language).map_err(named).err();
+            }
+        }
+        let place = self.library.fetch_add(1, Ordering::Relaxed);
+        RECORD.with(|r| match r.borrow_mut().as_mut() {
+            Some(rec) => {
+                rec.library.push(LibraryRender { place, refused });
+                Ok(())
+            }
+            None => refused.map_or(Ok(()), Err),
+        })
+    }
+
+    /// Whether some page changes a grammar, as far as is known.
+    pub(crate) fn changes_grammars(&self) -> bool {
+        !self.mutated.is_empty()
+    }
+
+    /// How many times the site's markdown-it was given fences so far, when all that Prism
+    /// highlighted in 11ty by then was given to it; `None` when Brrrty highlighted code itself.
+    pub(crate) fn library_renders(&self) -> Option<usize> {
+        (!self.native.load(Ordering::Relaxed)).then(|| self.library.load(Ordering::Relaxed))
     }
 
     /// The plugin's tag arguments, as one string (`js 1,3`) and the body: the language is
@@ -635,6 +677,7 @@ pub struct Page<'a> {
     options: &'a Options,
     asked: &'a Mutex<Vec<scan::Found>>,
     yaml: &'a YamlLoads,
+    native: &'a AtomicBool,
     /// The file and line being highlighted, when known.
     at: Option<(PathBuf, usize)>,
     /// What highlights it, when they aren't.
@@ -922,6 +965,7 @@ impl Page<'_> {
         } else {
             content
         };
+        self.native.store(true, Ordering::Relaxed);
         self.tag = true;
         let html = self.code(content, language);
         self.tag = false;
@@ -974,6 +1018,18 @@ pub(crate) struct Record {
     pub loaded_yaml: bool,
     /// What the page is rendered with.
     pub before: YamlBefore,
+    /// Each time the site's own markdown-it was given Markdown with fences.
+    pub library: Vec<LibraryRender>,
+}
+
+/// The site's own markdown-it was given Markdown with fences.
+#[derive(Debug, Clone)]
+pub(crate) struct LibraryRender {
+    /// How many times it was before, in the whole build.
+    pub place: usize,
+    /// The first fence that another page changes the grammar of, and its refusal if the pages
+    /// didn't render in 11ty's order.
+    pub refused: Option<(String, Error)>,
 }
 
 /// Whether a page 11ty renders before this one loads YAML.

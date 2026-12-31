@@ -742,7 +742,7 @@ pub(crate) const HIGHLIGHT_THROWN_HELP: &str =
     "11ty stops the whole build here. Fix the code's language, or the plugin's options";
 
 /// A fenced code block the syntax highlighting plugin can't highlight here.
-fn highlight_problem(
+pub(crate) fn highlight_problem(
     e: crate::plugins::syntaxhighlight::Error,
     language: &str,
     file: &Path,

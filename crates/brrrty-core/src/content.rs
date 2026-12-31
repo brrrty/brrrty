@@ -29,7 +29,7 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
 use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
 use crate::problem::{Problem, codes};
-use crate::render::{Engines, Job, Output, Pipeline};
+use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
 use crate::reorders::{Given, Seen, Turns, View};
 use crate::templates::Writes;
 
@@ -241,12 +241,17 @@ struct Run<'a, 'p> {
     yaml: &'a [YamlBefore],
     /// The pages each waiting page waits for, for a page left blocked.
     pending: Vec<Mutex<Vec<usize>>>,
+    /// The page to start once a page's first try is over ([`With::library_in_order`]).
+    next: Vec<Mutex<Option<usize>>>,
 }
 
 impl Run<'_, '_> {
     /// Render page `i`, which [`Waits::active`] counts already, and then what waited for it.
     fn render<'s>(&'s self, i: usize, scope: &rayon::Scope<'s>) {
         self.draft(i, scope);
+        if let Some(j) = lock(&self.next[i]).take() {
+            scope.spawn(move |s| self.render(j, s));
+        }
         let parked = lock(&self.waits).ended();
         for j in parked {
             scope.spawn(move |s| self.render(j, s));
@@ -497,6 +502,20 @@ pub(crate) struct With<'a> {
     /// Turns what a page read that nothing defined into its problem, if any.
     pub check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     pub bundles: Option<&'a Bundles>,
+    /// The pages the site's own markdown-it renders go one after another, in 11ty's order, which
+    /// is known: some page changes a grammar in its Prism for the pages after it.
+    pub library_in_order: bool,
+}
+
+impl With<'_> {
+    /// Whether the page goes to the site's own markdown-it.
+    fn uses_library(&self, page: &ContentPage<'_>) -> bool {
+        self.pipeline.js_markdown.is_some()
+            && match page.job.engines {
+                Engines::Markdown { .. } | Engines::MarkdownJs(_) | Engines::JsMarkdown(_) => true,
+                Engines::Raw | Engines::Template(_) | Engines::Js(_) | Engines::HtmlJs(_) => false,
+            }
+    }
 }
 
 /// Render the content of every page 11ty renders, in parallel.
@@ -544,6 +563,9 @@ pub(crate) fn render_all(
             flipped = contents.next_turns(&order, pages, turns, with.bundles);
         }
         if flipped.is_empty() {
+            if let Some(plugin) = highlight {
+                contents.refuse_changed_grammars(with, plugin, &order, pages);
+            }
             contents.refuse_second_renders(pages);
             contents.refuse_kept_lists();
             enter(Stage::Layouts);
@@ -617,6 +639,18 @@ fn render_pass(
             }
         }
     }
+    // Those that go one after another, each started by the one before.
+    let mut in_line: Vec<usize> = (0..n)
+        .filter(|&i| with.library_in_order && with.uses_library(&pages[i]))
+        .filter(|&i| pages[i].renderable && redo[i])
+        .collect();
+    in_line.sort_by_key(|&i| (pages[i].template, i));
+    let mut follows = vec![false; n];
+    let next: Vec<Mutex<Option<usize>>> = (0..n).map(|_| Mutex::default()).collect();
+    for pair in in_line.windows(2) {
+        *lock(&next[pair[0]]) = Some(pair[1]);
+        follows[pair[1]] = true;
+    }
     let run = Run {
         with,
         pages,
@@ -634,11 +668,12 @@ fn render_pass(
         states,
         yaml,
         pending: (0..n).map(|_| Mutex::new(Vec::new())).collect(),
+        next,
     };
     crate::data::pages_begin(lock(&run.waits).active);
     rayon::scope(|s| {
         for (i, p) in pages.iter().enumerate() {
-            if p.renderable && redo[i] {
+            if p.renderable && redo[i] && !follows[i] {
                 let run = &run;
                 s.spawn(move |s| run.render(i, s));
             }
@@ -973,8 +1008,64 @@ impl Contents {
             .with_help("11ty builds this page; Brrrty can't match it yet. Have the filters sort a copy (`[...list].sort(...)`), or show that content in a layout: layouts render once, after every page's content.");
             self.states[i] = State::Failed(self.at(i, p));
         }
-        // What shows the content of one of them.
-        let mut gone = refused;
+        self.refuse_readers(refused);
+    }
+
+    /// Refuses the pages with a fence in a grammar that another page changes, which the site's own
+    /// markdown-it highlighted, unless it was given every page's fences in 11ty's `order` and
+    /// nothing else used its Prism.
+    fn refuse_changed_grammars(
+        &mut self,
+        with: With<'_>,
+        plugin: &SyntaxHighlight,
+        order: &[usize],
+        pages: &[ContentPage<'_>],
+    ) {
+        let library = |i: usize| match &self.states[i] {
+            State::Done { highlight, .. } => &highlight.library[..],
+            _ => &[],
+        };
+        let refused: Vec<(usize, Problem)> = (0..pages.len())
+            .filter_map(|i| {
+                let (language, e) = library(i).iter().find_map(|l| l.refused.clone())?;
+                let file = pages[i].job.shown;
+                Some((i, highlight_problem(e, &language, file, None)))
+            })
+            .collect();
+        if refused.is_empty() {
+            return;
+        }
+        let as_eleventy = || {
+            // A page with a problem of its own may have fences that weren't highlighted.
+            let all_done = (0..pages.len())
+                .filter(|&i| pages[i].renderable && with.uses_library(&pages[i]))
+                .all(|i| matches!(self.states[i], State::Done { .. }));
+            // Each page once: 11ty may stop a page and start it again, and so does Brrrty, but
+            // not at the same place.
+            let mut renders = 0;
+            let in_order = order.iter().filter(|&&i| !library(i).is_empty()).all(|&i| {
+                let here = matches!(library(i), [only] if only.place == renders);
+                renders += 1;
+                here && !self.twice[i] && with.uses_library(&pages[i])
+            });
+            all_done
+                && in_order
+                && plugin.library_renders() == Some(renders)
+                && (with.pipeline.js_markdown)
+                    .is_some_and(|js| (js.highlighted_elsewhere)() == Ok(false))
+        };
+        if with.library_in_order && as_eleventy() {
+            return;
+        }
+        let gone = refused.iter().map(|(i, _)| *i).collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+        self.refuse_readers(gone);
+    }
+
+    /// Refuses the pages that show the content of one of the pages `gone`.
+    fn refuse_readers(&mut self, mut gone: Vec<usize>) {
         while let Some(j) = gone.pop() {
             for (i, s) in self.states.iter_mut().enumerate() {
                 if matches!(s, State::Done { reads, .. } if reads.contains(&j)) {

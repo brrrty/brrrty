@@ -811,9 +811,12 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     let html;
     try {
       rendering.source = source;
+      rendering.running = true;
       html = lib.render(source, env);
     } catch (e) {
       if (unread.size === 0) throw e;
+    } finally {
+      rendering.running = false;
     }
     if (unread.size > 0) {
       throw new Error(`the markdown-it library from your 11ty config reads ${names(unread)}, which Brrrty can't pass (it isn't plain data, or it is \`collections\`)`);
@@ -1568,7 +1571,9 @@ function configRecorder() {
   methods.addMarkdownHighlighter = (fn) => {
     markdownHighlighter = fn;
   };
-  const rendering = { source: "" };
+  // `elsewhere`: the plugin's highlighter ran outside of a page's Markdown, in a filter that shares
+  // the library, say. That changes its Prism where Brrrty doesn't see it.
+  const rendering = { source: "", running: false, elsewhere: false };
   // The last one given, as 11ty's `eleventyConfig.markdownHighlighter` holds it.
   const findHighlighter = () => markdownHighlighter || pluginHighlighter();
   const pluginHighlighter = () => {
@@ -1578,8 +1583,10 @@ function configRecorder() {
       get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
     });
     highlighterSource(stub);
-    if (!found || !lazyDiffPlugin) return found;
+    if (!found) return found;
     return (code, language, ...rest) => {
+      if (!rendering.running) rendering.elsewhere = true;
+      if (!lazyDiffPlugin) return found(code, language, ...rest);
       const name = String(language ?? "").split("/")[0];
       if (/^diff(?:-|$)/.test(name) && !fenceNames(rendering.source, name)) {
         throw new Error(`the library highlights code in \`${name}\` that no fence names, and with this version of the syntaxhighlight plugin what 11ty writes for it depends on the order it renders pages in`);
@@ -3104,6 +3111,7 @@ function configRecorder() {
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
         functions.push({ kind: "markdownRunner", name: "markdown", fn: runMarkdown() });
+        functions.push({ kind: "highlightedElsewhere", name: "markdown", fn: () => rendering.elsewhere });
       }
       if (njkEnvironment !== undefined) {
         functions.push({ kind: "njkRunner", name: "nunjucks", fn: njkRunner(njkEnvironment, functions, values) });

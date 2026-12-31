@@ -6976,12 +6976,19 @@ fn build_once(
             };
             reorders::Turns::new(followed, jobs.len())
         });
+    // One that doesn't may have code that 11ty highlights.
+    let all_pages_render =
+        !has_error(&report) && report.refused.is_empty() && layout_refusals.is_empty();
     let contents = content::render_all(
         content::With {
             pipeline: &pipeline,
             names: names.as_ref(),
             check: &check,
             bundles: bundles.as_deref(),
+            library_in_order: all_pages_render
+                && order_unknown.pages.is_none()
+                && names.is_none()
+                && highlight.as_ref().is_some_and(|p| p.changes_grammars()),
         },
         highlight.as_ref(),
         &jobs,
