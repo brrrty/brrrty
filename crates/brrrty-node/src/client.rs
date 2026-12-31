@@ -1319,11 +1319,6 @@ impl Waiting {
     }
 }
 
-/// Why a build that leaves the order check out needs it: a call of the config's function `name`.
-fn unchecked(name: &str) -> String {
-    format!("{name} is called, which the last check didn't see")
-}
-
 impl Worker {
     /// Start Node with the worker, in `root` (the project folder), with
     /// 11ty's environment variables added to Brrrty's own.
@@ -2814,13 +2809,12 @@ impl Worker {
             }
             Op::PageRun { page, steps } => {
                 let mut reqs = Vec::with_capacity(steps.len());
-                // The first call's alone.
                 let mut late = brrrty_js::traps::late_reads();
                 for step in steps {
                     match step {
                         PageStep::Call(f, set) => {
-                            let late = std::mem::take(&mut late);
                             reqs.push(call_request(page, *f, *set, None, late));
+                            late = late.next();
                         }
                         PageStep::Permalink(f, hook) => {
                             reqs.push(call_request(page, *f, None, Some(*hook), LateReads::No));
@@ -3354,10 +3348,10 @@ impl Worker {
             self.failed = Some(f.clone());
             return JsResult::Failed(f);
         }
-        if let Some(name) = reply.get("unchecked").and_then(Json::as_str) {
+        if let Some(why) = reply.get("unchecked").and_then(Json::as_str) {
             // Only the first of the threads that hear it starts over.
             brrrty_js::order_check::needed(&self.root);
-            return JsResult::Failed(self.again_with_check(&unchecked(name)));
+            return JsResult::Failed(self.again_with_check(why));
         }
         if reply.get("noted").is_some() {
             brrrty_js::functions::note_given();
@@ -3478,6 +3472,7 @@ impl Worker {
             serial: self.serial,
             starts: self.starts.clone(),
             starts_again: self.starts_again.clone(),
+            read_late: self.computed_read_late,
             planned: None,
             noted: None,
         };
@@ -3806,6 +3801,7 @@ impl Worker {
                 serial: w.serial,
                 starts: w.starts.clone(),
                 starts_again: w.starts_again.clone(),
+                read_late: w.computed_read_late,
                 planned: None,
                 noted: noted.clone(),
             });
@@ -3983,10 +3979,10 @@ impl Worker {
     }
 
     /// Why the order check has to say what the pages show of the lists the config keeps, if it
-    /// has to: one changed, or a function was called that the last check didn't see ([`unchecked`]).
+    /// has to: one changed, or the worker saw what the last check didn't (`unchecked`, in its words).
     /// With it, whether that is all it takes for no later build to leave the check out
     /// ([`brrrty_js::order_check::decided`]): only the check tells whether a page shows a change.
-    /// It also keeps which functions were called, for the record.
+    /// It also keeps which functions were called, and what lists they gave, for the record.
     fn kept_lists_change(&mut self) -> Result<Option<(String, bool)>, RuntimeFailure> {
         // A call that was given none may have changed one, and no reply told. A list that only
         // loops show is followed by no render at all.
@@ -4000,14 +3996,20 @@ impl Worker {
         let called = frame.head.get("called").and_then(Json::as_array);
         // Handles are small whole numbers.
         let called = called.into_iter().flatten().filter_map(Json::as_u64);
-        brrrty_js::order_check::set_called(&self.root, called.collect());
+        let lists = frame.head.get("lists").and_then(Json::as_array);
+        let lists = lists.into_iter().flatten().filter_map(Json::as_str);
+        let calls = brrrty_js::order_check::Calls {
+            functions: called.collect(),
+            lists: lists.map(str::to_string).collect(),
+        };
+        brrrty_js::order_check::set_called(&self.root, calls);
         let new = frame.head.get("unchecked").and_then(Json::as_str);
         Ok(if self.lent.follows_order() || changed {
             let why = "a list that a filter of the config keeps between pages changes";
             Some((why.to_string(), true))
         } else {
             // The last call before this one, or one whose reply couldn't say so.
-            new.map(|name| (unchecked(name), false))
+            new.map(|why| (why.to_string(), false))
         })
     }
 
@@ -4051,6 +4053,11 @@ impl Worker {
     /// The worker can't go on: say why, with Node's exit status when it
     /// exited, and the last lines of its stderr.
     pub(crate) fn fail(&mut self, why: &str) -> RuntimeFailure {
+        // Once the build is to be made again, that is what every later failure says: a call that
+        // was waiting finds Node gone, and whoever learned of the restart may not have passed it on.
+        if let Some(f) = self.failed.as_ref().filter(|f| f.again) {
+            return f.clone();
+        }
         drop(locked(&self.mux.stdin).take());
         let deadline = Instant::now() + Duration::from_secs(2);
         let status = loop {
@@ -4202,10 +4209,22 @@ fn call_request(
         if let Some(page) = brrrty_js::traps::computed_page() {
             let _ = write!(t, "{}{page}", crate::replay::AT);
         }
+        let mine = brrrty_js::traps::own_keys();
+        if set.is_some() && !mine.is_empty() {
+            t.push_str(",\"mine\":[");
+            for (i, key) in mine.iter().enumerate() {
+                if i > 0 {
+                    t.push(',');
+                }
+                crate::wire::string(t, key);
+            }
+            t.push(']');
+        }
         t.push_str(match late {
             LateReads::No => "",
             LateReads::Start => ",\"late\":\"start\"",
             LateReads::Steps => ",\"late\":\"steps\"",
+            LateReads::Later => ",\"late\":\"later\"",
         });
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");
@@ -4865,7 +4884,8 @@ impl JsRuntime for Worker {
         let begin = op_text("callsBegin", |t| {
             let _ = write!(t, ",\"compares\":{}", self.order_check);
             if let Some(checked) = brrrty_js::order_check::checked(&self.root) {
-                let _ = write!(t, ",\"checked\":{}", json!(checked));
+                let _ = write!(t, ",\"checked\":{}", json!(checked.functions));
+                let _ = write!(t, ",\"lists\":{}", json!(checked.lists));
             }
         });
         let frame = match self.exchange(&begin, None, "the data files") {

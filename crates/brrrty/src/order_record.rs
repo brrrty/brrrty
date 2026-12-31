@@ -705,7 +705,7 @@ struct Record {
     /// See [`order_check::unsure_after`].
     unsure_after: Vec<(u64, String)>,
     /// See [`order_check::called`].
-    called: BTreeSet<u64>,
+    called: order_check::Calls,
     rules: Rules,
     /// The project's files that aren't content.
     files: Hashes,
@@ -789,9 +789,14 @@ impl Record {
             unsure_after: (v.get("unsure_after")?.as_array()?.iter())
                 .map(|n| Some((n.get(0)?.as_u64()?, n.get(1)?.as_str()?.to_string())))
                 .collect::<Option<_>>()?,
-            called: (v.get("called")?.as_array()?.iter())
-                .map(Value::as_u64)
-                .collect::<Option<_>>()?,
+            called: order_check::Calls {
+                functions: (v.get("called")?.as_array()?.iter())
+                    .map(Value::as_u64)
+                    .collect::<Option<_>>()?,
+                lists: (v.get("lists")?.as_array()?.iter())
+                    .map(|s| s.as_str().map(str::to_string))
+                    .collect::<Option<_>>()?,
+            },
             rules: Rules::from_json(v.get("rules")?)?,
             files: hashes("files")?,
             made: (v.get("made")?.as_array()?.iter())
@@ -825,7 +830,8 @@ impl Record {
             "unsettled": self.unsettled,
             "needs_check": self.needs_check,
             "unsure_after": self.unsure_after,
-            "called": self.called,
+            "called": self.called.functions,
+            "lists": self.called.lists,
             "rules": self.rules.to_json(),
             "files": hashes(&self.files)?,
             "made": self.made,

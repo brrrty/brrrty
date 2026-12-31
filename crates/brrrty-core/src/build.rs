@@ -141,6 +141,7 @@ fn contained_output_path(out: &Path, rel: &Path) -> Option<PathBuf> {
 }
 
 /// What every page of one template shares.
+#[derive(Clone)]
 struct Source {
     /// Relative to the input folder.
     input_path: PathBuf,
@@ -157,6 +158,8 @@ struct Source {
     /// The keys of the data that come from the page's own front matter and from nowhere else, so
     /// that nothing in them is another page's too, lists included.
     own_keys: Vec<String>,
+    /// The same whichever templates the site has: see [`own_of_page`].
+    front_alone: Vec<String>,
     body_line: usize,
     engines: Engines,
     layouts: Vec<Arc<LayoutFile>>,
@@ -171,6 +174,41 @@ struct Source {
     traps: Vec<(String, String)>,
     /// A feed `feedPlugin` adds: Brrrty renders its Nunjucks template itself.
     feed: Option<Arc<FeedTemplate>>,
+}
+
+fn holds_object(v: &Value) -> bool {
+    match v {
+        Value::Object(_) => true,
+        Value::Array(list) => list.iter().any(holds_object),
+        // value-wildcard-ok: a function can write into an object only.
+        _ => false,
+    }
+}
+
+/// The keys of an unpaginated page's data that a computed function may write into: they come from
+/// its front matter alone (no other page has anything in them), hold an object, and don't place the
+/// page.
+fn own_of_page(source: &Source) -> Vec<String> {
+    let placing = |k: &str| {
+        matches!(
+            k,
+            "permalink"
+                | "layout"
+                | "tags"
+                | "date"
+                | "eleventyExcludeFromCollections"
+                | "eleventyComputed"
+                | "pagination"
+                | "page"
+                | "collections"
+        )
+    };
+    source
+        .front_alone
+        .iter()
+        .filter(|k| !placing(k) && source.raw_front.get(*k).is_some_and(holds_object))
+        .cloned()
+        .collect()
 }
 
 /// One page to write: a template, or one page pagination made from it.
@@ -2002,11 +2040,15 @@ fn load_page_inner(
             || local.js.iter().any(|(w, _)| w == k)
             || local.js_values.iter().any(|j| j.key == k)
     };
-    let own_keys: Vec<String> = front
+    let front_alone: Vec<String> = front
         .keys()
-        .filter(|k| own_front && shared.langs.js_liquid.is_some() && !elsewhere(k))
+        .filter(|k| own_front && !elsewhere(k))
         .cloned()
         .collect();
+    let own_keys = match shared.langs.js_liquid {
+        Some(_) => front_alone.clone(),
+        None => Vec::new(),
+    };
     let mut data = page_data(&shared.global, &layout_data, &local.data, &front);
     traps::note_own(&data);
     if let Some(log) = shared.survey
@@ -2470,6 +2512,7 @@ fn load_page_inner(
         unpreprocessed: unpreprocessed.map(str::to_string),
         raw_front,
         own_keys,
+        front_alone,
         body_line: source_body_line,
         engines,
         layouts,
@@ -2597,7 +2640,9 @@ fn load_page_inner(
         let mut undefined = BTreeSet::new();
         let unit = UnitGuard::enter(format!("1 load {}", shown.display()));
         let draws = PageGuard::enter(&shown, format!("place {}", shown.display()));
+        let mine = traps::swap_own_keys(own_of_page(&source));
         let located = place.locate(values, &locator, &mut undefined, None);
+        traps::swap_own_keys(mine);
         let drawn = draws.finish();
         drop(unit);
         let Applied {
@@ -2605,7 +2650,16 @@ fn load_page_inner(
             permalink,
             deferred,
             hidden,
+            front,
         } = located?;
+        let source = if front.is_empty() {
+            source.clone()
+        } else {
+            let mut written = Source::clone(&source);
+            let raw = Arc::make_mut(&mut written.raw_front);
+            raw.extend(front);
+            Arc::new(written)
+        };
         place.check_undefined(&undefined)?;
         let layouts = place.computed_layouts(&data)?;
         let output_rel = match permalink {
@@ -2613,7 +2667,7 @@ fn load_page_inner(
             Permalink::Skip => None,
         };
         return templ(Pages::Ready(vec![Prepared {
-            source: source.clone(),
+            source,
             output_rel,
             moved: None,
             data,
@@ -2788,6 +2842,7 @@ impl Place<'_, '_> {
                     permalink: found.permalink,
                     deferred: Vec::new(),
                     hidden: Vec::new(),
+                    front: Vec::new(),
                 })
             }
         }
@@ -2946,8 +3001,10 @@ impl Place<'_, '_> {
                     permalink,
                     deferred,
                     hidden,
+                    front: _,
                 } = match self.plan {
                     None => Applied {
+                        front: Vec::new(),
                         data,
                         permalink: found.permalink,
                         deferred: Vec::new(),
@@ -6374,7 +6431,10 @@ fn build_once(
             let functions = p.deferred.iter().filter(|d| d.is_function());
             functions.count() > 1
         });
-        if !lost && let Some(c) = &js_calls {
+        // Where one failed after writes, only what they find of each other's keys is still looked at.
+        if (!lost || read_late)
+            && let Some(c) = &js_calls
+        {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();

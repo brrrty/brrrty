@@ -841,6 +841,35 @@ pub enum LateReads {
     /// As long as it waits for nothing but promises, too. The order check starts all the functions
     /// at once, and says whether the other page's was done by then.
     Steps,
+    /// The same for a page's second and later functions. Others may be done before one of these
+    /// starts, so each such read needs the order check, which hands over what 11ty has: the build
+    /// stands when the function gives the same then.
+    Later,
+}
+
+impl LateReads {
+    /// What the page's next function finds.
+    pub fn next(self) -> LateReads {
+        match self {
+            LateReads::Steps | LateReads::Later => LateReads::Later,
+            LateReads::No | LateReads::Start => LateReads::No,
+        }
+    }
+}
+
+thread_local! {
+    static OWN_KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The keys of the page's data that no other page has any of, for the computed functions called
+/// from now on: one that writes into an object under them is followed. Gives what they were.
+pub fn swap_own_keys(to: Vec<String>) -> Vec<String> {
+    OWN_KEYS.with(|k| k.replace(to))
+}
+
+/// See [`swap_own_keys`].
+pub fn own_keys() -> Vec<String> {
+    OWN_KEYS.with(|k| k.borrow().clone())
 }
 
 thread_local! {
