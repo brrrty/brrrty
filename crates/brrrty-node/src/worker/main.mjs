@@ -2438,6 +2438,41 @@ function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared 
   return [...found.values()];
 }
 
+// The keys of an item, and of its `data`, that Brrrty keeps as they were whatever is lost.
+let keptKeys = [new Set(), new Set()];
+
+// Whether Brrrty withholds all that the writes of a failed callback changed. `found`: what
+// `lostWrites` made of `log`. Not so where one is under a key that Brrrty keeps, or under none.
+function allWithheld({ items, log }, found) {
+  if (found.some(([, inData, key]) => keptKeys[inData ? 1 : 0].has(key))) return false;
+  const places = new Set();
+  const raws = items.map((item) => {
+    const raw = unwrapProxy(item);
+    const data = dataNow(raw);
+    places.add(raw).add(data);
+    return [raw, data];
+  });
+  const left = new Set();
+  for (const { target, key } of log) {
+    if (!places.has(target)) left.add(target);
+    else if (typeof key !== "string") return false;
+  }
+  const seen = new Set();
+  const todo = [];
+  for (const [i, inData, key] of found) {
+    if (left.size === 0) break;
+    todo.push(plainAt(raws[i][inData ? 1 : 0], key));
+    while (todo.length !== 0 && left.size !== 0) {
+      const v = todo.pop();
+      if (!isObject(v) || seen.has(v) || places.has(v)) continue;
+      seen.add(v);
+      left.delete(v);
+      if (!utilTypes.isProxy(v)) for (const k of Reflect.ownKeys(v)) todo.push(plainAt(v, k));
+    }
+  }
+  return left.size === 0;
+}
+
 // What each page's computed functions returned, by the key each sets. Two pages given one object
 // have one in 11ty, and Brrrty gives each its own copy: a write to one copy is found through this.
 const computedGave = new Map();
@@ -2545,7 +2580,7 @@ function tellWrites(reply, lost, onto) {
     if (wrote !== null) reply.wroteOnto = wrote;
     if (lose !== null) {
       reply.lost = lose;
-      if (lost.ended) reply.lostEnded = true;
+      lost.withheld = allWithheld(lost, lose);
     }
     return reply;
   } catch {
@@ -5392,6 +5427,7 @@ function takeWrote() {
   if (out && !itemsMayBeOld) {
     const told = new Set(S().lost?.log.map((w) => w.target));
     // Not a date: an item holds its own in more places than the key that is told.
+    // Whether what is told is withheld is known once it is (see `finishRequest`).
     itemsMayBeOld = targets.size === 0 || ![...targets].every((t) => told.has(t) && !dateBefore.has(t));
   }
   return out ? wroteTo(targets) : null;
@@ -5422,9 +5458,9 @@ function dropPersistent() {
 
 // Set once a change is refused. A build whose calls Brrrty follows never has it, and pays nothing.
 let sentMayBeOld = false;
-// Set once something was changed that isn't in a collection callback's log. Of what is, Brrrty is told
-// which keys of which items were written (`lostWrites`), and sends the items again with a trap under
-// each, so one kept since can be read. (One kept before a later refused change lacks the traps of
+// Set once something was changed that no key withheld from an item stands for: what isn't in a
+// collection callback's log, and what `allWithheld` says no to. For the rest, Brrrty sends the items
+// again with a trap under each key written, so one kept since can be read. (One kept before a later refused change lacks the traps of
 // that: its id is forgotten.) Of any other change the items say nothing.
 let itemsMayBeOld = false;
 const mayBeOld = new WeakSet();
@@ -11746,6 +11782,7 @@ async function handle(req) {
       return { okText: "null" };
     }
     case "configLoad": {
+      keptKeys = req.kept.map((keys) => new Set(keys));
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
@@ -12638,6 +12675,7 @@ function finishRequest(req, run, reply) {
     refusedChange();
     dropPersistent();
     reply.dropShared = true;
+    if (!lost.withheld) itemsMayBeOld = true;
   }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;

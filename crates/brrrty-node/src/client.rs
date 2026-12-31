@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Link, Moment, Vars, VarsThis};
+use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars, VarsThis};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
@@ -3238,7 +3238,6 @@ impl Worker {
         } = frame;
         // Whatever else the reply says.
         if let Some(lost) = reply.get("lost").and_then(Json::as_array) {
-            let ended = reply.get("lostEnded").is_some();
             let lost = lost.iter().filter_map(|w| {
                 let (page, in_data, key, inside) = match w.as_array()?.as_slice() {
                     [page, in_data, key] => (page, in_data, key, None),
@@ -3249,13 +3248,14 @@ impl Worker {
                     let parts = p.as_array()?.iter();
                     parts.map(|k| Some(k.as_str()?.to_string())).collect()
                 };
-                let paths = inside.and_then(|i| i.as_array()?.iter().map(path).collect());
+                let paths: Option<Vec<_>> =
+                    inside.and_then(|i| i.as_array()?.iter().map(path).collect());
+                let paths = paths.filter(|p| !p.is_empty());
                 Some(brrrty_js::functions::LostWrite {
-                    inside: paths.unwrap_or_default(),
+                    inside: paths.map_or(Inside::Whole, Inside::Paths),
                     page: usize::try_from(page.as_u64()?).ok()?,
                     in_data: in_data.as_bool()?,
                     key: key.as_str()?.to_string(),
-                    ended,
                 })
             });
             let lost: Vec<_> = lost.collect();
@@ -4544,6 +4544,8 @@ impl JsRuntime for Worker {
             crate::wire::string(t, &file.to_string_lossy());
             // The replay check's workers are to find what this one compiled.
             let _ = write!(t, ",\"keep\":{}", self.boot.is_some());
+            let (item, data) = (KEPT_ITEM_KEYS, KEPT_DATA_KEYS);
+            let _ = write!(t, ",\"kept\":[{item:?},{data:?}]");
             t.push_str(",\"cli\":{");
             let mut first = true;
             for (key, v) in [("input", &cli.0), ("output", &cli.1)] {

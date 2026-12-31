@@ -1368,36 +1368,46 @@ impl StoppedCallbacks {
     /// Collection `name` was stopped, over so many `pages`: what it would have written, on each of
     /// them, as Brrrty can't tell which pages a list it doesn't have holds, or where.
     ///
-    /// Not so for one that failed only after another was stopped, and `wrote` this itself. Where it
-    /// wrote no more when the stopped one ran on, and got to its end by itself then, that is all.
+    /// One that wasn't stopped itself (`failed_after`) but failed after another was got all it asked
+    /// for. Where it only set new keys inside a value, the rest of that is as it was. But the page
+    /// it picks, and the object there, may follow what the stopped one found, and 11ty's may have
+    /// found something else: so the keys are withheld on every page, wherever in the value.
     pub fn stopped(
         &self,
         name: &str,
         pages: usize,
-        wrote: Option<&[brrrty_js::functions::LostWrite]>,
+        failed_after: bool,
     ) -> Vec<brrrty_js::functions::LostWrite> {
+        use brrrty_js::functions::{Inside, LostWrite, NewNames};
         let mut s = self.lock();
         let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();
         };
-        if let Some(wrote) = wrote {
-            let wrote: std::collections::HashSet<_> = wrote.iter().collect();
-            if learned.iter().all(|w| w.ended && wrote.contains(w)) {
-                return Vec::new();
+        // `None`: all of the key's value is unknown.
+        let mut keys: std::collections::BTreeMap<(bool, &String), Option<NewNames>> =
+            std::collections::BTreeMap::new();
+        for w in learned {
+            let names = keys
+                .entry((w.in_data, &w.key))
+                .or_insert_with(|| Some(NewNames::default()));
+            match (&w.inside, names.as_mut()) {
+                (Inside::Paths(paths), Some(names)) if failed_after => {
+                    for (last, on_way) in paths.iter().filter_map(|path| path.split_last()) {
+                        names.set.insert(last.clone());
+                        names.on_way.extend(on_way.iter().cloned());
+                    }
+                }
+                _ => *names = None,
             }
         }
-        let keys: std::collections::BTreeSet<_> =
-            learned.iter().map(|w| (w.in_data, &w.key)).collect();
         let on = |page| {
-            keys.iter()
-                .map(move |(in_data, key)| brrrty_js::functions::LostWrite {
-                    page,
-                    in_data: *in_data,
-                    key: (*key).clone(),
-                    inside: Vec::new(),
-                    ended: false,
-                })
+            keys.iter().map(move |((in_data, key), names)| LostWrite {
+                page,
+                in_data: *in_data,
+                key: (*key).clone(),
+                inside: names.clone().map_or(Inside::Whole, Inside::Anywhere),
+            })
         };
         (0..pages).flat_map(on).collect()
     }

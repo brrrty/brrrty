@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use brrrty_js::functions::{Inside, NewNames};
 use brrrty_js::{Value, copies, traps};
 use indexmap::IndexMap;
 
@@ -147,9 +148,9 @@ fn with_lost(keys: Option<Arc<[String]>>, lost: &[String]) -> Option<Arc<[String
     (!all.is_empty()).then(|| all.into())
 }
 
-/// What was made of a value, by its address and the paths left out. Holds the value too, so that no
+/// What was made of a value, by its address and what is left out. Holds the value too, so that no
 /// other takes its address.
-type Carved = HashMap<(usize, Vec<Vec<String>>), (Value, Option<Value>)>;
+type Carved = HashMap<(usize, Inside), (Value, Option<Value>)>;
 
 /// Makes values that lack some keys inside them, each once: pages may have one object, and have one
 /// after it too.
@@ -186,27 +187,90 @@ pub(crate) struct Remade {
 }
 
 impl Remade {
-    /// `v` without the keys at `paths` inside it: a read of one, or a listing of the object it would
+    /// `v` without the keys that `lost` names inside it: a read of one, or a listing of the object it would
     /// be in, is a trap ([`traps::withhold`]). `None` where that can't be done: something on the way
     /// isn't an object, or `v` holds an item, and is made again with it. Or `v` has one of the keys:
     /// a function can list an object's names without a trap, and gets those it lacks last, which
     /// is right for new ones alone.
-    pub fn without(&mut self, v: &Value, paths: &[Vec<String>], by: &mut Carver) -> Option<Value> {
+    pub fn without(&mut self, v: &Value, lost: &Inside, by: &mut Carver) -> Option<Value> {
+        object(v)?;
         if by.holders.holds_item(v) {
             return None;
         }
-        self.carve(v, paths, by)
+        self.carve(v, lost, by)
     }
 
-    fn carve(&mut self, v: &Value, paths: &[Vec<String>], by: &mut Carver) -> Option<Value> {
-        let o = object(v)?;
-        let at = (traps::object_id(o), paths.to_vec());
+    fn carve(&mut self, v: &Value, lost: &Inside, by: &mut Carver) -> Option<Value> {
+        let id = match v {
+            Value::Object(o) => traps::object_id(o),
+            Value::Array(l) => Arc::as_ptr(l) as usize,
+            _ => return None,
+        };
+        let at = (id, lost.clone());
         if let Some((_, made)) = by.made.get(&at) {
             return made.clone();
         }
-        let made = self.carve_object(o, paths, by);
+        let made = match (v, lost) {
+            (Value::Object(o), Inside::Paths(paths)) => self.carve_object(o, paths, by),
+            (_, Inside::Anywhere(names)) => self.carve_all(v, names, lost, by),
+            _ => None,
+        };
         by.made.insert(at, (v.clone(), made.clone()));
         made
+    }
+
+    /// `v`, an object or a list, where every object in it lacks each of `names` that it doesn't have.
+    /// `None` also where one has a name that may have been set, or has one on the way to it that
+    /// holds no object: that may have been made one.
+    fn carve_all(
+        &mut self,
+        v: &Value,
+        names: &NewNames,
+        lost: &Inside,
+        by: &mut Carver,
+    ) -> Option<Value> {
+        let mut inner = |v: &Value| match v {
+            Value::Object(_) | Value::Array(_) => self.carve(v, lost, by),
+            Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Date(_) => Some(v.clone()),
+            // What was set in one of these isn't seen.
+            _ => None,
+        };
+        let o = match v {
+            Value::Array(l) => {
+                let made: Option<Vec<Value>> = l.iter().map(inner).collect();
+                return made.map(|l| Value::Array(Arc::new(l)));
+            }
+            Value::Object(o) => o,
+            _ => return None,
+        };
+        let filled = |k: &String| {
+            let v = o.get(k);
+            v.is_none_or(|v| matches!(v, Value::Object(_) | Value::Array(_)))
+        };
+        if traps::is_guarded_object(o)
+            || traps::links(o).is_some()
+            || names.set.iter().any(|k| o.contains_key(k))
+            || !names.on_way.iter().all(filled)
+        {
+            return None;
+        }
+        let mut new = IndexMap::with_capacity(o.len());
+        for (k, v) in o.iter() {
+            new.insert(k.clone(), inner(v)?);
+        }
+        let new = Arc::new(new);
+        let on_way = names.on_way.iter().filter(|k| !o.contains_key(*k));
+        let lacks: Vec<String> = names.set.iter().chain(on_way).cloned().collect();
+        if let Some(keys) = with_lost(traps::withheld_keys(o), &lacks) {
+            traps::withhold(traps::object_id(&new), keys);
+            self.lacking.0.push(new.clone());
+        }
+        Some(Value::Object(new))
     }
 
     fn carve_object(
@@ -236,7 +300,7 @@ impl Remade {
             if lost.contains(k) || known.as_ref().is_some_and(|known| known.contains(k)) {
                 continue;
             }
-            let inner = self.carve(o.get(k)?, &rest, by)?;
+            let inner = self.carve(o.get(k)?, &Inside::Paths(rest), by)?;
             new.insert(k.clone(), inner);
         }
         let new = Arc::new(new);

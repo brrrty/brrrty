@@ -254,12 +254,44 @@ pub struct LostWrite {
     /// A key of the item's `data`, not of the item.
     pub in_data: bool,
     pub key: String,
-    /// The path, from the key's value, of each key inside it that was written, in the order their
-    /// object lists them, when the rest of the value is as it was. Empty: the value isn't known.
-    pub inside: Vec<Vec<String>>,
-    /// The callback ran to its end by itself, on all it asked for.
-    pub ended: bool,
+    pub inside: Inside,
 }
+
+/// What a [`LostWrite`] leaves unknown of the key's value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Inside {
+    /// All of it.
+    Whole,
+    /// Only new keys inside it: the path of each from the value, in the order their object lists them.
+    Paths(Vec<Vec<String>>),
+    /// Only new keys somewhere inside it: which page they were written on, and where, isn't known.
+    Anywhere(NewNames),
+}
+
+/// The names of keys that may have been set anywhere inside a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct NewNames {
+    /// Those set.
+    pub set: BTreeSet<String>,
+    /// Those of the objects on the way to them, which may have been made for it.
+    pub on_way: BTreeSet<String>,
+}
+
+/// Keys of a collection item, and of its `data`, that a lost write leaves as they were: Brrrty
+/// reads these itself to place and render the page. The Node worker is told of them, so that it
+/// knows which lost writes nothing withholds.
+///
+/// `data` isn't one: it is lost where none of the item's data is known, and then the page isn't
+/// rendered.
+pub const KEPT_ITEM_KEYS: [&str; 2] = ["inputPath", "page"];
+pub const KEPT_DATA_KEYS: [&str; 6] = [
+    "collections",
+    "eleventyComputed",
+    "eleventyExcludeFromCollections",
+    "page",
+    "permalink",
+    "templateEngineOverride",
+];
 
 thread_local! {
     static LOST_WRITES: RefCell<Vec<LostWrite>> = const { RefCell::new(Vec::new()) };
