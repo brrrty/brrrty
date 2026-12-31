@@ -2316,27 +2316,6 @@ function configRecorder() {
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOfResult(firstResult);
-      // A function that remembers its answer, by a key that is the same in every order, makes them all
-      // agree, and only the replay check of the whole build would find it. Given each page twice, the
-      // key is another one, and given three times yet another. All of them equally often: a callback
-      // may count them. A result that repeated pages don't change, but do when they come the other
-      // way round, follows the order. (Only where a list that follows it isn't of use: see
-      // `orders_of_some` in options.rs.)
-      if (rest[1] === "some") {
-        const gives = async (order) => {
-          try {
-            return sameCopy(first, copyOfResult(await inOrder(order)));
-          } catch {
-            return null;
-          }
-        };
-        const turned = [...usual].reverse();
-        if ((await gives([...turned, ...turned])) === false && (await gives([...usual, ...usual, ...usual]))) {
-          // What it remembers by now isn't what it would in a replay, which may not find this.
-          S().refusedInCall ??= FOLLOWS;
-          throw new Error(FOLLOWS);
-        }
-      }
       // The usual order again at the end: its result is the one that is kept.
       let result;
       let tried = 1;
@@ -2361,7 +2340,8 @@ function configRecorder() {
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
         // page that reads the collection can show it.
-        const keeps = onlyListsPages(fn, heldIn(items));
+        // (Not with some of the pages: no page could be tried with every list.)
+        const keeps = rest[1] !== "some" && onlyListsPages(fn, heldIn(items));
         if (!keeps) throw new Error(FOLLOWS);
         const at = new Map(items.map((item, i) => [item, i]));
         const lists = [];
@@ -2411,20 +2391,17 @@ function configRecorder() {
         Object.assign(st, { lost, refusedInCall, clockFeed });
       }
     };
-    // What a refused callback remembers by now is all that a replay needs of it.
-    const onlyRemember = async (input) => {
-      try {
-        await once(...input);
-      } catch {
-        // It is refused all the same.
-      }
-      throw new Error(FOLLOWS);
-    };
     const run = (orders, ...input) => {
+      // Tried with other pages than 11ty's one call has (`trial`): what it kept of them, no replay could
+      // tell from what 11ty's keeps. A replay takes the build's word, as other code may have crossed by now.
+      if (orders && input[6] === "some") {
+        const s = S();
+        if (!REPLAY_ROLE) s.unproven = !keepsNothing(fn);
+        if (s.unproven) throw new Error("Brrrty can't tell that the callback keeps nothing of the pages it is given");
+      }
       S().lost = { items: input[0], log: [], ended: false, changedLists: changedSince(String(name)), heldSince: heldSince(String(name)) };
       if (!orders) return once(...input);
       if (!REPLAY_ROLE) return inEveryOrder(orders, ...input);
-      if (S().remembers) return onlyRemember(input);
       return shake(input).then(async () => {
         const result = await inEveryOrder(orders, ...input);
         await shake(input);

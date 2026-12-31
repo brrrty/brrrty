@@ -1716,8 +1716,6 @@ pub(crate) struct Built {
     /// The collections whose result was taken, and follows the order after all: that shows only here,
     /// and pages are made of it by now.
     pub follow_order: Vec<String>,
-    /// Those whose result was taken because it is the same in every order tried.
-    pub tried: BTreeSet<String>,
     /// The add order of the templates isn't known and a page has an Invalid Date, whose date
     /// comparison is not a consistent order: the sorted collections depend on the add order, so
     /// none of them can be given.
@@ -1974,7 +1972,6 @@ pub(crate) fn build(
     let mut by_name: Vec<UndatedPage> = Vec::new();
     let mut writes = ItemWrites::default();
     let mut unsettled: BTreeMap<String, Unsettled<'_>> = BTreeMap::new();
-    let mut tried: BTreeSet<String> = BTreeSet::new();
     // The templates whose pages, however many, are known.
     let mut made: HashSet<usize> = HashSet::new();
 
@@ -2015,7 +2012,6 @@ pub(crate) fn build(
             let key = name.name.clone();
             input.follows_order = follows_order(&key);
             input.tries_some = unordered.is_some_and(|u| u.tries_some);
-            tried.remove(&key);
             unsettled.remove(&key);
             // The config's collections are computed in 11ty's order, so state their
             // functions share is what it is in 11ty: their calls stay in this order in
@@ -2025,9 +2021,6 @@ pub(crate) fn build(
             in_orders.remove(&key);
             match (name.run)(&input) {
                 Ok(out) => {
-                    if out.tried {
-                        tried.insert(key.clone());
-                    }
                     if let Some(orders) = input.orders.take()
                         && out.tried
                         && orders.of_pages(input.tries_some).is_none()
@@ -2327,7 +2320,6 @@ pub(crate) fn build(
         only_the_list,
         in_orders,
         follow_order,
-        tried,
     }
 }
 

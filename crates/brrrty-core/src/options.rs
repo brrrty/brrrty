@@ -1639,15 +1639,18 @@ impl CollectionInput {
         self.orders
             .as_ref()
             .filter(|_| !self.follows_order)?
-            .of_pages(self.tries_some)
+            .of_pages(false)
     }
 
     /// Where `other_orders` can't be told because 11ty may make the collection when it has other pages:
     /// the orders, each with those of `pages` it has by then. A result that is the same in all of them
-    /// is given with `tried`, and tried once more when the pages that come later are made.
+    /// is given with `tried`, and tried once more when the pages that come later are made. 11ty's one
+    /// call may not have these pages, so only a callback that provably keeps nothing of them is tried
+    /// (`keepsNothing` in the worker).
     pub fn orders_of_some(&self) -> Option<Vec<Vec<usize>>> {
         let tried = self.tries_some && !self.follows_order;
-        self.orders.as_ref().filter(|_| tried)?.of_present()
+        let orders = self.orders.as_ref().filter(|_| tried)?;
+        orders.of_pages(true).or_else(|| orders.of_present())
     }
 
     /// The orders for that second time: the callback is only to be tried in these.

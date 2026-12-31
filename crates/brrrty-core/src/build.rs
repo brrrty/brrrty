@@ -4419,9 +4419,6 @@ fn build_in_pool(
     let mut begun = Ok(());
     let stopped = &opts.config.js_stopped;
     stopped.begin();
-    if let Some(root) = &files.0 {
-        brrrty_js::trials::begin(root);
-    }
     loop {
         let mut again = Vec::new();
         let mut learns = false;
@@ -5863,9 +5860,7 @@ fn build_once(
                     tries_some: tries_orders,
                 }),
             graphs,
-            |name| {
-                opts.config.js_stopped.follows_order(name) || brrrty_js::trials::wrong(&root, name)
-            },
+            |name| opts.config.js_stopped.follows_order(name),
             // Why each key a failed callback wrote is left out of the items.
             |key, why| {
                 lock(&shared.items_withheld)
@@ -5973,7 +5968,6 @@ fn build_once(
                 Ok(items)
             },
         );
-        brrrty_js::trials::taken(&root, built.tried.clone());
         // The runtime's own ask for another pass comes first: it ended this one.
         if !rerun.load(std::sync::atomic::Ordering::SeqCst) {
             let stopped = &opts.config.js_stopped;

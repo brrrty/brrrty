@@ -53,8 +53,8 @@ function freshState() {
     // share the base one, and each gets a number of its own (see `beginRequest`).
     turn: ++turns,
     mentionedMade: false,
-    // A replay's: the build found that the collection's callback remembers its answer, and refused it.
-    remembers: false,
+    // A collection's callback may keep what it is given, so it wasn't tried (see `keepsNothing`).
+    unproven: false,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
     imagePass: false,
@@ -13007,7 +13007,7 @@ function beginRequest(req, overlapped) {
   s.turn = ++turns;
   s.inFunction = false;
   s.mentionedMade = false;
-  s.remembers = req.remembers === true;
+  s.unproven = req.unproven === true;
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
@@ -13061,7 +13061,7 @@ function finishRequest(req, run, reply) {
   }
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
-  if (reply.refused !== undefined && s.refusedInCall === FOLLOWS) reply.remembers = true;
+  if (s.unproven) reply.unproven = true;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

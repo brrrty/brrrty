@@ -841,6 +841,141 @@ fn a_collection_callback_may_write_unless_its_text_shows_it_cannot() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Collection callbacks, and whether their text proves that they keep nothing of what they are given.
+const KEEP_CASES: &[(&str, bool)] = &[
+    ("(api) => api.getAll()", true),
+    (
+        "(api) => [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort()",
+        true,
+    ),
+    (
+        "function (api) { return api.getAll().filter((p) => p.data.title).sort((a, b) => a.url.localeCompare(b.url)); }",
+        true,
+    ),
+    (
+        "(api) => { const n = new Map(); api.getAll().forEach((p) => { if (p.data.tags) { p.data.tags.filter((t) => !['a', 'b'].includes(t)).forEach((t) => { const had = n.get(t) ?? 0; n.set(t, had + 1); }); } }); return Array.from(n).sort(([a, i], [b, j]) => { if (j !== i) { return j - i; } return a.localeCompare(b); }).map(([t]) => t); }",
+        true,
+    ),
+    (
+        "(api) => { const s = new Set(); for (const p of api.getAll()) s.add(p.data.topic); return [...s].sort(); }",
+        true,
+    ),
+    // in a name from outside, by writing, by a method, by a function
+    ("(api) => { kept = api.getAll(); return kept; }", false),
+    ("(api) => { kept.push(...api.getAll()); return []; }", false),
+    (
+        "(api) => { api.getAll().forEach((p) => kept.set(p.url, p)); return []; }",
+        false,
+    ),
+    (
+        "(api) => { api.getAll().forEach((p) => { kept[p.url] = p; }); return []; }",
+        false,
+    ),
+    ("(api) => note(api.getAll())", false),
+    ("(api) => api.getAll().map(note)", false),
+    // what it reads from outside may be what another callback kept
+    ("(api) => api.getAll().filter((p) => p.url !== kept)", false),
+    // where all code finds it
+    (
+        "(api) => { globalThis.kept = api.getAll().length; return []; }",
+        false,
+    ),
+    (
+        "(api) => { Array.kept = api.getAll().length; return []; }",
+        false,
+    ),
+    (
+        "(api) => { [].constructor.kept = api.getAll().length; return []; }",
+        false,
+    ),
+    (
+        "(api) => { process.env.KEPT = api.getAll().length; return []; }",
+        false,
+    ),
+    (
+        "function kept(api) { kept.n = api.getAll().length; return []; }",
+        false,
+    ),
+    (
+        "function (api) { this.n = api.getAll().length; return []; }",
+        false,
+    ),
+    // on the pages, or in what they hold
+    (
+        "(api) => { const l = api.getAll(); l.forEach((p) => { p.data.n = l.length; }); return l; }",
+        false,
+    ),
+    (
+        "(api) => { const l = api.getAll(); l[0].data.list.push(l.length); return l; }",
+        false,
+    ),
+    (
+        "(api) => { const l = api.getAll(); l.forEach((p) => p.data.set.add(l.length)); return l; }",
+        false,
+    ),
+    (
+        "(api) => { const l = api.getAll(); l.forEach(({ data }) => { data.n = l.length; }); return l; }",
+        false,
+    ),
+    (
+        "(api) => { const l = api.getAll(); l.forEach((p) => p.date.setTime(l.length)); return l; }",
+        false,
+    ),
+    (
+        "(api) => api.getAll().map((p) => p.data.tags.sort())",
+        false,
+    ),
+    // a name that is one made here only in another scope, or gets another value
+    (
+        "(api) => { { const s = new Set(); s.add(1); } s.add(api.getAll().length); return []; }",
+        false,
+    ),
+    (
+        "(api) => { let s = new Set(); s = api.getAll()[0].data.set; s.add(1); return []; }",
+        false,
+    ),
+    // the site's code, or one that isn't the same each time
+    ("(api) => api.getAll().filter((p) => p.data.code())", false),
+    ("(api) => api.getAll().map((p) => new Date())", false),
+    (
+        "(api) => api.getAll().filter(() => Math.random() > 0.5)",
+        false,
+    ),
+    ("async (api) => api.getAll()", false),
+    ("((api) => api.getAll()).bind(null)", false),
+];
+
+/// Brrrty calls such a callback with other pages than 11ty does, so it must leave nothing (#1673).
+#[test]
+fn a_collection_callback_keeps_nothing_only_when_its_text_proves_it() {
+    let Ok(_) = Command::new("node").arg("--version").output() else {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cases: Vec<&str> = KEEP_CASES.iter().map(|(src, _)| *src).collect();
+    // As main.mjs has them of encode.mjs. Then with a function in the data under a name it uses, one
+    // under another, and code whose name isn't known.
+    let script = format!(
+        "const getterKeys = new Set();\nconst codeKeys = new Set();\nlet looseCode = false;\n{}\nlet kept;\nconst note = () => 1;\nconst out = {}.map((s) => keepsNothing((0, eval)(\"(\" + s + \")\")));\nconst f = (api) => api.getAll().filter((p) => p.data.topic);\ncodeKeys.add('other');\nout.push(keepsNothing(f));\ncodeKeys.add('topic');\nout.push(keepsNothing(f));\ncodeKeys.clear();\nlooseCode = true;\nout.push(keepsNothing(f));\nlooseCode = false;\nMap.prototype.set = function () {{}};\nout.push(keepsNothing(f));\nconsole.log(JSON.stringify(out));\n",
+        include_str!("../src/worker/pure.mjs"),
+        serde_json::to_string(&cases).unwrap()
+    );
+    let file = dir.path().join("run.mjs");
+    std::fs::write(&file, script).unwrap();
+    let o = Command::new("node").arg(&file).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut got: Vec<bool> = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(got.split_off(KEEP_CASES.len()), [true, false, false, false]);
+    let wrong: Vec<String> = KEEP_CASES
+        .iter()
+        .zip(got)
+        .filter(|((_, want), got)| got != want)
+        .map(|((src, _), got)| format!("keeps nothing = {got}: {src}"))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Functions, and what their text shows they read of `this`.
 const THIS_CASES: &[(&str, &str)] = &[
     ("(list) => list.length", "[]"),

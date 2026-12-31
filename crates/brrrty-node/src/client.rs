@@ -299,7 +299,7 @@ pub(crate) struct Record {
     pub one_way: bool,
     /// It ran after a call sent with it changed a value the worker kept:
     /// what it gave isn't used, and a replay's won't be the same. Or its
-    /// reply says so itself (`itemTraps`, `readsKept`, `remembers`).
+    /// reply says so itself (`itemTraps`, `readsKept`).
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
@@ -2239,16 +2239,16 @@ impl Worker {
                 let never = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("never").is_some());
-                // It found that the callback remembers its answer: a replay's needn't find that either.
-                let remembers = frame
+                // It didn't try a callback that may keep what it is given: nor does a replay's.
+                let unproven = frame
                     .as_ref()
-                    .is_some_and(|f| f.head.get("remembers").is_some());
+                    .is_some_and(|f| f.head.get("unproven").is_some());
                 let mut last = self.last_texts.remove(&unit);
                 let text = if never {
                     let text = req.text.replacen('{', "{\"never\":true,", 1);
                     held::request(text.into(), &mut last)
-                } else if remembers {
-                    let text = req.text.replacen('{', "{\"remembers\":true,", 1);
+                } else if unproven {
+                    let text = req.text.replacen('{', "{\"unproven\":true,", 1);
                     held::request(text.into(), &mut last)
                 } else if let Some(text) = same_text {
                     text.into()
@@ -2279,11 +2279,10 @@ impl Worker {
                     // the page renders again, and a replay's worker, which
                     // has the content by then, gives another reply. One refused
                     // for reading what the config kept read a value that lacks
-                    // a refused change, and a replay has no such value. One refused because it
-                    // remembers an answer has remembered another in a replay, and no page shows it.
+                    // a refused change, and a replay has no such value.
                     unchecked: unchecked
                         || frame.as_ref().is_some_and(|f| {
-                            ["itemTraps", "readsKept", "remembers"]
+                            ["itemTraps", "readsKept"]
                                 .iter()
                                 .any(|key| f.head.get(key).is_some())
                         }),
@@ -3708,15 +3707,6 @@ impl Worker {
             .unwrap_or_else(|| "a function from JavaScript data".to_string())
     }
 
-    /// Whether the function is a collection's callback whose result the build took after trying it in
-    /// several orders: see [`brrrty_js::trials`].
-    fn blames_a_trial(&mut self, handle: Option<u64>) -> bool {
-        handle.is_some() && {
-            let named = self.function_name(handle);
-            brrrty_js::trials::blame(&self.root, &named)
-        }
-    }
-
     /// [`JsRuntime::verify_with`], which ends [`Phase::Calls`].
     fn check_calls(
         &mut self,
@@ -3958,18 +3948,6 @@ impl Worker {
                 brrrty_js::order_check::set_unsure_after(&self.root, unsure);
                 other.extend(found);
                 JsResult::Ok(other)
-            }
-            Err(crate::replay::Failure::Differs(why, handle)) if self.blames_a_trial(handle) => {
-                // Without the check nothing would have said so.
-                brrrty_js::order_check::decided(&self.root);
-                if trace() {
-                    let why = why.replace("{fn}", &self.function_name(handle));
-                    eprintln!("note: the build is made again without the collection: {why}");
-                }
-                let mut f = self.fail("a collection's result follows the order of the pages");
-                f.again = true;
-                self.failed = Some(f.clone());
-                JsResult::Failed(f)
             }
             Err(crate::replay::Failure::Differs(why, handle)) if !self.serial => {
                 if trace() {

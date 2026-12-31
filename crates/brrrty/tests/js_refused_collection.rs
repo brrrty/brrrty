@@ -2219,7 +2219,7 @@ fn links_written_before_a_refused_callback_are_not_a_change_of_a_later_one() {
 }
 
 /// A function that remembers its first answer gives that for every order Brrrty tries, so they all
-/// agree. The replay check tells, and only that collection is refused, not the whole build.
+/// agree. So its callback isn't tried, and only that collection is refused, not the whole build.
 #[test]
 fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
     if !has_node() {
@@ -2250,12 +2250,11 @@ fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
 }
 
 /// The first spelling of each topic, from a function that remembers its answer by the sorted topics.
-/// Every order Brrrty knows of gives the same topics, so all of them agree. With the pages given twice
-/// the function has to look again: then one call tells what else takes every order, and the replay
-/// check of a whole build, to find (#1673). The callback writes nothing, so no pass is made to learn
-/// what it writes.
+/// Every order Brrrty knows of gives the same topics, so all of them would agree, and be wrong. The
+/// function may keep what it is given, so the callback isn't tried, in the build or in the replay
+/// check, and only its collection is refused (#1673).
 #[test]
-fn a_result_a_function_remembers_is_found_before_the_pages_are_made() {
+fn a_callback_that_calls_a_function_which_remembers_is_not_tried() {
     if !has_node() {
         return;
     }
@@ -2280,8 +2279,6 @@ fn a_result_a_function_remembers_is_found_before_the_pages_are_made() {
             .expect("run brrrty");
         let out = text(&build);
         assert!(out.contains("collection `spelled` failed"), "{out}");
-        assert!(!out.contains("the build is made again"), "{out}");
-        // Not in the replay check either, which only makes the call for what it leaves.
         assert!(!out.contains("collection spelled tried in"), "{out}");
         assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
         assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
@@ -2329,7 +2326,8 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
     }
     let topics = "c.addCollection('topics', (api) => { KEEP return [...new Set(api.getAll().map((p) => p.data.topic).filter(Boolean))].sort(); });";
     let sorted = "c.addCollection('sorted', (api) => { KEEP return api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)); });";
-    // Where it is kept, the callback that does, how, and what the page shows of it.
+    // Where it is kept, the callback that does, how, what the page shows of it, and what that would be
+    // with the pages of the tries.
     let cases = [
         // From the second try, made when the other paginator has its pages.
         (
@@ -2337,12 +2335,14 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
             "sorted",
             "api.getAll().forEach((p) => byPath.set(p.inputPath, p.url));",
             "byPath.has('./src/topics.njk') ? 'yes' : 'no'",
+            "yes",
         ),
         (
             "const seen = new Set();",
             "sorted",
             "api.getAll().forEach((p) => seen.add(p.inputPath));",
             "[...seen].sort().join()",
+            "./src/a.md,./src/b.md,./src/c.md,./src/topics.njk,./src/x.11ty.js",
         ),
         // From a try with fewer pages.
         (
@@ -2350,6 +2350,7 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
             "topics",
             "least = Math.min(least, api.getAll().length);",
             "String(least)",
+            "4",
         ),
         // Where all code finds it.
         (
@@ -2357,6 +2358,7 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
             "topics",
             "globalThis.least1673 = Math.min(globalThis.least1673, api.getAll().length);",
             "String(globalThis.least1673)",
+            "4",
         ),
         // By way of a function of the config's.
         (
@@ -2364,6 +2366,7 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
             "topics",
             "note(api.getAll().length);",
             "String(least)",
+            "4",
         ),
     ];
     let topics_page = paginator("topics", "x", "");
@@ -2376,7 +2379,7 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
             "---\neleventyExcludeFromCollections: true\npermalink: /show.txt\n---\n{{ 'x' | known }}",
         ),
     ];
-    for (declared, of, keep, shown) in cases {
+    for (declared, of, keep, shown, leak) in cases {
         let kept_by = |name: &str, callback: &str| {
             callback.replace("KEEP", if of == name { keep } else { "" })
         };
@@ -2389,16 +2392,14 @@ fn what_a_callback_keeps_of_pages_11ty_does_not_give_it_reaches_no_page() {
         let build = brrrty(&t, &["build"]);
         let out = text(&build);
         assert!(!build.status.success(), "{keep}: {out}");
-        assert!(
-            out.contains(&format!("collection `{of}` failed")),
-            "{keep}: {out}"
-        );
         let page = if of == "topics" {
             "topics/t.txt"
         } else {
             "sorted/A.txt"
         };
         assert_eq!(written(&t, page), None, "{keep}: {out}");
+        let show = written(&t, "show.txt");
+        assert_ne!(show.as_deref(), Some(leak), "{keep}: {out}");
     }
 }
 
