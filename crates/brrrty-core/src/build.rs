@@ -49,6 +49,7 @@ use crate::render::{
     names_js, override_engines,
 };
 use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
+use crate::scan::ITEM;
 use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
@@ -4104,15 +4105,26 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
         .collect()
 }
 
-/// Whether a template that reads `path` may show the computed key `key` (dotted): the path leads to
-/// it or into it, from the page's data or from the `data` of a collection item. A read of a
-/// collection may: a function it is handed to sees its items' data. How many items it has shows
-/// nothing of them.
+/// Whether a template that shows `path` (see `TextReads::shown`) may show the computed key `key`
+/// (dotted): the path leads to it or into it, from the page's data or from the `data` of a
+/// collection item. A read of a whole collection may: a function it is handed to sees its items'
+/// data. How many items it has shows nothing of them, and neither does a plain property of an item.
 fn may_show(path: &[String], key: &str) -> bool {
     let leads = |path: &[String]| path.iter().zip(key.split('.')).all(|(p, k)| p == k);
+    let in_data = || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]));
+    if path.first().is_some_and(|p| p == ITEM) {
+        return match path.get(1).map(String::as_str) {
+            Some("url" | "date" | "inputPath" | "outputPath" | "fileSlug" | "filePathStem") => {
+                false
+            }
+            Some("data") => path.get(2).is_none_or(|k| k == "collections") || in_data(),
+            // The item itself, or its content.
+            _ => true,
+        };
+    }
     let collection = path.first().is_some_and(|p| p == "collections")
         && !(path.len() == 3 && matches!(path[2].as_str(), "length" | "size"));
-    collection || leads(path) || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]))
+    collection || leads(path) || in_data()
 }
 
 /// Sort by path then code, and in strict mode keep only up to the first error.
@@ -7557,7 +7569,7 @@ fn build_once(
         layout_drawn[*i] = Some(std::mem::take(d));
     }
     // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(crate::scan::Site {
+    let site = || crate::scan::Site {
         langs: &langs,
         own: (opts.config.js_filters.iter().map(|f| f.name.clone()))
             .chain(opts.config.js_shortcodes.iter().map(|s| s.name.clone()))
@@ -7568,12 +7580,13 @@ fn build_once(
                     .map(|s| s.name.clone()),
             )
             .collect(),
-    }));
+    };
+    let page_reads = std::cell::RefCell::new(PageReads::new(site()));
     // A computed function's list or object that changed after its call has its old value here, so
     // the build stops where a page shows its key (brrrty#1388).
     if let Some(c) = &js_calls {
+        let mut reads = PageReads::showing(site());
         c.check_returned(|changed| {
-            let mut reads = page_reads.borrow_mut();
             let mut shows = |i: usize, key: &str| {
                 let source = &prepared[i].source;
                 let own = reads.page(&source.engines, source.real.as_deref(), &source.body);

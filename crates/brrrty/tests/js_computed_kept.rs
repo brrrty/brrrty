@@ -291,7 +291,6 @@ fn a_loop_over_a_collection_that_may_show_the_key_is_refused() {
         "{% for p in collections.post %}{{ p.url }}{% s %}{% endfor %}",
         "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
         "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
-        "{% for p in collections.post | reverse %}{{ p.url }}{% endfor %}",
     ];
     let njk = [
         "{% for p in collections.post %}{{ p.data.a | join }}{% endfor %}",
@@ -301,6 +300,7 @@ fn a_loop_over_a_collection_that_may_show_the_key_is_refused() {
         "{% for p in collections.post %}{% include \"x.html\" %}{% endfor %}",
         "{% for p in collections.post %}{{ p.templateContent }}{% endfor %}",
         "{{ collections.post | f }}{% for p in collections.post %}{{ p.url }}{% endfor %}",
+        "{% for p in collections.post | reverse %}{{ p.url }}{% endfor %}",
     ];
     let posts = liquid.map(|p| (p, &[PARTIAL][..])).into_iter();
     for (post, extra) in posts.chain(njk.map(|p| (p, &[NJK, PARTIAL][..]))) {

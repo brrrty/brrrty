@@ -40,6 +40,11 @@ struct Found<'a> {
     /// Those its macros read: a macro sees nothing that is around it, so the arguments of one it is
     /// in don't hide them.
     macro_paths: BTreeSet<Vec<String>>,
+    /// See [`TextReads::shown`].
+    shown: BTreeSet<Vec<String>>,
+    /// The loops over a whole collection that the scan is in: the name each gives its item, and
+    /// the collection.
+    loops: Vec<(String, Vec<String>)>,
     /// Of `partials`, those that see the variables of this template: not a macro file or what
     /// `{% render %}` names, which have only what they are given.
     seeing: Vec<String>,
@@ -121,7 +126,33 @@ impl Found<'_> {
                 function,
             });
         }
+        self.show(&path);
         self.paths.insert(path);
+    }
+
+    /// Note what `path` shows: of a loop's item, what is read of it.
+    fn show(&mut self, path: &[String]) {
+        let item = path
+            .first()
+            .is_some_and(|k| self.loops.iter().any(|(name, _)| name == k));
+        let mut path = path.to_vec();
+        if item {
+            path[0] = ITEM.to_string();
+        }
+        self.shown.insert(path);
+    }
+
+    /// Scan the body of a loop that gives the items of `collection` the name `item`.
+    fn over(&mut self, item: String, collection: Vec<String>, scan: impl FnOnce(&mut Self)) {
+        self.loops.push((item, collection));
+        scan(self);
+        self.loops.pop();
+    }
+
+    /// Something here may see the items of the loops it is in, and show anything of them.
+    fn items_escape(&mut self) {
+        let all = self.loops.iter().map(|(_, c)| c.clone());
+        self.shown.extend(all);
     }
 
     /// Scan with `to` as what may change the value.
@@ -200,6 +231,14 @@ impl Found<'_> {
     }
 }
 
+/// Stands for an item of a collection in [`TextReads::shown`].
+pub(crate) const ITEM: &str = "\0item";
+
+/// Whether a loop over `path` goes through a whole collection (`collections.post`).
+fn is_collection(path: &[String]) -> bool {
+    path.len() == 2 && path[0] == "collections"
+}
+
 fn add(to: &mut Vec<To>, when: When) {
     let new = To {
         copied: false,
@@ -215,6 +254,9 @@ fn add(to: &mut Vec<To>, when: When) {
 pub(crate) struct TextReads {
     /// See [`Found::paths`].
     pub paths: BTreeSet<Vec<String>>,
+    /// `paths` by what may be shown: a loop over a whole collection shows nothing by itself, and
+    /// what is read of its item starts with [`ITEM`].
+    pub shown: BTreeSet<Vec<String>>,
     /// The partials it names that see its data.
     pub partials: Vec<String>,
     /// What it hands to calls that aren't known not to change it.
@@ -246,6 +288,7 @@ pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<Te
     found.settle_macros();
     (!found.blind).then_some(TextReads {
         paths: found.paths,
+        shown: found.shown,
         partials: found.seeing,
         handed: found.handed,
     })
@@ -560,7 +603,7 @@ pub(crate) fn liquid_partials(t: &brrrty_liquid::Template) -> (Vec<String>, bool
 }
 
 mod liquid {
-    use super::{Found, When};
+    use super::{Does, Found, When};
     use crate::templates::Lang;
     use brrrty_liquid::ast::{
         Expr, FilePath, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, TagKind,
@@ -574,11 +617,16 @@ mod liquid {
                 Node::Tag(t) => match &t.kind {
                     TagKind::Shortcode { args: a, body } => {
                         shortcode(&t.name, a, f);
+                        // It reads what the loop has in scope.
+                        f.items_escape();
                         if let Some(b) = body {
                             nodes(b, f);
                         }
                     }
-                    TagKind::RawShortcode { args: a, .. } => shortcode(&t.name, a, f),
+                    TagKind::RawShortcode { args: a, .. } => {
+                        shortcode(&t.name, a, f);
+                        f.items_escape();
+                    }
                     kind => tag(kind, f),
                 },
             }
@@ -634,9 +682,22 @@ mod liquid {
             }
             TagKind::For(l) => {
                 f.bound.insert(l.variable.clone());
-                expr(&l.collection, f);
-                args(&l.args, f);
-                nodes(&l.body, f);
+                let over = path(&l.collection).filter(|p| super::is_collection(p));
+                match over {
+                    Some(collection) => {
+                        // Read, but shown only through the item.
+                        let shown = f.shown.clone();
+                        expr(&l.collection, f);
+                        f.shown = shown;
+                        args(&l.args, f);
+                        f.over(l.variable.clone(), collection, |f| nodes(&l.body, f));
+                    }
+                    None => {
+                        expr(&l.collection, f);
+                        args(&l.args, f);
+                        nodes(&l.body, f);
+                    }
+                }
                 nodes(&l.else_body, f);
             }
             TagKind::Tablerow(l) => {
@@ -654,6 +715,7 @@ mod liquid {
                 nodes(body, f);
             }
             TagKind::Increment { name } | TagKind::Decrement { name } => {
+                f.show(std::slice::from_ref(name));
                 f.paths.insert(vec![name.clone()]);
                 f.bound.insert(name.clone());
             }
@@ -666,6 +728,7 @@ mod liquid {
                 }
             }
             TagKind::Include(i) => {
+                f.items_escape();
                 file(&i.file, true, f);
                 if let Some(w) = &i.with {
                     expr(w, f);
@@ -680,11 +743,16 @@ mod liquid {
                 args(&r.args, f);
             }
             TagKind::Layout(l) => {
+                f.items_escape();
                 file(&l.file, true, f);
                 args(&l.args, f);
                 nodes(&l.body, f);
             }
-            TagKind::Block { body, .. } | TagKind::Liquid { body } => nodes(body, f),
+            TagKind::Block { body, .. } => {
+                f.items_escape();
+                nodes(body, f);
+            }
+            TagKind::Liquid { body } => nodes(body, f),
             TagKind::Echo { value: v } => {
                 if let Some(v) = v {
                     value(v, f);
@@ -789,11 +857,27 @@ mod liquid {
         "where",
     ];
 
+    /// `a.b['c']` as `a`, `b`, `c`, where all of it is told by the text.
+    fn path(e: &Expr) -> Option<Vec<String>> {
+        match e {
+            Expr::Path {
+                root: None,
+                segments,
+                ..
+            } => segments.iter().map(plain_name).collect(),
+            _ => None,
+        }
+    }
+
     fn value(v: &FilteredValue, f: &mut Found) {
         // Each filter is handed what the ones before it give.
         let mut to = f.to.clone();
         for filter in v.filters.iter().rev() {
             let does = f.filter_does(Lang::Liquid, &filter.name, TEXT, COPIES);
+            if matches!(does, Does::MayChange) {
+                // The site's own filter reads what the loop has in scope.
+                f.items_escape();
+            }
             to = f.through(does, When::Always, &to);
             f.filters
                 .push((filter.name.clone(), filter.span.line, filter.span.column));
@@ -1068,8 +1152,20 @@ mod nunjucks {
                 for t in &l.targets {
                     bind(t, f);
                 }
-                expr(&l.iter, f);
-                nodes(&l.body, f);
+                let over = path(&l.iter).filter(|p| super::is_collection(p));
+                match (l.targets.as_slice(), over) {
+                    ([Expr::Symbol { name, .. }], Some(collection)) => {
+                        // Read, but shown only through the item.
+                        let shown = f.shown.clone();
+                        expr(&l.iter, f);
+                        f.shown = shown;
+                        f.over(name.clone(), collection, |f| nodes(&l.body, f));
+                    }
+                    _ => {
+                        expr(&l.iter, f);
+                        nodes(&l.body, f);
+                    }
+                }
                 if let Some(e) = &l.else_body {
                     nodes(e, f);
                 }
@@ -1083,9 +1179,15 @@ mod nunjucks {
                     SetValue::Capture(c) => nodes(&c.body, f),
                 }
             }
-            Node::Block(b) => nodes(&b.body, f),
+            Node::Block(b) => {
+                f.items_escape();
+                nodes(&b.body, f);
+            }
             Node::Extends(e) => partial(&e.template, true, f),
-            Node::Include(i) => partial(&i.template, true, f),
+            Node::Include(i) => {
+                f.items_escape();
+                partial(&i.template, true, f);
+            }
             Node::Macro(m) => {
                 bind(&m.name, f);
                 name_macro(&m.name, f);
@@ -1107,6 +1209,7 @@ mod nunjucks {
                     let mut default = Found::default();
                     expr(&p.value, &mut default);
                     inner.paths.append(&mut default.paths);
+                    inner.shown.append(&mut default.shown);
                 }
                 nodes(&m.body, &mut inner);
                 inner.paths.retain(|p| !args.contains(&p[0]));
@@ -1116,6 +1219,7 @@ mod nunjucks {
                 f.macros.append(&mut inner.macros);
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
+                f.shown.append(&mut inner.shown);
                 f.macro_paths.append(&mut inner.paths);
                 f.macro_paths.append(&mut inner.macro_paths);
                 f.seeing.extend(inner.seeing);
@@ -1129,11 +1233,17 @@ mod nunjucks {
                 );
             }
             Node::Import(i) => {
+                if i.with_context == Some(true) {
+                    f.items_escape();
+                }
                 partial(&i.template, i.with_context == Some(true), f);
                 bind(&i.target, f);
                 name_macro(&i.target, f);
             }
             Node::FromImport(i) => {
+                if i.with_context == Some(true) {
+                    f.items_escape();
+                }
                 partial(&i.template, i.with_context == Some(true), f);
                 for n in &i.names {
                     let name = n.alias.as_ref().unwrap_or(&n.name);
