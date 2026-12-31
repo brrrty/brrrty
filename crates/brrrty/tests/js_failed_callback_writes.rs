@@ -1749,8 +1749,17 @@ fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written()
             (
                 "_data/eleventyComputed.js",
                 "module.exports = { origin: (data) => data.page.inputPath.includes(\"/p/\")
-  ? ({ data: { dates: { iso: \"2020\" }, settings: { iso: { slug: \"iso-100\" } }, title: \"T\" } })
+  ? ({ data: { dates: { iso: \"2020\" }, settings: data.page.inputPath.includes(\"three\") ? {} : { iso: { slug: \"iso-100\" } }, title: \"T\" } })
   : null };\n",
+            ),
+            // An item without the object that another's key was set in.
+            (
+                "p/three.md",
+                "---\ntags: other\ndate: 2020-01-02\n---\nthree\n",
+            ),
+            (
+                "none.njk",
+                "{% for p in collections.other %}[{% if p.data.origin.data.settings.iso %}iso{% else %}no{% endif %}]{% endfor %}",
             ),
             // `origin` is null here: nothing can be set inside it.
             ("null.njk", "[{{ origin }}]"),
@@ -1774,6 +1783,7 @@ fn a_page_that_reads_beside_what_a_callback_set_after_a_stopped_one_is_written()
         assert_eq!(page(name).as_deref(), Some("<iso-100|T>"), "{name}: {out}");
     }
     assert_eq!(page("z").as_deref(), Some("[iso-100][iso-100]"), "{out}");
+    assert_eq!(page("none").as_deref(), Some("[no]"), "{out}");
     assert_eq!(page("null").as_deref(), Some("[]"), "{out}");
     assert_eq!(page("n"), None, "{out}");
     assert_eq!(page("s"), None, "{out}");
@@ -1870,8 +1880,8 @@ fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page(
                 ],
             );
             assert_eq!(page("z"), None, "{set}, on {one}: {out}");
-            // Where nothing was there, all of the value is withheld.
-            if set.contains("none") {
+            // Where the function may make an object, all of the value is withheld.
+            if set.contains("??=") {
                 continue;
             }
             assert_eq!(page("b").as_deref(), Some("[iso-100][iso-100]"), "{set}: {out}");
