@@ -251,6 +251,9 @@ pub struct Timing {
     /// The build after that one, with a line added to a Markdown page in between. None where the
     /// site has no such page.
     pub brrrty_edit_ms: Vec<u64>,
+    /// The same build by the binary itself, without npm: what an npm script and the launcher add.
+    /// Only where the build is short.
+    pub brrrty_edit_direct_ms: Vec<u64>,
     /// 11ty on the host, with `--runner native`: like for like with `brrrty_host_ms`.
     pub eleventy_native_ms: Vec<u64>,
 }
@@ -2745,18 +2748,25 @@ esac
     }
 
     /// A first build finds an empty cache folder, and the one after it the first one's cache and
-    /// a page with one more line. The build that is compared is a first one too.
+    /// a page with one more line. The build that is compared is a first one too. The timed ones
+    /// are run the way people run them: by an npm script, through the npm package's launcher. One
+    /// more after an edit calls the binary itself, to tell what the launcher adds.
     #[test]
     fn first_builds_and_builds_after_an_edit_are_timed_apart() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("builds.txt");
+        let eleventy = dir.path().join("eleventy.txt");
         stand_in_run(
             dir.path(),
-            "fs.writeFileSync(`${out}/a.txt`, 'a');",
+            &format!(
+                "fs.writeFileSync(`${{out}}/a.txt`, 'a');\n\
+                 fs.appendFileSync({:?}, `${{process.env.npm_lifecycle_event || 'direct'}}\\n`);",
+                eleventy.to_string_lossy()
+            ),
             &format!(
                 r#"printf a > "$2/a.txt"; [ -e "$XDG_CACHE_HOME/seen" ] && was=later || was=first
     mkdir -p "$XDG_CACHE_HOME"; : > "$XDG_CACHE_HOME/seen"
-    echo "$was $(grep -c more posts/a.md)" >> {}"#,
+    echo "$was $(grep -c more posts/a.md) ${{npm_lifecycle_event:-direct}}${{BRRRTY_LAUNCHER_PID:+ launcher}}" >> {}"#,
                 sh_quote(&log.to_string_lossy())
             ),
             &[
@@ -2767,12 +2777,23 @@ esac
             ],
         );
         let builds = fs::read_to_string(log).unwrap();
-        // The compared build, one timed pair and the traced pair.
-        assert_eq!(builds, "first 0\nfirst 0\nlater 1\nfirst 0\nlater 1\n");
+        // The compared build, one timed pair, the direct call and the traced pair.
+        assert_eq!(
+            builds,
+            "first 0 direct\n\
+             first 0 brrrty launcher\n\
+             later 1 brrrty launcher\n\
+             later 1 direct\n\
+             first 0 brrrty launcher\n\
+             later 1 brrrty launcher\n"
+        );
+        // 11ty's compared build, and its timed one from an npm script too.
+        assert_eq!(fs::read_to_string(eleventy).unwrap(), "direct\neleventy\n");
         let results = fs::read_to_string(dir.path().join("results.json")).unwrap();
         let results: Vec<SiteResult> = serde_json::from_str(&results).unwrap();
         let t = results[0].timing.as_ref().unwrap();
         assert_eq!((t.brrrty_host_ms.len(), t.brrrty_edit_ms.len()), (1, 1));
+        assert_eq!(t.brrrty_edit_direct_ms.len(), 1);
     }
 
     /// With seeded `crypto` both builds make up the same names for temporary
