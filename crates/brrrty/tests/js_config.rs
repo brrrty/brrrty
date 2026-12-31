@@ -16130,11 +16130,15 @@ fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
     for (page, expected) in [
         (
             "en/p2/index.html",
-            format!("{none}\nuntranslated: undefined\nlang-arg: undefined\nprev-with-all: /en/p1/\nown-with-all: /en/p2/\nlang-arg-with-all: /fr/p1/"),
+            format!(
+                "{none}\nuntranslated: undefined\nlang-arg: undefined\nprev-with-all: /en/p1/\nown-with-all: /en/p2/\nlang-arg-with-all: /fr/p1/"
+            ),
         ),
         (
             "fr/p2/index.html",
-            format!("{none}\nuntranslated: /en/only/\nlang-arg: undefined\nprev-with-all: /fr/p1/\nown-with-all: /fr/p2/\nlang-arg-with-all: /fr/p1/"),
+            format!(
+                "{none}\nuntranslated: /en/only/\nlang-arg: undefined\nprev-with-all: /fr/p1/\nown-with-all: /fr/p2/\nlang-arg-with-all: /fr/p1/"
+            ),
         ),
         ("en/q/index.html", "njk: /en/p1/".to_string()),
         ("fr/q/index.html", "njk: /fr/p1/".to_string()),
