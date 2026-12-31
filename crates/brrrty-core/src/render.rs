@@ -1105,6 +1105,24 @@ impl Pipeline<'_> {
         })
     }
 
+    /// The fenced code blocks of `source` (language, code and line), as far as Brrrty's Markdown
+    /// library reads it.
+    fn code_blocks(&self, source: &str) -> Vec<(String, String, usize)> {
+        let mut blocks = Vec::new();
+        if source.contains("```") || source.contains("~~~") {
+            // What it refuses is still the site's library's to render.
+            let _ = crate::contain::catch(|| {
+                let mut keep = |fence: &brrrty_markdown::Fence<'_>| {
+                    let block = (fence.language.into(), fence.content.into(), fence.line);
+                    blocks.push(block);
+                    None
+                };
+                self.markdown.try_render_highlighted(source, &mut keep)
+            });
+        }
+        blocks
+    }
+
     /// Renders Markdown, turning a panic in the Markdown library into a Problem for this page.
     /// `line` is the line `source` starts after in `file`, when it is the file's own text.
     pub(crate) fn render_markdown(
@@ -1134,12 +1152,14 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
+            let mut yaml = None;
             if let Some(plugin) = self.highlight {
-                plugin
-                    .library_markdown(source, file)
+                let blocks = self.code_blocks(source);
+                yaml = plugin
+                    .library_markdown(source, &blocks, file)
                     .map_err(|(language, e)| highlight_problem(e, &language, file, None))?;
             }
-            return (js.run)(source, data).map_err(|why| {
+            return (js.run)(source, data, yaml).map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
                     .unwrap_or(&why)

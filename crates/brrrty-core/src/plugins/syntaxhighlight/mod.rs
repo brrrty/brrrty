@@ -415,13 +415,21 @@ impl SyntaxHighlight {
     /// but in a page's content that is only recorded ([`Record::library`]): it is right if the
     /// pages turn out to have rendered in 11ty's order. It also notes what each fence changes for
     /// other pages.
-    pub fn library_markdown(&self, source: &str, file: &Path) -> Result<(), (String, Error)> {
+    ///
+    /// `blocks` are the code blocks of `source` (language, code and line). Gives what
+    /// [`Page::library_fences`] does for them.
+    pub fn library_markdown(
+        &self,
+        source: &str,
+        blocks: &[(String, String, usize)],
+        file: &Path,
+    ) -> Result<Option<bool>, (String, Error)> {
         let mut page = self.page();
         page.at(file, 0);
         // Its templates have run, so no tag takes a line break any more.
         let fences = scan::fences(source, false);
         if fences.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut refused = None;
         for (_, info) in fences {
@@ -432,13 +440,14 @@ impl SyntaxHighlight {
                 refused = page.unchanged_grammar(language).map_err(named).err();
             }
         }
+        let yaml = self.page().library_fences(blocks, file)?;
         let place = self.library.fetch_add(1, Ordering::Relaxed);
         RECORD.with(|r| match r.borrow_mut().as_mut() {
             Some(rec) => {
                 rec.library.push(LibraryRender { place, refused });
-                Ok(())
+                Ok(yaml)
             }
-            None => refused.map_or(Ok(()), Err),
+            None => refused.map_or(Ok(yaml), Err),
         })
     }
 
@@ -819,14 +828,7 @@ impl Page<'_> {
 
     /// `Prism.highlight(code, grammar, language)`.
     fn prism(&mut self, code: &str, grammar: GrammarId, language: &str) -> Result<String, Error> {
-        // A page 11ty renders with no YAML loaded before it (see `Record`)
-        // gets Markdown's front matter as text.
-        let no_yaml = !self.state.keys.contains("yaml")
-            && RECORD.with(|r| {
-                r.borrow()
-                    .as_ref()
-                    .is_some_and(|rec| matches!(rec.before, YamlBefore::No) && !rec.loaded_yaml)
-            });
+        let no_yaml = self.no_yaml();
         self.state.no_yaml = no_yaml;
         let named = if self.tag && self.options.tag_without_language {
             ""
@@ -847,50 +849,107 @@ impl Page<'_> {
             ));
         }
         if html.contains("token front-matter") && !self.state.keys.contains("yaml") {
-            self.state
-                .unchanged("yaml")
-                .map_err(|r| Error::Unsupported(r.0))?;
-            if no_yaml {
-                return Ok(html);
-            }
-            let unknown = RECORD.with(|r| match r.borrow().as_ref() {
-                Some(Record {
-                    before: YamlBefore::Unknown(why),
-                    loaded_yaml: false,
-                    ..
-                }) => Some(why.clone()),
-                _ => None,
-            });
-            if let Some(why) = unknown {
-                return Err(Error::Unsupported(format!("{YAML_ORDER}. {why}")));
-            }
-            // A fence or a tag: the problem, if no earlier page loaded YAML,
-            // names which.
-            let what = match (&self.fence, self.tag) {
-                (Some(fence), _) => Some(Some(fence.clone())),
-                (None, true) => Some(None),
-                (None, false) => None,
-            };
-            let recorded = match what {
-                Some(what) => RECORD.with(|r| match r.borrow_mut().as_mut() {
-                    Some(rec) => {
-                        // YAML this page loaded earlier (in 11ty's order)
-                        // is loaded for this block too.
-                        if !rec.loaded_yaml {
-                            rec.needs_yaml
-                                .get_or_insert_with(|| (self.at.clone(), what));
-                        }
-                        true
-                    }
-                    None => false,
-                }),
-                None => false,
-            };
-            if !recorded {
-                return Err(Error::Unsupported(YAML_ORDER.into()));
-            }
+            self.front_matter(no_yaml)?;
         }
         Ok(html)
+    }
+
+    /// Whether this page's front matter in Markdown is text: 11ty renders it with no YAML loaded
+    /// before it (see [`Record`]).
+    fn no_yaml(&self) -> bool {
+        !self.state.keys.contains("yaml")
+            && RECORD.with(|r| {
+                r.borrow()
+                    .as_ref()
+                    .is_some_and(|rec| matches!(rec.before, YamlBefore::No) && !rec.loaded_yaml)
+            })
+    }
+
+    /// Markdown's front matter was highlighted while this page had not loaded YAML itself:
+    /// records that it needs an earlier page to, or refuses where that can't be settled.
+    fn front_matter(&mut self, no_yaml: bool) -> Result<(), Error> {
+        self.state
+            .unchanged("yaml")
+            .map_err(|r| Error::Unsupported(r.0))?;
+        if no_yaml {
+            return Ok(());
+        }
+        let unknown = RECORD.with(|r| match r.borrow().as_ref() {
+            Some(Record {
+                before: YamlBefore::Unknown(why),
+                loaded_yaml: false,
+                ..
+            }) => Some(why.clone()),
+            _ => None,
+        });
+        if let Some(why) = unknown {
+            return Err(Error::Unsupported(format!("{YAML_ORDER}. {why}")));
+        }
+        // A fence or a tag: the problem, if no earlier page loaded YAML, names which.
+        let what = match (&self.fence, self.tag) {
+            (Some(fence), _) => Some(Some(fence.clone())),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
+        let recorded = match what {
+            Some(what) => RECORD.with(|r| match r.borrow_mut().as_mut() {
+                Some(rec) => {
+                    // YAML this page loaded earlier (in 11ty's order) is loaded for this
+                    // block too.
+                    if !rec.loaded_yaml {
+                        rec.needs_yaml
+                            .get_or_insert_with(|| (self.at.clone(), what));
+                    }
+                    true
+                }
+                None => false,
+            }),
+            None => false,
+        };
+        if !recorded {
+            return Err(Error::Unsupported(YAML_ORDER.into()));
+        }
+        Ok(())
+    }
+
+    /// What the installed plugin's own highlighter, in the site's markdown-it, is to do with
+    /// front matter in the Markdown of `blocks` (language, code and line): `true` highlights it
+    /// as YAML, `false` writes it as text, `None` when there is none. Records what the blocks
+    /// load and need, as highlighting them here does.
+    fn library_fences(
+        &mut self,
+        blocks: &[(String, String, usize)],
+        file: &Path,
+    ) -> Result<Option<bool>, (String, Error)> {
+        let mut yaml = None;
+        for (info, code, line) in blocks {
+            let language = info.split('/').next().unwrap_or("");
+            // What Brrrty doesn't have is the installed Prism's to highlight.
+            let Ok(Some(grammar)) = self.loader(language) else {
+                continue;
+            };
+            let no_yaml = self.no_yaml();
+            let mut state = self.state.clone();
+            state.no_yaml = no_yaml;
+            let Ok(html) = brrrty_prism::highlight(code, grammar, language, &mut state) else {
+                continue;
+            };
+            if !html.contains("token front-matter") {
+                continue;
+            }
+            if !self.state.keys.contains("yaml") {
+                self.at(file, *line);
+                self.fence = Some(language.to_string());
+                self.front_matter(no_yaml)
+                    .map_err(|e| (language.to_string(), e))?;
+            }
+            // The library renders the whole page in one call, told once.
+            if yaml.replace(!no_yaml).is_some_and(|was| was == no_yaml) {
+                let why = "it loads YAML between two fences of Markdown with front matter, which the markdown-it library from your 11ty config can't be told";
+                return Err((language.to_string(), Error::Unsupported(why.into())));
+            }
+        }
+        Ok(yaml)
     }
 
     /// The code highlighted in `language`, or as it is (not escaped) for

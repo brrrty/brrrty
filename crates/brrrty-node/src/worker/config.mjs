@@ -624,6 +624,7 @@ async function loadPackages(dir) {
             found = { version: String(json.version), mod: await dynamicImportAbsolutePath(entry, dataType(entry)) };
             if (NATIVE_PACKAGES[name].native === "syntaxhighlight") {
               found.prism = installedPrism(pj);
+              found.prismRequire = createRequire(fs.realpathSync(pj));
               found.eleventy = installedEleventy(dir);
             }
             break;
@@ -653,7 +654,7 @@ function packageOf(fn) {
       // Plugin 4's export is `{ initArguments, configFunction }`; `addPlugin` passes the function on.
       kind = "plugin";
     }
-    if (kind) return { name, version: f.version, prism: f.prism, eleventy: f.eleventy, kind, ...info };
+    if (kind) return { name, version: f.version, prism: f.prism, prismRequire: f.prismRequire, eleventy: f.eleventy, kind, ...info };
   }
   // A copy nested under another plugin's `node_modules` (eleventy-plugin-webc 0.11 nests bundle
   // 1.x) is not the package found above the config; it tags itself with its package name. Its
@@ -725,7 +726,20 @@ function fenceNames(source, name) {
 // does that as it reads the first `.md` template, before any page renders, so Brrrty asks for it
 // then (`markdownSetup`). Without a `.md` template (a page that only names `md` in its
 // `templateEngineOverride`) the first render does it, in 11ty too.
-function markdownRunner(library, amendments, findHighlighter, rendering) {
+// Markdown's front matter is highlighted as YAML when the installed Prism had YAML loaded as it
+// loaded Markdown, which follows the order pages render in here, not 11ty's. `yaml` is what 11ty's
+// order gives.
+function setFrontMatterYaml(prismRequire, yaml) {
+  const { languages } = prismRequire("prismjs");
+  const load = prismRequire("prismjs/components/");
+  // YAML first: loading it after Markdown loads Markdown again, with its hooks a second time.
+  if (yaml && !languages.yaml) load(["yaml"]);
+  if (!languages.markdown) load(["markdown"]);
+  const token = languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
+  if (token) token.inside = yaml ? languages.yaml : undefined;
+}
+
+function markdownRunner(library, amendments, findHighlighter, rendering, prismRequire) {
   let lib;
   let failed = null;
   const make = () => {
@@ -759,8 +773,9 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
       throw error;
     }
   };
-  const run = (source, dataKeys, values) => {
+  const run = (source, dataKeys, values, yaml) => {
     ready();
+    if (yaml !== undefined && prismRequire()) setFrontMatterYaml(prismRequire(), yaml);
     // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
     // (`values`) except `collections`, in one render. A read of a key the page's data has
     // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
@@ -1461,6 +1476,7 @@ function configRecorder() {
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
+          prismRequire = pkg.prismRequire;
           // Its `addJavaScriptFunction("highlight", ...)`, in order with the config's functions.
           functions.push({ kind: "nativeHighlight", name: namespaced("highlight") });
         }
@@ -1572,6 +1588,8 @@ function configRecorder() {
   // depends on page order. Brrrty checks the fences of the Markdown (`library_markdown`); `diff`
   // code a library highlights from anywhere else is refused.
   let lazyDiffPlugin = false;
+  // The `require` that loads the `prismjs` the installed plugin does.
+  let prismRequire;
   // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
   let markdownHighlighter;
   methods.addMarkdownHighlighter = (fn) => {
@@ -1632,7 +1650,7 @@ function configRecorder() {
     else liquidTags[same] = tag;
   };
   let markdownRun;
-  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
+  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering, () => prismRequire));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {
