@@ -400,9 +400,9 @@ module.exports = {{
                 "{gives}, {looks}: {}",
                 text(&o)
             );
-        } else if let Some(shown) = shown {
+        } else {
             let want = format!("b{}false,false,false\n", looks - 1);
-            assert_eq!(shown, want, "{gives}, {looks}");
+            assert_eq!(shown, Some(want), "{gives}, {looks}: {}", text(&o));
         }
     }
 }
@@ -464,4 +464,65 @@ module.exports = {
         &[],
     );
     refused(&t, &[], "first", &["a", "b", "c"]);
+}
+
+/// What the check hands over is the other page's own value, which 11ty then shows changed.
+#[test]
+fn a_later_function_that_changes_what_it_finds_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let show = "---\ntags: note\ntitle: a\n---\n{{ graph }}{{ first.list | length }}\n";
+    let t = site(
+        "module.exports = {
+  first: (data) => ({ list: [(data.collections.note || []).length] }),
+  graph: (data) => { for (const v of (data.first, data.collections.note || [])) if (v.url !== data.page.url && v.data.first) v.data.first.list.push(1); return data.title; },
+};
+",
+        &[("src/a.njk", show)],
+    );
+    let o = build(t.path(), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert_eq!(written(&t, "a"), None, "{}", text(&o));
+}
+
+/// Where the order 11ty has the pages in isn't known (two folders with a data file each), more than
+/// two orders are tried. `c` finds the value of whichever pages come before it.
+#[test]
+fn a_later_function_is_tried_in_every_order_of_the_pages() {
+    if !has_node() {
+        return;
+    }
+    let page = |p: &str| format!("---\ntags: note\ntitle: {p}\n---\n{{{{ graph | safe }}}}\n");
+    let pages = ["p", "q", "r", "s"].map(|p| (format!("src/{p}/{p}.njk"), page(p)));
+    let data = ["p", "q", "r", "s"].map(|p| {
+        (
+            format!("src/{p}/{p}.11tydata.js"),
+            "module.exports = async () => ({ own: 1 });\n".to_string(),
+        )
+    });
+    let more: Vec<(&str, &str)> = (pages.iter().chain(&data))
+        .map(|(at, body)| (at.as_str(), body.as_str()))
+        .collect();
+    let t = site(DROPPED, &more);
+    let o = build(t.path(), &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for [reader, other] in [
+        ["p", "q"],
+        ["q", "p"],
+        ["r", "s"],
+        ["s", "p"],
+        ["p", "s"],
+        ["q", "r"],
+    ] {
+        let computed = format!(
+            "module.exports = {{
+  first: (data) => (data.collections.note || []).length,
+  graph: (data) => data.title + data.first + (data.title === '{reader}' ? (data.collections.note || []).map((v) => v.data.title === '{other}' && v.data.first !== '') : ''),
+}};
+"
+        );
+        let t = site(&computed, &more);
+        refused(&t, &[], "first", &[reader]);
+    }
 }

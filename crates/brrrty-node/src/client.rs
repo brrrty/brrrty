@@ -2814,13 +2814,12 @@ impl Worker {
             }
             Op::PageRun { page, steps } => {
                 let mut reqs = Vec::with_capacity(steps.len());
-                // The first call's alone.
                 let mut late = brrrty_js::traps::late_reads();
                 for step in steps {
                     match step {
                         PageStep::Call(f, set) => {
-                            let late = std::mem::take(&mut late);
                             reqs.push(call_request(page, *f, *set, None, late));
+                            late = late.next();
                         }
                         PageStep::Permalink(f, hook) => {
                             reqs.push(call_request(page, *f, None, Some(*hook), LateReads::No));
@@ -3478,6 +3477,7 @@ impl Worker {
             serial: self.serial,
             starts: self.starts.clone(),
             starts_again: self.starts_again.clone(),
+            read_late: self.computed_read_late,
             planned: None,
             noted: None,
         };
@@ -3806,6 +3806,7 @@ impl Worker {
                 serial: w.serial,
                 starts: w.starts.clone(),
                 starts_again: w.starts_again.clone(),
+                read_late: w.computed_read_late,
                 planned: None,
                 noted: noted.clone(),
             });
@@ -4206,6 +4207,7 @@ fn call_request(
             LateReads::No => "",
             LateReads::Start => ",\"late\":\"start\"",
             LateReads::Steps => ",\"late\":\"steps\"",
+            LateReads::Later => ",\"late\":\"later\"",
         });
         if let Some(h) = hook {
             t.push_str(",\"hook\":{\"ext\":");

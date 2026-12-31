@@ -6374,7 +6374,10 @@ fn build_once(
             let functions = p.deferred.iter().filter(|d| d.is_function());
             functions.count() > 1
         });
-        if !lost && let Some(c) = &js_calls {
+        // Where one failed after writes, only what they find of each other's keys is still looked at.
+        if (!lost || read_late)
+            && let Some(c) = &js_calls
+        {
             let pages: Vec<usize> = (0..prepared.len())
                 .filter(|&i| !prepared[i].deferred.is_empty())
                 .collect();
