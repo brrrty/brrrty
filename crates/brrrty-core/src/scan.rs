@@ -8,7 +8,7 @@
 //! that a JavaScript data file sets. It doesn't render anything: a filter in
 //! a branch the page never takes is listed too.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,8 +25,8 @@ use crate::templates::{Lang, Langs, TplError};
 
 /// A filter name, a variable read, or a partial named, with its 1-based
 /// line and column in the parsed text.
-#[derive(Debug, Default)]
-struct Found {
+#[derive(Default)]
+struct Found<'a> {
     filters: Vec<(String, usize, usize)>,
     reads: Vec<(String, usize, usize)>,
     partials: Vec<String>,
@@ -45,6 +45,169 @@ struct Found {
     seeing: Vec<String>,
     /// It reads a variable, or names a partial that sees its variables, that the text doesn't tell.
     blind: bool,
+    /// See [`TextReads::handed`].
+    handed: BTreeSet<Handed>,
+    /// What may change the value of what is being scanned.
+    to: Vec<To>,
+    /// The macros it makes or imports, and the files of macros.
+    macros: BTreeSet<String>,
+    /// `None`: what it hands to calls isn't asked.
+    site: Option<&'a Site<'a>>,
+}
+
+/// What tells the site's own calls from Brrrty's.
+pub(crate) struct Site<'a> {
+    pub langs: &'a Langs<'a>,
+    /// The filters and shortcodes of its JavaScript config.
+    pub own: HashSet<String>,
+}
+
+/// A call that may change what it is handed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct To {
+    /// It has a new list of the same values, so only the lists in it are the ones handed.
+    copied: bool,
+    when: When,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum When {
+    Always,
+    /// Unless this, which the function is or is read from, is a macro.
+    Function(String),
+    /// It has the name of a method that changes no argument: unless what it is called on is a
+    /// list or text, and not an object of the site's (`None`: not told by a path).
+    Method(Option<Vec<String>>),
+}
+
+/// A path handed to a call that may change it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Handed {
+    pub path: Vec<String>,
+    /// See [`To::copied`].
+    pub copied: bool,
+    /// Only where the data has no list or text here.
+    pub unless: Option<Vec<String>>,
+    /// See [`When::Function`].
+    function: Option<String>,
+}
+
+/// What a call does with what it is handed, and so what may change that after it.
+#[derive(Clone, Copy)]
+enum Does {
+    /// It may change it, and give it back.
+    MayChange,
+    /// It gives text or a number, or true or false.
+    Text,
+    /// It gives a new list of the same values.
+    Copies,
+    /// It may give it back, or a value in it.
+    Gives,
+}
+
+impl Found<'_> {
+    /// Note that `path` is read, and so handed to each call it is in.
+    fn read(&mut self, path: Vec<String>) {
+        for to in &self.to {
+            let (unless, function) = match &to.when {
+                When::Always | When::Method(None) => (None, None),
+                When::Function(name) => (None, Some(name.clone())),
+                When::Method(Some(on)) => (Some(on.clone()), None),
+            };
+            self.handed.insert(Handed {
+                path: path.clone(),
+                copied: to.copied,
+                unless,
+                function,
+            });
+        }
+        self.paths.insert(path);
+    }
+
+    /// Scan with `to` as what may change the value.
+    fn given(&mut self, to: Vec<To>, scan: impl FnOnce(&mut Self)) {
+        let out = std::mem::replace(&mut self.to, to);
+        scan(self);
+        self.to = out;
+    }
+
+    /// Scan what gives nothing of its value on: a condition, or what is made into text.
+    fn apart(&mut self, scan: impl FnOnce(&mut Self)) {
+        self.given(Vec::new(), scan);
+    }
+
+    /// What may change a value handed to a call whose result `out` may change.
+    fn through(&self, does: Does, when: When, out: &[To]) -> Vec<To> {
+        let mut to = match does {
+            _ if self.site.is_none() => return Vec::new(),
+            Does::Text => return Vec::new(),
+            Does::Copies => out
+                .iter()
+                .map(|t| To {
+                    copied: true,
+                    ..t.clone()
+                })
+                .collect(),
+            Does::MayChange | Does::Gives => out.to_vec(),
+        };
+        if matches!(does, Does::MayChange) {
+            add(&mut to, when);
+        }
+        to
+    }
+
+    /// `text` and `copies`: Brrrty's own filters that give text, and a new list.
+    fn filter_does(&self, lang: Lang, name: &str, text: &[&str], copies: &[&str]) -> Does {
+        let Some(site) = self.site else {
+            return Does::Gives;
+        };
+        let known = match lang {
+            Lang::Liquid => site.langs.liquid.has_filter(name),
+            Lang::Nunjucks => site.langs.nunjucks.has_filter(name),
+            Lang::Webc => false,
+        };
+        if !known || site.own.contains(name) {
+            Does::MayChange
+        } else if text.contains(&name) {
+            Does::Text
+        } else if copies.contains(&name) {
+            Does::Copies
+        } else {
+            Does::Gives
+        }
+    }
+
+    /// Brrrty's own shortcodes change nothing.
+    fn shortcode_does(&self, name: &str) -> Does {
+        match self.site {
+            Some(site) if site.own.contains(name) => Does::MayChange,
+            _ => Does::Text,
+        }
+    }
+
+    /// Leave out what is handed to a method of a value the template made.
+    fn settle_methods(&mut self) {
+        let bound = &self.bound;
+        self.handed
+            .retain(|h| !h.unless.as_ref().is_some_and(|on| bound.contains(&on[0])));
+    }
+
+    /// The same of what is handed to a macro, whose own calls are scanned.
+    fn settle_macros(&mut self) {
+        let macros = &self.macros;
+        self.handed
+            .retain(|h| !h.function.as_ref().is_some_and(|f| macros.contains(f)));
+    }
+}
+
+fn add(to: &mut Vec<To>, when: When) {
+    let new = To {
+        copied: false,
+        when,
+    };
+    if !to.contains(&new) {
+        to.push(new);
+    }
 }
 
 /// What a template's own text reads of the data it renders with.
@@ -54,11 +217,17 @@ pub(crate) struct TextReads {
     pub paths: BTreeSet<Vec<String>>,
     /// The partials it names that see its data.
     pub partials: Vec<String>,
+    /// What it hands to calls that aren't known not to change it.
+    pub handed: BTreeSet<Handed>,
 }
 
-/// What `source` reads, or `None` when the text doesn't tell.
-pub(crate) fn text_reads(langs: &Langs<'_>, lang: Lang, source: &str) -> Option<TextReads> {
-    let mut found = Found::default();
+/// What `source` reads and hands to calls, or `None` when the text doesn't tell.
+pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<TextReads> {
+    let langs = site.langs;
+    let mut found = Found {
+        site: Some(site),
+        ..Found::default()
+    };
     match lang {
         Lang::Webc => return None,
         // The site's own engines render these, with tags of its own.
@@ -73,9 +242,12 @@ pub(crate) fn text_reads(langs: &Langs<'_>, lang: Lang, source: &str) -> Option<
         }
     }
     found.paths.append(&mut found.macro_paths);
+    found.settle_methods();
+    found.settle_macros();
     (!found.blind).then_some(TextReads {
         paths: found.paths,
         partials: found.seeing,
+        handed: found.handed,
     })
 }
 
@@ -388,19 +560,38 @@ pub(crate) fn liquid_partials(t: &brrrty_liquid::Template) -> (Vec<String>, bool
 }
 
 mod liquid {
-    use super::Found;
+    use super::{Found, When};
+    use crate::templates::Lang;
     use brrrty_liquid::ast::{
         Expr, FilePath, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, TagKind,
     };
 
-    pub fn nodes(nodes: &[Node], f: &mut Found) {
-        for n in nodes {
+    pub fn nodes(all: &[Node], f: &mut Found) {
+        for n in all {
             match n {
                 Node::Text(_) => {}
                 Node::Output(o) => value(&o.value, f),
-                Node::Tag(t) => tag(&t.kind, f),
+                Node::Tag(t) => match &t.kind {
+                    TagKind::Shortcode { args: a, body } => {
+                        shortcode(&t.name, a, f);
+                        if let Some(b) = body {
+                            nodes(b, f);
+                        }
+                    }
+                    TagKind::RawShortcode { args: a, .. } => shortcode(&t.name, a, f),
+                    kind => tag(kind, f),
+                },
             }
         }
+    }
+
+    fn shortcode(name: &str, args: &[Expr], f: &mut Found) {
+        let to = f.through(f.shortcode_does(name), When::Always, &[]);
+        f.given(to, |f| {
+            for e in args {
+                expr(e, f);
+            }
+        });
     }
 
     fn tag(kind: &TagKind, f: &mut Found) {
@@ -499,20 +690,10 @@ mod liquid {
                     value(v, f);
                 }
             }
-            TagKind::RawShortcode { args: a, .. } => {
-                for e in a {
-                    expr(e, f);
-                }
-            }
-            TagKind::Shortcode { args: a, body } => {
-                for e in a {
-                    expr(e, f);
-                }
-                if let Some(b) = body {
-                    nodes(b, f);
-                }
-            }
-            TagKind::Break
+            // See `nodes`.
+            TagKind::RawShortcode { .. }
+            | TagKind::Shortcode { .. }
+            | TagKind::Break
             | TagKind::Continue
             | TagKind::Raw { .. }
             | TagKind::Comment
@@ -552,22 +733,84 @@ mod liquid {
         }
     }
 
+    /// LiquidJS's filters that give text or a number, whatever they are given.
+    const TEXT: &[&str] = &[
+        "append",
+        "array_to_sentence_string",
+        "capitalize",
+        "cgi_escape",
+        "downcase",
+        "escape",
+        "escape_once",
+        "inspect",
+        "join",
+        "json",
+        "jsonify",
+        "lstrip",
+        "newline_to_br",
+        "normalize_whitespace",
+        "number_of_words",
+        "prepend",
+        "remove",
+        "remove_first",
+        "remove_last",
+        "replace",
+        "replace_first",
+        "replace_last",
+        "rstrip",
+        "size",
+        "slugify",
+        "split",
+        "strip",
+        "strip_html",
+        "strip_newlines",
+        "sum",
+        "truncate",
+        "truncatewords",
+        "upcase",
+        "uri_escape",
+        "url_decode",
+        "url_encode",
+        "xml_escape",
+    ];
+    /// Those that give a new list.
+    const COPIES: &[&str] = &[
+        "compact",
+        "concat",
+        "pop",
+        "push",
+        "reject",
+        "reverse",
+        "shift",
+        "sort",
+        "sort_natural",
+        "uniq",
+        "unshift",
+        "where",
+    ];
+
     fn value(v: &FilteredValue, f: &mut Found) {
-        expr(&v.expr, f);
-        for filter in &v.filters {
+        // Each filter is handed what the ones before it give.
+        let mut to = f.to.clone();
+        for filter in v.filters.iter().rev() {
+            let does = f.filter_does(Lang::Liquid, &filter.name, TEXT, COPIES);
+            to = f.through(does, When::Always, &to);
             f.filters
                 .push((filter.name.clone(), filter.span.line, filter.span.column));
-            for a in &filter.args {
-                match a {
-                    FilterArg::Positional(e) => expr(e, f),
-                    FilterArg::Keyword { value, .. } => {
-                        if let Some(e) = value {
-                            expr(e, f);
+            f.given(to.clone(), |f| {
+                for a in &filter.args {
+                    match a {
+                        FilterArg::Positional(e) => expr(e, f),
+                        FilterArg::Keyword { value, .. } => {
+                            if let Some(e) = value {
+                                expr(e, f);
+                            }
                         }
                     }
                 }
-            }
+            });
         }
+        f.given(to, |f| expr(&v.expr, f));
     }
 
     fn plain_name(s: &Segment) -> Option<String> {
@@ -594,8 +837,7 @@ mod liquid {
                     None => {
                         if let Some(Segment::Key { span, name }) = segments.first() {
                             f.reads.push((name.clone(), span.line, span.column));
-                            f.paths
-                                .insert(segments.iter().map_while(plain_name).collect());
+                            f.read(segments.iter().map_while(plain_name).collect());
                         } else {
                             // `{{ [name] }}`
                             f.blind = true;
@@ -604,26 +846,142 @@ mod liquid {
                 }
                 for s in segments {
                     if let Segment::Index(i) = s {
-                        expr(i, f);
+                        f.apart(|f| expr(i, f));
                     }
                 }
             }
-            Expr::Range { start, end, .. } => {
+            Expr::Range { start, end, .. } => f.apart(|f| {
                 expr(start, f);
                 expr(end, f);
-            }
-            Expr::Binary { lhs, rhs, .. } => {
+            }),
+            // True or false, `and` and `or` too.
+            Expr::Binary { lhs, rhs, .. } => f.apart(|f| {
                 expr(lhs, f);
                 expr(rhs, f);
-            }
-            Expr::Not { operand, .. } => expr(operand, f),
+            }),
+            Expr::Not { operand, .. } => f.apart(|f| expr(operand, f)),
         }
     }
 }
 
 mod nunjucks {
-    use super::Found;
-    use brrrty_nunjucks::ast::{Args, Expr, Literal, Node, SetValue};
+    use super::{Does, Found, When, add};
+    use crate::templates::Lang;
+    use brrrty_nunjucks::ast::{Args, BinaryOp, Expr, Literal, Node, SetValue};
+
+    /// Nunjucks's filters that give text or a number, whatever they are given. (`replace`, `center`
+    /// and `truncate` may give a list back.)
+    const TEXT: &[&str] = &[
+        "capitalize",
+        "dump",
+        "e",
+        "escape",
+        "forceescape",
+        "join",
+        "length",
+        "lower",
+        "safe",
+        "string",
+        "title",
+        "upper",
+        "urlencode",
+        "wordcount",
+    ];
+    /// Those that give a new list.
+    const COPIES: &[&str] = &[
+        "batch",
+        "dictsort",
+        "groupby",
+        "reject",
+        "rejectattr",
+        "reverse",
+        "select",
+        "selectattr",
+        "slice",
+        "sort",
+    ];
+
+    /// What the array method `name` does with its list, where it changes no argument. One that takes
+    /// a function isn't here, unless it is given none: the function may change what it is given.
+    fn method_does(name: &str, has_args: bool) -> Option<Does> {
+        Some(match name {
+            "join" | "includes" | "indexOf" | "lastIndexOf" | "toString" | "toLocaleString"
+            | "hasOwnProperty" => Does::Text,
+            "slice" | "concat" | "flat" | "toReversed" | "toSpliced" | "with" => Does::Copies,
+            "toSorted" if !has_args => Does::Copies,
+            "at" | "entries" | "keys" | "values" | "valueOf" => Does::Gives,
+            "push" | "pop" | "shift" | "unshift" | "splice" | "reverse" | "fill" | "copyWithin" => {
+                Does::MayChange
+            }
+            "sort" if !has_args => Does::MayChange,
+            _ => return None,
+        })
+    }
+
+    /// The variable that `e` is, or is read from.
+    fn root(e: &Expr) -> Option<&str> {
+        match e {
+            Expr::Symbol { name, .. } => Some(name),
+            Expr::Lookup { target, .. } => root(target),
+            _ => None,
+        }
+    }
+
+    fn call(callee: &Expr, a: &Args, f: &mut Found) {
+        let method = match callee {
+            Expr::Lookup { target, key, .. } => {
+                let name = match &**key {
+                    Expr::Literal {
+                        value: Literal::String(s),
+                        ..
+                    } => s.as_str(),
+                    _ => "",
+                };
+                let has_args = !a.positional.is_empty() || !a.keyword.is_empty();
+                Some((target, key, method_does(name, has_args)))
+            }
+            _ => None,
+        };
+        let function = root(callee).map_or(When::Always, |n| When::Function(n.to_string()));
+        let out = f.to.clone();
+        let to_args = match &method {
+            Some((target, _, Some(does))) => {
+                // Such a method may give an argument on, but only a function of the site's by the
+                // same name changes one.
+                let does = match does {
+                    Does::MayChange => Does::Gives,
+                    does => *does,
+                };
+                let mut to = f.through(does, When::Always, &out);
+                add(&mut to, When::Method(path(target)));
+                to
+            }
+            _ => f.through(Does::MayChange, function.clone(), &out),
+        };
+        // The variable is read here, and only the list itself is handed over.
+        f.apart(|f| expr(callee, f));
+        if let Some((target, _, does)) = method {
+            let (does, when) = match does {
+                Some(does) => (does, When::Always),
+                None => (Does::MayChange, function),
+            };
+            let to = f.through(does, when, &out);
+            f.given(to, |f| receiver(target, f));
+        }
+        f.given(to_args, |f| args(a, f));
+    }
+
+    /// Note what the value a method is called on is handed to; what it reads is noted already.
+    fn receiver(e: &Expr, f: &mut Found) {
+        let site = f.site;
+        let mut again = Found {
+            to: std::mem::take(&mut f.to),
+            site,
+            ..Found::default()
+        };
+        expr(e, &mut again);
+        f.handed.append(&mut again.handed);
+    }
 
     pub fn nodes(nodes: &[Node], f: &mut Found) {
         for n in nodes {
@@ -642,6 +1000,12 @@ mod nunjucks {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn name_macro(e: &Expr, f: &mut Found) {
+        if let Expr::Symbol { name, .. } = e {
+            f.macros.insert(name.clone());
         }
     }
 
@@ -724,8 +1088,12 @@ mod nunjucks {
             Node::Include(i) => partial(&i.template, true, f),
             Node::Macro(m) => {
                 bind(&m.name, f);
+                name_macro(&m.name, f);
                 // A macro's arguments are its own; its body sees nothing else.
-                let mut inner = Found::default();
+                let mut inner = Found {
+                    site: f.site,
+                    ..Found::default()
+                };
                 for a in &m.args.positional {
                     bind(a, &mut inner);
                 }
@@ -742,6 +1110,10 @@ mod nunjucks {
                 }
                 nodes(&m.body, &mut inner);
                 inner.paths.retain(|p| !args.contains(&p[0]));
+                inner.handed.retain(|h| !args.contains(&h.path[0]));
+                inner.settle_methods();
+                f.handed.append(&mut inner.handed);
+                f.macros.append(&mut inner.macros);
                 f.filters.extend(inner.filters);
                 f.partials.extend(inner.partials);
                 f.macro_paths.append(&mut inner.paths);
@@ -759,11 +1131,14 @@ mod nunjucks {
             Node::Import(i) => {
                 partial(&i.template, i.with_context == Some(true), f);
                 bind(&i.target, f);
+                name_macro(&i.target, f);
             }
             Node::FromImport(i) => {
                 partial(&i.template, i.with_context == Some(true), f);
                 for n in &i.names {
-                    bind(n.alias.as_ref().unwrap_or(&n.name), f);
+                    let name = n.alias.as_ref().unwrap_or(&n.name);
+                    bind(name, f);
+                    name_macro(name, f);
                 }
             }
             Node::SetAsync(s) => {
@@ -804,7 +1179,7 @@ mod nunjucks {
             Expr::Literal { .. } | Expr::Missing { .. } => {}
             Expr::Symbol { span, name } => {
                 f.reads.push((name.clone(), span.line, span.column));
-                f.paths.insert(vec![name.clone()]);
+                f.read(vec![name.clone()]);
             }
             Expr::Group { items, .. } | Expr::Array { items, .. } => {
                 for i in items {
@@ -819,7 +1194,7 @@ mod nunjucks {
             Expr::Lookup { target, key, .. } => {
                 let Some(to) = path(e) else {
                     expr(target, f);
-                    return expr(key, f);
+                    return f.apart(|f| expr(key, f));
                 };
                 let mut root = e;
                 while let Expr::Lookup { target, .. } = root {
@@ -828,13 +1203,12 @@ mod nunjucks {
                 if let Expr::Symbol { span, name } = root {
                     f.reads.push((name.clone(), span.line, span.column));
                 }
-                f.paths.insert(to);
+                f.read(to);
             }
             Expr::Call {
                 callee, args: a, ..
             } => {
-                expr(callee, f);
-                args(a, f);
+                call(callee, a, f);
             }
             Expr::Filter {
                 span,
@@ -842,35 +1216,51 @@ mod nunjucks {
                 args: a,
             } => {
                 f.filters.push((name.clone(), span.line, span.column));
-                args(a, f);
+                let short = name.strip_prefix('\0').and_then(|n| n.split_once(':'));
+                let does = match short {
+                    Some((_, name)) => f.shortcode_does(name),
+                    None => f.filter_does(Lang::Nunjucks, name, TEXT, COPIES),
+                };
+                let to = f.through(does, When::Always, &f.to);
+                f.given(to, |f| args(a, f));
             }
             Expr::InlineIf {
                 cond, body, else_, ..
             } => {
-                expr(cond, f);
+                f.apart(|f| expr(cond, f));
                 expr(body, f);
                 if let Some(e) = else_ {
                     expr(e, f);
                 }
             }
-            Expr::Binary { lhs, rhs, .. } => {
+            Expr::Binary {
+                op: BinaryOp::Or | BinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
                 expr(lhs, f);
                 expr(rhs, f);
             }
-            Expr::Unary { operand, .. } => expr(operand, f),
+            Expr::Binary { lhs, rhs, .. } => f.apart(|f| {
+                expr(lhs, f);
+                expr(rhs, f);
+            }),
+            Expr::Unary { operand, .. } => f.apart(|f| expr(operand, f)),
             Expr::Compare {
                 expr: first, ops, ..
-            } => {
+            } => f.apart(|f| {
                 expr(first, f);
                 for o in ops {
                     expr(&o.expr, f);
                 }
-            }
-            Expr::Caller { args: a, body, .. } => {
+            }),
+            Expr::Caller { args: a, body, .. } => f.apart(|f| {
                 args(a, f);
                 nodes(body, f);
-            }
-            Expr::Capture(c) => nodes(&c.body, f),
+            }),
+            // Text.
+            Expr::Capture(c) => f.apart(|f| nodes(&c.body, f)),
         }
     }
 }
