@@ -8,6 +8,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 const HI: &str = r#"c.addLiquidTag("hi", () => ({ render: () => "HI" }));"#;
 
 /// The npm packages of the `js-config-liquid-tags` fixture (11ty 3.1.8 and its LiquidJS).
@@ -1242,6 +1245,9 @@ fn a_tag_that_changes_the_liquidjs_engine_is_refused() {
 /// The render plugin's tags run in Brrrty's own Liquid only.
 #[test]
 fn the_render_plugins_tag_next_to_a_custom_one_is_refused_by_name() {
+    if node_version::older_than(22, 12, "the config `require`s 11ty, an ES module") {
+        return;
+    }
     let Some(m) = packages() else { return };
     let s = Site::new(
         &format!(r#"{HI} c.addPlugin(require("@11ty/eleventy").RenderPlugin);"#),

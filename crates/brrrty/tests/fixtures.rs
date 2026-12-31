@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/node_version.rs"]
+mod node_version;
 #[path = "support/reference.rs"]
 mod reference;
 #[path = "support/watch.rs"]
@@ -72,6 +74,13 @@ fn every_fixture_matches_reference_output() {
         // that needs it is skipped, saying so.
         if cfg.get("node").and_then(|v| v.as_bool()) == Some(true) && !node_ready(&fixture) {
             continue;
+        }
+        // A fixture whose packages need a newer Node than the oldest Brrrty runs on.
+        if let Some(major) = cfg.get("min_node").and_then(|v| v.as_integer()) {
+            let why = format!("the packages of {} need it", fixture.display());
+            if node_version::older_than(major as u32, 0, &why) {
+                continue;
+            }
         }
         // Without `input`, the folders come from the fixture's config file.
         let input = cfg

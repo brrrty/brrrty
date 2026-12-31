@@ -73,20 +73,20 @@ function childNodes(node) {
   return Object.values(node).flat().filter((c) => c !== null && typeof c === "object" && typeof c.type === "string");
 }
 
-// The names `node` declares for the code in it, each with its `kind`, "const", "function" or "other", and
-// for `const name = ...` the `init`.
+// The names `node` declares for the code in it, each with its `kind`, "const", "function" or "other", for
+// `const name = ...` the `init`, and for a `const` where the declaration ends (`end`).
 const declaredIn = new WeakMap();
 function declarationsOf(node) {
   let found = declaredIn.get(node);
   if (found !== undefined) return found;
   declaredIn.set(node, (found = new Map()));
-  const add = (names, kind = "other", init = undefined) => {
+  const add = (names, kind = "other", init = undefined, end = undefined) => {
     // Declared twice, it is no `const` for certain.
-    for (const name of names) found.set(name, found.has(name) ? { kind: "other" } : { kind, init });
+    for (const name of names) found.set(name, found.has(name) ? { kind: "other" } : { kind, init, end });
   };
   const statement = (s) => {
     if (s.type.startsWith("Export") && s.declaration) s = s.declaration;
-    if (s.type === "VariableDeclaration") for (const d of s.declarations) add(namesIn(d.id), s.kind === "const" ? "const" : "other", d.id.type === "Identifier" ? d.init : undefined);
+    if (s.type === "VariableDeclaration") for (const d of s.declarations) add(namesIn(d.id), s.kind === "const" ? "const" : "other", d.id.type === "Identifier" ? d.init : undefined, d.end);
     else if (s.type === "ImportDeclaration") add(s.specifiers.map((i) => i.local.name));
     else if (s.id) add([s.id.name], s.type === "FunctionDeclaration" ? "function" : "other");
   };
@@ -194,6 +194,33 @@ function usesIn(tree) {
   return { given, loose };
 }
 
+// Whether a `const` of `node` whose declaration ends at `end` has got its value by the time anything
+// can have the function that starts at `at` in `node`. False where that isn't certain.
+function hasItsValue(node, end, at) {
+  // A `case` can be jumped over.
+  if (node.type === "SwitchStatement") return false;
+  // (The list of `for (const x of list)` is worked out before there is an `x`.)
+  if (node.type === "ForInStatement" || node.type === "ForOfStatement") return at >= node.body.start;
+  if (node.type === "ForStatement") return at >= end;
+  const declared = (s) => {
+    while (s.type === "LabeledStatement") s = s.body;
+    return s.type.startsWith("Export") && s.declaration ? s.declaration : s;
+  };
+  const isHoisted = (s) => declared(s).type === "FunctionDeclaration";
+  // Code further down runs after it, and makes its functions then.
+  const holder = node.body.find((s) => s.start <= at && at < s.end);
+  if (holder === undefined) return false;
+  if (!isHoisted(holder)) return at >= end;
+  // But a function declaration is there from the start. Other code can have it early only by its name,
+  // or by that of another one that uses it. (One in a block gets a second name outside it.)
+  if (node.type !== "Program" && !node.isFunctionBody) return false;
+  // A file that is imported can import this one back, and run first. A package has no way to.
+  if (node.body.some((s) => s.source && !/^(?:node:|[@\w][^:]*$)/.test(s.source.value))) return false;
+  const hoisted = new Set(node.body.filter(isHoisted).map((s) => declared(s).id?.name));
+  const mentions = (n) => (n.type === "Identifier" && hoisted.has(n.name)) || childNodes(n).some(mentions);
+  return !node.body.some((s) => s.start < end && !isHoisted(s) && mentions(s));
+}
+
 // How each of `names` is declared where the function that starts around `at` is, whose text is `src`
 // (see `declarationsOf`), or null when that isn't known.
 function declaredAround({ text, tree }, at, src, names) {
@@ -203,6 +230,7 @@ function declaredAround({ text, tree }, at, src, names) {
   while (node !== undefined) {
     if (node.type === "WithStatement") return null;
     around.push(node);
+    if (isFunctionNode(node)) node.body.isFunctionBody = true;
     node = childNodes(node).find((c) => c.start <= at && at < c.end);
   }
   while (around.length > 0 && !isFunctionNode(around.at(-1))) around.pop();
@@ -213,7 +241,9 @@ function declaredAround({ text, tree }, at, src, names) {
   for (const name of names) {
     const nearest = around.find((n) => declarationsOf(n).has(name));
     if (nearest === undefined) return null;
-    found.set(name, declarationsOf(nearest).get(name));
+    const how = declarationsOf(nearest).get(name);
+    // Only asked for a name that holds `undefined`.
+    found.set(name, { ...how, hasItsValue: () => hasItsValue(nearest, how.end, fn.start) });
   }
   return found;
 }
@@ -244,6 +274,31 @@ function isTable(object, name, uses, declared, script) {
   return !script.uses.loose.has(name);
 }
 
+// Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
+// do, where later ones give no value. Found out the first time it matters.
+let uninitializedReadsAsUndefined;
+function readsAsUndefined(ask, own) {
+  globalThis.__brrrtyFunction = (() => {
+    let read;
+    try {
+      read = () => later;
+      throw null;
+      const later = null;
+    } catch {
+      // `later` is left uninitialized.
+    }
+    return read;
+  })();
+  const { objectId } = ask("Runtime.evaluate", { expression: "globalThis.__brrrtyFunction" }).result;
+  const scopes = own(objectId).internalProperties.find((p) => p.name === "[[Scopes]]").value.objectId;
+  for (const { value: scope } of own(scopes).result) {
+    const later = own(scope.objectId).result.find((p) => p.name === "later");
+    if (later !== undefined) return later.value !== undefined;
+  }
+  // Not found out: take it that it does.
+  return true;
+}
+
 // The helpers among the names around `fn` in `names`, each with the ways `fn` uses it, or null when one
 // of the names isn't the same in every call.
 function helpersAround(fn, names) {
@@ -269,6 +324,8 @@ function helpersAround(fn, names) {
     // The functions and objects themselves, by name.
     const held = new Map();
     const left = new Set(names.keys());
+    // Those that hold `undefined`, or, on an older Node, nothing yet.
+    const unsure = [];
     for (const { value: scope } of own(inner("[[Scopes]]").objectId).result) {
       // The global object is the last, and large.
       if (left.size === 0 || !scope?.objectId || scope.description === "Global") break;
@@ -276,6 +333,11 @@ function helpersAround(fn, names) {
         if (!left.has(name)) continue;
         // (No value: a `const` the code hasn't come to yet.)
         if (!value) return null;
+        if (value.type === "undefined" && (uninitializedReadsAsUndefined ??= readsAsUndefined(ask, own))) {
+          // Any script can have the functions beside it.
+          if (scope.description === "Script") return null;
+          unsure.push(name);
+        }
         left.delete(name);
         if (PRIMITIVES.has(value.type) || value.subtype === "null") continue;
         // Other scripts see the names of the scope they share.
@@ -291,7 +353,7 @@ function helpersAround(fn, names) {
     }
     const script = scriptsRead.get(scriptId);
     const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names.keys());
-    if (!declared) return null;
+    if (!declared || !unsure.every((name) => declared.get(name).kind === "const" && declared.get(name).hasItsValue())) return null;
     const helpers = [];
     for (const [name, uses] of names) {
       const how = declared.get(name);

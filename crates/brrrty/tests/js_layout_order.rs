@@ -6,6 +6,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -287,6 +290,13 @@ fn a_layout_that_waits_for_something_outside_is_refused_beside_undated_pages() {
 #[test]
 fn a_layout_that_only_imports_is_followed_beside_undated_pages() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "what an ES module imports is only seen by a module load hook",
+    ) {
         return;
     }
     let all = "import h from \"../lib/h.mjs\";\nimport c from \"../lib/c.cjs\";\nimport { sep } from \"node:path\";\nimport p from \"some-package\";\nexport default (data) => h + c + sep + p + data.content;\n";
