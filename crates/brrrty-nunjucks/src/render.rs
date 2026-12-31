@@ -203,6 +203,11 @@ pub(crate) struct Renderer<'a> {
     pub sync: usize,
     /// The kind of function the statement that runs is written in.
     pub lexical: Lexical,
+    /// The statement that runs is in the body of an `if` or a `for` that Nunjucks leaves
+    /// synchronous.
+    pub in_sync_arm: bool,
+    /// The file or block that runs was loaded from such a body.
+    pub loaded_in_sync_arm: bool,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -266,6 +271,8 @@ impl<'a> Renderer<'a> {
             interleaved: 0,
             sync: 0,
             lexical: Lexical::default(),
+            in_sync_arm: false,
+            loaded_in_sync_arm: false,
         }
     }
 
@@ -560,7 +567,7 @@ impl<'a> Renderer<'a> {
                 let Some(block) = first else {
                     return Err(error(format!("unknown block \"{name}\"")));
                 };
-                let s = self.invoke_block(&block, &tpl.context, tpl.frame())?;
+                let s = self.load(|r| r.invoke_block(&block, &tpl.context, tpl.frame()))?;
                 self.write(out, &s)
             }
             Stmt::Extends { template, .. } => self.extends(template, scope),
@@ -568,7 +575,7 @@ impl<'a> Renderer<'a> {
                 template,
                 ignore_missing,
                 ..
-            } => self.include(template, *ignore_missing, scope, out),
+            } => self.load(|r| r.include(template, *ignore_missing, scope, out)),
             Stmt::Macro {
                 name,
                 def,
@@ -601,7 +608,7 @@ impl<'a> Renderer<'a> {
                 nested,
                 ..
             } => {
-                let ns = Val::Obj(self.import(template, *with_context, scope)?);
+                let ns = Val::Obj(self.load(|r| r.import(template, *with_context, scope))?);
                 scope.put(0, *slot, ns.clone());
                 self.bind_import(scope, *nested, target, ns)
             }
@@ -612,7 +619,7 @@ impl<'a> Renderer<'a> {
                 nested,
                 ..
             } => {
-                let ns = self.import(template, *with_context, scope)?;
+                let ns = self.load(|r| r.import(template, *with_context, scope))?;
                 for n in names {
                     let Some(v) = ns.get(&n.name) else {
                         return Err(error(format!("cannot import '{}'", n.name)));

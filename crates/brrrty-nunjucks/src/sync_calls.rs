@@ -10,6 +10,10 @@
 //! gave the statement a callback of its own, for something asynchronous written in it
 //! ([`Arm::waits`]): then the cut goes on outwards. [`Renderer::until_cut`] is where one ends.
 //!
+//! An include, a block or an import in such a body waits like the body itself: not at all.
+//! 11ty leaves out what it was waiting for and the rest of the body, and in a template
+//! (whose buffer is still written to) may add them further on. Brrrty refuses the page.
+//!
 //! An asynchronous filter is lifted out of its statement, which in a `{% filter %}` block or a
 //! `caller` makes JavaScript that fails. In a `{% set %}` block or a macro's default it isn't
 //! lifted, so 11ty fails or writes the promise. Brrrty refuses the page in all four. Compared
@@ -55,11 +59,20 @@ impl Renderer<'_> {
     /// prefix), once it is made: nothing where Nunjucks waits for it, a cut of the function
     /// it is in, or a refusal.
     pub(crate) fn asynchronous_call(&mut self, name: &str) -> R<()> {
-        if self.sync == 0 {
-            return Ok(());
-        }
         let short = name.strip_prefix(SHORTCODE_PREFIX);
         let shown = short.unwrap_or(name);
+        if self.sync == 0 {
+            // The file is finished after the `if` or `for` has gone on without it.
+            if self.loaded_in_sync_arm {
+                return Err(jsops::unsupported(format!(
+                    "Brrrty doesn't run the asynchronous `{shown}` in a file or block that an \
+                     `if` or a `for` includes or imports: 11ty leaves it out, with the rest of \
+                     the statement"
+                ))
+                .with_help("move the include, block or import out of the `if` or `for`"));
+            }
+            return Ok(());
+        }
         let place = self.lexical.place();
         if self.engine.callback_calls.contains(name) {
             return Err(jsops::unsupported(format!(
@@ -111,11 +124,24 @@ impl Renderer<'_> {
 
     /// Runs the body of an `if` or a `for`.
     pub(crate) fn arm(&mut self, arm: &Arm, scope: &Rc<Scope>, out: &mut String) -> R<()> {
-        if arm.waits {
-            return self.exec(&arm.body, scope, out);
-        }
-        self.until_cut(scope, |r| r.exec(&arm.body, scope, out))?;
-        Ok(())
+        let outer = std::mem::replace(&mut self.in_sync_arm, !arm.waits);
+        let r = if arm.waits {
+            self.exec(&arm.body, scope, out)
+        } else {
+            self.until_cut(scope, |r| r.exec(&arm.body, scope, out))
+                .map(drop)
+        };
+        self.in_sync_arm = outer;
+        r
+    }
+
+    /// Runs an include, a block or an import.
+    pub(crate) fn load<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let outer = self.loaded_in_sync_arm;
+        self.loaded_in_sync_arm |= self.in_sync_arm;
+        let r = f(self);
+        self.loaded_in_sync_arm = outer;
+        r
     }
 
     /// Runs `f`, where a cut ends; gives whether there was one. The loops it was cut out of
@@ -137,7 +163,7 @@ impl Renderer<'_> {
     /// The operands `and`, `or` or an inline `if` did not evaluate. Nunjucks lifts an
     /// asynchronous filter out of its statement, so it is called there all the same.
     pub(crate) fn skipped<'e>(&mut self, operands: impl IntoIterator<Item = &'e E>) -> R<()> {
-        if self.sync == 0 {
+        if self.sync == 0 && !self.loaded_in_sync_arm {
             return Ok(());
         }
         for e in operands {
