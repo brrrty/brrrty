@@ -426,12 +426,10 @@ impl LocaleMap {
     }
 }
 
+/// The text of an argument 11ty takes with `||`: `None` for every value JavaScript calls
+/// falsy, `0` and `NaN` included.
 fn truthy_text(v: Option<&Value>) -> Option<String> {
-    match v {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.to_string()),
-        Some(Value::Undefined | Value::Null | Value::Bool(false) | Value::String(_)) | None => None,
-        Some(other) => Some(other.to_js_string()),
-    }
+    v.filter(|v| v.js_truthy()).map(Value::to_js_string)
 }
 
 fn page_url() -> Result<String, String> {
