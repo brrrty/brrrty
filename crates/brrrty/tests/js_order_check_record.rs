@@ -639,6 +639,50 @@ fn a_write_onto_another_page_needs_the_check() {
     comes_to_need_the_check(&s, "proj/b/b1.md", adds, "list/index.html", "b1;");
 }
 
+/// The check leaves out a function that keeps what it reads from files, while the build writes none
+/// of them (#1644). An edit that has it read one that is written brings the check back.
+#[test]
+fn an_edit_that_keeps_a_file_the_build_writes_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const { readFileSync, writeFileSync } = require("node:fs");
+const cache = new Map();
+module.exports = (c) => {
+  c.addShortcode("mark", (name) => {
+    if (!cache.has(name)) cache.set(name, readFileSync(`parts/${name}.txt`, "utf8"));
+    return cache.get(name);
+  });
+  c.addShortcode("write", (text) => { writeFileSync("parts/made.txt", text); return ""; });
+};
+"#;
+    let s = Site::new(&[
+        (
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
+        ),
+        ("proj/eleventy.config.js", config),
+        ("proj/parts/dot.txt", "dot"),
+        ("proj/parts/made.txt", "old"),
+        ("proj/a.njk", "{% write \"new\" %}a"),
+        ("proj/b.njk", "{% mark \"dot\" %}{% mark \"dot\" %}"),
+    ]);
+    let build = || {
+        let (ok, text) = s.run(s.command(&["build"]).env("BRRRTY_JS_PROOF_MS", "0"));
+        assert!(ok, "{text}");
+        text
+    };
+    assert!(!build().contains(SKIPPED));
+    s.write("proj/b.njk", "{% mark \"dot\" %} edited");
+    let text = build();
+    assert!(text.contains(SKIPPED), "{text}");
+    s.write("proj/b.njk", "{% mark \"made\" %}");
+    let text = build();
+    assert!(!text.contains(SKIPPED), "{text}");
+    let page = fs::read_to_string(s.dir.path().join("proj/_site/b/index.html")).unwrap();
+    assert_eq!(page, "new");
+}
+
 /// Whether the outer layout shows the same from a list the inner one sorted (#1167).
 #[test]
 fn layouts_that_sort_one_list_need_the_check() {
