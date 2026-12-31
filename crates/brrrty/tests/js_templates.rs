@@ -2554,7 +2554,7 @@ const encode = (value) => {
 };
 let child;
 const inContent = async (n) => await new Promise((done) => {
-  child ??= spawn("PROGRAM", ARGS, { stdio: ["pipe", "pipe", "inherit"] });
+  child ??= spawn(require("path").resolve("PROGRAM"), ARGS, { stdio: ["pipe", "pipe", "inherit"] });
   child.stdout.once("data", () => done(n));
   child.stdin.write(REQUEST);
 });
@@ -2594,6 +2594,16 @@ const inLayout = (u) => u;"#
     for (program, args, request) in [
         // It writes the files.
         (PROGRAM, SERVICE, request("build", ", write: true")),
+        // So may a second go at it, whatever was asked in between.
+        (
+            PROGRAM,
+            SERVICE,
+            format!(
+                "(child.stdin.write({}), {})",
+                request("build", ", write: true"),
+                request("rebuild", "")
+            ),
+        ),
         // Requests Brrrty doesn't know.
         (PROGRAM, SERVICE, request("build", "")),
         (PROGRAM, SERVICE, request("paint", ", write: false")),

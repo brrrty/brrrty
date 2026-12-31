@@ -443,6 +443,65 @@ function programStarts([file, args]) {
   const line = Array.isArray(args) ? [file, ...args].join(" ") : String(file);
   if (!ASKS_GIT.test(line)) indexes.blind = true;
 }
+// esbuild's library starts its own program once, as a service, and asks it for everything on its
+// input. Only a request to bundle can have the program write files, and says so (`write`).
+const ESBUILD = /[\\/]node_modules[\\/]@esbuild[\\/][^\\/]+[\\/](?:bin[\\/])?esbuild(?:\.exe)?$/;
+const isEsbuildService = ([file, args]) =>
+  typeof file === "string" && ESBUILD.test(file) && Array.isArray(args) && args.length === 2 &&
+  /^--service=[\d.]+$/.test(args[0]) && args[1] === "--ping";
+// What esbuild is asked that writes nothing. (A `rebuild` does if the `build` before it did: once
+// one has, every request counts.)
+const ESBUILD_QUIET = new Set(["transform", "format-msgs", "analyze-metafile", "rebuild", "cancel", "dispose", "ping"]);
+// Whether what is sent to the service is one whole request, or an answer to one of its own, that
+// has it write no file. Its form: the length, the number (odd for an answer), and a value, each
+// after its kind.
+function esbuildWritesNothing(sent) {
+  if (!(sent instanceof Uint8Array)) return false;
+  const bytes = Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength);
+  let at = 8;
+  const u32 = () => {
+    at += 4;
+    return bytes.readUInt32LE(at - 4);
+  };
+  const skip = (n) => {
+    at += n;
+  };
+  const text = () => {
+    const n = u32();
+    skip(n);
+    return n > 100 ? null : bytes.toString("utf8", at - n, at);
+  };
+  const value = () => {
+    const kind = bytes.readUInt8(at++);
+    if (kind === 0) return null;
+    if (kind === 1) return bytes.readUInt8(at++) === 1;
+    if (kind === 2) return u32();
+    if (kind === 3) return text();
+    if (kind === 4) return void skip(u32());
+    if (kind === 5) {
+      for (let n = u32(); n > 0; n--) value();
+      return undefined;
+    }
+    if (kind !== 6) throw new Error("no kind of esbuild's");
+    const asked = new Map();
+    for (let n = u32(); n > 0; n--) {
+      const key = text();
+      asked.set(key, value());
+    }
+    return asked;
+  };
+  try {
+    if (bytes.readUInt32LE(0) !== bytes.length - 4) return false;
+    if ((bytes.readUInt32LE(4) & 1) === 1) return true;
+    const asked = value();
+    if (at !== bytes.length || !(asked instanceof Map)) return false;
+    const command = asked.get("command");
+    return command === "build" ? asked.get("write") === false : ESBUILD_QUIET.has(command);
+  } catch {
+    // Cut short, or another form than this knows.
+    return false;
+  }
+}
 // A `writeFile` starts. What to call once it has ended, with whether it went well; `null` for a file
 // that isn't followed.
 function indexWritten(p, options) {
@@ -745,7 +804,27 @@ const FILE_CHANGES = ["writeFile", "appendFile", "rename", "unlink", "rm", "rmdi
       return real.call(this, p, flags, ...rest);
     };
     for (const [obj, name] of [[fs, "open"], [fs, "openSync"], [fs.promises, "open"]]) replace(obj, name, opens);
-    for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) replace(childProcess, n, wrote);
+    for (const n of ["spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) replace(childProcess, n, wrote);
+    replace(childProcess, "spawn", (real) => {
+      const other = wrote(real);
+      return function (...args) {
+        if (!isEsbuildService(args)) return other.apply(this, args);
+        const child = real.apply(this, args);
+        const { stdin } = child;
+        let writes = false;
+        // `end` sends what it is given through `write`'s own code, not through this.
+        for (const n of ["write", "end"]) {
+          const send = stdin?.[n];
+          if (send === undefined) continue;
+          stdin[n] = function (...sent) {
+            writes ||= n === "write" ? !esbuildWritesNothing(sent[0]) : sent.length > 0;
+            if (writes) fileMisses.wrote = true;
+            return send.apply(this, sent);
+          };
+        }
+        return child;
+      };
+    });
   }
   // Outside the wrappers above, which may not run the call at all.
   for (const n of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) {
