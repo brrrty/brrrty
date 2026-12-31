@@ -356,6 +356,13 @@ fn a_write_to_a_kept_collection_never_passes() {
             let node = &node;
             sc.spawn(move || {
                 for code in WRITES.iter().skip(lane).step_by(4) {
+                    // Without module load hooks there are no stand-ins to show, and a property a
+                    // call adds to an item is that call's own: the call passes, the build is told
+                    // of the key, and refuses what reads it (`brrrty`'s js_item_writes.rs).
+                    let added = ["l[0].x = 1", "Object.assign(l[0], { x: 1 })"].contains(code);
+                    if !node.load_hooks && (added || *code == "Object.isFrozen(l[0])") {
+                        continue;
+                    }
                     for code in [code.to_string(), format!("try {{ {code}; }} catch {{}}")] {
                         let mut s = site(
                             node,

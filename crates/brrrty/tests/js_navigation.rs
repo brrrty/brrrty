@@ -7,6 +7,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 /// `eleventy-navigation.js` of @11ty/eleventy-navigation 1.0.5 (MIT, see NOTICE).
 const NAVIGATION: &str = include_str!("data/eleventy-navigation-1.0.5/eleventy-navigation.js");
 
@@ -157,6 +160,13 @@ fn walked_config() -> String {
 #[test]
 fn a_menu_is_made_once_where_the_data_is_walked_too() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "the plugin here is a copy, which is remembered only with module load hooks",
+    ) {
         return;
     }
     let pages = |plugin, walk| {
@@ -384,6 +394,13 @@ fn navigation_data_that_can_change_is_read_every_time() {
 #[test]
 fn what_a_filter_prints_of_a_collection_is_its_values() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "it compares with frozen data, which takes module load hooks",
+    ) {
         return;
     }
     let config = r#"const { Console } = require("node:console");

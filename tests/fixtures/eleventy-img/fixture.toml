@@ -3,3 +3,4 @@
 # posthtml plugin, so Brrrty runs it in Node, and the image files it writes are build output.
 # `expected` has the encoded bytes sharp made for the lock file's version.
 node = true
+min_node = 22
