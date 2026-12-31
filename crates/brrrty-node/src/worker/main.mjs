@@ -2256,7 +2256,7 @@ function unwrapProxy(v) {
 // What a call gives is read here past its wrapper.
 unwrapHook = (v) => {
   const o = unwrapProxy(v);
-  if (sentMayBeOld) noteOldRead(o);
+  if (sentMayBeOld && !crossesAsItem(o)) noteOldRead(o);
   return o;
 };
 
@@ -5358,6 +5358,11 @@ function takeWrote() {
     for (const t of st.writes) targets.add(t);
     st.writes = new Set();
   }
+  if (out && !itemsMayBeOld) {
+    const told = new Set(S().lost?.log.map((w) => w.target));
+    // Not a date: an item holds its own in more places than the key that is told.
+    itemsMayBeOld = targets.size === 0 || ![...targets].every((t) => told.has(t) && !dateBefore.has(t));
+  }
   return out ? wroteTo(targets) : null;
 }
 
@@ -5386,6 +5391,10 @@ function dropPersistent() {
 
 // Set once a change is refused. A build whose calls Brrrty follows never has it, and pays nothing.
 let sentMayBeOld = false;
+// Set once something was changed that isn't in a collection callback's log. Of what is, Brrrty is told
+// which keys of which items were written (`lostWrites`), and refuses the pages that read one, wherever
+// they have the item from. Of any other change, a page that got the item from a function isn't refused.
+let itemsMayBeOld = false;
 const mayBeOld = new WeakSet();
 
 const READS_KEPT = "reads a value that the config kept from an earlier call, which may lack what a refused function changed since";
@@ -5435,6 +5444,10 @@ function noteOldRead(o) {
   const s = S();
   if (!s.handed.has(o)) s.refusedInCall ??= READS_KEPT;
 }
+
+// Whether `o` is a collection item a function gives back, which crosses as its id: nothing of it is
+// read here, and what a page then reads of it Brrrty knows of.
+const crossesAsItem = (o) => !itemsMayBeOld && isObject(o) && mayBeOld.has(o) && isItem(o) && refHook(o) >= 0;
 
 // The Proxy for `v`, with `handler`.
 function wrapSent(v, handler) {
@@ -11272,6 +11285,7 @@ async function handle(req) {
     }
     case "load": {
       sentMayBeOld = false;
+      itemsMayBeOld = false;
       const state = { changed: false };
       let value;
       try {
