@@ -1479,6 +1479,114 @@ module.exports = (c) => {
     }
 }
 
+/// The first call of `j`, a filter that only reads what it is given, is in the edited page `edit`,
+/// which gives it an object with code of its own: the reading runs that code, which changes what
+/// other pages show (#1566). Real 11ty 3.1.8: corpus probes `r1610-*`.
+#[track_caller]
+fn reading_runs_the_objects_code(object: &str, reads: &str, edit: &str, want: &str) {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "let n = 0;
+const early = [{{ t: 'a' }}, {{ t: 'b' }}, {{ t: 'c' }}];
+const flip = () => {{ n++; early.reverse(); return 'S'; }};
+const o = {object};
+module.exports = (c) => {{
+  c.addFilter('early', () => early);
+  c.addFilter('n', () => n);
+  c.addFilter('obj', () => o);
+  c.addFilter('j', (x) => {reads});
+  return {{ dir: {{ input: 'src' }}, markdownTemplateEngine: 'njk' }};
+}};
+"
+    );
+    let mut pages = ["plain\n"; 8];
+    pages[0] = "{% set o = 1 | obj %}x\n";
+    pages[5] = "{{ 1 | n }}\n";
+    pages[6] = "{% for p in ([1] | early) %}{{ p.t }},{% endfor %}\n";
+    let s = keeps_a_list(&pages);
+    s.write("proj/eleventy.config.js", &config);
+    assert!(!s.skips(&[]));
+    assert!(s.skips(&[]), "{object}");
+    s.write("proj/src/q02.md", &format!("{edit}\n"));
+    checks_and_shows(
+        &s,
+        &["x", "plain", want, "plain", "plain", "1", "c,b,a,", "plain"],
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_to_string_needs_the_check() {
+    reading_runs_the_objects_code(
+        "{ toString() { return flip(); } }",
+        "`${x}`",
+        "{{ 1 | obj | j }}",
+        "S",
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_value_of_needs_the_check() {
+    reading_runs_the_objects_code(
+        "{ valueOf() { flip(); return 2; } }",
+        "x * 2",
+        "{{ 1 | obj | j }}",
+        "4",
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_to_json_needs_the_check() {
+    reading_runs_the_objects_code(
+        "{ toJSON() { return flip(); } }",
+        "JSON.stringify(x).length",
+        "{{ 1 | obj | j }}",
+        "3",
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_join_needs_the_check() {
+    reading_runs_the_objects_code(
+        "{ join() { return flip(); } }",
+        "x.join('+')",
+        "{{ 1 | obj | j }}",
+        "S",
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_in_a_list_with_its_own_code_needs_the_check() {
+    reading_runs_the_objects_code(
+        "[{ toString() { return flip(); } }]",
+        "x.join('+')",
+        "{{ 1 | obj | j }}",
+        "S",
+    );
+}
+
+/// Called with plain values first, so that the call that counts may go the shorter way.
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_code_after_plain_values_needs_the_check() {
+    reading_runs_the_objects_code(
+        "{ toString() { return flip(); } }",
+        "`${x}`",
+        "{{ 'a' | j }}{{ 'b' | j }}{{ 1 | obj | j }}",
+        "abS",
+    );
+}
+
+#[test]
+fn an_edit_that_first_reads_an_object_with_its_own_code_after_plain_lists_needs_the_check() {
+    reading_runs_the_objects_code(
+        "[{ toString() { return flip(); } }]",
+        "x.join('+')",
+        "{{ ['a'] | j }}{{ ['b'] | j }}{{ 1 | obj | j }}",
+        "abS",
+    );
+}
+
 /// A function that touches no state changes nothing a page shows, so the first call of one needs no
 /// check: given plain values, or a list it only reads.
 #[test]
@@ -1490,6 +1598,7 @@ fn an_edit_that_first_calls_a_filter_that_touches_no_state_skips_the_check() {
   c.addFilter('up', (s) => s.toUpperCase());
   c.addFilter('month', (s) => { const [y, m] = s.split('-'); return `${m} of ${y}`; });
   c.addFilter('joined', (l) => l.join('+'));
+  c.addFilter('first', (l) => l[0].t.u);
   return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
 };
 ";
@@ -1497,6 +1606,7 @@ fn an_edit_that_first_calls_a_filter_that_touches_no_state_skips_the_check() {
         ("{{ 'a' | up }}", "A"),
         ("{{ '2024-3' | month }}", "3 of 2024"),
         ("{{ ['a', 'b'] | joined }}", "a+b"),
+        ("{{ [{ t: { u: 'a' } }, 1] | first }}", "a"),
     ] {
         let s = keeps_a_list(&["plain\n", "plain\n"]);
         s.write("proj/eleventy.config.js", config);
