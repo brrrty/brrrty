@@ -2527,6 +2527,8 @@ fn the_id_attribute_plugin_in_the_js_config_runs_natively() {
     assert!(html.contains("<h2 id=\"hi-there\">Hi there</h2>"), "{html}");
 }
 
+const RENDER_PLUGIN: &str = "function eleventyRenderPlugin(c, options = {}) {\n  async function _renderStringShortcodeFn() {}\n  let opts = { tagName: \"renderTemplate\", tagNameFile: \"renderFile\" };\n  c.addNunjucksTag(opts.tagName, () => ({}));\n}\neleventyRenderPlugin.eleventyPackage = \"@11ty/eleventy/render-plugin\";\n";
+
 /// 11ty's RenderPlugin (no options) in the JS config builds natively: `renderTemplate` renders
 /// its body, and the plugin's own tag registrations aren't run.
 #[test]
@@ -2534,13 +2536,12 @@ fn the_render_plugin_in_the_js_config_runs_natively() {
     if !has_node() {
         return;
     }
-    let plugin = "function eleventyRenderPlugin(c, options = {}) {\n  async function _renderStringShortcodeFn() {}\n  let opts = { tagName: \"renderTemplate\", tagNameFile: \"renderFile\" };\n  c.addNunjucksTag(opts.tagName, () => ({}));\n}\neleventyRenderPlugin.eleventyPackage = \"@11ty/eleventy/render-plugin\";\n";
     let t = site(&[
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
         (
             "eleventy.config.js",
             &format!(
-                "{plugin}module.exports = (c) => {{ c.addPlugin(eleventyRenderPlugin); return {{}}; }};\n"
+                "{RENDER_PLUGIN}module.exports = (c) => {{ c.addPlugin(eleventyRenderPlugin); return {{}}; }};\n"
             ),
         ),
         (
@@ -12941,60 +12942,208 @@ fn syntaxhighlight_refuses_diff_blocks_that_depend_on_page_order() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
-/// Loading `regex`, `css-extras` and the like changes grammars other pages are highlighted with,
-/// so with the site's own markdown-it too a fence in a changed grammar depends on the order pages
-/// render in, with every version of the plugin. It is refused, also when only data names the
-/// language that changes it.
+/// Prism as one build has it: each block names the languages highlighted before it, so any other
+/// order of the pages shows.
+const HIGHLIGHT_ORDER_STUB: &str = r#"const loaded = [];
+module.exports = {
+  initArguments: {},
+  configFunction: function (c) {
+    c.addLiquidTag("highlight", () => ({}));
+    c.addMarkdownHighlighter((str, lang) => `<pre>${lang} after [${loaded.push(lang) && loaded.slice(0, -1).join(" ")}]</pre>`);
+  },
+};
+"#;
+
+fn build_highlight_order(
+    version: &str,
+    config: &str,
+    files: &[(&str, &str)],
+) -> (tempfile::TempDir, Output) {
+    let mut all = vec![(
+        "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
+        HIGHLIGHT_ORDER_STUB,
+    )];
+    all.extend_from_slice(files);
+    build_highlight(version, config, &all)
+}
+
+/// Loading `regex`, `actionscript` and the like changes grammars other pages are highlighted
+/// with, so with the site's own markdown-it a fence in a changed grammar depends on the order
+/// pages render in. Those pages render in 11ty's order, on every build, also when only data names
+/// the language that changes the grammar. The order is real 11ty 3.1.8's on these pages
+/// (brrrty/corpus, `library-order-*`).
 #[test]
-fn syntaxhighlight_library_refuses_grammars_another_page_changes() {
+fn syntaxhighlight_library_renders_in_eleventys_order_when_a_grammar_changes() {
     if !has_node() {
         return;
     }
     let js = "```js\nlet a;\n```\n";
     let regex = "```regex\na+\n```\n";
+    let undated: Vec<(String, &str)> = (1..=7)
+        .map(|n| (format!("src/p{n}.md"), if n == 3 { regex } else { js }))
+        .collect();
+    let undated: Vec<(&str, &str)> = undated.iter().map(|(p, t)| (p.as_str(), *t)).collect();
+    let many = "---\npagination:\n  data: list\n  size: 1\nlist: [x, y]\npermalink: \"many-{{ pagination.pageNumber }}/\"\n---\n```js\nlet a;\n```\n";
+    let dated = [
+        ("src/about.md", "```liquid\na\n```\n"),
+        ("src/posts/2019-01-01-first.md", "```liquid\na\n```\n"),
+        ("src/posts/2020-01-01-as.md", "```actionscript\na\n```\n"),
+        ("src/posts/2020-01-02-last.md", "```liquid\na\n```\n"),
+        ("src/2017-01-01-many.md", many),
+        (
+            "src/index.njk",
+            "{% for p in collections.all %}{{ p.url }} {% endfor %}",
+        ),
+    ];
     // No file has this fence as written: the data holds its backticks as JSON escapes.
-    let from_data = "{{ block }}\n";
-    let block = r#""\u0060\u0060\u0060regex\na+\n\u0060\u0060\u0060""#;
+    let from_data = [
+        ("src/a.md", js),
+        ("src/b.md", "{{ block }}\n"),
+        ("src/c.md", js),
+        (
+            "src/_data/block.json",
+            r#""\u0060\u0060\u0060regex\na+\n\u0060\u0060\u0060""#,
+        ),
+    ];
     let mut wrong = Vec::new();
-    for version in ["4.2.0", "5.0.0", "5.0.2"] {
-        for (first, other, refused) in [
-            (js, regex, Some(("javascript", "regex"))),
-            (js, from_data, Some(("javascript", "regex"))),
-            ("```html\n<b>\n```\n", regex, Some(("markup", "regex"))),
-            (
-                "```diff-js\n-a\n```\n",
-                regex,
-                Some(("javascript", "regex")),
-            ),
-            (
-                "```css/1\na {}\n```\n",
-                "```css-extras\na {}\n```\n",
-                Some(("css", "css-extras")),
-            ),
-            (js, js, None),
-            ("```py\na\n```\n", regex, None),
-        ] {
-            let (_t, o) = build_highlight(
-                version,
-                HIGHLIGHT_LIBRARY_CONFIG,
-                &[
-                    ("src/a.md", first),
-                    ("src/b.md", other),
-                    ("src/_data/block.json", block),
-                ],
-            );
-            let out = text(&o);
-            let right = match refused {
-                Some((grammar, language)) => {
-                    !o.status.success()
-                        && out.contains(&format!("changes Prism's `{grammar}` grammar"))
-                        && out.contains(&format!("`{language}`"))
-                }
-                None => o.status.success(),
-            };
-            if !right {
-                wrong.push(format!("{version}, {first:?}, {other:?}:\n{out}"));
+    for (version, builds, files, expected) in [
+        (
+            "5.0.2",
+            6,
+            &undated[..],
+            &[
+                ("p1", "js after []"),
+                ("p2", "js after [js]"),
+                ("p3", "regex after [js js]"),
+                ("p4", "js after [js js regex]"),
+                ("p7", "js after [js js regex js js js]"),
+            ][..],
+        ),
+        (
+            "4.2.0",
+            2,
+            &dated[..],
+            &[
+                ("many-0", "js after []"),
+                ("many-1", "js after [js]"),
+                ("posts/2019-01-01-first", "liquid after [js js]"),
+                ("posts/2020-01-01-as", "actionscript after [js js liquid]"),
+                (
+                    "posts/2020-01-02-last",
+                    "liquid after [js js liquid actionscript]",
+                ),
+                ("about", "liquid after [js js liquid actionscript liquid]"),
+            ][..],
+        ),
+        (
+            "5.0.0",
+            2,
+            &from_data[..],
+            &[
+                ("a", "js after []"),
+                ("b", "regex after [js]"),
+                ("c", "js after [js regex]"),
+            ][..],
+        ),
+    ] {
+        for _ in 0..builds {
+            let (t, o) = build_highlight_order(version, HIGHLIGHT_LIBRARY_CONFIG, files);
+            if !o.status.success() {
+                wrong.push(text(&o));
+                break;
             }
+            for (page, html) in expected {
+                let got = fs::read_to_string(t.path().join(format!("_site/{page}/index.html")))
+                    .unwrap_or_default();
+                if got.trim() != format!("<pre>{html}</pre>") {
+                    wrong.push(format!("{page}: {got}, not {html}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Where Brrrty can't tell that the site's markdown-it highlighted every page's code in 11ty's
+/// order, a fence in a grammar that another page changes is refused, by name.
+#[test]
+fn syntaxhighlight_library_refuses_changed_grammars_in_an_unsure_order() {
+    if !has_node() {
+        return;
+    }
+    let js = "```js\nlet a;\n```\n";
+    let regex = "```regex\na+\n```\n";
+    let filter = HIGHLIGHT_LIBRARY_CONFIG.replace(
+        "  return {",
+        "  c.addFilter(\"code\", (lang) => { options.highlight(\"x\", lang); return lang; });\n  return {",
+    );
+    let nested = HIGHLIGHT_LIBRARY_CONFIG.replace(
+        "  return {",
+        "  c.addPlugin(eleventyRenderPlugin);\n  return {",
+    );
+    let nested = format!("{RENDER_PLUGIN}{nested}");
+    let mut wrong = Vec::new();
+    for (what, config, extra, refused) in [
+        ("nothing else", HIGHLIGHT_LIBRARY_CONFIG, vec![], false),
+        (
+            "a filter highlights too",
+            filter.as_str(),
+            vec![("src/f.liquid", "{{ \"js\" | code }}")],
+            true,
+        ),
+        (
+            "Brrrty highlights code itself",
+            HIGHLIGHT_LIBRARY_CONFIG,
+            vec![("src/t.liquid", "{% highlight css %}a {}{% endhighlight %}")],
+            true,
+        ),
+        (
+            "a page 11ty tries twice",
+            HIGHLIGHT_LIBRARY_CONFIG,
+            vec![
+                (
+                    "src/0.md",
+                    "---\nn: 1\n---\n{% for p in collections.late %}{{ p.templateContent }}{% endfor %}\n\n```js\na\n```\n",
+                ),
+                ("src/z.md", "---\ntags: late\n---\n```js\na\n```\n"),
+            ],
+            true,
+        ),
+        (
+            "the order follows file-read timing",
+            HIGHLIGHT_LIBRARY_CONFIG,
+            vec![
+                ("src/x/x.11tydata.js", "module.exports = { a: 1 };"),
+                ("src/x/p.md", js),
+                ("src/y/y.11tydata.js", "module.exports = { a: 1 };"),
+                ("src/y/p.md", js),
+            ],
+            true,
+        ),
+        (
+            "a page that fails",
+            HIGHLIGHT_LIBRARY_CONFIG,
+            vec![("src/bad.md", "{% nosuchtag %}\n\n```js\na\n```\n")],
+            true,
+        ),
+        (
+            "a page renders Markdown inside another template",
+            nested.as_str(),
+            vec![(
+                "src/n.liquid",
+                "{% renderTemplate \"md\" %}\n```js\na\n```\n{% endrenderTemplate %}",
+            )],
+            true,
+        ),
+    ] {
+        let mut files = vec![("src/a.md", js), ("src/b.md", regex), ("src/c.md", js)];
+        files.extend(extra);
+        let (_t, o) = build_highlight_order("5.0.2", config, &files);
+        let out = text(&o);
+        let named = out.contains("changes Prism's `javascript` grammar")
+            && out.contains("src/b.md:1 names the language `regex`");
+        if o.status.success() == refused || named != refused {
+            wrong.push(format!("{what}:\n{out}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
@@ -13002,7 +13151,7 @@ fn syntaxhighlight_library_refuses_grammars_another_page_changes() {
 
 /// `{% raw %}` right after a fence's language writes nothing, so the language is the word before
 /// it (or none), not one a template picks: the pages build unless that word is a language that
-/// changes a grammar. Brrrty's own highlighter and the site's markdown-it are checked alike.
+/// changes a grammar, which Brrrty's own highlighter refuses.
 #[test]
 fn syntaxhighlight_reads_a_fence_language_before_a_raw_tag() {
     if !has_node() {
@@ -13023,6 +13172,8 @@ fn syntaxhighlight_reads_a_fence_language_before_a_raw_tag() {
             let out = text(&o);
             let named = out.contains("changes Prism's `javascript` grammar")
                 && out.contains("names the language `regex`");
+            // The library's Prism has the changed grammar: its pages render in 11ty's order.
+            let refused = refused && !library;
             if o.status.success() == refused || named != refused {
                 wrong.push(format!("library {library}, {info:?}:\n{out}"));
             }
