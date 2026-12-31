@@ -38,6 +38,15 @@ pub(crate) fn liquid_partial_names(name: &str) -> Vec<String> {
     names
 }
 
+/// A string of a page that is a template of its own, such as its permalink.
+pub(crate) struct PageText<'a> {
+    /// What messages about the text call it.
+    pub name: &'a str,
+    /// The page's file: a `./` or `../` partial is looked for next to it.
+    pub page: &'a Path,
+    pub source: &'a str,
+}
+
 /// Both engines and their loaders.
 pub(crate) struct Langs<'a> {
     pub liquid: &'a brrrty_liquid::Engine,
@@ -781,16 +790,13 @@ impl Langs<'_> {
         }
     }
 
-    /// Compiles and renders a string of the page `page`, such as its
-    /// permalink, adding what it read undefined to `undefined`. A `./` or `../` partial is
-    /// looked for next to that file. `name` is what messages about the text itself call it. `data` is the
+    /// Compiles and renders a string that has no file of its own, adding what it read
+    /// undefined to `undefined`. `data` is the
     /// page's, so its `page` is the `this.page` of what the text calls.
     pub fn render_string(
         &self,
         lang: Lang,
-        name: &str,
-        page: &Path,
-        source: &str,
+        text: PageText<'_>,
         data: &Value,
         lacks: &Lacks,
         undefined: &mut BTreeSet<String>,
@@ -802,9 +808,10 @@ impl Langs<'_> {
         };
         // The first name a text is noted by is the one kept.
         if let Some(texts) = &self.texts {
-            texts.note(name, source);
+            texts.note(text.name, text.source);
         }
-        let t = self.compile(lang, &page.display().to_string(), None, source)?;
+        let page = text.page.display().to_string();
+        let t = self.compile(lang, &page, None, text.source)?;
         let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
         Ok(r.output)

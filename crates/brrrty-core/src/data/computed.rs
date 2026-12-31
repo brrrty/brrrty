@@ -43,7 +43,7 @@ use crate::frontmatter::Data;
 use crate::permalink::{Locator, Permalink};
 use crate::problem::{Problem, codes};
 use crate::render::DataEngine;
-use crate::templates::{Lang, Langs, TplError, nunjucks_problem};
+use crate::templates::{Lang, Langs, PageText, TplError, nunjucks_problem};
 
 /// Top-level keys a computed value may not set: they change how the page is
 /// built, or 11ty owns them. `date`, `tags` and `eleventyExcludeFromCollections`
@@ -1190,7 +1190,17 @@ impl Plan {
                 };
                 let scope = scope_with(data, so_far);
                 let out = langs
-                    .render_string(lang, &name, shown, s, &scope, traps, undefined)
+                    .render_string(
+                        lang,
+                        PageText {
+                            name: &name,
+                            page: shown,
+                            source: s,
+                        },
+                        &scope,
+                        traps,
+                        undefined,
+                    )
                     .map_err(fail)?;
                 Ok(Value::String(out.into()))
             }
