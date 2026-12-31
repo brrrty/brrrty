@@ -2407,10 +2407,18 @@ fn load_page_inner(
             &shown,
             text,
             data_engine,
+            shared.langs.nunjucks,
             extension,
         )?
     } else {
-        computed_plan(&data, &shown, text, data_engine, extension)?
+        computed_plan(
+            &data,
+            &shown,
+            text,
+            data_engine,
+            shared.langs.nunjucks,
+            extension,
+        )?
     };
     let mut values = js_object(&data);
     values.insert("page".into(), Value::Object(Arc::new(page)));
@@ -3248,6 +3256,7 @@ fn computed_plan(
     shown: &Path,
     text: &str,
     engine: DataEngine,
+    nunjucks: &brrrty_nunjucks::Engine,
     extension: Option<(String, std::path::PathBuf)>,
 ) -> Result<Option<ComputedPlan>, Problem> {
     let line = key_line(text, "eleventyComputed");
@@ -3257,7 +3266,8 @@ fn computed_plan(
             return Err(at(reserved_problem(&reserved).with_path(shown), line));
         }
     }
-    ComputedPlan::new(data, engine, extension, shown).map_err(|p| at(p.with_path(shown), line))
+    ComputedPlan::new(data, engine, nunjucks, extension, shown)
+        .map_err(|p| at(p.with_path(shown), line))
 }
 
 /// What the order check finds decides what this build of `root` writes. Whether the check was left

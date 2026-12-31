@@ -272,6 +272,12 @@ impl Engine {
         self.filters.contains_key(name) || crate::filters::is_builtin(name)
     }
 
+    /// [`crate::symbols`], with this engine's shortcodes as tags, as 11ty's
+    /// `parseForSymbols` has the config's.
+    pub fn symbols(&self, source: &str) -> Result<Vec<String>, NunjucksError> {
+        crate::symbols::symbols_with(source, &self.shortcodes)
+    }
+
     /// Parses `source` as [`crate::parse`] does, with this engine's shortcodes as tags.
     pub fn parse(&self, name: &str, source: &str) -> Result<crate::Template, NunjucksError> {
         crate::parse_with(name, source, &self.shortcodes, self.options.lex)
