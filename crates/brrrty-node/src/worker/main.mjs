@@ -4601,7 +4601,10 @@ function noteListGiven(list, passedIn = false) {
 function callNotingList(fn, self, args) {
   const result = fn.apply(self, args);
   const list = unwrapProxy(result);
-  if (Array.isArray(list) && !Object.isFrozen(list)) noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+  if (Array.isArray(list) && !Object.isFrozen(list)) {
+    noteListGiven(list, args.some((a) => unwrapProxy(a) === list));
+    noteListOfCall(fn, args, list);
+  }
   return result;
 }
 
@@ -7511,6 +7514,103 @@ const configCalled = new Set();
 let configChecked = null;
 let uncheckedCall = null;
 
+// The lists the config's functions gave for plain arguments, as a fingerprint of the call and one of
+// what the list held, when it was given and once the pages' calls are over. A function called with a
+// new argument may change a list it keeps that only one page is given (#1567): the same call then
+// gives, or ends with, another list than the last check saw. A call no build saw says nothing.
+const listCalls = new Map();
+const listsSeen = new Set();
+// Where the build leaves the order check out, those of the build that last ran it, by call.
+let listsChecked = null;
+let otherList = null;
+// How many calls are kept track of, how many lists of one call are looked at again at the end, how
+// many different ones it may give before it is left alone, and how much of one is read.
+const LIST_CALLS = 5000;
+const LISTS_AGAIN = 16;
+const LISTS_DIFFERENT = 32;
+const LIST_PARTS = 2000;
+
+const fingerprint = (text) => nodeCrypto.createHash("sha1").update(text).digest("base64").slice(0, 12);
+
+// What `value` holds as text, for plain values of the site's own. `undefined` for anything else:
+// Brrrty's data changes with the content, which is no change the site's code made.
+function listText(value, budget) {
+  const v = unwrapProxy(value);
+  if (--budget.left < 0) return undefined;
+  if (v === null || typeof v !== "object") {
+    if (typeof v === "function" || typeof v === "symbol") return undefined;
+    if (typeof v !== "string") return `${typeof v} ${v}`;
+    budget.left -= v.length >> 6;
+    return JSON.stringify(v);
+  }
+  if (utilTypes.isProxy(v) || idOf.has(v)) return undefined;
+  const list = Array.isArray(v);
+  if (!list && !isPlainObject11ty(v)) return undefined;
+  const parts = [];
+  for (const key of Object.keys(v)) {
+    const d = Object.getOwnPropertyDescriptor(v, key);
+    const held = "value" in d ? listText(d.value, budget) : undefined;
+    if (held === undefined) return undefined;
+    parts.push(`${JSON.stringify(key)}:${held}`);
+  }
+  return `${list ? v.length : "o"}{${parts.join()}}`;
+}
+
+// Arguments that are texts, numbers and lists of them, whoever's the list is.
+function plainArguments(args) {
+  const budget = { left: LIST_PARTS };
+  const one = (x) => (x === null || (typeof x !== "object" && typeof x !== "function") ? listText(x, budget) : undefined);
+  const parts = [];
+  for (const arg of args) {
+    const a = unwrapProxy(arg);
+    const held = Array.isArray(a) && a.length <= budget.left ? a.map(one) : null;
+    const text = held === null ? one(a) : held.includes(undefined) ? undefined : `[${held.join()}]`;
+    if (text === undefined) return undefined;
+    parts.push(text);
+  }
+  return parts.join();
+}
+
+function listHolds(list) {
+  // Most lists are of texts and numbers, which are read in one go.
+  const flat = list.length <= LIST_PARTS && list.every((x) => typeof x === "string" || typeof x === "number" || typeof x === "boolean");
+  const text = flat ? JSON.stringify(list) : listText(list, { left: LIST_PARTS });
+  return text === undefined ? undefined : fingerprint(text);
+}
+
+// Notes that `list` is held as `call` gave it. Where the check is left out and the last one saw the
+// call give other lists only, the build needs it.
+function noteListHeld(call, at, list) {
+  const holds = listHolds(list);
+  if (holds === undefined) return;
+  listsSeen.add(`${call} ${holds}`);
+  at.different.add(holds);
+  const checked = listsChecked?.get(call);
+  if (otherList === null && checked !== undefined && !checked.has(holds)) otherList = at.handle;
+}
+
+function noteListOfCall(fn, args, list) {
+  const handle = handleOf.get(fn);
+  if (handle === undefined || handle >= configHandles) return;
+  const given = plainArguments(args);
+  if (given === undefined) return;
+  const call = fingerprint(`${handle} ${given}`);
+  let at = listCalls.get(call);
+  if (at === undefined) {
+    if (listCalls.size >= LIST_CALLS) return;
+    at = { handle, lists: new Set(), different: new Set() };
+    listCalls.set(call, at);
+  }
+  if (at.lists.size < LISTS_AGAIN) at.lists.add(list);
+  noteListHeld(call, at, list);
+}
+
+// Those lists as they are once the pages' calls are over, and every call's fingerprints.
+function listsOfCalls() {
+  for (const [call, at] of listCalls) for (const list of at.lists) noteListHeld(call, at, list);
+  return [...listsSeen].filter((seen) => listCalls.get(seen.split(" ")[0]).different.size <= LISTS_DIFFERENT);
+}
+
 function noteConfigCall(handle) {
   if (handle >= configHandles) return;
   configCalled.add(handle);
@@ -7519,7 +7619,8 @@ function noteConfigCall(handle) {
 
 // What that call is of, once there is such a list: the build has to run again, with the check.
 function needsCheckFor() {
-  return uncheckedCall !== null && listsWereGiven ? describeFn(handles[uncheckedCall]) : undefined;
+  if (uncheckedCall !== null && listsWereGiven) return `${describeFn(handles[uncheckedCall])} is called, which the last check didn't see`;
+  return otherList === null ? undefined : `${describeFn(handles[otherList])} gives a list that isn't as the last check saw it`;
 }
 
 function register(fn) {
@@ -9866,7 +9967,10 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     if (moved?.same) return { okText: "null", moved, ...chained() };
     const result = unwrapProxy(value);
     // One the call took from the call before it in the expression is only passed on.
-    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) noteListGiven(result);
+    if (Array.isArray(result) && result !== ownedObj && !Object.isFrozen(result)) {
+      noteListGiven(result);
+      noteListOfCall(fn, args, result);
+    }
     // Text that isn't well formed goes on to the encoder, which refuses it.
     if (stays && typeof result === "string" && wellFormed(result)) return { value: result };
     // A list or object the call made and nothing has held: no encoding has covered it (Brrrty
@@ -11510,6 +11614,14 @@ async function handle(req) {
         configChecked = new Set(req.checked);
         for (const handle of configCalled) noteConfigCall(handle);
       }
+      if (Array.isArray(req.lists)) {
+        listsChecked = new Map();
+        for (const seen of req.lists) {
+          const [call, holds] = seen.split(" ");
+          if (!listsChecked.has(call)) listsChecked.set(call, new Set());
+          listsChecked.get(call).add(holds);
+        }
+      }
       setupRuns.clear();
       // The data files are loaded: from here on the clock marks a call.
       clockPhase = "calls";
@@ -11716,14 +11828,18 @@ async function handle(req) {
     case "returnedChanged":
       return returnedChanged();
     case "keptListsChange": {
+      const lists = listsOfCalls();
       const unchecked = needsCheckFor();
       // The pages' calls are over: what the `eleventy.after` handlers run is no page's.
       configChecked = null;
       uncheckedCall = null;
+      listsChecked = null;
+      otherList = null;
       return {
         ok: keptListChanged() || withUnsteadyLists(req.renders).length > 0,
         unchecked,
         called: [...configCalled],
+        lists,
       };
     }
     case "pageSet":
@@ -12275,7 +12391,7 @@ function finishRequest(req, run, reply) {
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();
-  else if (uncheckedCall !== null && calling) reply.unchecked = needsCheckFor();
+  else if ((uncheckedCall !== null || otherList !== null) && calling) reply.unchecked = needsCheckFor();
   const { lost, onto } = s;
   s.lost = null;
   s.onto = null;

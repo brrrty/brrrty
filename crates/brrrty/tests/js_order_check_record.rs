@@ -1395,7 +1395,9 @@ module.exports = (c) => {
 };
 ";
     let page = |title: &str, body: &str| {
-        format!("---\ntitle: {title}\n---\n{body} {{% for w in title | words %}}{{{{ w }}}};{{% endfor %}}\n")
+        format!(
+            "---\ntitle: {title}\n---\n{body} {{% for w in title | words %}}{{{{ w }}}};{{% endfor %}}\n"
+        )
     };
     let pages = [page("one here", "x"), page("two here", "x")];
     let s = keeps_a_list(&[&pages[0], &pages[1]]);
