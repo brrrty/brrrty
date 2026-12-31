@@ -10138,7 +10138,8 @@ function placed({ name, fn }) {
 
 // "the function `money` (src/_data/fmt.js:3:10)".
 function describeFn(fn) {
-  return placed(fnNamed(fn));
+  const of = fn?.brrrtyCollection;
+  return placed(of === undefined ? fnNamed(fn) : { name: `the callback of collection \`${of}\``, fn: fn.brrrtyUserFn });
 }
 
 // Where the place goes in a refusal that leaves it out (`PLACE_MARK` in client.rs).
