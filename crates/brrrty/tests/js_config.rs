@@ -18097,3 +18097,144 @@ fn js_collection_getter_a_later_callback_leaves_alone_builds() {
         );
     }
 }
+
+/// Builds `src/p/A.md` to `D.md` and one page `/out.txt` that prints `body`, with the collections
+/// that `calls` adds.
+fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let g, n = 0;
+  const desc = (l) => l.sort((x, y) => (x.data.title < y.data.title ? 1 : -1));
+  {calls}
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let page = format!("---\npermalink: /out.txt\n---\n{body}");
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", &config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
+            ("src/out.njk", &page),
+        ],
+        &[],
+    );
+    (
+        fs::read_to_string(t.path().join("_site/out.txt")).ok(),
+        text(&o),
+    )
+}
+
+/// What Brrrty reads of a getter must not show on a page: one that reorders its list each time it
+/// is read leaves the list as 11ty has it, for the collection itself and for later ones. Expected
+/// from 11ty 3.1.8 (probe `coll-getter-reads`).
+#[test]
+fn js_collection_getter_that_reorders_its_list_leaves_no_trace_of_brrrtys_reads() {
+    if !has_node() {
+        return;
+    }
+    let posts = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get newest() { return g.reverse(); } }; });
+  c.addCollection("d2", () => g.slice(0, 1));"#;
+    let only = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { get newest() { return g.reverse(); } }; });
+  c.addCollection("d2", () => []);
+  c.addCollection("d3", () => g.slice());"#;
+    for (calls, body, want) in [
+        (posts, "{{ collections.d1.posts | t }}", "ABCD"),
+        (
+            posts,
+            "{{ collections.d1.posts | t }}{{ collections.d1.newest | t }}{{ collections.d1.posts | t }}",
+            "ABCDABCDABCD",
+        ),
+        (only, "{{ collections.d3 | t }}", "ABCD"),
+    ] {
+        let (page, out) = built_with_getters(calls, body);
+        assert_eq!(page.as_deref(), Some(want), "{body}: {out}");
+    }
+}
+
+/// One that moves its list on at each read gives each page something else, by how often pages read
+/// it. The collection is refused, and a later one that has the list gets it as 11ty does.
+#[test]
+fn js_collection_getter_that_moves_its_list_on_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get next() { g.push(g.shift()); return g; } }; });
+  c.addCollection("d2", () => []);
+  c.addCollection("d3", () => g.slice());"#;
+    let (page, out) = built_with_getters(calls, "{{ collections.d3 | t }}");
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
+    let (page, out) = built_with_getters(calls, "{{ collections.d1.posts | t }}");
+    assert_eq!(page, None, "{out}");
+    assert!(
+        out.contains("collection `d1`") && out.contains("reorders a list"),
+        "{out}"
+    );
+}
+
+/// A getter that starts to move a list on after a later callback is refused then, and the
+/// collections after that are made as ever.
+#[test]
+fn js_collection_getter_that_starts_to_move_a_list_is_refused_then() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get next() { if (n) g.push(g.shift()); return g; } }; });
+  c.addCollection("d2", () => { n = 5; return []; });
+  c.addCollection("d3", () => g.slice());"#;
+    let (page, out) = built_with_getters(calls, "{{ collections.d3 | t }}");
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
+    let (page, out) = built_with_getters(calls, "{{ collections.d1.posts | t }}");
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+}
+
+/// What a getter gives is sent again whatever kind of value it is: there is none the encoder takes
+/// and the watcher can't compare. Expected from 11ty 3.1.8 (probe `coll-getter-reads`).
+#[test]
+fn js_collection_getter_that_gives_a_map_shows_a_later_sort() {
+    if !has_node() {
+        return;
+    }
+    for (first, body) in [
+        (
+            "{ get m() { return new Map(g.map((p) => [p.data.title, 1])); } }",
+            "{% for k, v in collections.d1.m %}{{ k }}{% endfor %}",
+        ),
+        (
+            "{ in: { get m() { return [new Map(g.map((p) => [p.data.title, 1]))]; } } }",
+            "{% for k, v in collections.d1.in.m[0] %}{{ k }}{% endfor %}",
+        ),
+        (
+            "{ get s() { return { toString: undefined, all: g.map((p) => p.data.title).join('') }; } }",
+            "{{ collections.d1.s.all }}",
+        ),
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ desc(g); return []; }});"#
+        );
+        let (page, out) = built_with_getters(&calls, body);
+        assert_eq!(page.as_deref(), Some("DCBA"), "{first}: {out}");
+    }
+}
+
+/// The same for a callback that then fails, which has no result to send a `Map` again with.
+#[test]
+fn js_collection_map_a_getter_gives_is_not_shown_as_it_was_after_a_failure() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { get m() { return new Map([[n, 1]]); } }; });
+  c.addCollection("d2", () => { n = 5; throw new Error("no"); });"#;
+    let (page, out) = built_with_getters(
+        calls,
+        "{% for k, v in collections.d1.m %}{{ k }}{% endfor %}",
+    );
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+}
