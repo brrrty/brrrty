@@ -1437,6 +1437,10 @@ impl Worker {
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
             .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
+            .env(
+                "BRRRTY_ELEVENTY_FILTERS",
+                brrrty_js::eleventy_version(root).filter_names().join(" "),
+            )
             .stdin(Stdio::piped());
         if brrrty_js::eleventy_version(root).disables_indented_code() {
             cmd.env_remove("BRRRTY_MARKDOWN_INDENTED_CODE");
@@ -2897,6 +2901,10 @@ impl Worker {
                 match content {
                     Contents::Text(content) => {
                         text.push_str(",\"content\":");
+                        crate::wire::string(&mut text, content);
+                    }
+                    Contents::File(content) => {
+                        text.push_str(",\"file\":true,\"content\":");
                         crate::wire::string(&mut text, content);
                     }
                     Contents::Undefined => {}
@@ -4607,6 +4615,10 @@ impl JsRuntime for Worker {
             crate::wire::string(t, &file.to_string_lossy());
             // The replay check's workers are to find what this one compiled.
             let _ = write!(t, ",\"keep\":{}", self.boot.is_some());
+            // Not when Node starts: it may start before the build knows this (see [`Waiting`]). The
+            // replay check's workers are sent this same request.
+            let keeps_state = brrrty_js::serial::keeps_state(&self.root);
+            let _ = write!(t, ",\"keepsState\":{keeps_state}");
             let (item, data) = (KEPT_ITEM_KEYS, KEPT_DATA_KEYS);
             let _ = write!(t, ",\"kept\":[{item:?},{data:?}]");
             t.push_str(",\"cli\":{");

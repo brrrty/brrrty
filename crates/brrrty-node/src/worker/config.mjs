@@ -1523,7 +1523,7 @@ function configRecorder() {
   methods.getFilter = (name) => {
     const found = universal("filter")[name] || javascriptFunctions()[name];
     if (found) return found;
-    if (name !== "slugify") return getFilterOf(name);
+    if (name !== "slugify" || !EARLY_BUILT_INS.has(name)) return getFilterOf(name);
     if (builtInSlugify === undefined) {
       let sluggish;
       try {
@@ -2702,7 +2702,7 @@ function configRecorder() {
   // has them. Each is a wrapper that finds Brrrty's own filter when called.
   const elevensFilters = () => {
     const out = Object.create(null);
-    for (const name of ["inputPathToUrl", "slug", "slugify", "url", "log", ...Object.keys(COLLECTION_ITEM_FILTERS), "renderTransforms"]) {
+    for (const name of EARLY_BUILT_INS) {
       const own = builtInWrapper(name);
       // With the I18n plugin, wherever it is added, 11ty's are locale aware, which the wrapper isn't.
       out[name] = typeof COLLECTION_ITEM_FILTERS[name] !== "number"

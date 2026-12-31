@@ -1574,6 +1574,19 @@ impl JsCalls {
         )
     }
 
+    /// Render `content`, the text of `file`, for `renderFile`.
+    pub fn render_file(
+        &self,
+        ext: &str,
+        file: &Path,
+        content: &str,
+        data: &Value,
+        shown: &Path,
+    ) -> Result<Value, Problem> {
+        let content = Contents::File(content);
+        self.render_extension_string(ext, file, content, data, &[], false, shown)
+    }
+
     /// [`Self::render_string`] for a permalink: the extension's `compileOptions.permalink`
     /// function decides how it renders.
     pub fn render_permalink(

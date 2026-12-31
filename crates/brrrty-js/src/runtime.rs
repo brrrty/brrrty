@@ -228,6 +228,8 @@ pub enum LoadTime {
 #[derive(Debug, Clone, Copy)]
 pub enum Contents<'a> {
     Text(&'a str),
+    /// The text of a file that `renderFile` renders: 11ty compiles it anew each time.
+    File(&'a str),
     /// `undefined`: no `permalink`, `null` or `""`.
     Undefined,
     /// `false`: `permalink: false`.
