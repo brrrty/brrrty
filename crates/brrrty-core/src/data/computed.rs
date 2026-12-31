@@ -11,7 +11,7 @@
 //!   `{{ }}` outputs starts with that entry's exact name: LiquidJS's
 //!   `parseForSymbols` takes the text before the first `|`. Reads inside
 //!   tags, in strings, through an index or of a parent object are not seen.
-//!   Nunjucks's (`brrrty_nunjucks::symbols`) sees every variable, extended
+//!   Nunjucks's (`brrrty_nunjucks::Engine::symbols`) sees every variable, extended
 //!   by `.name` steps. The language is the page's preprocessor's, by its
 //!   extension, whatever its `templateEngineOverride`.
 //! - The entries run in the order `dependency-graph` 1.0.0 gives, and a
@@ -94,6 +94,8 @@ enum PageEntry {
 /// A page's data with every computed value set, and where the permalink
 /// put the page.
 pub(crate) struct Applied {
+    /// Keys of the front matter whose value a function wrote into.
+    pub front: Vec<(String, Value)>,
     pub data: IndexMap<String, Value>,
     pub permalink: Permalink,
     /// The functions that read `collections`, to run once they are built.
@@ -242,6 +244,56 @@ pub(crate) struct Added {
     pub step: Option<u32>,
     /// The value is what it put at the end of a list.
     pub list: bool,
+}
+
+/// A key of the page's own data that a computed function wrote into, with its value now.
+struct OwnWrite {
+    key: String,
+    value: Value,
+    /// The write is inside a list, which the front matter shares with the data.
+    listed: bool,
+}
+
+/// Takes what a function wrote into its page's own data off its result (see `followOwn` in the
+/// worker).
+fn take_own_writes(v: &mut Value) -> Vec<OwnWrite> {
+    let Value::Object(o) = v else {
+        return Vec::new();
+    };
+    let (Some(result), Some(Value::Array(list))) = (o.get("brrrty:result"), o.get("brrrty:own"))
+    else {
+        return Vec::new();
+    };
+    let writes = list
+        .iter()
+        .filter_map(|w| match w {
+            Value::Array(w) => match w.as_slice() {
+                [Value::String(key), value, Value::Bool(listed)] => Some(OwnWrite {
+                    key: key.to_string(),
+                    value: value.clone(),
+                    listed: *listed,
+                }),
+                // value-wildcard-ok: the worker sends no other shape.
+                _ => None,
+            },
+            // value-wildcard-ok: the worker sends no other shape.
+            _ => None,
+        })
+        .collect();
+    let result = result.clone();
+    *v = result;
+    writes
+}
+
+/// The computed value `computed` writes inside a list under `key`, after a write under it that wasn't
+/// in one. 11ty's front matter has the write in the list only, and Brrrty has one value for the key.
+fn both_writes(computed: &str, key: &str) -> Problem {
+    Problem::error(
+        codes::JS_DATA_FUNCTION,
+        format!(
+            "the function of computed key `{computed}` changes the data it is given: it writes inside a list in `{key}`, after another write into `{key}` outside a list, and 11ty's `template.frontMatter` then has only the write in the list; Brrrty can't follow that, so return a new value instead"
+        ),
+    )
 }
 
 /// A function's result, without what was written onto pages, which goes to `writes`: `Some` when
@@ -540,6 +592,7 @@ impl Plan {
     pub fn new(
         data: &Data,
         engine: DataEngine,
+        nunjucks: &brrrty_nunjucks::Engine,
         extension: Option<(String, std::path::PathBuf)>,
         shown: &Path,
     ) -> Result<Option<Plan>, Problem> {
@@ -623,7 +676,7 @@ impl Plan {
                     (Some((ext, file)), Some(marked)) => {
                         symbols.extend(marker_reads(ext, file, s, marked, &names, shown))
                     }
-                    _ => symbols.extend(symbols_of(engine, s, name)?),
+                    _ => symbols.extend(symbols_of(engine, nunjucks, s, name)?),
                 }
             }
             reads.push(Some(symbols));
@@ -867,6 +920,9 @@ impl Plan {
             }
         };
         let mut permalink = None;
+        let mut front = Vec::new();
+        // The keys written into outside a list, whose value the front matter doesn't have.
+        let mut unlisted = BTreeSet::new();
         let mut at = 0;
         while at < order.len() {
             let step = &self.leaves[order[at]];
@@ -896,7 +952,13 @@ impl Plan {
                             let gave = Gave::made(value.clone());
                             self.set(&mut data, &mut hiding, &next.path, gave, shown)?;
                         }
-                        None => data.wait_for(&next.path),
+                        None => {
+                            data.wait_for(&next.path);
+                            // It may write into these: only Node has what is in them then.
+                            for key in brrrty_js::traps::own_keys() {
+                                data.wait_for(std::slice::from_ref(&key));
+                            }
+                        }
                     }
                     at += 1;
                     match value {
@@ -924,8 +986,20 @@ impl Plan {
                             },
                             None => e,
                         })?;
-                for ((i, _, _, known), gave) in run.iter().zip(values) {
+                for (n, ((i, _, _, known), mut gave)) in run.iter().zip(values).enumerate() {
                     if known.is_none() {
+                        for write in take_own_writes(&mut gave.value) {
+                            let key = std::slice::from_ref(&write.key);
+                            let made = Gave::made(write.value.clone());
+                            self.set(&mut data, &mut hiding, key, made, shown)?;
+                            if !write.listed {
+                                unlisted.insert(write.key);
+                            } else if unlisted.contains(&write.key) {
+                                return Err(both_writes(&run[n].1, &write.key).with_path(shown));
+                            } else {
+                                front.push((write.key, write.value));
+                            }
+                        }
                         let path = &self.leaves[*i].path;
                         self.set(&mut data, &mut hiding, path, gave, shown)?;
                     }
@@ -1031,6 +1105,7 @@ impl Plan {
         Ok(Applied {
             data,
             permalink,
+            front,
             deferred: deferred
                 .into_iter()
                 .map(|d| AfterCollections {
@@ -1293,12 +1368,18 @@ fn marker_reads(
 }
 
 /// The names a computed value `s` (the entry `name`) reads, as 11ty's
-/// `parseForSymbols` of the page's preprocessor engine finds them.
-fn symbols_of(engine: DataEngine, s: &str, name: &str) -> Result<Vec<String>, Problem> {
+/// `parseForSymbols` of the page's preprocessor engine finds them, `nunjucks`'s with its
+/// shortcodes as tags.
+fn symbols_of(
+    engine: DataEngine,
+    nunjucks: &brrrty_nunjucks::Engine,
+    s: &str,
+    name: &str,
+) -> Result<Vec<String>, Problem> {
     match engine.symbols {
         Some(Lang::Liquid) => Ok(symbols(s)),
         Some(Lang::Nunjucks) => {
-            let found = crate::contain::catch(|| brrrty_nunjucks::symbols(s)).map_err(|why| {
+            let found = crate::contain::catch(|| nunjucks.symbols(s)).map_err(|why| {
                 Problem::error(
                     codes::NUNJUCKS_RENDER,
                     format!("Brrrty's Nunjucks engine crashed reading `eleventyComputed.{name}`: {why}"),

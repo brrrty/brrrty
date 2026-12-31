@@ -79,6 +79,10 @@ function freshState() {
     drops: null,
     // For a computed function that reads the collections, whether it waited.
     computed: null,
+    // The keys of the data that are the running computed function's page's alone (see `followOwn`).
+    mine: null,
+    // The computed key the running function sets (see `noteGivenToPage`).
+    sets: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -10234,6 +10238,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
+    const followedOwn = page !== null && S().mine !== null ? followOwn(page.data, S().mine) : null;
     const failed = callRefusal(fn);
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
@@ -10301,8 +10306,116 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     // Encoding the result read what the function had kept.
     if (S().refusedInCall !== null) return { ...callRefusal(fn), ...chained() };
     if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
-    return { okText: text, value: result, moved, ...chained() };
+    const ownWrites = followedOwn === null ? undefined : JSON.stringify(encodeValue(followedOwn, register));
+    // (A replay runs what the build ran and didn't refuse.)
+    if (page !== null && S().sets !== null && !REPLAY_ROLE) noteGivenToPage(fn, S().sets, result, followedOwn ?? []);
+    return { okText: text, value: result, moved, ownWrites, ...chained() };
   }
+}
+
+// The lists and objects of pages' own front matter that computed functions may write into. They are no
+// values of the site's, with an id or not: a function has only Brrrty's wrappers of them.
+const pagesOwn = new WeakSet();
+
+// Notes those under the keys `mine` of a page's data, before its first function runs: what comes in
+// after that may be the site's.
+function notePagesOwn(data, mine) {
+  const todo = mine.map((k) => ownDescriptor(data, k)?.value);
+  while (todo.length > 0) {
+    const v = todo.pop();
+    if (!isObject(v) || utilTypes.isProxy(v) || pagesOwn.has(v) || sitesOwn.has(v)) continue;
+    pagesOwn.add(v);
+    for (const k of Reflect.ownKeys(v)) todo.push(ownDescriptor(v, k)?.value);
+  }
+}
+
+// What a computed function wrote into objects of its own page's data, where Brrrty can follow it:
+// `[key, value, listed]` for each key written under. 11ty keeps the write in the page's data, so
+// Brrrty puts the key's new value there. Each object written to must be a plain object under one of
+// the `mine` keys, whose values no other page has, and be in the data once, with everything around
+// it: one that is in two places is one object in 11ty and would be two in Brrrty. `listed`: it is reached through a list,
+// which 11ty's merge doesn't copy, so the front matter shows the write too. Null for anything else,
+// with the writes left for `takeWrote` to refuse.
+function followOwn(data, mine) {
+  const st = W();
+  if (!st.wrote || st.writes.size === 0 || (S() !== baseState && (baseState.wrote || baseState.writes.size > 0))) return null;
+  for (const [d, t] of st.touchedDates) if (!Object.is(OriginalDate.prototype.getTime.call(d), t)) return null;
+  for (const map of st.touchedMaps) if (handedMaps.has(map) && !mapIsSame(map)) return null;
+  const targets = st.writes;
+  for (const t of targets) if (!isObject(t) || utilTypes.isProxy(t) || !isPlainObject11ty(t)) return null;
+  // Each target's places: `[key, listed]`.
+  const found = new Map();
+  // Whether each value seen holds a target, and the values come to a second time: a target inside
+  // one of those is in the data twice, though it is met once.
+  const holds = new Map();
+  const again = new Set();
+  let unseen = false;
+  const visit = (v, key, listed) => {
+    // A list or object a function made around the page's data holds Brrrty's wrappers of it.
+    v = unwrapProxy(v);
+    if (!isObject(v)) return false;
+    let is = targets.has(v);
+    if (is) {
+      if (!found.has(v)) found.set(v, []);
+      found.get(v).push([key, listed]);
+    }
+    if (holds.has(v)) {
+      again.add(v);
+      return holds.get(v);
+    }
+    holds.set(v, is);
+    const inside = (x, inList) => {
+      if (visit(x, key, listed || inList)) is = true;
+    };
+    for (const k of Reflect.ownKeys(v)) {
+      const d = ownDescriptor(v, k);
+      if (d === undefined) continue;
+      // What a getter gives isn't known without running it.
+      if ("value" in d) inside(d.value, Array.isArray(v));
+      else unseen = true;
+    }
+    if (utilTypes.isMap(v)) {
+      Map.prototype.forEach.call(v, (x, k) => {
+        inside(k, true);
+        inside(x, true);
+      });
+    } else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => inside(x, true));
+    holds.set(v, is);
+    return is;
+  };
+  for (const k of Object.keys(data)) if (k !== "collections") visit(data[k], k, false);
+  if (unseen) return null;
+  for (const v of again) if (holds.get(v)) return null;
+  const keys = new Map();
+  for (const t of targets) {
+    const at = found.get(t);
+    if (at === undefined || at.length !== 1) return null;
+    const [key, listed] = at[0];
+    if (!mine.has(key) || (keys.has(key) && keys.get(key) !== listed)) return null;
+    keys.set(key, listed);
+  }
+  // Only what crosses as it is, and all of it is sent again: nothing by the id of its old value.
+  const all = [];
+  const plain = (v, inside) => {
+    if (v === null || v === undefined || typeof v === "string" || typeof v === "number" || typeof v === "boolean") return true;
+    if (typeof v !== "object" || utilTypes.isProxy(v)) return false;
+    if (isDateValue(v)) return true;
+    if (inside.has(v) || (!Array.isArray(v) && !isPlainObject11ty(v))) return false;
+    inside.add(v);
+    all.push(v);
+    const ok = Reflect.ownKeys(v).every((k) => {
+      if (Array.isArray(v) && k === "length") return true;
+      const d = ownDescriptor(v, k);
+      return typeof k === "string" && d.enumerable && "value" in d && plain(d.value, inside);
+    });
+    inside.delete(v);
+    return ok;
+  };
+  if (![...keys.keys()].every((k) => plain(data[k], new Set()))) return null;
+  for (const v of all) idOf.delete(v);
+  st.wrote = false;
+  st.writes = new Set();
+  return [...keys].map(([k, listed]) => [k, data[k], listed]);
 }
 
 // The last large value each computed function gave (see `givenValues`).
@@ -11255,29 +11368,49 @@ function compareGiven(given) {
   return changed;
 }
 
-// --- What computed functions returned, to see it change later. ---
+// --- What computed functions gave their pages, to see it change later. ---
 //
-// 11ty holds the object a computed function returned, and renders after all of them have run. Brrrty
-// has what it held when the call ended. So the worker keeps what that was, and compares once the
-// build's calls and renders are over (`returnedChanged`). Which pages show the key, Brrrty tells.
+// 11ty holds the object a computed function returned or wrote into the page's data, and renders
+// after all of them have run. Brrrty has what it held when the call ended. So the worker keeps what
+// that was, and compares once the build's calls and renders are over (`returnedChanged`). Which
+// pages show the key, Brrrty tells.
 
-// What counts is what each return gave a page, so that is what is kept: for each list or object, what
-// it held when each key's function returned it. It is held on to until then, as 11ty does: the
+// What counts is what each call gave a page, so that is what is kept: for each list or object, what
+// it held when it was given, by the key it is under. It is held on to until then, as 11ty does: the
 // site may change a value and then let go of it.
 //
-// Only the value and what it holds directly are looked at: all of a large value, on every page,
-// nearly doubled the worker's time.
+// Of a returned value, only it and what it holds directly are looked at: all of a large value, on
+// every page, nearly doubled the worker's time. A key written into is sent whole, so all of it is.
 let returned = new Map();
 // The keys that are known to have changed, by the function. Nothing more is noted for them.
 let returnedMoved = new Map();
 
-function noteReturned(key, fn, value) {
-  if (returnedMoved.has(key) || !mayBeKept(value)) return;
-  for (const x of noteOneReturned(key, fn, value)) if (mayBeKept(x)) noteOneReturned(key, fn, x);
+// Notes all that a call of the computed function `fn` gives its page: `result`, for the key `set`,
+// and the keys it wrote into (`written`, see `followOwn`). The one place for it, in the step the
+// values are encoded in, so that nothing gets into a page without it.
+function noteGivenToPage(fn, set, result, written) {
+  noteUnder(set, fn, result, 1);
+  for (const [key, value] of written) noteUnder(key, fn, value, Infinity);
 }
 
-// Notes that `key` returned `o`, and what that holds, which it gives.
-function noteOneReturned(key, fn, o) {
+// Notes the site's own lists and objects in `value`, down to `depth` levels inside it.
+function noteUnder(key, fn, value, depth) {
+  const met = new Set();
+  let level = [value];
+  for (let d = 0; d <= depth && level.length > 0; d++) {
+    const next = [];
+    for (const o of level) {
+      if (returnedMoved.has(key)) return;
+      if (!mayBeKept(o) || met.has(o)) continue;
+      met.add(o);
+      for (const x of pagesOwn.has(o) ? look(o).held : noteOneGiven(key, fn, o)) next.push(x);
+    }
+    level = next;
+  }
+}
+
+// Notes that the page was given `o` under `key`, and what that holds, which it gives.
+function noteOneGiven(key, fn, o) {
   let gave = returned.get(o);
   if (gave === undefined) returned.set(o, (gave = new Map()));
   const before = gave.get(key);
@@ -11294,14 +11427,14 @@ function noteOneReturned(key, fn, o) {
   return now.held;
 }
 
-// Each computed key whose value changed since its function returned it, with why that refuses.
+// Each computed key whose value changed since a function gave it, with why that refuses.
 function returnedChanged() {
   for (const [o, gave] of returned) {
     for (const [key, { kind, held, fn }] of gave) {
       if (!returnedMoved.has(key) && !stillHolds({ o, kind }, held)) returnedMoved.set(key, fn);
     }
   }
-  const why = (fn) => `${describeFn(fn)}, a computed function, returns a list or object that the config keeps and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so return a copy instead (\`[...list]\`)`;
+  const why = (fn) => `${describeFn(fn)}, a computed function, gives its page a list or object that the config keeps, and changes it later: 11ty's pages show what is in it when they render, which Brrrty can't follow, so give it a copy instead (\`[...list]\`)`;
   const changed = [...returnedMoved].map(([key, fn]) => [key, why(fn)]);
   returned = new Map();
   returnedMoved = new Map();
@@ -11466,10 +11599,18 @@ function pageCall(req, follower = null, send = null, group = null) {
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false, late: req.late, returned: false, steps: null, group, readLate: false, foundDone: false };
   state.computed = computed;
+  state.mine = follower === null && typeof req.set === "string" && req.mine !== undefined ? new Set(req.mine) : null;
+  if (req.mine !== undefined && !p.ownNoted) {
+    notePagesOwn(p.data, req.mine);
+    p.ownNoted = true;
+  }
+  state.sets = typeof req.set === "string" ? req.set : null;
   if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
     state.follower = null;
     state.computed = null;
+    state.mine = null;
+    state.sets = null;
     if (computed?.steps) computed.steps.done = true;
     if (adds) follower.close();
   };
@@ -11543,8 +11684,7 @@ function pageCalled(req, p, fn, adds, follower, without, r) {
     setOnPage(p, req.set, r.value);
     if (isObject(r.value)) noteGave(p.data, req.set, r.value);
   }
-  // (A replay runs what the build ran and didn't refuse.)
-  if (typeof req.set === "string" && !REPLAY_ROLE) noteReturned(req.set, fn, r.value);
+  if (r.ownWrites !== undefined) return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:own",${r.ownWrites}]]}` };
   if (writes === null) return { okText: r.okText, kept };
   return { kept, okText: `{"$o":[["brrrty:result",${r.okText}],["brrrty:writes",${JSON.stringify(encodeValue(writes, register))}]]}` };
 }
