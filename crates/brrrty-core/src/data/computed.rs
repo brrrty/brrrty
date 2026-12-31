@@ -1267,7 +1267,8 @@ impl Plan {
     }
 }
 
-/// `lodash.get(data, path)`, or `None` where it gives `undefined`.
+/// `lodash.get(data, path)`, or `None` where it gives `undefined`: for computed data here, and for
+/// comparing what a pagination's pages made of an array they share.
 pub(crate) fn lodash_get(data: &Data, path: &[String]) -> Option<Value> {
     let (first, rest) = path.split_first()?;
     let mut v = data.get(first.as_str())?.clone();
