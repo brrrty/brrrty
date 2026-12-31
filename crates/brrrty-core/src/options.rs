@@ -441,13 +441,54 @@ pub struct CustomExtension {
     pub reads_text: bool,
 }
 
-impl CustomExtension {
-    /// Whether a file name (any case) is a file of this extension: it ends in `.<name>` with
-    /// something before the dot.
-    pub fn matches(&self, file_name: &str) -> bool {
-        let lower = file_name.to_lowercase();
-        lower.len() > self.name.len() + 1 && lower.ends_with(&format!(".{}", self.name))
-    }
+impl CustomExtension {}
+
+/// The extensions 11ty's own engines have, the first entries of its extension table.
+const BUILT_IN_EXTENSIONS: [&str; 7] = [
+    "md", "html", "njk", "liquid", "11ty.js", "11ty.cjs", "11ty.mjs",
+];
+
+/// The extensions that end `name`, in the order of 11ty's `EleventyExtensionMap` table: the
+/// built-in ones, then `custom` (the config's `addExtension` names, in the order added). One
+/// ends a name when there is a dot and something else before it. Compared as given: lowercase
+/// `name` to find an engine, as 11ty does, but not to take the extension off.
+///
+/// Every question about which extension a file has goes through here, so a name that ends in
+/// two of them (`a.amp.html`, `a.mod.css`) gets one answer.
+fn extensions_of<'a>(
+    name: &str,
+    custom: impl IntoIterator<Item = &'a str>,
+) -> impl Iterator<Item = &'a str> {
+    BUILT_IN_EXTENSIONS
+        .into_iter()
+        .chain(custom)
+        .filter(move |ext| {
+            name.strip_suffix(ext)
+                .and_then(|s| s.strip_suffix('.'))
+                .is_some_and(|s| !s.is_empty())
+        })
+}
+
+/// The first of [`extensions_of`]: what 11ty's `getExtensionEntry` and
+/// `removeTemplateExtension` take.
+pub(crate) fn first_extension<'a>(
+    name: &str,
+    custom: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    extensions_of(name, custom).next()
+}
+
+/// The `addExtension` entry 11ty uses for the file `file_name` (any case): `None` when a
+/// built-in extension comes before every one of the config's.
+pub(crate) fn custom_entry<'a>(
+    file_name: &str,
+    custom: &'a [CustomExtension],
+) -> Option<&'a CustomExtension> {
+    let ext = first_extension(
+        &file_name.to_lowercase(),
+        custom.iter().map(|c| c.name.as_str()),
+    )?;
+    custom.iter().find(|c| c.name == ext)
 }
 
 impl ConfigOptions {
@@ -461,13 +502,21 @@ impl ConfigOptions {
         self.use_gitignore.unwrap_or(true)
     }
 
-    /// The custom extension a file at `rel` has, when it is one of the template formats.
+    /// The custom extension whose engine the template at `rel` has, when it is a template.
     pub fn custom_extension(&self, rel: &Path) -> Option<&CustomExtension> {
-        let name = rel.file_name()?.to_string_lossy().to_lowercase();
-        self.custom_extensions
-            .iter()
-            .find(|c| c.matches(&name))
-            .filter(|c| self.has_format(&c.name))
+        let name = rel.file_name()?.to_string_lossy();
+        custom_entry(&name, &self.custom_extensions).filter(|_| self.has_format_for(&name))
+    }
+
+    /// Whether some extension that ends `file_name` (any case) is a template format, as 11ty's
+    /// `getKey` skips those that aren't. The engine is still the first one's: with only
+    /// `amp.html` listed, `a.amp.html` is a template, of the `html` engine.
+    pub(crate) fn has_format_for(&self, file_name: &str) -> bool {
+        let custom = self.custom_extensions.iter().map(|c| c.name.as_str());
+        extensions_of(&file_name.to_lowercase(), custom).any(|ext| {
+            // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
+            self.has_format(ext) || (ext.starts_with("11ty.") && self.has_format("11ty.js"))
+        })
     }
 
     /// The includes folder, relative to the input folder.

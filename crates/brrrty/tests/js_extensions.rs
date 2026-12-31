@@ -2523,3 +2523,133 @@ fn a_filter_named_render_leaves_an_extensions_render_alone() {
     assert_eq!(page("a"), "HELLO defaultRenderer");
     assert_eq!(page("b"), "the filter&#39;s");
 }
+
+/// A name that ends in two known extensions takes the first in 11ty's table: the built-in
+/// formats, then the config's in the order it added them. So `a.amp.html` is an `html` file,
+/// which never reaches `amp.html`'s `compile`, and only `.html` comes off its name. Expected
+/// from 11ty 3.1.8.
+#[test]
+fn a_built_in_extension_comes_before_a_config_one_that_ends_in_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addTemplateFormats("amp.html");
+  c.addExtension("amp.html", { outputFileExtension: "html", compile: (s) => (data) => "CUSTOM " + (data.from ?? "none") });
+};
+"#,
+        ),
+        (
+            "src/a.amp.html",
+            "---\npermalink: out.txt\n---\nBUILTIN {{ from }}",
+        ),
+        ("src/a.json", r#"{"from":"a.json"}"#),
+        ("src/a.amp.json", r#"{"from":"a.amp.json"}"#),
+        (
+            "src/p.amp.html",
+            "{{ page.fileSlug }} {{ page.filePathStem }} {{ page.url }}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("out.txt")).unwrap(),
+        "BUILTIN a.amp.json"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("p.amp/index.html")).unwrap(),
+        "p.amp /p.amp /p.amp/"
+    );
+}
+
+/// An extension that isn't a template format still comes first in the table: `mod.css` makes
+/// `a.mod.css` a template, and `css`, added before it, compiles it. Expected from 11ty 3.1.8.
+#[test]
+fn an_extension_outside_the_formats_still_compiles_a_longer_one_that_is_listed() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addTemplateFormats("mod.css");
+  c.addExtension("css", { outputFileExtension: "css", compile: (s) => () => "CSS" });
+  c.addExtension("mod.css", { outputFileExtension: "css", compile: (s) => (data) => "MOD " + (data.from ?? "none") });
+};
+"#,
+        ),
+        ("src/a.mod.css", "---\npermalink: out.txt\n---\nX\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "CSS"
+    );
+}
+
+/// `page.md` ends in `md`, which comes first: its `compile` is never called. The name loses
+/// an extension only in that extension's own case. Expected from 11ty 3.1.8.
+#[test]
+fn markdown_comes_before_a_config_extension_that_ends_in_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addTemplateFormats("page.md");
+  c.addExtension("page.md", { compile: (s) => () => "PAGE " + s });
+};
+"#,
+        ),
+        ("src/a.Page.md", "x\n"),
+        ("src/b.page.md", "y\n"),
+        ("src/c.page.MD", "z\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, body) in [
+        ("a.Page", "<p>x</p>\n"),
+        ("b.page", "<p>y</p>\n"),
+        ("c.page.MD", "<p>z</p>\n"),
+    ] {
+        let file = t.path().join("_site").join(out).join("index.html");
+        assert_eq!(fs::read_to_string(file).unwrap(), body, "{out}");
+    }
+}
+
+/// With only `amp.html` listed, `p.amp.html` is a template, of the `html` engine all the same,
+/// and `q.html` is none. Expected from 11ty 3.1.8.
+#[test]
+fn a_listed_config_extension_makes_a_template_of_the_built_in_engine() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.setTemplateFormats("amp.html,liquid");
+  c.addExtension("amp.html", { outputFileExtension: "xml", compile: () => () => "AMP" });
+};
+"#,
+        ),
+        ("src/p.amp.html", "{{ page.url }}"),
+        ("src/q.html", "Q"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("p.amp/index.html")).unwrap(),
+        "/p.amp/"
+    );
+    assert!(!out.join("q").exists());
+}

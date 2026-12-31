@@ -33,6 +33,7 @@ use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
+use crate::options::{CustomExtension, custom_entry};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::page_reads::PageReads;
@@ -1648,10 +1649,7 @@ fn load(shared: &Shared<'_>, rel: &Path) -> Loaded {
 /// Whether the page at `rel` uses layouts at all: an extension with `useLayouts: false`
 /// never looks one up. Every layout lookup goes through `layout_chain`, which takes this.
 fn page_uses_layouts(shared: &Shared<'_>, rel: &Path) -> bool {
-    !shared
-        .custom_extensions
-        .iter()
-        .any(|c| !c.use_layouts && rel_has_extension(rel, &c.name))
+    custom_of(shared, rel).is_none_or(|c| c.use_layouts)
 }
 
 /// The layout chain `layout` names, for the page at `shown`; empty when the page
@@ -1794,32 +1792,22 @@ fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBu
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
 /// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
 fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
-    shared
-        .custom_extensions
-        .iter()
-        .find(|c| rel_has_extension(rel, &c.name))
-        .map_or("html", |c| c.output.as_str())
+    custom_of(shared, rel).map_or("html", |c| c.output.as_str())
 }
 
 /// The file of the template at `rel` when its custom extension's `compileOptions.permalink` is a
 /// function: its permalinks render in Node.
 fn permalink_hook(shared: &Shared<'_>, rel: &Path) -> Option<PathBuf> {
-    shared
-        .custom_extensions
-        .iter()
-        .find(|c| rel_has_extension(rel, &c.name))
-        .filter(|c| c.permalink_fn)?;
+    custom_of(shared, rel).filter(|c| c.permalink_fn)?;
     let full = shared.input.join(rel);
     Some(full.canonicalize().unwrap_or(full))
 }
 
-/// The name of the custom extension (`addExtension`) of the template at `rel`, if it has one.
-fn custom_ext_name<'a>(shared: &'a Shared<'_>, rel: &Path) -> Option<&'a str> {
-    shared
-        .custom_extensions
-        .iter()
-        .find(|c| rel_has_extension(rel, &c.name))
-        .map(|c| c.name.as_str())
+/// The custom extension (`addExtension`) of the template or layout at `rel`, if it has one
+/// ([`custom_entry`]).
+fn custom_of<'a>(shared: &'a Shared<'_>, rel: &Path) -> Option<&'a CustomExtension> {
+    let name = rel.file_name()?.to_string_lossy();
+    custom_entry(&name, shared.custom_extensions)
 }
 
 /// A page's date: a moment, or the Invalid Date an `addDateParsing` callback (or the page's data)
@@ -1858,7 +1846,7 @@ fn add_page_keys(
     rel: &Path,
     syntax: &str,
     output_ext: &str,
-    custom: Option<&str>,
+    custom: &[CustomExtension],
     date: Option<PageDate>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
@@ -2111,12 +2099,7 @@ fn load_page_inner(
     let loaded_in_node = js.is_some();
     // With an override 11ty renders a custom extension's file as the text it is, with the
     // override's engine: the extension's `compile` never runs.
-    let custom = js.and_then(|_| {
-        shared
-            .custom_extensions
-            .iter()
-            .find(|c| rel_has_extension(rel, &c.name))
-    });
+    let custom = js.and_then(|_| custom_of(shared, rel));
     let custom_text = match (custom, over) {
         (Some(c), Some(over)) => {
             check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
@@ -2190,7 +2173,7 @@ fn load_page_inner(
             rel,
             &syntax,
             page_output_ext(shared, rel),
-            custom_ext_name(shared, rel),
+            shared.custom_extensions,
             None,
         )));
         let given = data.get("date");
@@ -2320,7 +2303,7 @@ fn load_page_inner(
                 rel,
                 &syntax,
                 page_output_ext(shared, rel),
-                custom_ext_name(shared, rel),
+                shared.custom_extensions,
                 Some(date_ms),
             );
             let given_page = Value::Object(Arc::new(given_page));
@@ -2400,7 +2383,7 @@ fn load_page_inner(
         rel,
         &syntax,
         page_output_ext(shared, rel),
-        custom_ext_name(shared, rel),
+        shared.custom_extensions,
         Some(date),
     );
     // A JavaScript template's `rawInput` is 11ty's instance object: a
@@ -2415,12 +2398,7 @@ fn load_page_inner(
     // 11ty renders a computed string with the page's own engine: the extension's `compile`.
     let extension = js
         .is_some()
-        .then(|| {
-            shared
-                .custom_extensions
-                .iter()
-                .find(|c| rel_has_extension(rel, &c.name))
-        })
+        .then(|| custom_of(shared, rel))
         .flatten()
         .map(|c| {
             let full = shared.input.join(rel);
@@ -2489,7 +2467,8 @@ fn load_page_inner(
         traps: &traps,
         collections: None,
         output_ext: Some(page_output_ext(shared, rel)).filter(|o| *o != "html"),
-        custom: custom_ext_name(shared, rel),
+        custom: custom_of(shared, rel).map(|c| c.name.as_str()),
+        added: shared.custom_extensions,
         hook: permalink_hook(shared, rel),
         pre: pre_ext.clone(),
         extensions: shared.extensions,
@@ -3177,6 +3156,7 @@ impl Deferred {
             collections: Some(&collections),
             output_ext: self.output_ext.as_deref(),
             custom: self.custom.as_deref(),
+            added: shared.custom_extensions,
             hook: permalink_hook(shared, &self.rel),
             pre: self.pre.clone(),
             extensions: shared.extensions,
@@ -7386,9 +7366,8 @@ fn build_once(
             {
                 let (what, func) = if opts
                     .config
-                    .custom_extensions
-                    .iter()
-                    .any(|c| rel_has_extension(&prepared[i].source.input_path, &c.name))
+                    .custom_extension(&prepared[i].source.input_path)
+                    .is_some()
                 {
                     ("custom template's", "compile")
                 } else {
@@ -7414,12 +7393,7 @@ fn build_once(
                 // A custom template whose `compile` returned `undefined` is skipped on
                 // purpose (the documented way to leave Sass partials out): no warning.
                 let input_path = &prepared[i].source.input_path;
-                if opts
-                    .config
-                    .custom_extensions
-                    .iter()
-                    .any(|c| rel_has_extension(input_path, &c.name))
-                {
+                if opts.config.custom_extension(input_path).is_some() {
                     return Err(Refused::Empty(i, None));
                 }
                 let p = Problem::warning(
@@ -8815,15 +8789,6 @@ fn js_kind(v: &Value) -> String {
         Value::String(_) => "a string".to_string(),
         Value::Undefined => "`undefined`".to_string(),
     }
-}
-
-/// Whether the file at `rel` ends in `.<ext>` (`ext` lowercase), in any case.
-fn rel_has_extension(rel: &Path, ext: &str) -> bool {
-    rel.file_name().is_some_and(|n| {
-        n.to_string_lossy()
-            .to_lowercase()
-            .ends_with(&format!(".{ext}"))
-    })
 }
 
 /// How a refusal names a JavaScript template 11ty adds when it has loaded.

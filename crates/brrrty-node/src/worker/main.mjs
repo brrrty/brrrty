@@ -9456,16 +9456,45 @@ function withBundleShortcodes(fns) {
   return fns;
 }
 
-function collectionItemFilter(modifier, { inst }) {
-  return function (collection, page) {
+function collectionItemFilter(modifier, who) {
+  const { inst } = who;
+  return function (collection, page, langCode) {
     const ctx = this || {};
     if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
-    const at = collectionItemIndex(collection, page || ctx.page);
-    if (modifier === null) return at;
-    if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
-      return collection[at + modifier];
-    }
+    if (modifier === null) return collectionItemIndex(collection, page || ctx.page);
+    if (i18nAdded) return localeCollectionItem(ctx, who, collection, page, langCode, modifier);
+    return collectionItem(collection, page || ctx.page, modifier);
   };
+}
+
+function collectionItem(collection, page, modifier) {
+  const at = collectionItemIndex(collection, page);
+  if (at !== undefined && collection?.length && at + modifier >= 0 && at + modifier < collection.length) {
+    return collection[at + modifier];
+  }
+}
+
+// 11ty's `getCollectionItem` filters with the I18n plugin (src/Filters/GetLocaleCollectionItem.js,
+// MIT, see NOTICE): the neighbour is found from the default language's page, then localized and
+// looked up in `collections.all` of the `this` it is called on, not in the collection given. A
+// JavaScript template's `this` has none, so 11ty finds nothing there. `locale_page` is Brrrty's,
+// which reads the content map.
+function localeCollectionItem(self, who, collection, pageOverride, langCode, modifier) {
+  const lang = langCode || self.page.lang;
+  if (!lang) return collectionItem(collection, pageOverride || self.page, modifier);
+  const localePage = (page, to) => {
+    const { url, inputPath, filePathStem } = page;
+    return askFilter("locale_page", [{ url, inputPath, filePathStem }, to], callerPage(self, who));
+  };
+  const own = pageOverride || self.page;
+  const root = localePage(own);
+  // Unresolved is the page itself, whose `outputPath` also tells paginated pages apart.
+  const item = collectionItem(collection, "__locale_page_resolved" in root ? root : own, modifier);
+  if (!item) return;
+  const local = localePage(item.data.page, lang);
+  if (!("__locale_page_resolved" in local)) return item;
+  const all = self.collections?.all || self.ctx?.collections?.all || self.context?.environments?.collections?.all || [];
+  return collectionItem(all, local, 0);
 }
 
 // 11ty's `getCollectionItem` filters (src/Filters/GetCollectionItem.js,

@@ -10,6 +10,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
 
 use crate::frontmatter::Data;
+use crate::options::{CustomExtension, first_extension};
 use crate::problem::{Problem, codes};
 
 /// A template file with its front matter parsed.
@@ -32,8 +33,9 @@ static PATH_DATE: LazyLock<Regex> =
 /// The file name `name` without its template extension, as 11ty's `removeTemplateExtension`.
 ///
 /// It takes and returns the real name, so a name that isn't valid UTF-8 can't turn into an
-/// empty one: callers that need text convert the result (lossily) themselves.
-pub(crate) fn stem<'a>(name: &'a OsStr, custom: Option<&str>) -> &'a OsStr {
+/// empty one: callers that need text convert the result (lossily) themselves. `custom` are the
+/// config's `addExtension` entries, in the order added.
+pub(crate) fn stem<'a>(name: &'a OsStr, custom: &[CustomExtension]) -> &'a OsStr {
     let text = name.to_string_lossy();
     let Some(ext) = template_extension(&text, custom) else {
         return name;
@@ -42,28 +44,19 @@ pub(crate) fn stem<'a>(name: &'a OsStr, custom: Option<&str>) -> &'a OsStr {
     (0..=ext.matches('.').count()).fold(name, |n, _| Path::new(n).file_stem().unwrap_or(n))
 }
 
-/// The template extension that comes off `name` (without its dot): only in the format's own
-/// case, so `UP.MD` and `c.11TY.js` stay whole (the engine is still found in any case).
-/// `11ty.js` (and `.cjs`, `.mjs`) whole, else a custom extension (`addExtension`) whole, dots
-/// and all, else the last extension.
-fn template_extension<'a>(name: &'a str, custom: Option<&'a str>) -> Option<&'a str> {
-    let ends = |ext: &&str| {
-        name.strip_suffix(*ext)
-            .and_then(|s| s.strip_suffix('.'))
-            .is_some_and(|s| !s.is_empty())
-    };
-    if let Some(ext) = ["11ty.js", "11ty.cjs", "11ty.mjs"].into_iter().find(ends) {
-        return Some(ext);
-    }
-    if without_js_extension(name).is_some() {
-        return None;
-    }
-    // A custom extension: `a.11ty.jsx` is `a`.
-    if custom.is_some() {
-        return custom.filter(ends);
-    }
-    let (_, last) = name.rsplit_once('.')?;
-    Some(last).filter(|e| !e.bytes().any(|b| b.is_ascii_uppercase()) && ends(e))
+/// The template extension that comes off `name` (without its dot): the first in 11ty's table
+/// that ends it ([`first_extension`]), and only in the table's own case, so `UP.MD` and
+/// `c.11TY.js` stay whole (the engine is still found in any case). `webc`, which isn't in
+/// `custom`, comes off too.
+fn template_extension<'a>(name: &'a str, custom: &'a [CustomExtension]) -> Option<&'a str> {
+    let custom = custom.iter().map(|c| c.name.as_str());
+    first_extension(name, custom.chain(["webc"])).or_else(|| {
+        // A file named just `.11ty.js` (nothing before the extension) loses `.js`.
+        [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
+            .contains(&name)
+            .then(|| name.rsplit('.').next())
+            .flatten()
+    })
 }
 
 /// `name` without `.11ty.js`, `.11ty.cjs` or `.11ty.mjs` (in any case),
@@ -90,11 +83,11 @@ fn strip_date(name: &str) -> &str {
 /// `YYYY-MM-DD-` removed, or the parent folder name (same strip) for `index.*` files
 /// (`""` at the input root).
 pub fn file_slug(rel_to_input: &Path) -> String {
-    file_slug_of(rel_to_input, None)
+    file_slug_of(rel_to_input, &[])
 }
 
-/// [`file_slug`] of a file of the custom extension `custom`, if it is one.
-pub fn file_slug_of(rel_to_input: &Path, custom: Option<&str>) -> String {
+/// [`file_slug`] under a config that added the extensions `custom`.
+pub fn file_slug_of(rel_to_input: &Path, custom: &[CustomExtension]) -> String {
     let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
     let stem = strip_date(&stem);
     if stem == "index" {
@@ -112,11 +105,11 @@ pub fn file_slug_of(rel_to_input: &Path, custom: Option<&str>) -> String {
 /// extension, with the file name's date prefix removed as in [`file_slug`]
 /// (but `index` kept).
 pub fn file_path_stem(rel_to_input: &Path) -> String {
-    file_path_stem_of(rel_to_input, None)
+    file_path_stem_of(rel_to_input, &[])
 }
 
-/// [`file_path_stem`] of a file of the custom extension `custom`, if it is one.
-pub fn file_path_stem_of(rel_to_input: &Path, custom: Option<&str>) -> String {
+/// [`file_path_stem`] under a config that added the extensions `custom`.
+pub fn file_path_stem_of(rel_to_input: &Path, custom: &[CustomExtension]) -> String {
     let mut parts: Vec<String> = rel_to_input
         .parent()
         .into_iter()

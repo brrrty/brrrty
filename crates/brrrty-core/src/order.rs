@@ -69,7 +69,7 @@ use rayon::prelude::*;
 
 use brrrty_js::runtime::LoadTime;
 
-use crate::options::CustomExtension;
+use crate::options::{CustomExtension, custom_entry, first_extension};
 
 /// The engine 11ty loads for a template or layout file. Pages and layouts with an equal
 /// engine share its promise (`TemplateEngineManager.engineCache`), so this is worked out in
@@ -91,29 +91,25 @@ pub(crate) enum OrderEngine {
 }
 
 impl OrderEngine {
-    /// The engine of the file `name`, as 11ty's `EleventyExtensionMap.getExtensionEntry`
-    /// finds it: the first extension that ends the name, the built-in ones first, then the
-    /// config's in the order it added them (so `a.mod.css` is a `css` file when `css` was
-    /// added before `mod.css`).
+    /// The engine of the file `name`, by [`first_extension`] (so `a.mod.css` is a `css`
+    /// file when `css` was added before `mod.css`).
     pub fn of(name: &str, custom: &[CustomExtension]) -> OrderEngine {
         let name = name.to_lowercase();
-        let ends = |ext: &str| name.strip_suffix(ext).is_some_and(|n| n.ends_with('.'));
-        let built_in = [
-            ("md", OrderEngine::Markdown),
-            ("html", OrderEngine::Html),
-            ("njk", OrderEngine::Nunjucks),
-            ("liquid", OrderEngine::Liquid),
-            ("11ty.js", OrderEngine::JavaScript),
-            ("11ty.cjs", OrderEngine::JavaScript),
-            ("11ty.mjs", OrderEngine::JavaScript),
-        ];
-        if let Some((_, engine)) = built_in.into_iter().find(|(ext, _)| ends(ext)) {
-            return engine;
+        let ext = first_extension(&name, custom.iter().map(|c| c.name.as_str()));
+        if let Some(c) = custom_entry(&name, custom) {
+            return if c.plain_data {
+                OrderEngine::Extension(c.name.clone())
+            } else {
+                OrderEngine::Unmeasured(c.name.clone())
+            };
         }
-        match custom.iter().find(|c| ends(&c.name)) {
-            Some(c) if c.plain_data => OrderEngine::Extension(c.name.clone()),
-            Some(c) => OrderEngine::Unmeasured(c.name.clone()),
-            None if ends("webc") => OrderEngine::Extension("webc".to_string()),
+        match ext {
+            Some("md") => OrderEngine::Markdown,
+            Some("html") => OrderEngine::Html,
+            Some("njk") => OrderEngine::Nunjucks,
+            Some("liquid") => OrderEngine::Liquid,
+            Some(_) => OrderEngine::JavaScript,
+            None if name.ends_with(".webc") => OrderEngine::Extension("webc".to_string()),
             None => {
                 OrderEngine::Unmeasured(name.rsplit('.').next().unwrap_or_default().to_string())
             }

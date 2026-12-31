@@ -32,22 +32,16 @@ pub(crate) enum TemplateKind {
 /// when no listed format builds it. The one answer for files and for virtual templates.
 pub(crate) fn template_kind(config: &ConfigOptions, name: &str) -> Option<TemplateKind> {
     let name = name.to_lowercase();
-    if config.custom_extension(Path::new(&name)).is_some() {
-        return Some(TemplateKind::Node);
+    if config.has_format_for(&name) {
+        let built_in = TEMPLATE_EXTS.iter().any(|x| name.ends_with(x));
+        let custom = config.custom_extension(Path::new(&name)).is_some();
+        return Some(if built_in && !custom {
+            TemplateKind::Native
+        } else {
+            TemplateKind::Node
+        });
     }
-    if name.ends_with(".webc") && config.webc_enabled() {
-        return Some(TemplateKind::Webc);
-    }
-    if let Some(x) = UNSUPPORTED_EXTS.iter().find(|x| name.ends_with(**x))
-        // `11ty.js` is the format for `.11ty.cjs` and `.11ty.mjs` too.
-        && (config.has_format("11ty.js") || config.has_format(&x[1..]))
-    {
-        return Some(TemplateKind::Node);
-    }
-    TEMPLATE_EXTS
-        .iter()
-        .any(|x| name.ends_with(x) && config.has_format(&x[1..]))
-        .then_some(TemplateKind::Native)
+    (name.ends_with(".webc") && config.webc_enabled()).then_some(TemplateKind::Webc)
 }
 
 /// Template types 11ty only picks up when a plugin registers them.
