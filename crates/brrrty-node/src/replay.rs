@@ -2206,8 +2206,9 @@ impl State<'_> {
         // A function made by a call is matched up with the first run's as
         // it first appears.
         let same = if r.unchecked {
-            // It ran on what a call sent with it had changed: the first
-            // run made nothing of its reply.
+            // It ran on what a call sent with it had changed, or read a
+            // value the config kept from the build's: the first run made
+            // nothing of its reply.
             true
         } else if !r.left.is_empty() {
             // Functions it made still go by their places.

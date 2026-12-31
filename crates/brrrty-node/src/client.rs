@@ -296,7 +296,8 @@ pub(crate) struct Record {
     /// Nothing came back from it, and nothing will.
     pub one_way: bool,
     /// It ran after a call sent with it changed a value the worker kept:
-    /// what it gave isn't used, and a replay's won't be the same.
+    /// what it gave isn't used, and a replay's won't be the same. Or its
+    /// reply says so itself (`itemTraps`, `readsKept`).
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
@@ -2254,11 +2255,15 @@ impl Worker {
                     one_way: req.one_way,
                     // A call that read content the worker lacked is a draft:
                     // the page renders again, and a replay's worker, which
-                    // has the content by then, gives another reply.
+                    // has the content by then, gives another reply. One refused
+                    // for reading what the config kept read a value that lacks
+                    // a refused change, and a replay has no such value.
                     unchecked: unchecked
-                        || frame
-                            .as_ref()
-                            .is_some_and(|f| f.head.get("itemTraps").is_some()),
+                        || frame.as_ref().is_some_and(|f| {
+                            ["itemTraps", "readsKept"]
+                                .iter()
+                                .any(|key| f.head.get(key).is_some())
+                        }),
                     images: frame.as_ref().is_some_and(|f| f.images),
                     link: req.link,
                     lent: frame.as_ref().is_some_and(|f| {
@@ -6242,6 +6247,63 @@ mod skipped_definition {
             "{}",
             shown.body
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_after_a_refusal {
+    use super::*;
+
+    /// After a refused change, a call that may keep what it is handed costs no more than before:
+    /// the worker keeps the values Brrrty sent, and Brrrty needn't send them again for each call.
+    #[test]
+    fn a_call_that_may_keep_its_argument_forgets_no_value() {
+        let node = match crate::find::find_node(None) {
+            Ok(n) => n,
+            Err(e) => {
+                assert!(std::env::var_os("CI").is_none(), "CI needs Node: {e}");
+                eprintln!("skipped: {e}");
+                return;
+            }
+        };
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("h.js");
+        std::fs::write(
+            &file,
+            "let kept; module.exports = { poke(o) { o.k = 2; return ''; }, keep(l) { kept = l; return String(l.length); }, read() { return String(kept.length); }, same(l) { return String(l === kept); } };",
+        )
+        .unwrap();
+        let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+        assert!(matches!(w.load(&file, true), JsResult::Ok(_)));
+        w.exchange(r#"{"op":"callsBegin"}"#, None, "the calls' start")
+            .expect("begins");
+        let call = |w: &mut Worker, handle: u32, arg: &str| {
+            w.exchange(
+                &format!(
+                    r#"{{"op":"call","handle":{handle},"await":false,"safeString":"refuse","this":{{"$u":1}},"args":[{arg}]}}"#
+                ),
+                None,
+                "a call",
+            )
+            .expect("answers")
+        };
+        w.write_line(r#"{"op":"def","id":50,"v":{"k":1},"n":1}"#)
+            .unwrap();
+        let poked = call(&mut w, 0, r#"{"$R":50}"#);
+        assert!(poked.head.get("dropShared").is_some(), "{}", poked.body);
+        w.write_line(r#"{"op":"def","id":60,"v":[{"a":1},{"a":2}],"n":3}"#)
+            .unwrap();
+        for _ in 0..3 {
+            let kept = call(&mut w, 1, r#"{"$R":60}"#);
+            assert_eq!(kept.head.get("stale"), None, "sent again: {}", kept.body);
+            assert_eq!(kept.head.get("dropShared"), None, "{}", kept.body);
+            assert!(kept.body.contains(r#""ok":"2""#), "{}", kept.body);
+        }
+        // What it keeps is still the very object a later call is handed.
+        let same = call(&mut w, 3, r#"{"$R":60}"#);
+        assert!(same.body.contains(r#""ok":"true""#), "{}", same.body);
+        let read = call(&mut w, 2, "1");
+        assert!(read.head.get("refused").is_some(), "{}", read.body);
     }
 }
 

@@ -101,6 +101,8 @@ function freshState() {
     // it, where tags may write to that (see `noteKept`).
     pageOwner: null,
     reached: new WeakSet(),
+    // The values it was handed, once a change was refused (see `sentMayBeOld`).
+    handed: new WeakSet(),
     // A tag's render is running whose writes aren't followed yet (see `noteUnfollowed`).
     unfollowed: false,
     closed: false,
@@ -2247,7 +2249,12 @@ function unwrapProxy(v) {
   if (t === undefined) return v;
   return ownLists.has(t) ? listOf(t) : t;
 }
-unwrapHook = unwrapProxy;
+// What a call gives is read here past its wrapper.
+unwrapHook = (v) => {
+  const o = unwrapProxy(v);
+  if (sentMayBeOld) noteOldRead(o);
+  return o;
+};
 
 // The writes of the collection callback that is running, or just ran. `endRequest` sends them with
 // its reply, whatever that is: where the call fails, here or in Brrrty, Brrrty takes none of them, and
@@ -3539,9 +3546,10 @@ function ownedBy(owner, v) {
   if (listed.has(v)) return watch(v);
   let page = ownedWrappers.get(owner);
   if (page === undefined) ownedWrappers.set(owner, (page = { wrappers: new WeakMap(), handler: ownedObject(owner) }));
+  handOut(v);
   let p = page.wrappers.get(v);
   if (p === undefined) {
-    p = new Proxy(v, page.handler);
+    p = wrapSent(v, page.handler);
     page.wrappers.set(v, p);
     targetOf.set(p, v);
     ownerOf.set(p, owner);
@@ -4741,17 +4749,18 @@ function handArgument(fn, v, i) {
 function watch(v) {
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) noteHeldList(v);
+  handOut(v);
   // Most reads are of a value already wrapped.
   const known = membraneOf.get(v);
   if (known) return known;
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   if (v instanceof OriginalDate) return noteDate(v);
   if (!Array.isArray(v) && !isPlainObject11ty(v)) return v;
-  if (plainReads) {
+  if (plainReads && !maySendOld(v)) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = new Proxy(v, isItem(v) ? itemMembrane : !writesFollowed ? membrane : !writesTracked ? untrackedMembrane : Array.isArray(v) ? listMembrane : objectMembrane);
+  const p = wrapSent(v, isItem(v) ? itemMembrane : !writesFollowed ? membrane : !writesTracked ? untrackedMembrane : Array.isArray(v) ? listMembrane : objectMembrane);
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;
@@ -4812,7 +4821,9 @@ function pageKeyText(page) {
   if (!d || typeof d.value !== "string") return null;
   const text = (name) => {
     const x = ownDescriptor(page, name);
-    return x && "value" in x ? `${typeof x.value}:${String(x.value)}` : "";
+    if (!x || !("value" in x)) return "";
+    // Not by the date's own method: this is no read of the site's (see `sentDate`).
+    return `${typeof x.value}:${isObject(x.value) && isDateValue(x.value) ? OriginalDate.prototype.toString.call(x.value) : String(x.value)}`;
   };
   // `date`, `outputFileExtension` and `templateSyntax` are in the key too: the page `addDateParsing`
   // callbacks see (no `date` yet) is not the page the preprocessors and templates get.
@@ -4837,7 +4848,7 @@ function pageObject(v) {
   // One for everybody, as what is in a list.
   if (writesFollowed && isObject(v)) seeListed(v);
   const known = pageObjectOf.get(v);
-  if (known !== undefined) return known;
+  if (known !== undefined) return handOut(known);
   if (targetOf.has(v) || utilTypes.isProxy(v)) return v;
   const which = Array.isArray(v) ? null : pageKeyOf(v);
   if (which === null) return watch(v);
@@ -4848,7 +4859,7 @@ function pageObject(v) {
     pageObjects.set(key, p);
   }
   pageObjectOf.set(v, p);
-  return p;
+  return handOut(p);
 }
 
 function isItem(t) {
@@ -4919,14 +4930,14 @@ const ownHandler = {
     if (writesTracked && reaches) S().reached.add(unwrapProxy(v));
     const d = reflectOwnDescriptor(t, k);
     if (d && !d.configurable && "value" in d && !d.writable) return v;
-    return this.child(k, v);
+    return handOut(this.child(k, v));
   },
   getOwnPropertyDescriptor(t, k) {
     const reaches = lookAt(this, t);
     const d = openDescriptor(t, k);
     if (d && "value" in d && d.configurable && d.value !== null && typeof d.value === "object") {
       if (writesTracked && reaches) S().reached.add(unwrapProxy(d.value));
-      d.value = this.child(k, d.value);
+      d.value = handOut(this.child(k, d.value));
     }
     return d;
   },
@@ -5083,6 +5094,7 @@ function ownKey(top) {
 function lateWrite() {
   const wrote = takeWrote();
   if (wrote === null) return null;
+  refusedChange();
   dropPersistent();
   return {
     wrote,
@@ -5128,6 +5140,117 @@ function dropPersistent() {
   pageKeys = new WeakMap();
   heldRanges = [];
   keptVars.clear();
+}
+
+// --- What a function keeps after a refused change. ---
+//
+// Brrrty sends the values again as they were, without what a refused call changed, which 11ty kept.
+// A function that keeps one of these may show it in a later call that isn't handed it, so no page
+// shows that Brrrty knows of. So a value sent since is marked as it is wrapped (`wrapSent`,
+// `sentDate`), each request notes what it is handed (`handed`), and any read of a marked value by a
+// request that wasn't handed it refuses that call. Its wrapper stays the same one, so what a
+// function keeps by object is found again.
+
+// Set once a change is refused. A build whose calls Brrrty follows never has it, and pays nothing.
+let sentMayBeOld = false;
+const mayBeOld = new WeakSet();
+
+const READS_KEPT = "reads a value that the config kept from an earlier call, which may lack what a refused function changed since";
+
+// The kept values lack a change that was refused, or will once Brrrty sends them again. (A replay
+// runs only what the build didn't refuse.)
+function refusedChange() {
+  if (!REPLAY_ROLE) sentMayBeOld = true;
+}
+
+// Whether `v` was sent since: what was before is forgotten, and has the change.
+const maySendOld = (v) => sentMayBeOld && idOf.has(v);
+
+// `v`, as the running request is handed it.
+function handOut(v) {
+  if (sentMayBeOld && isObject(v)) S().handed.add(unwrapProxy(v));
+  return v;
+}
+
+// What the call before it in an expression made is handed with all it holds: a call may give that on
+// without a look at it (`sort` doesn't read a list of one).
+function handMade(made) {
+  if (!sentMayBeOld) return;
+  const seen = new Set();
+  const todo = [made];
+  while (todo.length !== 0) {
+    const o = unwrapProxy(todo.pop());
+    if (!isObject(o) || seen.has(o)) continue;
+    seen.add(o);
+    handOut(o);
+    // What Brrrty sent goes by its id, and a read inside it hands out what that gives.
+    if (mayBeOld.has(o) || utilTypes.isProxy(o) || !(Array.isArray(o) || isPlainObject11ty(o))) continue;
+    for (const k of Object.keys(o)) todo.push(ownDescriptor(o, k)?.value);
+  }
+}
+
+// The page in a call's `this` isn't wrapped, so its date is read there without a trap.
+function handThis(self) {
+  if (!sentMayBeOld || !isObject(self)) return;
+  const page = unwrapProxy(ownDescriptor(self, "page")?.value);
+  if (isObject(page) && !utilTypes.isProxy(page)) handOut(ownDescriptor(page, "date")?.value);
+}
+
+// Before a read of anything of `o`, whatever the key.
+function noteOldRead(o) {
+  if (!isObject(o) || !mayBeOld.has(o)) return;
+  const s = S();
+  if (!s.handed.has(o)) s.refusedInCall ??= READS_KEPT;
+}
+
+// The Proxy for `v`, with `handler`.
+function wrapSent(v, handler) {
+  if (!maySendOld(v)) return new Proxy(v, handler);
+  mayBeOld.add(v);
+  return new Proxy(v, checkingReads(handler));
+}
+
+// `handler`, with every trap that reads the object noting that first.
+const checkingHandlers = new WeakMap();
+function checkingReads(handler) {
+  let checking = checkingHandlers.get(handler);
+  if (checking === undefined) {
+    checking = { __proto__: handler };
+    for (const trap of ["get", "has", "ownKeys", "getOwnPropertyDescriptor"]) {
+      const read = handler[trap] ?? Reflect[trap];
+      checking[trap] = function (o, ...rest) {
+        noteOldRead(o);
+        return Reflect.apply(read, this, [o, ...rest]);
+      };
+    }
+    checkingHandlers.set(handler, checking);
+  }
+  return checking;
+}
+
+// A date is handed out as it is. One sent since a refused change has a prototype of its own, whose
+// methods note the read.
+let checkingDate = null;
+function sentDate(d) {
+  if (!sentMayBeOld) return d;
+  mayBeOld.add(d);
+  handOut(d);
+  if (checkingDate === null) {
+    checkingDate = Object.create(OriginalDate.prototype);
+    for (const k of Reflect.ownKeys(OriginalDate.prototype)) {
+      const read = OriginalDate.prototype[k];
+      if (k === "constructor" || typeof read !== "function") continue;
+      const { [read.name]: checked } = {
+        [read.name](...args) {
+          noteOldRead(this);
+          return Reflect.apply(read, this, args);
+        },
+      };
+      defineProperty(checkingDate, k, { value: checked, writable: true, configurable: true, enumerable: false });
+    }
+    datePrototypes.add(checkingDate);
+  }
+  return Object.setPrototypeOf(d, checkingDate);
 }
 
 // --- The clock, timers and random numbers. ---
@@ -5351,6 +5474,8 @@ function setFn(obj, name, fn) {
 
 function PatchedDate(...args) {
   if (!new.target) return new OriginalDate(nowMs()).toString();
+  // It takes the time of another without asking it.
+  if (sentMayBeOld && args.length === 1) noteOldRead(args[0]);
   return Reflect.construct(OriginalDate, args.length ? args : [nowMs()], new.target);
 }
 Object.setPrototypeOf(PatchedDate, OriginalDate);
@@ -5372,6 +5497,7 @@ const objectToString = Object.prototype.toString;
 function unwrapDeep(v, seen) {
   if (v === null || typeof v !== "object") return v;
   const u = unwrapProxy(v);
+  if (sentMayBeOld) noteOldRead(u);
   if (seen.has(u)) return seen.get(u);
   if (Array.isArray(u)) {
     const out = new Array(u.length);
@@ -5406,6 +5532,7 @@ if (typeof nativeStructuredClone === "function") {
     try {
       refuseWritten([value], "clones");
       noteDataPassed([value]);
+      if (sentMayBeOld) noteOldRead(unwrapProxy(value));
       return nativeStructuredClone(unwrapProxy(value), ...rest);
     } catch (e) {
       if (e && e.name === "DataCloneError") return nativeStructuredClone(unwrapDeep(value, new Map()), ...rest);
@@ -7593,7 +7720,7 @@ function fromMarker(w, tag, def) {
     case "$D":
       // Handed to a function like any other, in `this.page` too, which `watch` never sees. `$D` is
       // an Invalid Date.
-      return noteDate(new Date(tag === "$d" ? w.$d : NaN));
+      return noteDate(sentDate(new Date(tag === "$d" ? w.$d : NaN)));
     case "$m": {
       // An entry has no getter to refuse with, so a Map that holds a trap is one itself. Every
       // entry is read first: each takes its ids.
@@ -8865,6 +8992,7 @@ function renderRefusal(inst, scope) {
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
   const wrote = bothWrote(kept, own);
+  if (kept !== null) refusedChange();
   if (S().refusedInCall !== null) return { refused: `${refuserNamed(renderNamed(inst))} ${S().refusedInCall}`, wrote };
   if (kept === null) return null;
   dropPersistent();
@@ -9454,6 +9582,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   };
   if (page !== null) setLiveRoot({ key: dataKeyOf(page.data), view: page.view });
   startReach(page !== null ? dataKeyOf(page.data) : (own?.key ?? null));
+  handThis(thisArg);
+  if (ownedObj !== null) handMade(ownedObj);
   let given;
   try {
     // A frozen value needs no watching, and a stack trace names the call
@@ -9583,6 +9713,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const of = lend ? lentLists.get(result) : null;
       keepResult(link.keep, { value: result, lent: of, order: of?.now ?? null });
     }
+    // Encoding the result read what the function had kept.
+    if (S().refusedInCall !== null) return { ...callRefusal(fn), ...chained() };
     if (menu !== null) menu.replies.set(menu.key, navigationMade(text));
     return { okText: text, value: result, moved, ...chained() };
   }
@@ -9640,6 +9772,7 @@ function safeStringText(v) {
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
   const wrote = takeWrote();
+  if (wrote !== null) refusedChange();
   if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined };
   if (wrote !== null) {
     // Kept values may be what it changed: Brrrty sends them again.
@@ -10778,6 +10911,7 @@ async function handle(req) {
       return { ok: null };
     }
     case "load": {
+      sentMayBeOld = false;
       const state = { changed: false };
       let value;
       try {
@@ -11836,6 +11970,10 @@ function beginRequest(req, overlapped) {
   s.imageMisses = null;
   s.pageOwner = null;
   s.reached = new WeakSet();
+  if (sentMayBeOld) {
+    s.handed = new WeakSet();
+    s.refusedInCall = null;
+  }
   activeIds.add(req.id);
   return { s, calling, overlapped, loadStart, savedFeed, sent: false };
 }
@@ -11868,12 +12006,15 @@ function finishRequest(req, run, reply) {
   reply = tellWrites(reply, lost, onto);
   if (lost !== null && lost.log.length && !gaveValue(reply)) {
     // The writes are on the worker's items, and Brrrty hasn't them: it sends the items again.
+    refusedChange();
     dropPersistent();
     reply.dropShared = true;
   }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;
   }
+  // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
+  if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

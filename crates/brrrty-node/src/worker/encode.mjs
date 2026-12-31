@@ -200,6 +200,8 @@ function pathTextRaw(path) {
 // What stands behind a value the worker wrapped to watch a call's writes;
 // the worker sets it.
 let unwrapHook = (v) => v;
+// The prototypes of a plain `Date`: one of the worker's own may stand in for it (see `sentDate`).
+const datePrototypes = new Set([Date.prototype]);
 
 // The id Brrrty gave a list or object it defined for the worker, or -1:
 // such a value crosses back as its id, not its contents (a collection
@@ -323,7 +325,7 @@ let lending = false;
 function crossesOpen(v) {
   if (utilTypes.isProxy(v)) return false;
   const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null || proto === Date.prototype || proto === Map.prototype || (proto === Array.prototype && Array.isArray(v));
+  return proto === Object.prototype || proto === null || datePrototypes.has(proto) || proto === Map.prototype || (proto === Array.prototype && Array.isArray(v));
 }
 
 // The functions and class instances of the data roots recorded only by their surface (see
@@ -462,8 +464,8 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     if (rid >= 0) return wire.$R === rid;
     sentObjects.add(v);
     const proto = Object.getPrototypeOf(v);
-    if (proto === Date.prototype && held !== null) held.add(v);
-    if (proto === Date.prototype) return wire.$d === Date.prototype.getTime.call(v) && Object.keys(v).length === 0;
+    if (datePrototypes.has(proto) && held !== null) held.add(v);
+    if (datePrototypes.has(proto)) return wire.$d === Date.prototype.getTime.call(v) && Object.keys(v).length === 0;
     const list = proto === Array.prototype && Array.isArray(v);
     if ((!list && proto !== Object.prototype && proto !== null) || depth >= MAX_DEPTH) return false;
     const byReference = list || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
@@ -581,7 +583,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       }
       rewind(from);
     }
-    if (proto === Date.prototype) {
+    if (datePrototypes.has(proto)) {
       const extra = Object.keys(v);
       if (extra.length) return { $x: `a Date with other properties (${extra.join(", ")})` };
       const ms = Date.prototype.getTime.call(v);
