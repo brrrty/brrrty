@@ -7563,8 +7563,17 @@ function plainArguments(args) {
   const parts = [];
   for (const arg of args) {
     const a = unwrapProxy(arg);
-    const held = Array.isArray(a) && a.length <= budget.left ? a.map(one) : null;
-    const text = held === null ? one(a) : held.includes(undefined) ? undefined : `[${held.join()}]`;
+    let text;
+    if (!Array.isArray(a)) text = one(a);
+    else if (a.length <= budget.left) {
+      const held = [];
+      // No further than the first item that isn't plain: most lists here are collections.
+      for (let i = 0; i < a.length && held.length === i; i++) {
+        const item = one(a[i]);
+        if (item !== undefined) held.push(item);
+      }
+      if (held.length === a.length) text = `[${held.join()}]`;
+    }
     if (text === undefined) return undefined;
     parts.push(text);
   }
