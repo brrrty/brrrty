@@ -4983,6 +4983,7 @@ fn build_once(
         input.clone(),
         input_rel.clone(),
     )
+    .in_project(root.clone())
     .noting(texts.clone());
     let nunjucks_loader = FsLoader::nunjucks(includes, input_rel.join(includes_rel), root.clone())
         .noting(texts.clone());

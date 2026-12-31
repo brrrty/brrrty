@@ -777,7 +777,7 @@ impl Locator<'_> {
             .expect("only a page with a template language compiles");
         let scope = crate::data::scope_with(data, self.collections);
         self.langs
-            .render_string(lang, "permalink", template, &scope, self.traps, undefined)
+            .render_string(lang, self.shown, template, &scope, self.traps, undefined)
             .map_err(fail)
     }
 }

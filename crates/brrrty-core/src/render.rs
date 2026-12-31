@@ -771,7 +771,10 @@ impl Pipeline<'_> {
             | Engines::HtmlJs(_)
             | Engines::JsMarkdown(_) => None,
         };
-        lang == Some(Lang::Liquid) && self.langs.liquid_in_node(job.body)
+        lang == Some(Lang::Liquid)
+            && self
+                .langs
+                .liquid_in_node(&job.shown.display().to_string(), job.body)
     }
 
     /// The page's content without its layouts: what 11ty calls

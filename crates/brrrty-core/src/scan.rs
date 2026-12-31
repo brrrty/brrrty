@@ -337,8 +337,14 @@ pub(crate) struct TextReads {
     pub handed: BTreeSet<Handed>,
 }
 
-/// What `source` reads and hands to calls, or `None` when the text doesn't tell.
-pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<TextReads> {
+/// What `source`, a text of the file `from`, reads and hands to calls, or `None` when the text
+/// doesn't tell.
+pub(crate) fn text_reads(
+    site: &Site<'_>,
+    lang: Lang,
+    from: &str,
+    source: &str,
+) -> Option<TextReads> {
     let langs = site.langs;
     let mut found = Found {
         site: Some(site),
@@ -347,7 +353,7 @@ pub(crate) fn text_reads(site: &Site<'_>, lang: Lang, source: &str) -> Option<Te
     match lang {
         Lang::Webc => return None,
         // The site's own engines render these, with tags of its own.
-        Lang::Liquid if langs.liquid_in_node(source) => return None,
+        Lang::Liquid if langs.liquid_in_node(from, source) => return None,
         Lang::Nunjucks if langs.js_njk.is_some() => return None,
         Lang::Liquid => liquid::nodes(
             &langs.liquid.parse_unchecked("", source).ok()?.nodes,
@@ -495,7 +501,7 @@ impl<'a> Scanner<'a> {
             let mut found = Found::default();
             match lang {
                 // LiquidJS renders it: its tags aren't Brrrty's to know.
-                Lang::Liquid if self.langs.liquid_in_node(text) => continue,
+                Lang::Liquid if self.langs.liquid_in_node(&name, text) => continue,
                 Lang::Liquid => match self.langs.liquid.parse_unchecked(&name, text) {
                     Ok(t) => liquid::nodes(&t.nodes, &mut found),
                     Err(_) => continue,
@@ -577,7 +583,7 @@ impl<'a> Scanner<'a> {
             // WebC components don't read data through filters or partials Brrrty could follow.
             Lang::Webc => return out,
             // LiquidJS renders it: its tags aren't Brrrty's to know.
-            Lang::Liquid if self.langs.liquid_in_node(body) => return out,
+            Lang::Liquid if self.langs.liquid_in_node(&name, body) => return out,
             Lang::Liquid => match self.langs.liquid.parse_unchecked(&name, body) {
                 Ok(t) => {
                     let mut f = Found::default();
@@ -637,18 +643,14 @@ impl<'a> Scanner<'a> {
             Lang::Webc => return out,
         };
         for partial in &found.partials {
-            let names = if lang == Lang::Liquid {
-                crate::templates::liquid_partial_names(partial)
-            } else {
-                vec![partial.clone()]
+            let loaded = match lang {
+                Lang::Liquid => self.langs.liquid_partial(partial, &name),
+                _ => loader.load(partial).ok(),
             };
-            for n in names {
-                if let Ok((real, _)) = loader.load(&n) {
-                    let real = PathBuf::from(real);
-                    if let Some(s) = loader.shown(&real) {
-                        out.partials.push((s, real));
-                    }
-                    break;
+            if let Some((real, _)) = loaded {
+                let real = PathBuf::from(real);
+                if let Some(s) = loader.shown(&real) {
+                    out.partials.push((s, real));
                 }
             }
         }

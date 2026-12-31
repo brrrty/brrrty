@@ -375,7 +375,7 @@ impl Langs<'_> {
             texts.note(name, source);
         }
         match lang {
-            Lang::Liquid if self.liquid_in_node(source) => {
+            Lang::Liquid if self.liquid_in_node(name, source) => {
                 Ok(Compiled::JsLiquid(Arc::new(WebcSource {
                     name: name.to_string(),
                     path: path.map(Path::to_path_buf),
@@ -570,14 +570,21 @@ impl Langs<'_> {
         }
     }
 
+    /// The path and text of the partial that the Liquid template `from` calls `name`.
+    pub fn liquid_partial(&self, name: &str, from: &str) -> Option<(String, String)> {
+        liquid_partial_names(name)
+            .iter()
+            .find_map(|n| self.liquid_loader.load_from(n, from).ok())
+    }
+
     /// Whether the site's own LiquidJS renders this Liquid source: it uses a custom tag
     /// (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a partial that does, or one only the render can name.
-    pub fn liquid_in_node(&self, source: &str) -> bool {
+    pub fn liquid_in_node(&self, from: &str, source: &str) -> bool {
         let Some(node) = &self.js_liquid else {
             return false;
         };
         let mut seen = HashSet::new();
-        let uses = self.reaches_tag(node, source, &mut seen);
+        let uses = self.reaches_tag(node, from, source, &mut seen);
         if !uses {
             // Nothing any of them includes has a tag. (When one does, the others aren't all seen.)
             let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
@@ -589,6 +596,7 @@ impl Langs<'_> {
     fn reaches_tag(
         &self,
         node: &LiquidInNode<'_>,
+        from: &str,
         source: &str,
         seen: &mut HashSet<String>,
     ) -> bool {
@@ -607,10 +615,7 @@ impl Langs<'_> {
         let (names, unnamed) = crate::scan::liquid_partials(&t);
         unnamed
             || names.iter().any(|name| {
-                let Some((real, source)) = liquid_partial_names(name)
-                    .iter()
-                    .find_map(|n| self.liquid_loader.load(n).ok())
-                else {
+                let Some((real, source)) = self.liquid_partial(name, from) else {
                     return false;
                 };
                 let known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
@@ -621,7 +626,7 @@ impl Langs<'_> {
                 if !seen.insert(real.clone()) {
                     return false;
                 }
-                let uses = self.reaches_tag(node, &source, seen);
+                let uses = self.reaches_tag(node, &real, &source, seen);
                 if uses {
                     let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
                     known.insert(real, true);
@@ -775,13 +780,14 @@ impl Langs<'_> {
         }
     }
 
-    /// Compiles and renders a string that has no file, such as a
-    /// permalink, adding what it read undefined to `undefined`. `data` is the
+    /// Compiles and renders a string of the page `page`, such as its
+    /// permalink, adding what it read undefined to `undefined`. A `./` or `../` partial is
+    /// looked for next to that file. `data` is the
     /// page's, so its `page` is the `this.page` of what the text calls.
     pub fn render_string(
         &self,
         lang: Lang,
-        name: &str,
+        page: &Path,
         source: &str,
         data: &Value,
         lacks: &Lacks,
@@ -792,7 +798,7 @@ impl Langs<'_> {
             // value-wildcard-ok: a page's data is an object
             _ => None,
         };
-        let t = self.compile(lang, name, None, source)?;
+        let t = self.compile(lang, &page.display().to_string(), None, source)?;
         let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
         Ok(r.output)

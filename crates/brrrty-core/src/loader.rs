@@ -40,6 +40,8 @@ pub(crate) struct FsLoader {
     /// loaded, so a build reads a file once, however many pages include it. `None` for Liquid,
     /// whose files 11ty reads each time.
     kept: Option<Arc<RwLock<Kept>>>,
+    /// Liquid: the canonical project folder, which the names of templates are relative to.
+    project: PathBuf,
 }
 
 type Kept = HashMap<String, (String, String)>;
@@ -108,7 +110,15 @@ impl FsLoader {
             nunjucks: false,
             texts: None,
             kept: None,
+            project: PathBuf::new(),
         }
+    }
+
+    /// Liquid: look for `./` and `../` names next to the template that writes them, a
+    /// template name being a path in `project`.
+    pub fn in_project(mut self, project: PathBuf) -> FsLoader {
+        self.project = project;
+        self
     }
 
     /// 11ty's Nunjucks loader: `includes` (canonical, shown as
@@ -128,6 +138,7 @@ impl FsLoader {
             nunjucks: true,
             texts: None,
             kept: Some(Arc::default()),
+            project: PathBuf::new(),
         }
     }
 
@@ -164,7 +175,7 @@ impl FsLoader {
 impl Loader for FsLoader {
     fn load(&self, name: &str) -> Result<(String, String), LoadError> {
         let Some(kept) = &self.kept else {
-            return self.read(name);
+            return self.read(name, None);
         };
         if let Some(found) = kept
             .read()
@@ -173,7 +184,7 @@ impl Loader for FsLoader {
         {
             return Ok(found.clone());
         }
-        let found = self.read(name)?;
+        let found = self.read(name, None)?;
         // Another page may have loaded it meanwhile: all of them get the first.
         Ok(kept
             .write()
@@ -182,42 +193,80 @@ impl Loader for FsLoader {
             .or_insert(found)
             .clone())
     }
+
+    fn load_from(&self, name: &str, from: &str) -> Result<(String, String), LoadError> {
+        // Nunjucks's names are already resolved against the template that writes them.
+        if self.nunjucks {
+            self.load(name)
+        } else {
+            self.read(name, Some(from))
+        }
+    }
 }
 
 impl FsLoader {
+    /// The files LiquidJS would look at for `name`, written in the template `from`: next to
+    /// that template for a `./` or `../` name, then in each folder; those in none of the
+    /// folders are left out.
+    fn liquid_candidates(&self, name: &str, from: Option<&str>) -> Vec<PathBuf> {
+        if name.starts_with('/') || Path::new(name).is_absolute() {
+            return Vec::new();
+        }
+        let next_to = from
+            .filter(|_| name.starts_with("./") || name.starts_with("../"))
+            .and_then(|from| {
+                let from = self.project.join(from);
+                lexical_absolute(&from.parent()?.join(name))
+            });
+        let in_roots = self
+            .roots
+            .iter()
+            .filter_map(|r| lexical_absolute(&r.real.join(name)));
+        let mut found: Vec<PathBuf> = Vec::new();
+        for path in next_to.into_iter().chain(in_roots) {
+            let inside = |r: &Root| path != r.real && path.starts_with(&r.real);
+            if self.roots.iter().any(inside) && !found.contains(&path) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
     /// Look for `name` in the folders and read it.
-    fn read(&self, name: &str) -> Result<(String, String), LoadError> {
-        // Each root with the path the name has in it.
-        let candidates: Vec<(&Root, PathBuf)> = if self.nunjucks && Path::new(name).is_absolute() {
+    fn read(&self, name: &str, from: Option<&str>) -> Result<(String, String), LoadError> {
+        // Each path the name may have, as messages show it.
+        let in_root = |r: &Root, rel: &Path| (r.shown.join(rel), r.real.join(rel));
+        let candidates: Vec<(PathBuf, PathBuf)> = if !self.nunjucks {
+            let paths = self.liquid_candidates(name, from);
+            if paths.is_empty() {
+                return Err(LoadError {
+                    tried: Vec::new(),
+                    io: Some(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("the name leads outside {}", self.folders()),
+                    )),
+                });
+            }
+            paths
+                .into_iter()
+                .map(|p| (self.shown(&p).unwrap_or_else(|| p.clone()), p))
+                .collect()
+        } else if Path::new(name).is_absolute() {
             let path = lexical_absolute(Path::new(name)).unwrap_or_default();
             self.roots
                 .iter()
-                .filter_map(|r| {
-                    path.strip_prefix(&r.real)
-                        .ok()
-                        .map(|rel| (r, rel.to_path_buf()))
-                })
+                .filter_map(|r| path.strip_prefix(&r.real).ok().map(|rel| in_root(r, rel)))
                 .collect()
         } else {
+            // Nunjucks finds nothing in a root a name leads out of.
             match lexical(name) {
-                Some(rel) => self.roots.iter().map(|r| (r, rel.clone())).collect(),
-                // Nunjucks finds nothing in a root a name leads out of.
-                None if self.nunjucks => Vec::new(),
-                None => {
-                    return Err(LoadError {
-                        tried: Vec::new(),
-                        io: Some(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            format!("the name leads outside {}", self.folders()),
-                        )),
-                    });
-                }
+                Some(rel) => self.roots.iter().map(|r| in_root(r, &rel)).collect(),
+                None => Vec::new(),
             }
         };
         let mut tried = Vec::new();
-        for (root, rel) in candidates {
-            tried.push(root.shown.join(&rel).display().to_string());
-            let candidate = root.real.join(&rel);
+        for (shown, candidate) in candidates {
+            tried.push(shown.display().to_string());
             match fs::metadata(&candidate) {
                 Ok(m) if m.is_file() => {}
                 // Nunjucks's `existsSync` finds a folder, which it then
@@ -260,7 +309,14 @@ impl FsLoader {
             if let Some(texts) = &self.texts {
                 texts.note(&real, &text);
             }
-            return Ok((real, text));
+            // LiquidJS knows a partial by the path it found, not by where a link leads: its
+            // own `./` names are looked for next to that.
+            let path = if self.nunjucks {
+                real
+            } else {
+                candidate.display().to_string()
+            };
+            return Ok((path, text));
         }
         Err(LoadError { tried, io: None })
     }
@@ -350,12 +406,56 @@ mod tests {
     #[test]
     fn names_cannot_leave_the_roots() {
         let (_t, l) = setup();
-        for name in ["../../etc/passwd", "/etc/passwd", "../x.liquid"] {
+        for name in ["../../etc/passwd", "/etc/passwd", "../../x.liquid"] {
             let e = l.load(name).unwrap_err();
             let io = e.io.unwrap();
             assert_eq!(io.kind(), io::ErrorKind::PermissionDenied, "{name}");
             assert!(io.to_string().contains("outside"), "{name}: {io}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_name_is_next_to_the_path_that_was_asked_for() {
+        let (t, l) = setup();
+        let root = t.path().canonicalize().unwrap();
+        let l = l.in_project(root.clone());
+        let includes = root.join("src/_includes");
+        std::os::unix::fs::symlink("sub/b.liquid", includes.join("link.liquid")).unwrap();
+        // LiquidJS knows the partial as the link, so its `./a` is next to the link.
+        let (path, _) = l.load_from("./link.liquid", "src/page.md").unwrap();
+        assert_eq!(Path::new(&path), includes.join("link.liquid"));
+        assert_eq!(l.load_from("./a.liquid", &path).unwrap().1, "A");
+        // A name with neither prefix is not looked for next to the template.
+        assert!(
+            l.load_from("b.liquid", "src/_includes/sub/x.liquid")
+                .is_err()
+        );
+        assert_eq!(
+            l.load_from("./b.liquid", "src/_includes/sub/x.liquid")
+                .unwrap()
+                .1,
+            "B"
+        );
+        let e = l
+            .load_from("./gone.liquid", "src/_includes/sub/x.liquid")
+            .unwrap_err();
+        assert_eq!(
+            e.tried,
+            [
+                "src/_includes/sub/gone.liquid",
+                "src/_includes/gone.liquid",
+                "src/gone.liquid"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_that_climbs_out_of_one_folder_and_into_another_is_read() {
+        // LiquidJS asks only that the file be in one of its folders: `_includes/../x` is.
+        let (_t, l) = setup();
+        assert_eq!(l.load("../top.liquid").unwrap().1, "TOP");
+        assert!(l.load("../x.liquid").unwrap_err().io.is_none());
     }
 
     #[cfg(unix)]

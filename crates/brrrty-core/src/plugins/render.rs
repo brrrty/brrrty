@@ -102,7 +102,15 @@ fn nested_data(req: Request<'_>) -> Value {
 }
 
 impl Nested<'_> {
-    fn run(&self, engines: Engines, source: &str, req: Request<'_>) -> Result<String, String> {
+    /// `from` is what names the text: the file it is in, or `renderTemplate`, which is in none.
+    /// LiquidJS looks for a `./` partial next to it.
+    fn run(
+        &self,
+        engines: Engines,
+        from: &str,
+        source: &str,
+        req: Request<'_>,
+    ) -> Result<String, String> {
         let data = nested_data(req);
         let langs = self.pipeline.langs;
         let template = |lang, source: &str| -> Result<String, String> {
@@ -110,7 +118,7 @@ impl Nested<'_> {
                 return Ok(source.to_string());
             }
             let t = langs
-                .compile(lang, "renderTemplate", None, source)
+                .compile(lang, from, None, source)
                 .map_err(|e| e.message())?;
             // The data is what the template passed on, all of it.
             Ok(langs
@@ -159,7 +167,7 @@ impl Nest for Nested<'_> {
         if content.is_empty() && names_js(&over) {
             return Err(empty_js_text("`renderTemplate` was given no text").message);
         }
-        self.run(engines, content, req)
+        self.run(engines, "renderTemplate", content, req)
     }
 
     fn file(&self, path: &str, req: Request<'_>) -> Result<Value, String> {
@@ -228,7 +236,7 @@ impl Nest for Nested<'_> {
         .0;
         let source = std::fs::read_to_string(&full)
             .map_err(|e| format!("can't read {path} for the `renderFile` shortcode: {e}"))?;
-        self.run(engines, &source, req)
+        self.run(engines, path, &source, req)
             .map(|s| Value::String(s.into()))
     }
 }
