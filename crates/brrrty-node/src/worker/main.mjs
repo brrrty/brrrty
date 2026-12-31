@@ -8959,9 +8959,9 @@ function eleventyInputPath(file) {
 // called on what 11ty gives it, without the filters.
 const UNSEEN = Symbol("unseen");
 
-// A function of the site's keeps state, so the pages render one at a time, in 11ty's order.
-const keepsState = process.env.BRRRTY_JS_KEEPS_STATE === "1";
-delete process.env.BRRRTY_JS_KEEPS_STATE;
+// A function of the site's keeps state, so the pages render one at a time, in 11ty's order. The
+// config's load says so: only a config registers an extension.
+let keepsState = false;
 
 // `file`: for `renderFile`. 11ty calls `compile` for each one. A `compile`
 // that keeps its result gives a cheap function from then on, where the first one makes the result
@@ -12044,6 +12044,7 @@ async function handle(req) {
     }
     case "configLoad": {
       keptKeys = req.kept.map((keys) => new Set(keys));
+      keepsState = req.keepsState === true;
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors

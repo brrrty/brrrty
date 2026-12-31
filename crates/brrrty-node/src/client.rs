@@ -1468,12 +1468,6 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_TAG_WRITES");
         }
-        // The pages render one at a time, as a function of the site's keeps state.
-        if brrrty_js::serial::keeps_state(root) {
-            cmd.env("BRRRTY_JS_KEEPS_STATE", "1");
-        } else {
-            cmd.env_remove("BRRRTY_JS_KEEPS_STATE");
-        }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
         }
@@ -4582,6 +4576,10 @@ impl JsRuntime for Worker {
             crate::wire::string(t, &file.to_string_lossy());
             // The replay check's workers are to find what this one compiled.
             let _ = write!(t, ",\"keep\":{}", self.boot.is_some());
+            // Not when Node starts: it may start before the build knows this (see [`Waiting`]). The
+            // replay check's workers are sent this same request.
+            let keeps_state = brrrty_js::serial::keeps_state(&self.root);
+            let _ = write!(t, ",\"keepsState\":{keeps_state}");
             let (item, data) = (KEPT_ITEM_KEYS, KEPT_DATA_KEYS);
             let _ = write!(t, ",\"kept\":[{item:?},{data:?}]");
             t.push_str(",\"cli\":{");
