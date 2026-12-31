@@ -766,6 +766,25 @@ fn same_value(v: &Value) -> Option<SameValue> {
     }
 }
 
+/// Whether `v` is a function or an instance of a class of the site's, or holds one `depth` lists
+/// or objects down.
+fn holds_code(v: &Value, depth: u8) -> bool {
+    match v {
+        Value::Function(_) | Value::Printable(_) => true,
+        Value::Refused(r) => r.kept.is_some(),
+        Value::Array(a) => depth > 0 && a.iter().any(|v| holds_code(v, depth - 1)),
+        Value::Object(o) => depth > 0 && o.values().any(|v| holds_code(v, depth - 1)),
+        Value::Map(m) => depth > 0 && m.iter().any(|(_, v)| holds_code(v, depth - 1)),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Url(_) => false,
+    }
+}
+
 /// Whether `v` is something JavaScript tells from another that holds the same: anything but a
 /// text, a number, a boolean, `null` and `undefined`.
 fn has_identity(v: &Value) -> bool {
@@ -1014,6 +1033,12 @@ pub(crate) fn calls() -> Option<Arc<JsCalls>> {
 /// The pages of a stage of the build, `pages` of them, are about to render.
 pub(crate) fn pages_begin(pages: usize) {
     if let Some(c) = calls() {
+        // Only the first stage: none of the pages' calls has been made.
+        if lock(&c.stage).number == 0
+            && let Some(rt) = lock(&c.runtime).as_mut()
+        {
+            rt.pages_begin();
+        }
         let mut stage = lock(&c.stage);
         *stage = Stage {
             number: stage.number + 1,
@@ -2101,6 +2126,10 @@ impl JsCalls {
         settle: Settle,
         safe_args: &[usize],
     ) -> Option<(SameCall, Vec<Value>)> {
+        // A call handed code of the site's may run it, so none is answered from before.
+        if args.iter().any(|a| holds_code(a, 2)) {
+            return None;
+        }
         let base = match this {
             This::Nunjucks(n) if n.vars.sent().is_none() => n.base,
             This::Guarded(v, _) => v,
@@ -2800,6 +2829,16 @@ pub(crate) fn first_inexact(d: &Decoded) -> Option<(Vec<PathPart>, String)> {
 mod tests {
     use super::*;
     use brrrty_js::runtime::*;
+
+    #[test]
+    fn arguments_that_hold_code_are_told_apart() {
+        let list = |v: Value| Value::Array(Arc::new(vec![v]));
+        let code = Value::Function(FnHandle(1, false));
+        assert!(holds_code(&code, 2));
+        assert!(holds_code(&list(list(code.clone())), 2));
+        assert!(!holds_code(&list(list(list(code))), 2));
+        assert!(!holds_code(&list(Value::Null), 2));
+    }
 
     #[test]
     fn a_worker_brrrty_stopped_is_not_called_a_bug() {

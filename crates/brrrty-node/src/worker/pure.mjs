@@ -1097,6 +1097,15 @@ function harmlessMember(tokens, k, isMade) {
   return !CHANGES.has(start.v) || harmlessMember(tokens, open - 1, isMade);
 }
 
+// What of the site's code had crossed when the pages began to render, which `repeatable` goes by.
+// What crosses after that is what some page's call returned, and which calls were asked about by
+// then changes from run to run: so did the calls a page was counted, and the pages refused for
+// having too many. Brrrty itself keeps no answer for arguments that hold such code.
+let settledCode = null;
+function settleCode() {
+  settledCode = { getters: getterKeys.size > 0, loose: looseCode, keys: new Set(codeKeys) };
+}
+
 // Whether a call of `fn` may be answered with what the same call gave before, though others came
 // between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not. Where
 // that depends on the keys it is given, `{ names, keys, not }`: it may only when each argument at
@@ -1105,18 +1114,20 @@ function harmlessMember(tokens, k, isMade) {
 // `isPureFunction`. That is about plain arguments; this one is given pages, which hold the site's own
 // objects: none may have code of the site's under a name the function uses.
 function repeatable(fn) {
-  if (navigationFns.has(fn)) return getterKeys.size === 0 && navigationBuiltIns() ? [] : null;
+  // As it was when the pages began, once they have: see `settleCode`.
+  const code = settledCode ?? { getters: getterKeys.size > 0, loose: looseCode, keys: codeKeys };
+  if (navigationFns.has(fn)) return !code.getters && navigationBuiltIns() ? [] : null;
   const names = readsOfThis(fn);
-  if (names === null || getterKeys.size > 0 || looseCode) return null;
-  if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return null;
+  if (names === null || code.getters || code.loose) return null;
+  if (["toString", "valueOf", "toJSON", "then"].some((k) => code.keys.has(k))) return null;
   try {
     const src = Function.prototype.toString.call(fn).replace(/\bthis\.page\.[A-Za-z_$][\w$]*/g, "0");
     const group = {};
     if (!analyzePure(fn, src, harmlessMember, group)) return null;
     // A function in the data is reached by its name, or by going over an object's keys.
-    if (codeKeys.size === 0) return names;
+    if (code.keys.size === 0) return names;
     const tokens = pureTokens(src);
-    if (tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+    if (tokens.some((t) => t.t === "id" && (code.keys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
     // The arguments it reads a member by.
     const keys = new Set();
     for (let k = 1; k < tokens.length; k++) {
@@ -1132,7 +1143,7 @@ function repeatable(fn) {
       keys.add(at);
     }
     if (keys.size === 0) return names;
-    return { names, keys: [...keys], not: [...codeKeys, ...Object.getOwnPropertyNames(Object.prototype), "prototype"] };
+    return { names, keys: [...keys], not: [...code.keys, ...Object.getOwnPropertyNames(Object.prototype), "prototype"] };
   } catch {
     return null;
   }

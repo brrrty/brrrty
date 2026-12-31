@@ -778,7 +778,9 @@ fn an_instance_a_filter_returns_does_not_stop_other_filters_being_reused() {
     let t = menu(MENU, filters, &files);
     let (out, calls) = traced(&t);
     assert!(written(&t, "a/p3/index.html").is_some(), "{out}");
-    assert!((80..=120).contains(&calls), "{calls} calls: {out}");
+    // All the calls together: 80 of `boxed`, which may keep something, and about 100 of the two
+    // that are reused. Without that it is over 1,400.
+    assert!((150..=220).contains(&calls), "{calls} calls: {out}");
 }
 
 /// Build with the trace on: what it printed, and the most calls it counted for one function.

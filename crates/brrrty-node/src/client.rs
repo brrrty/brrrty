@@ -4600,6 +4600,12 @@ impl JsRuntime for Worker {
         self.order_check
     }
 
+    fn pages_begin(&mut self) {
+        let text = op_text("isPure", |t| t.push_str(",\"settle\":true"));
+        // A worker that stopped says so at the next call.
+        let _ = self.request(Request::new("isPure", text), "what code the pages may meet");
+    }
+
     fn reads_of_this(&mut self, f: FnHandle) -> Option<ThisReads> {
         // The names alone, or with the arguments it takes keys from (see `repeatable` in pure.mjs).
         let value = self.what_read(f, "ofThis")?;
