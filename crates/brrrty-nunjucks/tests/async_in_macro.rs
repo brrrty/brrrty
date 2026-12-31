@@ -13,6 +13,12 @@ impl Loader for Files {
     fn load(&self, name: &str) -> Result<(String, String), LoadError> {
         match name {
             "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
+            "outer" => Ok(("/outer".into(), "o{% include 'inc' %}".into())),
+            "plain" => Ok(("/plain".into(), "p".into())),
+            "macro" => Ok((
+                "/macro".into(),
+                "{% macro m() %}a{{ 1 | later }}b{% endmacro %}[{{ m() }}]z".into(),
+            )),
             _ => Err(Default::default()),
         }
     }
@@ -186,5 +192,56 @@ fn a_refusal_says_what_11ty_does_there() {
     ] {
         let message = render(tpl).unwrap_err().message;
         assert!(message.ends_with(says), "{tpl}: {message}");
+    }
+}
+
+/// Nunjucks ends an `if` or a `for` with nothing asynchronous written in it before what an
+/// include, block or import there is waiting for has finished, so 11ty leaves that out.
+#[test]
+fn a_file_that_waits_in_a_synchronous_if_or_for_is_refused() {
+    for tpl in [
+        "{% if true %}b{% include 'inc' %}c{% endif %}",
+        "{% for i in [1, 2] %}b{% include 'inc' %}c{% endfor %}",
+        "{% if false %}{% else %}{% include 'inc' %}{% endif %}",
+        "{% if true %}b{% block x %}{% include 'inc' %}{% endblock %}c{% endif %}",
+        "{% if true %}b{% from 'inc' import y %}c{% endif %}",
+        "{% if true %}b{% import 'inc' as y %}c{% endif %}",
+        "{% if true %}{% include 'outer' %}{% endif %}",
+        "{% for i in [1] %}{% if true %}{% include 'inc' %}{% endif %}{% endfor %}",
+    ] {
+        let err = render(tpl).expect_err(tpl);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {err}");
+        assert!(err.to_string().contains("`later`"), "{tpl}: {err}");
+    }
+}
+
+#[test]
+fn a_file_that_is_waited_for_in_an_if_or_for_is_written() {
+    for (tpl, out) in [
+        ("{% include 'inc' %}", "i1j"),
+        ("{% block x %}{% include 'inc' %}{% endblock %}", "i1j"),
+        // Something asynchronous is written in the statement.
+        (
+            "{% if true %}{% include 'inc' %}{{ 2 | later }}{% endif %}",
+            "i1j2",
+        ),
+        (
+            "{% for i in [1] %}{% include 'inc' %}{{ i | later }}{% endfor %}",
+            "i1j1",
+        ),
+        (
+            "{% asyncAll i in [1] %}{% include 'inc' %}{% endall %}",
+            "i1j",
+        ),
+        // Nothing waits, or only a macro, which is cut by itself.
+        ("{% if true %}{% include 'plain' %}{% endif %}", "p"),
+        ("{% if true %}{% include 'macro' %}{% endif %}", "[a]z"),
+        ("{% if false %}{% include 'inc' %}{% endif %}z", "z"),
+        (
+            "{% if true %}{% include 'plain' %}{% endif %}{% include 'inc' %}",
+            "pi1j",
+        ),
+    ] {
+        assert_eq!(render(tpl).expect(tpl), out, "{tpl}");
     }
 }
