@@ -1294,7 +1294,8 @@ fn marker_reads(
 }
 
 /// The names a computed value `s` (the entry `name`) reads, as 11ty's
-/// `parseForSymbols` of the page's preprocessor engine finds them.
+/// `parseForSymbols` of the page's preprocessor engine finds them, `nunjucks`'s with its
+/// shortcodes as tags.
 fn symbols_of(
     engine: DataEngine,
     nunjucks: &brrrty_nunjucks::Engine,
