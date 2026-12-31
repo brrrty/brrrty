@@ -912,6 +912,59 @@ fn render_file_renders_a_custom_extension_file_through_its_compile() {
     );
 }
 
+/// A layout often prints the same compiled CSS on every page: the text crosses from Node once or
+/// twice, not once per page. One that differs on some pages is still each page's own.
+#[test]
+fn a_large_text_render_file_gives_again_crosses_once_not_once_per_page() {
+    if !has_node() {
+        return;
+    }
+    const PAGES: usize = 24;
+    let t = render_file_site("---\npermalink: /home/\n---\n");
+    let css = "a { color: red }\n".repeat(3000);
+    fs::write(t.path().join("src/style.css2"), &css).unwrap();
+    for i in 0..PAGES {
+        let tone = if i % 8 == 5 {
+            format!("t{i}")
+        } else {
+            String::new()
+        };
+        let page = format!(
+            "---\npermalink: /p{i}.html\n---\n{{% renderFile \"src/style.css2\", {{ tone: \"{tone}\" }} %}}"
+        );
+        fs::write(t.path().join(format!("src/p{i}.njk")), page).unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src", "--order-check"])
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    for i in 0..PAGES {
+        let mut expected = css.to_uppercase();
+        if i % 8 == 5 {
+            expected += &format!("/t{i}");
+        }
+        let got = fs::read_to_string(t.path().join(format!("_site/p{i}.html"))).unwrap();
+        assert!(got == expected, "p{i}: {} bytes", got.len());
+    }
+    let line = log
+        .lines()
+        .rfind(|l| l.starts_with("note:   renderString: "))
+        .unwrap_or_else(|| panic!("no line about renderString: {log}"));
+    let replies: f64 = line
+        .strip_suffix(" MB of replies")
+        .and_then(|l| l.rsplit(' ').next())
+        .unwrap_or_else(|| panic!("{line}"))
+        .parse()
+        .unwrap();
+    // One text is 51 kB, so 1.2 MB for every page. It crosses again after each that differs.
+    assert!(replies < 0.7, "{line}");
+}
+
 #[test]
 fn render_file_of_an_empty_custom_extension_file_prints_undefined_in_nunjucks() {
     if !has_node() {
