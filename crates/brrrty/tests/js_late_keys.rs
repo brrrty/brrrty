@@ -287,3 +287,181 @@ fn only_a_key_that_11ty_made_empty_is_given_as_empty() {
         refused(&site("", &files), &[], "graph", &["a"]);
     }
 }
+
+/// A page's second function goes over the other pages' data and leaves its own key out by name.
+/// 11ty has the value of the pages before it by then, and `""` for those after it; what the function
+/// gives is the same. The text is 11ty's (3.1.8, probe `late-1462-dropped`,
+/// https://github.com/brrrty/corpus/actions/runs/52848242670).
+const DROPPED: &str = "const others = (data) => (data.collections.note || []).map((v) => [v.url, Object.entries(v.data).filter(([k]) => k === 'title')]);
+module.exports = {
+  first: async (data) => (data.collections.note || []).length,
+  graph: (data) => data.first + JSON.stringify(others(data)),
+};
+";
+
+const DROPPED_SHOWS: &str = "3[[\"/a/\",[[\"title\",\"a\"]]],[\"/b/\",[[\"title\",\"b\"]]],[\"/c/\",[[\"title\",\"c\"]]]]\n";
+
+#[test]
+fn a_later_function_may_read_a_key_whose_value_it_drops() {
+    if !has_node() {
+        return;
+    }
+    for v in ["2.0.1", "3.1.2", "3.1.8"] {
+        let (at, package) = version(v);
+        let t = site(DROPPED, &[(at, &package)]);
+        let o = build(t.path(), &[]);
+        assert_eq!(o.status.code(), Some(0), "{v}: {}", text(&o));
+        for page in ["a", "b", "c"] {
+            assert_eq!(
+                written(&t, page).as_deref(),
+                Some(DROPPED_SHOWS),
+                "{v}: {page}"
+            );
+        }
+    }
+    // Only the order check tells that the value doesn't matter.
+    let t = site(DROPPED, &[]);
+    refused(&t, &["--no-order-check"], "first", &["a", "b", "c"]);
+    // One page after another: a later page finds values, and which ones isn't looked at.
+    let (at, package) = version("3.0.0");
+    let t = site(DROPPED, &[(at, &package)]);
+    refused(&t, &[], "first", &["b", "c"]);
+}
+
+/// A build after a change of content runs the check again, as what the changed page finds isn't known.
+#[test]
+fn a_later_function_is_checked_again_after_a_change() {
+    if !has_node() {
+        return;
+    }
+    let computed = "module.exports = {
+  first: (data) => (data.collections.note || []).length,
+  graph: (data) => data.title + (data.collections.note || []).filter((v) => String(v.data.first) === data.want).length,
+};
+";
+    let page = |want: &str| {
+        format!("---\ntags: note\ntitle: c\nwant: \"{want}\"\n---\n{{{{ graph | safe }}}}\n")
+    };
+    let t = site(computed, &[("src/c.njk", &page("no"))]);
+    let o = build(t.path(), &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert_eq!(written(&t, "c").as_deref(), Some("c0\n"));
+    fs::write(t.path().join("src/c.njk"), page("3")).unwrap();
+    let o = build(t.path(), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    assert!(
+        text(&o).contains("reads `first` of another page's `data`"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// What a later function finds follows how many promise steps the functions before it took, to the
+/// step. Only `b` looks, and tells `""` from a value.
+#[test]
+fn a_later_function_finds_a_key_in_the_step_11ty_sets_it() {
+    if !has_node() {
+        return;
+    }
+    // By how the others' `first` ends, and after how many steps `b` looks: whether 11ty has the
+    // value of a page after `b` by then.
+    for (gives, looks, done) in [
+        // Any value takes one step, a promise that is done too.
+        ("1", 1, false),
+        ("1", 2, true),
+        ("({ n: 1 })", 1, false),
+        ("({ n: 1 })", 2, true),
+        ("Promise.resolve(1)", 1, false),
+        ("Promise.resolve(1)", 2, true),
+        // One an async function returns takes three more.
+        ("(async () => Promise.resolve(1))()", 3, false),
+        ("(async () => Promise.resolve(1))()", 5, true),
+        ("wait(4)", 4, false),
+        ("wait(4)", 6, true),
+    ] {
+        let computed = format!(
+            "async function wait(n) {{ for (let i = 0; i < n; i++) await null; return n; }}
+module.exports = {{
+  first: (data) => {{
+    const notes = data.collections.note || [];
+    return data.title === 'b' ? (notes.length, wait({looks} - 1)) : (notes.length, {gives});
+  }},
+  graph: (data) => data.title + data.first + (data.title === 'b' ? (data.collections.note || []).map((v) => v.url === '/c/' && v.data.first !== '') : ''),
+}};
+"
+        );
+        let t = site(&computed, &[]);
+        let o = build(t.path(), &[]);
+        let shown = written(&t, "b");
+        if done {
+            assert_eq!(shown, None, "{gives}, {looks}: {}", text(&o));
+            assert!(
+                text(&o).contains("reads `first` of another page's `data`"),
+                "{gives}, {looks}: {}",
+                text(&o)
+            );
+        } else if let Some(shown) = shown {
+            let want = format!("b{}false,false,false\n", looks - 1);
+            assert_eq!(shown, want, "{gives}, {looks}");
+        }
+    }
+}
+
+/// After a wait for a timer nothing tells what the others have.
+#[test]
+fn a_later_function_after_a_timer_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "module.exports = {
+  first: async (data) => { const n = (data.collections.note || []).length; await new Promise((r) => setTimeout(r, 5)); return n; },
+  graph: (data) => data.title + (data.collections.note || []).map((v) => typeof v.data.first),
+};
+",
+        &[],
+    );
+    refused(&t, &[], "first", &["a", "b", "c"]);
+}
+
+/// One keeps what it found for a third, which shows it: `graph` itself gives the same either way.
+#[test]
+fn a_value_a_later_function_keeps_for_another_is_not_shown() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "let kept = '';
+module.exports = {
+  first: (data) => (data.collections.note || []).length,
+  second: (data) => { kept = (data.first, data.collections.note || []).map((v) => v.data.first).join('-'); return 'same'; },
+  graph: (data) => data.title + data.second + kept,
+};
+",
+        &[],
+    );
+    let o = build(t.path(), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    for page in ["a", "b", "c"] {
+        assert_eq!(written(&t, page), None, "{page}: {}", text(&o));
+    }
+}
+
+/// `a`'s first gives what Brrrty can't carry, so its page is refused. 11ty has the value, and `b`
+/// shows it.
+#[test]
+fn a_refused_page_has_no_empty_key_for_a_later_function() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "class Odd { #x = 1; get x() { return this.#x; } }
+module.exports = {
+  first: (data) => ((data.collections.note || []).length, data.title === 'a' ? new Odd() : 1),
+  graph: (data) => data.title + data.first + (data.collections.note || []).map((v) => v.url === '/a/' && v.data.first !== ''),
+};
+",
+        &[],
+    );
+    refused(&t, &[], "first", &["a", "b", "c"]);
+}
