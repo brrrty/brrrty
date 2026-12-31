@@ -23,13 +23,27 @@
 //! ([`Engine::set_waits_everywhere`](crate::Engine::set_waits_everywhere)):
 //! [`Renderer::asynchronous_call`] is the one place that decides.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
-use crate::compile::{Arm, E};
+mod rest;
+#[cfg(test)]
+mod tests;
+
+use self::rest::Change;
+use crate::compile::{Arm, E, Stmt};
 use crate::context::Scope;
 use crate::jsops;
 use crate::parser::SHORTCODE_PREFIX;
 use crate::render::{R, RenderErr, Renderer, grow};
+
+/// The asynchronous call that cut a function, and the statements it was cut in.
+#[derive(Clone)]
+pub(crate) struct CutBy {
+    call: String,
+    /// By address: they are part of a compiled template, which outlives the run of it.
+    at: HashSet<*const Stmt>,
+}
 
 /// The kind of function a statement is written in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,10 +77,14 @@ impl Renderer<'_> {
     /// prefix), once it is made: nothing where Nunjucks waits for it, a cut of the function
     /// it is in, or a refusal.
     pub(crate) fn asynchronous_call(&mut self, name: &str) -> R<()> {
+        if self.engine.waits_everywhere {
+            return Ok(());
+        }
         // A file or block an `if` or `for` loads is finished after that has gone on without it.
         let loaded = self.sync == 0 && self.loaded_in_sync_arm;
-        if self.engine.waits_everywhere || (self.sync == 0 && !loaded) {
-            return Ok(());
+        if self.sync == 0 && !loaded {
+            // The page waits here, so the rest of what was cut before runs.
+            return self.sets_later.take().map_or(Ok(()), Err);
         }
         let short = name.strip_prefix(SHORTCODE_PREFIX);
         let shown = short.unwrap_or(name);
@@ -105,29 +123,76 @@ impl Renderer<'_> {
             ))
             .with_help("call it outside, and pass the result in"));
         }
+        // A loop's items can each be cut; the first call is the one named.
+        self.cut.get_or_insert_with(|| CutBy {
+            call: shown.to_string(),
+            at: HashSet::new(),
+        });
         Err(RenderErr::Cut)
     }
 
-    /// Runs `f` as the body of a function Nunjucks runs synchronously: what it wrote when
-    /// the first asynchronous call in it started is all it gives.
+    /// Runs `body` as a function Nunjucks runs synchronously: what it wrote when the first
+    /// asynchronous call in it started is all it gives. 11ty runs the rest once the call
+    /// finishes, which Brrrty never does, so a rest that changes something is refused.
     pub(crate) fn sync_function(
         &mut self,
         lexical: Lexical,
         scope: &Rc<Scope>,
-        f: impl FnOnce(&mut Self, &mut String) -> R<()>,
+        body: &[Stmt],
     ) -> R<String> {
         let outer = std::mem::replace(&mut self.lexical, lexical);
         self.sync += 1;
         let mut out = String::new();
-        let cut = self.until_cut(scope, |r| f(r, &mut out));
+        let outer_cut = self.cut.take();
+        let cut = self.until_cut(scope, |r| r.exec(body, scope, &mut out));
         self.sync -= 1;
         self.lexical = outer;
-        if cut? && lexical == Lexical::FilterBlock {
-            return Err(jsops::unsupported(
+        let lost = match cut {
+            Ok(true) if lexical == Lexical::FilterBlock => Err(jsops::unsupported(
                 "Brrrty doesn't run an asynchronous call under a `{% filter %}` block",
-            ));
+            )),
+            Ok(_) => self.lost_change(lexical, body, scope),
+            Err(e) => Err(e),
+        };
+        self.cut = outer_cut;
+        lost.map(|()| out)
+    }
+
+    /// Notes that the statement `s` was cut, if `e` says so.
+    pub(crate) fn note_cut(&mut self, e: &RenderErr, s: &Stmt) {
+        if let (RenderErr::Cut, Some(cut)) = (e, &mut self.cut) {
+            cut.at.insert(std::ptr::from_ref(s));
         }
-        Ok(out)
+    }
+
+    /// Refuses `body`, written in a function of this kind, if it was cut and what is left of
+    /// it may change something. One that only sets variables is refused when the page next
+    /// waits: before that, nothing can show them, and after its end they are gone.
+    pub(crate) fn lost_change(
+        &mut self,
+        lexical: Lexical,
+        body: &[Stmt],
+        scope: &Rc<Scope>,
+    ) -> R<()> {
+        let Some(cut) = self.cut.clone() else {
+            return Ok(());
+        };
+        let change = self.rest_changes(&cut, lexical, body, scope);
+        if change == Change::None {
+            return Ok(());
+        }
+        let call = &cut.call;
+        let refused = jsops::unsupported(format!(
+            "Brrrty doesn't run what may be a change made after the asynchronous `{call}` in {}: \
+             11ty makes it when the call finishes, where later output can show it",
+            lexical.place()
+        ))
+        .with_help("make the change before the call, or call it outside");
+        if change == Change::Variables {
+            self.sets_later.get_or_insert(refused);
+            return Ok(());
+        }
+        Err(refused)
     }
 
     /// Runs the body of an `if` or a `for`.
@@ -171,7 +236,7 @@ impl Renderer<'_> {
     /// The operands `and`, `or` or an inline `if` did not evaluate. Nunjucks lifts an
     /// asynchronous filter out of its statement, so it is called there all the same.
     pub(crate) fn skipped<'e>(&mut self, operands: impl IntoIterator<Item = &'e E>) -> R<()> {
-        if self.sync == 0 && !self.loaded_in_sync_arm {
+        if self.sync == 0 && !self.loaded_in_sync_arm && self.sets_later.is_none() {
             return Ok(());
         }
         for e in operands {
@@ -183,7 +248,7 @@ impl Renderer<'_> {
     fn skipped_in(&mut self, e: &E) -> R<()> {
         match e {
             E::Lit(_)
-            | E::Var(_)
+            | E::Var { .. }
             | E::Lookup(_)
             | E::OutOfScope(_)
             | E::Caller(_)

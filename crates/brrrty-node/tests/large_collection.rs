@@ -350,12 +350,25 @@ fn a_write_to_a_kept_collection_never_passes() {
         "Object.getOwnPropertyDescriptor(l[0], 'data').get",
         "Object.isFrozen(l[0])",
     ];
+    // What only a stand-in stops or shows, and there are none without module load hooks. There a
+    // property a call adds to an item is that call's own, and a reorder is followed: the call
+    // passes, the build is told, and refuses what reads either (`brrrty`'s js_item_writes.rs).
+    const ONLY_STAND_INS: &[&str] = &[
+        "l[0].x = 1",
+        "Object.assign(l[0], { x: 1 })",
+        "l.sort(() => 1)",
+        "Object.getOwnPropertyDescriptor(l[0], 'data').get",
+        "Object.isFrozen(l[0])",
+    ];
     let Some(node) = node() else { return };
     std::thread::scope(|sc| {
         for lane in 0..4 {
             let node = &node;
             sc.spawn(move || {
                 for code in WRITES.iter().skip(lane).step_by(4) {
+                    if !node.load_hooks && ONLY_STAND_INS.contains(code) {
+                        continue;
+                    }
                     for code in [code.to_string(), format!("try {{ {code}; }} catch {{}}")] {
                         let mut s = site(
                             node,

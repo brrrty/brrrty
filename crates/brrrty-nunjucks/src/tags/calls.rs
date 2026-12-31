@@ -259,7 +259,7 @@ impl Renderer<'_> {
         } else {
             Lexical::Macro
         };
-        let out = self.sync_function(lexical, &scope, |r, out| r.exec(&def.body, &scope, out))?;
+        let out = self.sync_function(lexical, &scope, &def.body)?;
         tpl.set_frame(if def.keep_frame {
             tpl.frame().pop()
         } else {
@@ -372,9 +372,7 @@ impl Renderer<'_> {
             args.first(),
         ) {
             // `{% filter %}`: its body is a function too.
-            let body = self.sync_function(Lexical::FilterBlock, scope, |r, out| {
-                r.exec(body, scope, out)
-            })?;
+            let body = self.sync_function(Lexical::FilterBlock, scope, body)?;
             let mut argv = self.eval_args(&args[1..], kwargs, scope)?;
             argv.insert(0, Val::str(body));
             argv

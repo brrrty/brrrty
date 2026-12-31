@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use brrrty_js::Value;
+use brrrty_js::functions::Inside;
 use indexmap::IndexMap;
 use rayon::prelude::*;
 
@@ -1176,19 +1177,6 @@ pub(crate) struct Written {
     pub lost_data: BTreeMap<String, String>,
 }
 
-/// Keys a lost write leaves as they were: Brrrty reads these itself to place and render the page.
-/// `data` isn't one: it is lost where none of the item's data is known, and then the page isn't
-/// rendered.
-const KEPT_ITEM_KEYS: [&str; 2] = ["inputPath", "page"];
-const KEPT_DATA_KEYS: [&str; 6] = [
-    "collections",
-    "eleventyComputed",
-    "eleventyExcludeFromCollections",
-    "page",
-    "permalink",
-    "templateEngineOverride",
-];
-
 /// Whether Brrrty reads inside the value of `key` itself, so that it can't lack a part of it.
 fn reads_inside(key: &str) -> bool {
     key == "pagination" || key.starts_with("eleventy")
@@ -1197,9 +1185,9 @@ fn reads_inside(key: &str) -> bool {
 /// Whether a lost write to `key`, of an item or (`in_data`) of its data, leaves it as it was.
 pub(crate) fn keeps_lost(in_data: bool, key: &str) -> bool {
     if in_data {
-        KEPT_DATA_KEYS.contains(&key)
+        brrrty_js::functions::KEPT_DATA_KEYS.contains(&key)
     } else {
-        KEPT_ITEM_KEYS.contains(&key)
+        brrrty_js::functions::KEPT_ITEM_KEYS.contains(&key)
     }
 }
 
@@ -1263,11 +1251,24 @@ impl ItemWrites {
             if w.page >= added.len() || keeps_lost(w.in_data, &w.key) {
                 continue;
             }
+            if self.holds_nothing(&added[w.page], &w) {
+                continue;
+            }
             self.stale = true;
             self.lost_order.note(&w, why);
             if let Some(rest) = self.without(&added[w.page], &w, &mut carver) {
-                for key in w.inside.iter().filter_map(|path| path.last()) {
-                    note(key, why);
+                match &w.inside {
+                    Inside::Whole => {}
+                    Inside::Paths(paths) => {
+                        for key in paths.iter().filter_map(|path| path.last()) {
+                            note(key, why);
+                        }
+                    }
+                    Inside::Anywhere(names) => {
+                        for key in names {
+                            note(key, why);
+                        }
+                    }
                 }
                 let written = self.pages.entry(w.page).or_default();
                 written.data.insert(w.key, rest);
@@ -1288,6 +1289,24 @@ impl ItemWrites {
         }
     }
 
+    /// Whether `page` has nothing under the key of `w` that something could be set inside of. The
+    /// worker says that the whole key is lost where the function may make a value there.
+    fn holds_nothing(&self, page: &Page, w: &brrrty_js::functions::LostWrite) -> bool {
+        if !w.in_data || !matches!(w.inside, Inside::Anywhere(_)) {
+            return false;
+        }
+        let Some(data) = object(&page.item).and_then(|item| object(item.get("data")?)) else {
+            return false;
+        };
+        // Set later.
+        if brrrty_js::traps::withheld_keys(data).is_some_and(|keys| keys.contains(&w.key)) {
+            return false;
+        }
+        let now = self.pages.get(&w.page).and_then(|p| p.data.get(&w.key));
+        !now.or_else(|| data.get(&w.key))
+            .is_some_and(Value::js_truthy)
+    }
+
     /// What `page` has under the key of `w` but for what was written inside it, which is withheld.
     /// `None` where only all of it can be: the key is lost, or something else gives its value.
     fn without(
@@ -1296,7 +1315,7 @@ impl ItemWrites {
         w: &brrrty_js::functions::LostWrite,
         carver: &mut Carver,
     ) -> Option<Value> {
-        if !w.in_data || w.inside.is_empty() || reads_inside(&w.key) {
+        if !w.in_data || w.inside == Inside::Whole || reads_inside(&w.key) {
             return None;
         }
         let written = self.pages.get(&w.page);
@@ -1798,7 +1817,7 @@ pub(crate) fn build(
                             page: w.page,
                             in_data: w.in_data,
                             key: w.key.clone(),
-                            inside: Vec::new(),
+                            inside: Inside::Whole,
                         })
                         .collect();
                     if let Err((k, page)) = writes.apply(&added, out.writes) {

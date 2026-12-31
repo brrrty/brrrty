@@ -86,6 +86,8 @@ const UP: &str = r#"module.exports = function (c) {
   c.addShortcode("ctxMine", function () { return this.ctx.mine.join(); });
   c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
   c.addFilter("inSetYear", (o) => { o.when.setUTCFullYear(1999); return ""; });
+  c.addFilter("reverse2", (l) => { l.reverse(); return ""; });
+  c.addFilter("setMap", (m) => { m.set("k", 9); return ""; });
   c.addFilter("year", (d) => d.getUTCFullYear());
   c.addFilter("years", (l) => l.map((p) => p.date.getUTCFullYear()).join());
   c.addFilter("whenYear", (l) => l[0].data.site.when.getUTCFullYear());
@@ -2347,4 +2349,209 @@ module.exports = function (c) {
         );
         refused_or(&w, &["3,1,2,9"], &err);
     }
+}
+
+const KEEPS_ITEMS: &str = r#"module.exports = function (c) {
+  let kept;
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("setK", (o) => { o.k = 9; return ""; });
+  c.addFilter("setRows", (p) => { p.data.rows = [9]; return ""; });
+  c.addFilter("setYear", (d) => { d.setUTCFullYear(1999); return ""; });
+  c.addFilter("keep", (l) => { kept = l.filter((p) => p.url); return ""; });
+  // Before anything is kept, which 11ty's order never has, it gives what no page can show.
+  c.addFilter("kept", () => kept ?? Symbol("nothing kept"));
+  c.addFilter("reverse2", (l) => { l.reverse(); return ""; });
+  c.addFilter("setMap", (m) => { m.set("k", 9); return ""; });
+  c.addFilter("js", (how) => (kept === undefined ? Symbol("nothing kept") : String(new Function("p", `return ${how}`)(kept[0]))));
+  c.addFilter("year", (d) => d.getUTCFullYear());
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// A page that is given items a function kept shows what a refused call changed in them, though it
+/// names no collection.
+#[test]
+fn what_a_page_shows_of_items_a_function_kept() {
+    if !has_node() {
+        return;
+    }
+    // What a page's filter changes, and what a collection's callback does.
+    let page = |change: &str| (format!("{{{{ {change} }}}}"), String::new());
+    let callback = |change: &str| {
+        let add = format!(
+            "c.addCollection(\"a\", (api) => {{ const p = api.getFilteredByTag(\"post\")[0]; {change}; p.fn = () => 1; return []; }});"
+        );
+        ("a".to_string(), add)
+    };
+    let cases = [
+        (
+            "collections.post[0].data.rows | push9",
+            "p.data.rows.push(9)",
+            "p.data.rows",
+            "1,2,9",
+        ),
+        (
+            "collections.post[0].data.rows | push9",
+            "p.data.rows.push(9)",
+            "p.data.rows.length",
+            "3",
+        ),
+        (
+            "collections.post[0].data.list[0] | setK",
+            "p.data.list[0].k = 9",
+            "p.data.list[0].k",
+            "9",
+        ),
+        (
+            "collections.post[0].data.o | setK",
+            "p.data.o.k = 9",
+            "p.data.o.k",
+            "9",
+        ),
+        (
+            "collections.post[0].data.o | setK",
+            "p.data.o.k = 9",
+            "p.data.o | dump",
+            "{&quot;a&quot;:1,&quot;k&quot;:9}",
+        ),
+        ("collections.post[0] | setK", "p.k = 9", "p.k", "9"),
+        (
+            "collections.post[0].data | setK",
+            "p.data.k = 9",
+            "p.data.k",
+            "9",
+        ),
+        (
+            "collections.post[0] | setRows",
+            "p.data.rows = [9]",
+            "p.data.rows",
+            "9",
+        ),
+        (
+            "collections.post[0].data.rows | reverse2",
+            "p.data.rows.reverse()",
+            "p.data.rows",
+            "2,1",
+        ),
+        (
+            "nums.list | push9",
+            "p.data.nums.list.push(9)",
+            "p.data.nums.list",
+            "3,1,2,9",
+        ),
+        (
+            "nums.rows[0] | setK",
+            "p.data.nums.rows[0].k = 9",
+            "p.data.nums.rows[0].k",
+            "9",
+        ),
+        (
+            "collections.post[0].date | setYear",
+            "p.date.setUTCFullYear(1999)",
+            "p.date | year",
+            "1999",
+        ),
+        (
+            "collections.post[0].date | setYear",
+            "p.date.setUTCFullYear(1999)",
+            "p.date.getUTCFullYear()",
+            "1999",
+        ),
+        (
+            "collections.post[0].page.date | setYear",
+            "p.page.date.setUTCFullYear(1999)",
+            "p.data.page.date | year",
+            "1999",
+        ),
+        (
+            "dt.map | setMap",
+            "p.data.dt.map.set('k', 9)",
+            "p.data.dt.map.get('k')",
+            "9",
+        ),
+        // Brrrty withholds no key of an item's `page`.
+        (
+            "collections.post[0].page | setK",
+            "p.page.k = 9",
+            "p.page.k",
+            "9",
+        ),
+        (
+            "collections.post[0].page | setK",
+            "p.page.k = 9",
+            "p.data.page.k",
+            "9",
+        ),
+        (
+            "collections.post[0].data.page | setK",
+            "p.data.page.k = 9",
+            "p.data.page.k",
+            "9",
+        ),
+    ];
+    let check = |(filter, code, read, want): &(&str, &str, &str, &str)| {
+        let mut wrong = Vec::new();
+        for (a, add) in [page(filter), callback(code)] {
+            let config =
+                KEEPS_ITEMS.replace("  return { dir", &format!("  {add}\n  return {{ dir"));
+            // The same read by a function.
+            let how = match read.split_once(" | ") {
+                Some((date, "year")) => format!("{date}.getUTCFullYear()"),
+                Some((value, _)) => {
+                    format!("JSON.stringify({value}).replaceAll('\\\"', '&quot;')")
+                }
+                None => read.to_string(),
+            };
+            let e = format!("{{{{ \"{how}\" | js | safe }}}}");
+            let c = format!("{{% for p in 1 | kept %}}{{{{ {read} }}}}{{% endfor %}}");
+            let (w, err) = build(
+                &[
+                    ("eleventy.config.js", &config),
+                    (
+                        "src/_data/nums.json",
+                        r#"{"list":[3,1,2],"rows":[{"a":1}]}"#,
+                    ),
+                    (
+                        "src/_data/dt.js",
+                        "module.exports = { map: new Map([['k', 1]]) };",
+                    ),
+                    (
+                        "src/p.md",
+                        "---\ndate: 2020-01-05\ntags: post\nrows: [1, 2]\nlist: [{a: 1}]\no: {a: 1}\ntitle: T\n---\nx",
+                    ),
+                    ("src/a.njk", &a),
+                    ("src/b.njk", "{{ collections.post | keep }}"),
+                    ("src/c.njk", &c),
+                    ("src/e.njk", &e),
+                    (
+                        "src/d.njk",
+                        "{% for p in 1 | kept %}{{ p.data.title }}{% endfor %}",
+                    ),
+                ],
+                &["c", "d", "e"],
+            );
+            if [&w[0], &w[2]].into_iter().flatten().any(|w| w != want) {
+                wrong.push(format!(
+                    "{filter} / {add}: {read}: 11ty has {want}, got {w:?}\n{err}"
+                ));
+            }
+            // Brrrty knows which keys a callback wrote, but not of all that a date, a Map or a `page` is in.
+            let told = !add.is_empty() && !code.contains(".set") && !code.contains(".page.");
+            if told && w[1].as_deref() != Some("T") {
+                wrong.push(format!("{code}: another key is known, got {w:?}\n{err}"));
+            }
+        }
+        wrong
+    };
+    let wrong: Vec<String> = std::thread::scope(|s| {
+        let parts: Vec<_> = cases
+            .chunks(cases.len().div_ceil(3))
+            .map(|cases| s.spawn(move || cases.iter().flat_map(check).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

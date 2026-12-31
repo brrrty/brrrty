@@ -1321,8 +1321,8 @@ struct Stopped {
     learning: std::collections::BTreeSet<String>,
     /// Those stopped whose writes aren't known yet.
     found: std::collections::BTreeSet<String>,
-    /// The keys each writes, and whether each is one of the page's `data`.
-    keys: std::collections::BTreeMap<String, std::collections::BTreeSet<(bool, String)>>,
+    /// What each wrote when it was run to its end.
+    wrote: std::collections::BTreeMap<String, Vec<brrrty_js::functions::LostWrite>>,
     /// The earlier collections whose lists each changes.
     lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
@@ -1347,7 +1347,7 @@ impl StoppedCallbacks {
     /// didn't set, and would set more in 11ty.
     pub fn any(&self) -> bool {
         let s = self.lock();
-        !s.found.is_empty() || !s.keys.is_empty()
+        !s.found.is_empty() || !s.wrote.is_empty()
     }
 
     /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
@@ -1361,26 +1361,52 @@ impl StoppedCallbacks {
         let mut s = self.lock();
         let lists = s.lists.entry(name.to_string()).or_default();
         lists.extend(changed.iter().cloned());
-        let keys = s.keys.entry(name.to_string()).or_default();
-        keys.extend(wrote.iter().map(|w| (w.in_data, w.key.clone())));
+        let known = s.wrote.entry(name.to_string()).or_default();
+        known.extend_from_slice(wrote);
     }
 
     /// Collection `name` was stopped, over so many `pages`: what it would have written, on each of
     /// them, as Brrrty can't tell which pages a list it doesn't have holds, or where.
-    pub fn stopped(&self, name: &str, pages: usize) -> Vec<brrrty_js::functions::LostWrite> {
+    ///
+    /// One that wasn't stopped itself (`failed_after`) but failed after another was got all it asked
+    /// for. Where it only set new keys inside a value, the rest of that is as it was. But the page
+    /// it picks, and the object there, may follow what the stopped one found, and 11ty's may have
+    /// found something else: so the keys are withheld on every page, wherever in the value.
+    pub fn stopped(
+        &self,
+        name: &str,
+        pages: usize,
+        failed_after: bool,
+    ) -> Vec<brrrty_js::functions::LostWrite> {
+        use brrrty_js::functions::{Inside, LostWrite};
         let mut s = self.lock();
-        let Some(keys) = s.keys.get(name) else {
+        let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();
         };
+        // `None`: all of the key's value is unknown.
+        let mut keys: std::collections::BTreeMap<
+            (bool, &String),
+            Option<std::collections::BTreeSet<String>>,
+        > = std::collections::BTreeMap::new();
+        for w in learned {
+            let names = keys
+                .entry((w.in_data, &w.key))
+                .or_insert_with(|| Some(std::collections::BTreeSet::new()));
+            match (&w.inside, names.as_mut()) {
+                (Inside::Paths(paths), Some(names)) if failed_after => {
+                    names.extend(paths.iter().filter_map(|path| path.last().cloned()));
+                }
+                _ => *names = None,
+            }
+        }
         let on = |page| {
-            keys.iter()
-                .map(move |(in_data, key)| brrrty_js::functions::LostWrite {
-                    page,
-                    in_data: *in_data,
-                    key: key.clone(),
-                    inside: Vec::new(),
-                })
+            keys.iter().map(move |((in_data, key), names)| LostWrite {
+                page,
+                in_data: *in_data,
+                key: (*key).clone(),
+                inside: names.clone().map_or(Inside::Whole, Inside::Anywhere),
+            })
         };
         (0..pages).flat_map(on).collect()
     }
@@ -1399,7 +1425,7 @@ impl StoppedCallbacks {
         if !learned.is_empty() {
             // One that wasn't called this time writes nothing.
             for name in learned {
-                s.keys.entry(name).or_default();
+                s.wrote.entry(name).or_default();
             }
             return true;
         }

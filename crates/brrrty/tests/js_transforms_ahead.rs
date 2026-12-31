@@ -5,6 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 fn has_node() -> bool {
     let ok = Command::new("node").arg("--version").output().is_ok();
     if !ok {
@@ -321,7 +324,10 @@ fn doctor_calls_each_transform_as_often_as_the_build() {
     let o = brrrty(t.path(), "doctor");
     let doctor = text(&o);
     let built = check(&t, |n| format!("<p>{n}</p>x"));
-    assert!(built.contains(AHEAD), "{built}");
+    // An older Node runs them as the pages render: slower, and the counts below hold all the same.
+    if !node_version::older_than(22, 15, "transforms aren't run ahead there") {
+        assert!(built.contains(AHEAD), "{built}");
+    }
     for all in [&built, &doctor] {
         assert!(!all.contains("one page at a time"), "{all}");
         assert!(!all.contains("TWICE"), "{all}");

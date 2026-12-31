@@ -5,6 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/node_version.rs"]
+mod node_version;
+
 /// Whether this Node can say what the site's code loaded: with its module load hooks, or before
 /// 22.15 with the inspector.
 fn has_node() -> bool {
@@ -1955,6 +1958,13 @@ fn an_index_a_data_file_writes_ends_nothing() {
     if !has_node() {
         return;
     }
+    if node_version::older_than(
+        22,
+        15,
+        "without module load hooks more is taken to have read the index, so the check runs again",
+    ) {
+        return;
+    }
     for code in [
         WRITES,
         "module.exports = async () => { await fs.promises.writeFile(index, at()); return fs.readFileSync(index, 'utf8').length; };",
@@ -2036,6 +2046,13 @@ fn an_index_read_first_through_a_link_runs_the_check() {
 #[test]
 fn a_build_that_stops_writing_the_index_ends_the_record() {
     if !has_node() {
+        return;
+    }
+    if node_version::older_than(
+        22,
+        15,
+        "without module load hooks a file a data file reads counts as code, so the change that stops the write runs the check",
+    ) {
         return;
     }
     let s = with_index(

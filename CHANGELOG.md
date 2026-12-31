@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.213 - 2026-12-31
+
+- Changes output: a shortcode in a Nunjucks computed text now builds, where the page was refused with "unknown block tag". A shortcode or filter in a computed text or a `permalink` now gets `this.page`. Before, such a permalink could put a page in the wrong place (#1038, #1486, #1602).
+- Changes output: a computed function that writes into an object of its own page's front matter is now followed, where it was refused (#1571, #1619).
+- Changes output: a page's second and later computed functions can now read other pages' data where the result doesn't depend on a value that another page's function sets. One test site is now byte-identical, all 336 files, up from 259 (#1585, #1622).
+- Changes output: pages that list the names in `collections` are now written when no load order of the data files can move a name. Two test sites are now byte-identical (#1616, #1629).
+- Changes output: after a content edit, a kept list that an `async` filter gives a `.11ty.js` page, permalink or computed function now brings the order check back, so it isn't written in the wrong order (#1564, #1611).
+- Changes output: after a content edit, a kept number, text or object is no longer written with its old value. The order check now runs when the edit is the first to call one of the config's functions, unless that function is known to touch no state (#1566, #1610).
+- Changes output: after a content edit, a config function called with a new argument no longer leaves a kept list in the old order. The first build after upgrading runs the check (#1567, #1618).
+- Fixed a build that could fail with "Node was killed by signal 9" instead of starting again (#1610).
+- Fixes for Node 18 and 20: a `const` that the code never reached is no longer taken for a constant (#1538, #1613).
+- The stability page now says what the order check catches and what it can miss (#1533, #1605).
+
 ## 0.2.212 - 2026-12-30
 
 - Changes output: a page's computed function can now read a key that another page's computed function sets, where 11ty has it empty. One test site now builds 4 of its 83 pages, up from none. Where 11ty has the value by then, the pages that read it are still refused (#1462, #1581).

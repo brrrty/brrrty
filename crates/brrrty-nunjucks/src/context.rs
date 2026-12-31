@@ -63,6 +63,34 @@ impl Frame {
         Val::undef()
     }
 
+    /// Whether `name` is set in this frame or one around it, up to the outermost of the
+    /// template or block that runs.
+    pub fn is_own(&self, name: &str) -> bool {
+        let mut f = Some(self);
+        while let Some(frame) = f {
+            if frame.has(name) {
+                return true;
+            }
+            if frame.isolate_writes || frame.top_level.get() {
+                return false;
+            }
+            f = frame.parent.as_deref();
+        }
+        false
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.vars
+            .borrow()
+            .get(name)
+            .is_some_and(|v| !v.is_undefined())
+    }
+
+    /// Whether a `{% set %}` in this frame can't reach the ones around it.
+    pub fn isolates_writes(&self) -> bool {
+        self.isolate_writes
+    }
+
     /// Whether [`Frame::lookup`] finds `name` here or on the way up to `outer`, that one included.
     pub fn has_within(&self, name: &str, outer: &Rc<Frame>) -> bool {
         let mut f = Some(self);
@@ -374,6 +402,16 @@ pub(crate) struct TplEnv {
 }
 
 impl TplEnv {
+    /// One for `program`, with the context and the frame of this one.
+    pub fn runs(&self, program: &Arc<Program>) -> Rc<TplEnv> {
+        Rc::new(TplEnv {
+            program: program.clone(),
+            context: self.context.clone(),
+            frame: RefCell::new(self.frame()),
+            parent_template: RefCell::new(None),
+        })
+    }
+
     pub fn frame(&self) -> Rc<Frame> {
         self.frame.borrow().clone()
     }

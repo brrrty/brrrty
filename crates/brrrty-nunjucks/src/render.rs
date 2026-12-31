@@ -14,7 +14,7 @@ use crate::context::{Context, CtxVars, Frame, Scope, TplEnv};
 use crate::engine::Engine;
 use crate::error::{ErrorKind, NunjucksError};
 use crate::jsops::{self, BinOp, Ops};
-use crate::sync_calls::Lexical;
+use crate::sync_calls::{CutBy, Lexical};
 use crate::value::{Func, Global, Obj, Val};
 
 /// The most items a loop or `range()` may have.
@@ -208,6 +208,11 @@ pub(crate) struct Renderer<'a> {
     pub in_sync_arm: bool,
     /// The file or block that runs was loaded from such a body.
     pub loaded_in_sync_arm: bool,
+    /// What cut the function being run, when something has (see `sync_calls`).
+    pub cut: Option<CutBy>,
+    /// Why the page is refused once it waits for something: a cut function would by then have
+    /// set a variable.
+    pub sets_later: Option<RenderErr>,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -273,6 +278,8 @@ impl<'a> Renderer<'a> {
             lexical: Lexical::default(),
             in_sync_arm: false,
             loaded_in_sync_arm: false,
+            cut: None,
+            sets_later: None,
         }
     }
 
@@ -434,6 +441,13 @@ impl<'a> Renderer<'a> {
             let scope = Scope::new(program.root.slots, None, tpl.clone());
             let mut out = String::new();
             if let Err(e) = self.exec(&program.root.stmts, &scope, &mut out) {
+                // An included or imported file's own rest is lost with the cut.
+                if matches!(e, RenderErr::Cut)
+                    && let Err(lost) =
+                        self.lost_change(Lexical::Template, &program.root.stmts, &scope)
+                {
+                    break Err(lost);
+                }
                 break Err(e);
             }
             let parent = tpl.parent_template.borrow_mut().take();
@@ -459,6 +473,7 @@ impl<'a> Renderer<'a> {
     pub fn exec(&mut self, stmts: &[Stmt], scope: &Rc<Scope>, out: &mut String) -> R<()> {
         for s in stmts {
             grow(|| self.stmt(s, scope, out))
+                .inspect_err(|e| self.note_cut(e, s))
                 .map_err(|e| e.locate(stmt_span(s), &scope.tpl.program.name))?;
         }
         Ok(())
@@ -512,9 +527,7 @@ impl<'a> Renderer<'a> {
                 let v = match value {
                     SetValue::Expr(e) => self.eval(e, scope)?,
                     SetValue::Capture(body) => {
-                        Val::str(self.sync_function(Lexical::SetBlock, scope, |r, out| {
-                            r.exec(body, scope, out)
-                        })?)
+                        Val::str(self.sync_function(Lexical::SetBlock, scope, body)?)
                     }
                 };
                 for (name, r) in targets {
@@ -712,7 +725,7 @@ impl<'a> Renderer<'a> {
                     moved: std::cell::Cell::new(false),
                 })),
             },
-            E::Var(r) => {
+            E::Var { var: r, .. } => {
                 let v = scope.get(r.up, r.slot);
                 self.note_slot(r.up, r.slot, &v);
                 v
@@ -1036,7 +1049,7 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn global(&self, name: &str) -> Option<Val> {
+    pub fn global(&self, name: &str) -> Option<Val> {
         let g = match name {
             "range" => Global::Range,
             "cycler" => Global::Cycler,
