@@ -16109,6 +16109,8 @@ fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
     let njk = "{% set l = collections.all | pick %}njk: {{ l | prevOf }}\n";
     let t = plugin_filters_site(
         r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  // The real plugin's computed `page.lang`, which the stand-in package lacks.
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.page.url.split("/")[1]);
   c.addFilter("pick", (a) => a.filter((i) => /\/en\/(p1|q)\./.test(i.inputPath)).sort((x, y) => (x.inputPath < y.inputPath ? -1 : 1)));
   c.addFilter("prevOf", function (list) { return c.getFilter("getPreviousCollectionItem").call(this, list)?.url; });"#,
         &[
