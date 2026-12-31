@@ -22,6 +22,10 @@ impl Loader for Files {
                 "/sets".into(),
                 "{% set y = 0 %}{{ 1 | later }}{% set y = 1 %}{% for i in [1] %}{% set y = i %}{% endfor %}".into(),
             )),
+            "waits_first" => Ok((
+                "/waits_first".into(),
+                "{{ 1 | later }}{% macro p() %}{% endmacro %}".into(),
+            )),
             "reads" => Ok(("/reads".into(), "{{ y }}".into())),
             "macros" => Ok((
                 "/macros".into(),
@@ -286,6 +290,8 @@ fn a_change_a_cut_off_part_makes_is_refused() {
         format!("{p}{{% macro h() %}}{{% endmacro %}}{{% set f = h %}}{{% macro m() %}}{call}{{{{ f() }}}}{{% endmacro %}}{{{{ m() }}}}{{% set f = p %}}{{{{ 'q' | later }}}}{{{{ arr.length }}}}"),
         format!("{p}{{% import 'macros' as ns %}}") + &m(&format!("{call}{{{{ ns.calls(p) }}}}")),
         "{% macro w(x=arr.push(1)) %}{% endmacro %}".to_string() + &m(&format!("{call}{{{{ w() }}}}")),
+        // One from a file that waits, which gives its names in the rest.
+        m("{% from 'waits_first' import p %}{{ p() }}"),
         m(&format!("{call}{{% block b %}}{push}{{% endblock %}}")),
         "{% set c = cycler(1, 2) %}{% macro m() %}{{ 'x' | later }}{{ c.next() }}{% endmacro %}{{ m() }}"
             .to_string(),

@@ -2,4 +2,4 @@
 permalink: /iniffrom.xml
 eleventyExcludeFromCollections: true
 ---
-{% macro m() %}a{% if true %}b{% from "topasync.njk" import p %}{{ p() }}c{% endif %}d{% endmacro %}[{{ m() }}]Z
+{% macro m() %}a{% if true %}b{% from "topasync.njk" import p %}c{% endif %}d{% endmacro %}[{{ m() }}]Z
