@@ -886,8 +886,9 @@ mod liquid {
         let mut to = f.to.clone();
         for filter in v.filters.iter().rev() {
             let does = f.filter_does(Lang::Liquid, &filter.name, TEXT, COPIES);
-            if matches!(does, Does::MayChange) {
-                // The site's own filter reads what the loop has in scope.
+            // The site's own filter reads what the loop has in scope, and so does the expression that
+            // `where_exp` and its like are given as text.
+            if matches!(does, Does::MayChange) || filter.name.ends_with("_exp") {
                 f.items_escape();
             }
             to = f.through(does, When::Always, &to);

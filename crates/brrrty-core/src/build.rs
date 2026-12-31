@@ -4118,35 +4118,39 @@ struct PlainReads<'a> {
 }
 
 impl PlainReads<'_> {
-    /// Whether `read` of an item of the collection `name` is a plain property, or a key of its
-    /// `data`, that 11ty or the item's page gave it. An item the config made can have anything there.
+    /// Whether `read` of an item of the collection `name` is a property, or a key of its `data`, that
+    /// holds no list or object on any of the items, whoever gave it. An item the config made can
+    /// have a getter there, and so can one that a function wrote the key onto.
     fn has(&self, name: &str, read: &[String]) -> bool {
-        let key = match read {
-            [data, key, ..] if data == "data" => {
-                // These hold items.
-                if key == "collections" || key == "pagination" {
-                    return false;
-                }
-                key
-            }
+        let (of_data, key) = match read {
+            [data, key, ..] if data == "data" => (true, key),
             [key, ..] => match key.as_str() {
-                "url" | "date" | "inputPath" | "outputPath" | "fileSlug" | "filePathStem" => key,
+                "url" | "date" | "inputPath" | "outputPath" | "fileSlug" | "filePathStem" => {
+                    (false, key)
+                }
                 // The item's data as a whole, or its content.
                 _ => return false,
             },
             [] => return false,
         };
-        let own = |v: &Value| match v {
-            Value::Object(o) => self.items.contains(&traps::object_id(o)),
+        // These hold items.
+        if self.written.contains(key) || (of_data && (key == "collections" || key == "pagination"))
+        {
+            return false;
+        }
+        let plain = |v: &Value| match v {
+            Value::Object(o) if self.items.contains(&traps::object_id(o)) => match o.get("data") {
+                Some(Value::Object(data)) if of_data => traps::is_plain(data, key),
+                _ => !of_data && traps::is_plain(o, key),
+            },
             // value-wildcard-ok: an item is an object.
             _ => false,
         };
-        let all_own = match self.collections.and_then(|c| c.get(name)) {
-            Some(Value::Array(l)) => l.iter().all(own),
+        match self.collections.and_then(|c| c.get(name)) {
+            Some(Value::Array(l)) => l.iter().all(plain),
             // value-wildcard-ok: 11ty's collections are lists.
             _ => false,
-        };
-        all_own && !self.written.contains(key)
+        }
     }
 }
 
