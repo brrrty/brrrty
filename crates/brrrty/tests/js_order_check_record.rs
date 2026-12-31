@@ -231,6 +231,71 @@ fn a_content_edit_skips_the_check() {
     assert_eq!(quiet, "");
 }
 
+/// The npm launcher names its own process to Brrrty, another one in every build (#1663).
+#[test]
+fn the_npm_launchers_process_id_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    assert!(!s.skips(&[]), "the first build checks");
+    // This test's own id: Brrrty stops once the process named there isn't its parent.
+    let id = std::process::id().to_string();
+    let (ok, text) = s.run(s.command(&["build"]).env("BRRRTY_LAUNCHER_PID", id));
+    assert!(ok && text.contains(SKIPPED), "{text}");
+}
+
+/// A CI job clones into the same folder again and installs Brrrty and Node again, so every file
+/// has another time, and restores the cache folder (#1663).
+#[cfg(unix)]
+#[test]
+fn a_fresh_clone_and_a_new_install_skip_the_check() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(SITE);
+    let brrrty = s.dir.path().join("installed/brrrty");
+    let node = s.dir.path().join("installed/node");
+    let install = |age: u64| {
+        let _ = fs::remove_dir_all(s.dir.path().join("installed"));
+        fs::create_dir(s.dir.path().join("installed")).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_brrrty"), &brrrty).unwrap();
+        fs::write(&node, "#!/bin/sh\nexec node \"$@\"\n").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        for f in [&brrrty, &node] {
+            let f = fs::File::options().append(true).open(f).unwrap();
+            f.set_modified(then).unwrap();
+        }
+        settle();
+    };
+    let skips = || {
+        let mut c = Command::new(&brrrty);
+        let like = s.command(&["build"]);
+        c.current_dir(like.get_current_dir().unwrap())
+            .args(like.get_args());
+        for (name, value) in like.get_envs() {
+            match value {
+                Some(v) => c.env(name, v),
+                None => c.env_remove(name),
+            };
+        }
+        let (ok, text) = s.run(c.env("BRRRTY_NODE", &node));
+        assert!(ok, "{text}");
+        text.contains(SKIPPED)
+    };
+    install(3000);
+    assert!(!skips(), "the first build checks");
+    let _ = fs::remove_dir_all(s.dir.path().join("proj"));
+    for (rel, body) in SITE {
+        s.write(rel, body);
+    }
+    s.write("proj/src/post.md", "---\nlayout: base.njk\n---\nedited\n");
+    install(1000);
+    assert!(skips());
+}
+
 /// Each change that isn't content ends the record: the next build checks, and the one after it
 /// goes by what that one found.
 #[test]
