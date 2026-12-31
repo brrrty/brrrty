@@ -14,6 +14,19 @@ impl Loader for Files {
         match name {
             "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
             "pushes" => Ok(("/pushes".into(), "{{ 1 | later }}{{ arr.push(1) }}".into())),
+            "sets_in_loop" => Ok((
+                "/sets_in_loop".into(),
+                "{{ 1 | later }}{% for i in [1] %}{% set y = i %}{% endfor %}".into(),
+            )),
+            "sets" => Ok((
+                "/sets".into(),
+                "{% set y = 0 %}{{ 1 | later }}{% set y = 1 %}{% for i in [1] %}{% set y = i %}{% endfor %}".into(),
+            )),
+            "reads" => Ok(("/reads".into(), "{{ y }}".into())),
+            "macros" => Ok((
+                "/macros".into(),
+                "{% macro calls(f) %}{{ f() }}{% endmacro %}{% macro box(t) %}({{ t | upper }}{{ caller() if caller }}){% endmacro %}".into(),
+            )),
             _ => Err(Default::default()),
         }
     }
@@ -200,6 +213,14 @@ fn a_change_a_cut_off_part_makes_is_refused() {
     let m = |body: &str| format!("{arr}{{% macro m() %}}{body}{{% endmacro %}}{read}");
     let push = "{{ arr.push(1) }}";
     let call = "{{ 'x' | later }}";
+    let p = "{% macro p() %}{{ arr.push(1) }}{% endmacro %}";
+    let y = |body: &str| {
+        format!(
+            "{{% set y = 0 %}}{{% macro m() %}}{body}{{% endmacro %}}[{{{{ m() }}}}{{{{ 'q' | later }}}}{{{{ y }}}}]"
+        )
+    };
+    let set_block = "{% set z %}a{% fetch 1 %}{% set y = 1 %}{% endset %}";
+    let mut wrong = Vec::new();
     for tpl in [
         m(&format!("{call}{push}")),
         m(&format!("{{% fetch 1 %}}{push}")),
@@ -226,11 +247,54 @@ fn a_change_a_cut_off_part_makes_is_refused() {
             + &m(&format!("{call}{{% call w() %}}{push}{{% endcall %}}")),
         "{% set s = joiner() %}{% macro m() %}{{ 'x' | later }}{{ s() }}{% endmacro %}{{ m() }}"
             .to_string(),
+        // The rest of a macro has its caller's variables.
+        y("{{ 'x' | later }}{% set y = 1 %}"),
+        y("{% set y = 'x' | later %}"),
+        y("{{ 'x' | later }}{% set y %}1{% endset %}"),
+        y("{{ 'x' | later }}{% if true %}{% set y = 1 %}{% endif %}"),
+        y("{{ 'x' | later }}{% for i in [1] %}{% set y = i %}{% endfor %}"),
+        y("{% set y = 5 %}{{ 'x' | later }}{% set y = 1 %}"),
+        y("{{ 'x' | later }}{% macro y() %}{% endmacro %}"),
+        y("{% include 'sets_in_loop' %}"),
+        format!("{{% set y = 0 %}}{set_block}{{{{ z }}}}{{{{ 'q' | later }}}}{{{{ y }}}}"),
+        format!("{{% set y = 0 %}}{{% macro r() %}}{{{{ y }}}}{{% endmacro %}}{set_block}{{{{ 'q' | later }}}}{{{{ r() }}}}"),
+        format!("{{% set y = 0 %}}{set_block}{{{{ 'q' | later }}}}{{% include 'reads' %}}"),
+        format!("{{% set y = 0 %}}{{% for i in [1] %}}{set_block}{{% endfor %}}{{{{ 'q' | later }}}}{{{{ y }}}}"),
+        // Every way to change a list.
+        m(&format!("{call}{{{{ arr.splice(0, 0, 'a') }}}}")),
+        m(&format!("{call}{{{{ arr.sort() }}}}")),
+        m(&format!("{call}{{{{ arr.fill(7) }}}}")),
+        m(&format!("{call}{{{{ arr.copyWithin(0, 1) }}}}")),
+        m(&format!("{call}{{{{ arr['pu' + 'sh'](1) }}}}")),
+        "{% set k = 'push' %}".to_string() + &m(&format!("{call}{{{{ arr[k](1) }}}}")),
+        m(&format!("{call}{{{{ [1, 2].forEach(arr.push) }}}}")),
+        m(&format!("{call}{{{{ 'a'.replace('a', arr.push) }}}}")),
+        // A function that isn't known by its name.
+        format!("{p}{{% macro w() %}}{{{{ p() }}}}{{% endmacro %}}") + &m(&format!("{call}{{{{ w() }}}}")),
+        format!("{p}{{% macro w() %}}{{{{ caller() }}}}{{% endmacro %}}")
+            + &m(&format!("{call}{{% call w() %}}{{{{ p() }}}}{{% endcall %}}")),
+        format!("{p}{{% macro w(f) %}}{{{{ f() }}}}{{% endmacro %}}") + &m(&format!("{call}{{{{ w(p) }}}}")),
+        format!("{p}{{% macro w() %}}{{{{ caller() }}}}{{% endmacro %}}")
+            + &m(&format!("{call}{{{{ w(caller=p) }}}}")),
+        format!("{p}{{% macro w(o) %}}{{{{ o.at() }}}}{{% endmacro %}}")
+            + &m(&format!("{call}{{{{ w({{ at: p }}) }}}}")),
+        "{% macro w(f) %}{{ f() }}{% endmacro %}{% set s = joiner() %}\
+         {% macro m() %}{{ 'x' | later }}{{ w(s) }}{% endmacro %}{{ m() }}{{ 'q' | later }}{{ s() }}"
+            .to_string(),
+        format!("{p}{{% set f = p %}}") + &m(&format!("{call}{{{{ f() }}}}")),
+        format!("{p}") + &m(&format!("{call}{{% set f = p %}}{{{{ f() }}}}")),
+        format!("{p}{{% macro h() %}}{{% endmacro %}}{{% set f = h %}}{{% macro m() %}}{call}{{{{ f() }}}}{{% endmacro %}}{{{{ m() }}}}{{% set f = p %}}{{{{ 'q' | later }}}}{{{{ arr.length }}}}"),
+        format!("{p}{{% import 'macros' as ns %}}") + &m(&format!("{call}{{{{ ns.calls(p) }}}}")),
+        format!("{{% macro w(x=arr.push(1)) %}}{{% endmacro %}}") + &m(&format!("{call}{{{{ w() }}}}")),
+        m(&format!("{call}{{% block b %}}{push}{{% endblock %}}")),
         "{% set c = cycler(1, 2) %}{% macro m() %}{{ 'x' | later }}{{ c.next() }}{% endmacro %}{{ m() }}"
             .to_string(),
     ] {
         let err = match render(&tpl) {
-            Ok(out) => panic!("{tpl}: wrote {out}"),
+            Ok(out) => {
+                wrong.push(format!("{tpl}: wrote {out}"));
+                continue;
+            }
             Err(e) => e,
         };
         assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {}", err.message);
@@ -240,6 +304,7 @@ fn a_change_a_cut_off_part_makes_is_refused() {
             err.message
         );
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What runs before the call, what changes nothing and what changes only a value made on the
@@ -253,11 +318,21 @@ fn a_cut_off_part_that_changes_nothing_outside_is_still_cut() {
         "{{ 'x' | later }}{{ 'a b'.split(' ').reverse().pop() }}",
         "{{ 'x' | later }}{{ [1, 2].pop() }}",
         "{{ 'x' | later }}{{ 'A'.toLowerCase() }}{{ range(2) }}",
-        "{{ 'x' | later }}{% set z = joiner() %}",
+        "{% include 'sets' %}",
+        // An import that came before the call is done.
+        "{% import 'macros' as ns %}{{ 'x' | later }}{{ arr.length }}",
+        "{% set y = 1 %}{{ 'x' | later }}{{ y }}",
+        // Functions that can be read.
+        "{{ 'x' | later }}{{ b.box('t') }}{{ ok(arr) }}",
+        "{{ 'x' | later }}{% call b.box('t') %}{{ arr | length }}{% endcall %}",
+        "{{ 'x' | later }}{{ 'a'.replace('a', 'b').trim() }}{{ arr.slice(0, 1).join(', ') }}",
+        "{{ 'x' | later }}{{ r/a/g.test('a') }}",
+        "{{ 'x' | later }}{% for i in arr %}{{ loop.index }}{{ i.toString() }}{% endfor %}",
         "{{ 'x' | later }}{% if false %}{% setAsync 'q' %}1{% endsetAsync %}{% endif %}",
     ] {
-        let tpl =
-            format!("{{% set arr = [] %}}{{% macro m() %}}{body}{{% endmacro %}}[{{{{ m() }}}}]");
+        let tpl = format!(
+            "{{% set arr = [] %}}{{% import 'macros' as b %}}{{% macro ok(x) %}}{{% set n = x.length %}}{{{{ n }}}}{{% endmacro %}}{{% macro m() %}}{body}{{% endmacro %}}[{{{{ m() }}}}]"
+        );
         render(&tpl).unwrap_or_else(|e| panic!("{body}: {}", e.message));
     }
     // A cut inside one macro does not cut the one that calls it.

@@ -18,6 +18,8 @@
 use std::rc::Rc;
 
 mod rest;
+#[cfg(test)]
+mod tests;
 
 use crate::compile::{Arm, E, Stmt};
 use crate::context::Scope;
