@@ -8,6 +8,7 @@ use brrrty_js::Value;
 use brrrty_js::runtime::Hook;
 
 use crate::frontmatter::Data;
+use crate::options::CustomExtension;
 use crate::problem::{Problem, codes};
 use crate::render::DataEngine;
 use crate::templates::{Langs, TplError};
@@ -32,7 +33,7 @@ pub fn resolve_permalink(rel_to_input: &Path, front_matter: &Data) -> Result<Per
         allows_missing_extension(front_matter),
         None,
         None,
-        None,
+        &[],
     )
 }
 
@@ -72,9 +73,9 @@ fn resolve_value(
     allow_missing: bool,
     subdir: Option<usize>,
     output_ext: Option<&str>,
-    custom: Option<&str>,
+    added: &[CustomExtension],
 ) -> Result<Permalink, Problem> {
-    let default_permalink = |rel: &Path| default_permalink(rel, subdir, output_ext, custom);
+    let default_permalink = |rel: &Path| default_permalink(rel, subdir, output_ext, added);
     match permalink {
         None => Ok(default_permalink(rel)),
         Some(Value::Bool(false)) => Ok(Permalink::Skip),
@@ -171,7 +172,7 @@ fn default_permalink(
     rel: &Path,
     subdir: Option<usize>,
     output_ext: Option<&str>,
-    custom: Option<&str>,
+    added: &[CustomExtension],
 ) -> Permalink {
     let mut segments: Vec<String> = rel
         .parent()
@@ -185,7 +186,7 @@ fn default_permalink(
     // 11ty's `_hasDuplicateFolder`: `posts/posts.md` is the folder's index.
     let stem = rel
         .file_name()
-        .map(|n| crate::page::stem(n, custom).to_string_lossy().into_owned());
+        .map(|n| crate::page::stem(n, added).to_string_lossy().into_owned());
     // A custom extension writes `<name>.<outputFileExtension>` next to its source.
     if let (Some(ext), Some(stem)) = (output_ext, &stem) {
         if let Some(n) = subdir {
@@ -309,6 +310,8 @@ pub(crate) struct Locator<'a> {
     pub output_ext: Option<&'a str>,
     /// The name of the page's custom extension (`addExtension`), if it has one.
     pub custom: Option<&'a str>,
+    /// Every extension the config added: the default permalink takes the page's off its name.
+    pub added: &'a [CustomExtension],
     /// The page's source file, when its extension's `compileOptions.permalink` is a function:
     /// the permalink renders the way that function says.
     pub hook: Option<PathBuf>,
@@ -529,7 +532,7 @@ impl Locator<'_> {
                 allow_missing,
                 self.subdir,
                 self.output_ext,
-                self.custom,
+                self.added,
             )
         };
         let permalink = match (resolve(self.extensions.allows(data)), self.late) {
@@ -911,15 +914,15 @@ mod tests {
     #[test]
     fn default_permalinks_take_the_page_folder() {
         assert_eq!(
-            default_permalink(Path::new("list.liquid"), Some(2), None, None),
+            default_permalink(Path::new("list.liquid"), Some(2), None, &[]),
             w("/list/2/", "list/2/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("index.liquid"), Some(1), None, None),
+            default_permalink(Path::new("index.liquid"), Some(1), None, &[]),
             w("/1/", "1/index.html")
         );
         assert_eq!(
-            default_permalink(Path::new("posts/posts.md"), Some(1), None, None),
+            default_permalink(Path::new("posts/posts.md"), Some(1), None, &[]),
             w("/posts/1/", "posts/1/index.html")
         );
     }

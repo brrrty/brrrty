@@ -12,6 +12,7 @@ use std::sync::{Arc, RwLock};
 use brrrty_js::Value;
 use indexmap::IndexMap;
 
+use crate::options::custom_entry;
 use crate::options::{CustomExtension, TemplateEngines};
 use crate::render::{Engines, Pipeline, empty_js_text, engines_for, names_js};
 use crate::templates::has_tags;
@@ -186,7 +187,7 @@ impl Nest for Nested<'_> {
         }
         // A file of an `addExtension` format renders through that extension's `compile`.
         if req.lang.is_none()
-            && let Some(c) = self.custom_extensions.iter().find(|c| c.matches(name))
+            && let Some(c) = custom_entry(name, self.custom_extensions)
         {
             let source = std::fs::read_to_string(&full)
                 .map_err(|e| format!("can't read {path} for the `renderFile` shortcode: {e}"))?;
