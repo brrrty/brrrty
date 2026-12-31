@@ -1,5 +1,6 @@
 //! Front matter splitting and YAML parsing.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use brrrty_js::Value;
@@ -327,7 +328,7 @@ pub fn apply_excerpt(
     }
     let alias = set(&opts.alias).unwrap_or_else(|| "page.excerpt".into());
     let path = crate::paginate::lodash_path(&alias, data);
-    lodash_set(data, &path, Value::String(excerpt.into())).map_err(|why| {
+    set_shared(data, &path, Value::String(excerpt.into())).map_err(|why| {
         Problem::error(
             codes::FRONT_MATTER_UNSUPPORTED,
             format!("the excerpt's `excerpt_alias` `{alias}` can't be set: {why}"),
@@ -366,6 +367,110 @@ fn separator_text(v: &Value) -> Option<String> {
         | Value::Object(_) => Some(v.to_js_string()),
         _ => None,
     }
+}
+
+/// [`lodash_set`] as JavaScript does it: in the object itself. A YAML alias (`*name`) is the
+/// same object as its anchor, so the change shows under every name that reaches it.
+fn set_shared(data: &mut Data, path: &[String], value: Value) -> Result<(), String> {
+    // The object lodash changes: the deepest one on the path that is already there. The
+    // data itself has no other name.
+    let mut target = None;
+    let mut next = path.first().and_then(|k| data.get(k));
+    for (depth, key) in path.iter().enumerate().skip(1) {
+        let Some(object) = next.filter(|v| container(v).is_some()) else {
+            break;
+        };
+        target = Some((object.clone(), depth));
+        next = child(object, key);
+    }
+    let Some((old, depth)) = target else {
+        return lodash_set(data, path, value);
+    };
+    let before = data.clone();
+    lodash_set(data, path, value)?;
+    let new = path[1..depth]
+        .iter()
+        .try_fold(&data[&path[0]], |v, k| child(v, k))
+        .cloned();
+    if let (Some(address), Some(new)) = (container(&old).map(|c| c.address()), new) {
+        let mut seen = HashMap::from([(address, Some(new))]);
+        *data = before
+            .iter()
+            .map(|(k, v)| (k.clone(), replaced(v, &mut seen).unwrap_or(v.clone())))
+            .collect();
+    }
+    Ok(())
+}
+
+/// An object or list, which front matter can share through a YAML alias.
+enum Container<'a> {
+    Object(&'a Arc<Data>),
+    Array(&'a Arc<Vec<Value>>),
+}
+
+impl Container<'_> {
+    /// Which object or list this is.
+    fn address(&self) -> usize {
+        match self {
+            Container::Object(o) => Arc::as_ptr(o) as usize,
+            Container::Array(a) => Arc::as_ptr(a) as usize,
+        }
+    }
+}
+
+fn container(v: &Value) -> Option<Container<'_>> {
+    match v {
+        Value::Object(o) => Some(Container::Object(o)),
+        Value::Array(a) => Some(Container::Array(a)),
+        // Nothing YAML makes: lodash can't set a property on a date, and the rest only
+        // come from JavaScript.
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Map(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_)
+        | Value::Refused(_) => None,
+    }
+}
+
+fn child<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match container(v)? {
+        Container::Object(o) => o.get(key),
+        Container::Array(a) => a.get(brrrty_js::array_index(key)? as usize),
+    }
+}
+
+/// `v` rebuilt around the objects `seen` replaces, or `None` if it holds none of them. Each
+/// object is rebuilt once, so what was shared stays shared (and aliases of aliases stay
+/// cheap).
+fn replaced(v: &Value, seen: &mut HashMap<usize, Option<Value>>) -> Option<Value> {
+    let found = container(v)?;
+    let address = found.address();
+    if let Some(done) = seen.get(&address) {
+        return done.clone();
+    }
+    let mut changed = false;
+    let mut visit = |v: &Value| match replaced(v, seen) {
+        Some(new) => {
+            changed = true;
+            new
+        }
+        None => v.clone(),
+    };
+    let new = match found {
+        Container::Object(o) => Value::Object(Arc::new(
+            o.iter().map(|(k, v)| (k.clone(), visit(v))).collect(),
+        )),
+        Container::Array(a) => Value::Array(Arc::new(a.iter().map(visit).collect())),
+    };
+    let new = changed.then_some(new);
+    seen.insert(address, new.clone());
+    new
 }
 
 /// `lodash.set`, lists included. `Err` says why when the result has no [`Value`]: a named

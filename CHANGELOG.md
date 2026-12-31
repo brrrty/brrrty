@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.215 - 2026-12-31
+
+- The order check is now skipped on CI when the cache folder is kept, and when Brrrty runs through `npx` or an npm script, where it ran on every build. `XDG_CACHE_HOME` may now put the cache in the project's `.cache`. A new page has the setup for GitHub Actions, Netlify, Vercel and Cloudflare Pages (#1663, #1675).
+- Changes output: a shortcode or filter that keeps what it reads from a file is now called once per key and left out of the order check, so builds are faster. A filter's remembered answer is no longer given for a value that lacks a key Brrrty can't supply, where the page was written with `undefined` and is now refused (#1644, #1670).
+- Changes output: with `renderFile`, a plugin's `compile` that keeps its result now runs a few times, not once per page. One that counts its calls now counts them as 11ty does in most cases, where every page showed the first count (#751, #1665).
+- Changes output: a loop over a collection that shows only items' URLs, dates or other plain values is now built, where a computed list on those items refused it. A filter inside a macro that changes something named like the macro's argument no longer leaves other pages with the old value (#1557, #1643).
+- Changes output: `brrrty doctor` no longer counts a different number of buildable pages from run to run. A page refused for taking too many calls can now be written (#1609, #1671).
+- Changes output: JavaScript now gets the filter and shortcode names of the 11ty version you have installed, where it got 3.x's on older versions (#1017, #1677).
+- Changes output: a config extension that ends in another known one, such as `amp.html` or `mod.css`, now picks the engine, data file and output path 11ty picks, where pages were written wrong with no error. `a.amp.html` is now written to `/a.amp/` (#1024, #1683).
+- Changes output: with the i18n plugin, `getCollectionItem` and the previous and next filters in JavaScript are now locale aware, as in 11ty. As in 11ty, calling them from computed data now fails (#1081, #1687).
+- Changes output: with the i18n plugin, a language override of `0` is now no override, so `urls.map(this.locale_url)` keeps the first link's language (#1083, #1685).
+- Changes output: an excerpt set inside a map that YAML aliases share now shows under every name, where it was empty with no error (#1085, #1692).
+- Changes output: a bundle transform that returns a `Buffer` or `Uint8Array`, such as the one `lightningcss` gives, is now written as 11ty writes it, where the page stopped (#1499, #1676).
+- Changes output: a passthrough `filter` glob with a `]` or `|` straight after a wildcard is now refused, where it copied other files than 11ty. A few globs that matched right before are refused too (#1036, #1682).
+
 ## 0.2.214 - 2026-12-31
 
 - Changes output: in Nunjucks, a macro that changes something after an async call is now refused. 11ty makes the change once the call finishes, where Brrrty silently lost it (#1549, #1612).

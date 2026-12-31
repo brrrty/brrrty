@@ -251,6 +251,9 @@ pub struct Timing {
     /// The build after that one, with a line added to a Markdown page in between. None where the
     /// site has no such page.
     pub brrrty_edit_ms: Vec<u64>,
+    /// The same build by the binary itself, without npm: what an npm script and the launcher add.
+    /// Only where the build is short.
+    pub brrrty_edit_direct_ms: Vec<u64>,
     /// 11ty on the host, with `--runner native`: like for like with `brrrty_host_ms`.
     pub eleventy_native_ms: Vec<u64>,
 }
@@ -504,6 +507,21 @@ fn eleventy_node(build: Build, shims: &Path) -> (String, String) {
     (export(&build.eleventy_env()), node)
 }
 
+/// `timed_eleventy` by the npm script of the project in `npm`, as Brrrty's builds are timed.
+fn timed_eleventy_npm(runs: usize, npm: &Path) -> String {
+    let (env, _) = eleventy_node(Build::Timed, Path::new(""));
+    let npm = sh_quote(&npm.to_string_lossy());
+    format!(
+        "{TIMED}; {env}; export CORPUS_SITE=\"$PWD\" CORPUS_OUT=\"$T\"; for i in $(seq {runs}); do rm -rf \"$T\"; timed npm run --silent --prefix {npm} eleventy >/dev/null; done; rm -rf \"$T\""
+    )
+}
+
+/// The `eleventy` script of [`npm_project`].
+fn eleventy_script(flags: &str, shims: &Path) -> String {
+    let (_, node) = eleventy_node(Build::Timed, shims);
+    format!("{ELEVENTY}; {node} \"$B\" --quiet{flags} --output=\"$CORPUS_OUT\"")
+}
+
 /// Shell that builds with 11ty `runs` times into `$T`, printing each time.
 /// `shims` is the folder with the preloads, as the shell sees it.
 fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
@@ -513,16 +531,78 @@ fn timed_eleventy(runs: usize, flags: &str, shims: &Path) -> String {
     )
 }
 
-/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`. `cache` is the
-/// user's cache folder: one that is empty makes it a first build.
-fn timed_brrrty(brrrty: &Path, offline: bool, out: &Path, site: &Path, cache: &Path) -> Command {
+/// The npm project in `dir` that the timed builds are started from, as people start theirs: by an
+/// npm script, with Brrrty run by the launcher its npm package installs, from `root`'s `npm/brrrty`.
+/// The scripts build the site in `$CORPUS_SITE` into `$CORPUS_OUT`; `eleventy` is the one for 11ty.
+/// The project is apart from the site's, whose `package.json` is the site's own to read.
+fn npm_project(root: &Path, brrrty: &Path, eleventy: &str, dir: &Path) -> std::io::Result<()> {
+    let package = root.join("npm/brrrty");
+    let modules = dir.join("node_modules");
+    let _ = fs::remove_dir_all(dir);
+    fs::create_dir_all(modules.join("brrrty/bin"))?;
+    fs::create_dir_all(modules.join(".bin"))?;
+    for file in ["package.json", "bin/brrrty"] {
+        fs::copy(package.join(file), modules.join("brrrty").join(file))?;
+    }
+    let manifest: Value = serde_json::from_slice(&fs::read(package.join("package.json"))?)?;
+    let binary = brrrty.canonicalize()?;
+    for name in manifest["optionalDependencies"]
+        .as_object()
+        .into_iter()
+        .flat_map(|p| p.keys())
+    {
+        // The launcher picks the one for this platform; they all get this build.
+        let platform = modules.join(name);
+        fs::create_dir_all(platform.join("bin"))?;
+        fs::write(platform.join("package.json"), "{}\n")?;
+        std::os::unix::fs::symlink(&binary, platform.join("bin/brrrty"))?;
+    }
+    std::os::unix::fs::symlink("../brrrty/bin/brrrty", modules.join(".bin/brrrty"))?;
+    let scripts = serde_json::json!({
+        "brrrty": r#"cd "$CORPUS_SITE" && brrrty build --quiet --output "$CORPUS_OUT""#,
+        "eleventy": format!(r#"cd "$CORPUS_SITE" && {eleventy}"#),
+    });
+    let project = serde_json::json!({ "private": true, "scripts": scripts });
+    fs::write(dir.join("package.json"), project.to_string())
+}
+
+/// One Brrrty build of `site` into `out`, to be timed against `timed_eleventy`, by the npm script
+/// of the project in `npm`. `cache` is the user's cache folder: one that is empty makes it a first
+/// build.
+fn timed_brrrty(npm: &Path, offline: bool, out: &Path, site: &Path, cache: &Path) -> Command {
+    let mut c = brrrty_build_in(Path::new("npm"), offline, Build::Timed);
+    c.args(["run", "--silent", "--prefix"])
+        .arg(npm)
+        .arg("brrrty")
+        .env("XDG_CACHE_HOME", cache)
+        .env("CORPUS_SITE", site)
+        .env("CORPUS_OUT", out)
+        .env("npm_config_update_notifier", "false")
+        .current_dir(site);
+    c
+}
+
+/// The same build by the binary itself, with the Node the launcher names to it (`node`): what
+/// the check's record holds is then the same, and the difference is what npm and the launcher add.
+fn direct_brrrty(
+    brrrty: &Path,
+    offline: bool,
+    out: &Path,
+    site: &Path,
+    cache: &Path,
+    node: &str,
+) -> Command {
     let mut c = brrrty_build_in(brrrty, offline, Build::Timed);
-    c.env("XDG_CACHE_HOME", cache);
+    c.env("XDG_CACHE_HOME", cache).env("BRRRTY_NODE", node);
     c.args(["build", "--quiet", "--output"])
         .arg(out)
         .current_dir(site);
     c
 }
+
+/// An edit build slower than this has no second one by the binary itself: npm's part of it is
+/// too small to see, and a site has only so much time.
+const DIRECT_UNDER: Duration = Duration::from_secs(30);
 
 /// A Markdown page of the site in `site`, for a content edit: the first by name in the folder with
 /// the most of them. Pages with front matter come first, as a README has none; without any, one in
@@ -572,6 +652,18 @@ fn with_edit<T>(page: &Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
     let out = f();
     fs::write(page, was)?;
     Ok(out)
+}
+
+/// The Node that runs the launcher from the project in `npm`, which names it to Brrrty.
+fn launchers_node(npm: &Path) -> Option<String> {
+    let mut c = Command::new("node");
+    let out = bare_env(&mut c)
+        .args(["-p", "process.execPath"])
+        .current_dir(npm)
+        .output()
+        .ok()?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !path.is_empty()).then_some(path)
 }
 
 /// The flags the site's own build script passes to 11ty that decide what it
@@ -1829,9 +1921,18 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
     let mut t = Timing::default();
     let runs = ctx.opts.runs;
     let flags = reference_flags(&d.clone.join(&d.sub));
+    let npm = d.work.join("npm");
+    let eleventy = eleventy_script(&flags, &shims_dir(ctx.root));
+    let npm = npm_project(ctx.root, &ctx.brrrty, &eleventy, &npm).and_then(|()| npm.canonicalize());
+    let npm = match npm {
+        Ok(npm) => npm,
+        Err(e) => {
+            println!("  warning: cannot time the builds: {e}");
+            return;
+        }
+    };
     if native {
-        let shims = shims_dir(ctx.root);
-        let script = timed_eleventy(runs, &flags, &shims);
+        let script = timed_eleventy_npm(runs, &npm);
         let log = d.logs.join("time-eleventy.log");
         let step = step_as_project(d, &d.build(), |p| {
             let mut c = ctx.native(&script, &p.root.join(&d.sub), true);
@@ -1892,7 +1993,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         let cache = p.tmp.join("cache");
         let build = |log: &str, trace: bool| {
             let _ = fs::remove_dir_all(&tmp);
-            let mut c = timed_brrrty(&ctx.brrrty, ctx.brrrty_offline, &tmp, &host, &cache);
+            let mut c = timed_brrrty(&npm, ctx.brrrty_offline, &tmp, &host, &cache);
             if trace {
                 c.env("BRRRTY_JS_TRACE", "1");
             }
@@ -1900,6 +2001,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         };
         let ms = |step: &Step| (step.secs * 1000.0).round() as u64;
         let page = page_to_edit(&host);
+        let node = launchers_node(&npm);
         // Each first build, and the one after an edit that goes by what the first one found.
         for _ in 0..runs {
             let _ = fs::remove_dir_all(&cache);
@@ -1917,6 +2019,22 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                 && step.ok
             {
                 t.brrrty_edit_ms.push(ms(&step));
+                let short = step.secs < DIRECT_UNDER.as_secs_f64();
+                let Some(node) = node.as_deref().filter(|_| short) else {
+                    continue;
+                };
+                let direct = with_edit(page, || {
+                    let _ = fs::remove_dir_all(&tmp);
+                    let (brrrty, offline) = (&ctx.brrrty, ctx.brrrty_offline);
+                    let mut c = direct_brrrty(brrrty, offline, &tmp, &host, &cache, node);
+                    let log = d.logs.join("time-brrrty-edit-direct.log");
+                    p.run(&mut c, left(deadline), &log, None)
+                });
+                if let Ok(direct) = direct
+                    && direct.ok
+                {
+                    t.brrrty_edit_direct_ms.push(ms(&direct));
+                }
             }
         }
         // Once more, not timed, with the phase trace on: the logs say where the time went, and why
@@ -2745,18 +2863,25 @@ esac
     }
 
     /// A first build finds an empty cache folder, and the one after it the first one's cache and
-    /// a page with one more line. The build that is compared is a first one too.
+    /// a page with one more line. The build that is compared is a first one too. The timed ones
+    /// are run the way people run them: by an npm script, through the npm package's launcher. One
+    /// more after an edit calls the binary itself, to tell what the launcher adds.
     #[test]
     fn first_builds_and_builds_after_an_edit_are_timed_apart() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("builds.txt");
+        let eleventy = dir.path().join("eleventy.txt");
         stand_in_run(
             dir.path(),
-            "fs.writeFileSync(`${out}/a.txt`, 'a');",
+            &format!(
+                "fs.writeFileSync(`${{out}}/a.txt`, 'a');\n\
+                 fs.appendFileSync({:?}, `${{process.env.npm_lifecycle_event || 'direct'}}\\n`);",
+                eleventy.to_string_lossy()
+            ),
             &format!(
                 r#"printf a > "$2/a.txt"; [ -e "$XDG_CACHE_HOME/seen" ] && was=later || was=first
     mkdir -p "$XDG_CACHE_HOME"; : > "$XDG_CACHE_HOME/seen"
-    echo "$was $(grep -c more posts/a.md)" >> {}"#,
+    echo "$was $(grep -c more posts/a.md) ${{npm_lifecycle_event:-direct}}${{BRRRTY_LAUNCHER_PID:+ launcher}}" >> {}"#,
                 sh_quote(&log.to_string_lossy())
             ),
             &[
@@ -2767,12 +2892,23 @@ esac
             ],
         );
         let builds = fs::read_to_string(log).unwrap();
-        // The compared build, one timed pair and the traced pair.
-        assert_eq!(builds, "first 0\nfirst 0\nlater 1\nfirst 0\nlater 1\n");
+        // The compared build, one timed pair, the direct call and the traced pair.
+        assert_eq!(
+            builds,
+            "first 0 direct\n\
+             first 0 brrrty launcher\n\
+             later 1 brrrty launcher\n\
+             later 1 direct\n\
+             first 0 brrrty launcher\n\
+             later 1 brrrty launcher\n"
+        );
+        // 11ty's compared build, and its timed one from an npm script too.
+        assert_eq!(fs::read_to_string(eleventy).unwrap(), "direct\neleventy\n");
         let results = fs::read_to_string(dir.path().join("results.json")).unwrap();
         let results: Vec<SiteResult> = serde_json::from_str(&results).unwrap();
         let t = results[0].timing.as_ref().unwrap();
         assert_eq!((t.brrrty_host_ms.len(), t.brrrty_edit_ms.len()), (1, 1));
+        assert_eq!(t.brrrty_edit_direct_ms.len(), 1);
     }
 
     /// With seeded `crypto` both builds make up the same names for temporary
@@ -2890,9 +3026,12 @@ esac
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
 
         let shims = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let npm = dir.path().join("npm");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        npm_project(root, &stub, &eleventy_script("", &shims), &npm).unwrap();
         let mut eleventy = Command::new("sh");
         let ok = bare_env(&mut eleventy)
-            .args(["-c", &timed_eleventy(2, "", &shims)])
+            .args(["-c", &timed_eleventy_npm(2, &npm)])
             .env("T", dir.path().join("t"))
             .current_dir(&site)
             .status()
@@ -2900,7 +3039,7 @@ esac
         assert!(ok.success());
         for _ in 0..2 {
             let cache = dir.path().join("cache");
-            let ok = timed_brrrty(&stub, false, &dir.path().join("t"), &site, &cache)
+            let ok = timed_brrrty(&npm, false, &dir.path().join("t"), &site, &cache)
                 .status()
                 .unwrap();
             assert!(ok.success());

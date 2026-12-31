@@ -260,7 +260,7 @@ pub(crate) struct Context<'a> {
     /// What `increment` and `decrement` wrote into the data. LiquidJS
     /// writes into the data object itself; this keeps the caller's data
     /// unchanged.
-    pub env: IndexMap<String, Value>,
+    pub env: IndexMap<String, crate::Counter>,
     /// `cycle` positions by fingerprint.
     pub cycles: HashMap<String, usize>,
     /// `offset: continue` positions by `continue-variable-collection`.
@@ -336,7 +336,7 @@ impl<'a> Context<'a> {
         // The counters are Liquid's own, not the site's data: they lack nothing.
         #[allow(clippy::disallowed_methods)]
         if let Some(v) = self.env.get(key) {
-            return Some(v.clone());
+            return Some(v.value.clone());
         }
         match self.data {
             // A sub-evaluation over a collection item reads its content.

@@ -10,7 +10,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
 use brrrty_js::functions::Inside;
@@ -795,6 +795,9 @@ pub(crate) struct Entry {
     pub poison: bool,
 }
 
+/// See [`AddOrders::worst_for`].
+type Worst = Option<(Visits, HashSet<usize>)>;
+
 /// The orders 11ty may visit the templates in, when that follows how fast data files load.
 pub(crate) struct AddOrders {
     site: load_orders::Site,
@@ -804,6 +807,10 @@ pub(crate) struct AddOrders {
     graphs: Graphs,
     /// Made when first asked for: most sites never do. The first is the one [`build`] goes by.
     found: OnceLock<Option<Found>>,
+    /// [`AddOrders::worst_for`] each template it was asked for.
+    worst: Mutex<HashMap<usize, Worst>>,
+    /// The place of each template that waits for nothing, in each order those may be added in.
+    placed: OnceLock<Option<Vec<Vec<usize>>>>,
 }
 
 struct Found {
@@ -831,6 +838,8 @@ struct Visits {
     places: Vec<usize>,
     /// The templates.
     entries: Vec<usize>,
+    /// Each template's place in `entries`.
+    visited: Vec<Option<usize>>,
     /// The collections, each with how many templates come before it.
     collections: Vec<(String, usize)>,
 }
@@ -855,6 +864,8 @@ impl AddOrders {
             config: config.iter().map(|c| c.name.clone()).collect(),
             graphs,
             found: OnceLock::new(),
+            worst: Mutex::default(),
+            placed: OnceLock::new(),
         }
     }
 
@@ -933,6 +944,92 @@ impl AddOrders {
             .map(|v| v.places[a] < v.places[b]);
         let first = before.next()?;
         before.all(|b| b == first).then_some(first)
+    }
+
+    /// Whether 11ty renders the template `a` before `b`, by index, in every order there is. `false`
+    /// when that changes from build to build, or can't be told.
+    ///
+    /// One order tells: the one where `b` and all that may bring it forward come right after the
+    /// templates that are surely added before every one of those. Any other there may be can only bring
+    /// `a` forward. An `a` that may bring `b` itself is never sure. That takes no template that consumes `all` or a stage, which would bring every page.
+    pub fn always_visited_before(&self, a: usize, b: usize) -> bool {
+        let mut worst = self.worst.lock().unwrap_or_else(|e| e.into_inner());
+        let worst = worst.entry(b).or_insert_with(|| self.worst_for(b));
+        worst.as_ref().is_some_and(|(v, bring)| {
+            !bring.contains(&a)
+                && matches!((v.visited[a], v.visited[b]), (Some(a), Some(b)) if a < b)
+        })
+    }
+
+    /// That order, with the templates that may bring `b` forward, `b` too.
+    fn worst_for(&self, b: usize) -> Worst {
+        let consumes = |m: &Membership| -> Vec<String> {
+            let imports = m.imports.iter().map(|(name, _)| name);
+            m.pagination.iter().chain(imports).cloned().collect()
+        };
+        let brings_every_page = |e: &Entry| {
+            let m = &e.membership;
+            let stage = |name: &String| name == "all" || name.starts_with('[');
+            m.over_all || m.unknown_import || consumes(m).iter().any(stage)
+        };
+        if self.entries.iter().any(brings_every_page) {
+            return None;
+        }
+        // A tag brings the templates in it, and comes with the first of them or of those that
+        // consume it, which their own tags bring in turn.
+        let mut bring = vec![b];
+        let mut among = HashSet::from([b]);
+        let mut tags: HashSet<String> = HashSet::new();
+        let mut next = 0;
+        while let Some(&t) = bring.get(next) {
+            next += 1;
+            for tag in self.entries[t].membership.publishes() {
+                if tag == "all" || !tags.insert(tag.clone()) {
+                    continue;
+                }
+                for (i, e) in self.entries.iter().enumerate() {
+                    let m = &e.membership;
+                    let with = m.publishes().contains(&tag) || consumes(m).contains(&tag);
+                    if with && among.insert(i) {
+                        bring.push(i);
+                    }
+                }
+            }
+        }
+        let others = (0..self.entries.len()).filter(|i| !among.contains(i));
+        let (mut order, rest): (Vec<usize>, Vec<usize>) =
+            others.partition(|&i| bring.iter().all(|&t| self.surely_added_before(i, t)));
+        order.extend(&bring);
+        order.extend(rest);
+        Some((self.visit(&order), among))
+    }
+
+    /// Whether 11ty adds the template `a` to its map before `b` however fast files load: neither waits
+    /// for one to load, and either only `b` reads its date from the disk, or neither does and every
+    /// order has them so.
+    fn surely_added_before(&self, a: usize, b: usize) -> bool {
+        let loads = |i: usize| self.site.sets[i] != SetOf::NoFiles;
+        let waits = |i: usize| self.site.templates[i].waits(self.site.timing);
+        if loads(a) || loads(b) || waits(a) {
+            return false;
+        }
+        waits(b)
+            || (self.placed.get_or_init(|| {
+                let of: Vec<usize> = (0..self.entries.len())
+                    .filter(|&i| !loads(i) && !waits(i))
+                    .collect();
+                let orders = load_orders::orders_among(&self.site, &of)?;
+                let places = |order: &Vec<usize>| {
+                    let mut places = vec![usize::MAX; self.entries.len()];
+                    for (place, &i) in order.iter().enumerate() {
+                        places[i] = place;
+                    }
+                    places
+                };
+                Some(orders.iter().map(places).collect())
+            }))
+            .as_ref()
+            .is_some_and(|orders| orders.iter().all(|places| places[a] < places[b]))
     }
 
     /// `pages` in each order 11ty may add them in, once each. `of`: the template of every page.
@@ -1025,37 +1122,44 @@ impl AddOrders {
 
     /// What 11ty's graph makes of each of the orders `all`.
     fn visited(&self, all: Vec<Vec<usize>>) -> Vec<Visits> {
+        all.par_iter().map(|order| self.visit(order)).collect()
+    }
+
+    /// What it makes of one.
+    fn visit(&self, order: &[usize]) -> Visits {
         let index: HashMap<&str, usize> = self
             .entries
             .iter()
             .enumerate()
             .map(|(i, e)| (e.input_path.as_str(), i))
             .collect();
-        let visit = |order: &Vec<usize>| {
-            let nodes = visits(
-                order.iter().map(|&i| &self.entries[i]),
-                &self.config,
-                self.graphs,
-            );
-            let mut entries = Vec::new();
-            let mut collections = Vec::new();
-            for node in nodes {
-                match index.get(node.as_str()) {
-                    Some(&i) => entries.push(i),
-                    None => collections.push((node, entries.len())),
-                }
+        let nodes = visits(
+            order.iter().map(|&i| &self.entries[i]),
+            &self.config,
+            self.graphs,
+        );
+        let mut entries = Vec::new();
+        let mut collections = Vec::new();
+        for node in nodes {
+            match index.get(node.as_str()) {
+                Some(&i) => entries.push(i),
+                None => collections.push((node, entries.len())),
             }
-            let mut places = vec![0; order.len()];
-            for (place, &i) in order.iter().enumerate() {
-                places[i] = place;
-            }
-            Visits {
-                places,
-                entries,
-                collections,
-            }
-        };
-        all.par_iter().map(visit).collect()
+        }
+        let mut places = vec![0; order.len()];
+        for (place, &i) in order.iter().enumerate() {
+            places[i] = place;
+        }
+        let mut visited = vec![None; order.len()];
+        for (place, &i) in entries.iter().enumerate() {
+            visited[i] = Some(place);
+        }
+        Visits {
+            places,
+            entries,
+            visited,
+            collections,
+        }
     }
 }
 
@@ -2333,6 +2437,8 @@ mod tests {
                 config: vec!["listed".to_string()],
                 graphs: Graphs::Current,
                 found: OnceLock::new(),
+                worst: Mutex::default(),
+                placed: OnceLock::new(),
             }),
             node: (format!("{PREFIX}listed"), 0),
             of: (1..pages.len()).collect(),
@@ -2393,6 +2499,63 @@ mod tests {
         told
     }
 
+    /// What always comes first, checked against every order there is, on random sites with tags and
+    /// templates that paginate one.
+    #[test]
+    fn a_template_said_to_come_first_does_in_every_order() {
+        use load_orders::tests::{numbers, real_and_tried, some_site};
+        let mut any = numbers(1160);
+        let (mut said, mut missed) = ([0; 2], [0; 2]);
+        for _ in 0..400 {
+            let site = some_site(&mut any);
+            let entries: Vec<Entry> = (site.templates.iter())
+                .map(|t| {
+                    let tags: &[&str] = [&["t"][..], &["u"], &["t", "u"], &[], &[]][any(5)];
+                    let from = ["t", "u", "all", "[keys]", "listed"][any(5)];
+                    let consumes = (any(5) == 0).then_some(from);
+                    entry(&t.rel.to_string_lossy(), m(tags, consumes))
+                })
+                .collect();
+            let graphs = [
+                Graphs::Current,
+                Graphs::Current,
+                Graphs::Classic,
+                Graphs::ClassicUntaggedInAll,
+            ][any(4)];
+            let (real, _) = real_and_tried(&site);
+            let orders = AddOrders {
+                site,
+                entries,
+                config: vec!["listed".to_string()],
+                graphs,
+                found: OnceLock::new(),
+                worst: Mutex::default(),
+                placed: OnceLock::new(),
+            };
+            let real = orders.visited(real);
+            for a in 0..orders.entries.len() {
+                for b in (0..orders.entries.len()).filter(|&b| b != a) {
+                    let tagged = usize::from(!orders.entries[b].membership.tags.is_empty());
+                    let always = real.iter().all(|v| v.visited[a] < v.visited[b]);
+                    if orders.always_visited_before(a, b) {
+                        let of = |i: usize| &orders.entries[i];
+                        assert!(
+                            always,
+                            "{:?} before {:?}",
+                            of(a).input_path,
+                            of(b).input_path
+                        );
+                        said[tagged] += 1;
+                    } else if always {
+                        missed[tagged] += 1;
+                    }
+                }
+            }
+        }
+        // Often enough to mean something, for a second template without tags and with.
+        assert!(said.iter().all(|&n| n > 50), "{said:?}, not {missed:?}");
+    }
+
     /// The orders put together for many sets, after 11ty's graph, checked against every order there is,
     /// on random sites with tags and templates that paginate one. Where they can't tell all that 11ty
     /// may give, they must say so, and still have any two pages both ways round.
@@ -2446,6 +2609,8 @@ mod tests {
                 config: vec!["listed".to_string()],
                 graphs,
                 found: OnceLock::new(),
+                worst: Mutex::default(),
+                placed: OnceLock::new(),
             };
             let found = |orders: Vec<Vec<usize>>, every: bool| {
                 let known = (0..all.entries.len()).collect();
@@ -2458,6 +2623,8 @@ mod tests {
                     config: Vec::new(),
                     graphs,
                     found: OnceLock::from(Some(Found { visits, every })),
+                    worst: Mutex::default(),
+                    placed: OnceLock::new(),
                 })
             };
             let (real, tried) = (found(real, true), found(tried, false));

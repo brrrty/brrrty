@@ -1,0 +1,11 @@
+---
+date: 2020-01-01
+tags: u
+layout: l.liquid
+items: [1, 2, 3]
+pagination:
+  data: items
+  size: 1
+permalink: 'pages/{{ pagination.pageNumber }}/'
+---
+{% increment n %}:{% if pagination.pageNumber == 0 %}{% for p in collections.u %}{% if p.url == '/uz/' %}{{ p.templateContent }}{% endif %}{% endfor %}{% endif %}

@@ -136,3 +136,48 @@ fn an_excerpt_brrrty_cant_apply_refuses_the_page() {
         assert!(stderr.contains("index.md"), "{alias}, {front}: {stderr}");
     }
 }
+
+/// 11ty sets the excerpt in the object itself, so every YAML alias of that object has it.
+#[test]
+fn an_excerpt_set_in_a_shared_map_shows_under_every_name() {
+    if !has_node() {
+        return;
+    }
+    for (alias, front, show) in [
+        ("meta.ex", "meta: &m\n  k: 1\nnested: *m", "nested.ex"),
+        ("nested.ex", "meta: &m\n  k: 1\nnested: *m", "meta.ex"),
+        // The map is shared because the one holding it is.
+        ("a.b.ex", "a: &a\n  b: {}\nc: *a", "c.b.ex"),
+        // The same map at two depths.
+        ("a.ex", "a: &a {}\nb: [{ c: *a }]", "b[0].c.ex"),
+        // lodash makes the missing map inside the shared one.
+        ("a.new.ex", "a: &a {}\nb: *a", "b.new.ex"),
+        ("a[0]", "a: &a []\nb: *a", "b[0]"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let config = format!(
+            "module.exports = function (c) {{\n  c.setFrontMatterParsingOptions({{ excerpt: true, excerpt_alias: '{alias}' }});\n}};\n"
+        );
+        let page = format!("---\n{front}\n---\nin\n---\nout [{{{{ {show} }}}}]\n");
+        for (rel, body) in [
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\n".to_string(),
+            ),
+            ("eleventy.config.js", config),
+            ("a.md", page),
+        ] {
+            fs::write(t.path().join(rel), body).unwrap();
+        }
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .env_remove("BRRRTY_NODE")
+            .output()
+            .expect("run brrrty");
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(0), "{alias}: {stderr}");
+        let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert_eq!(html, "<p>in\nout [in\n]</p>\n", "{alias}");
+    }
+}

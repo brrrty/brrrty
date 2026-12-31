@@ -1,0 +1,9 @@
+# A page that counts next to JavaScript templates, whose place in 11ty's order isn't known. `a` comes
+# after all the posts wherever they are, so it renders once. `me` is in the collection it shows, so
+# whether `j` is there before it is file-read timing (11ty 3.1.8 gave `1:j`, 2.0.1 `0:j`). Built by
+# 11ty 3.1.8.
+node = true
+input = "."
+
+[refused]
+"me.liquid" = "me/index.html"

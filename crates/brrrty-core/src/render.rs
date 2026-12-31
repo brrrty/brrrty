@@ -686,7 +686,25 @@ pub(crate) const WRITES_INSIDE_HELP: &str = "11ty builds this page; Brrrty can't
 /// Brrrty sees (a computed value, a list the config kept), so it is the page that writes that is
 /// refused, whoever reads it.
 fn check_writes(writes: &Writes, job: &Job<'_>, file: &Path) -> Result<(), Problem> {
-    let Some((key, _)) = writes.iter().find(|(k, _)| KEYS_11TY_READS.contains(k)) else {
+    if let Some((key, tag)) = writes.counters().find(|(k, _)| KEYS_11TY_READS.contains(k)) {
+        let eleventy = match key {
+            "layout" => {
+                "11ty stops the whole build here: it takes the number as the page's layout."
+            }
+            _ => "11ty builds this page; Brrrty can't follow that write yet.",
+        };
+        return Err(Problem::error(
+            codes::DATA_UNSUPPORTED,
+            format!(
+                "`{{% {tag} {key} %}}` writes its count to `{key}` in the page's data, which 11ty goes by after the render"
+            ),
+        )
+        .with_path(file)
+        .with_help(format!(
+            "{eleventy} Give the counter another name, or count with `assign` and `plus` (`{{% assign i = i | plus: 1 %}}`)."
+        )));
+    }
+    let Some(key) = writes.keys_left().find(|k| KEYS_11TY_READS.contains(k)) else {
         // What it wrote inside an object is looked at once every page has rendered
         // ([`brrrty_js::traps::item_key_read`]).
         return match writes.changed_top() {

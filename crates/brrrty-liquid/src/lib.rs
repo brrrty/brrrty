@@ -21,8 +21,8 @@ mod tags;
 pub use ast::Template;
 pub use context::json as json_stringify;
 pub use engine::{
-    ArgsFilterFn, Engine, EngineOptions, FilterCtx, FilterFn, LoadError, Loader, RawBlockFn,
-    RawShortcodeFn, Rendered, ShortcodeFn, TagError, Tz,
+    ArgsFilterFn, Counter, Engine, EngineOptions, FilterCtx, FilterFn, LoadError, Loader,
+    RawBlockFn, RawShortcodeFn, Rendered, ShortcodeFn, TagError, Tz,
 };
 pub use error::{ErrorKind, LiquidError};
 

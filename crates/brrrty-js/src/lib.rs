@@ -197,6 +197,38 @@ impl EleventyVersion {
         }
     }
 
+    /// The number of an `<version>-<channel>.<n>` prerelease, `None` for any other version.
+    fn prerelease(&self, version_and_channel: &str) -> Option<u64> {
+        let n = self.raw.strip_prefix(version_and_channel)?;
+        n.split('.').next()?.parse().ok()
+    }
+
+    /// The own keys of `this` in a Nunjucks filter, then in a shortcode, in 11ty's order.
+    /// Read in `src/Engines/Nunjucks.js` at the 11ty tags (`wrapFilter`, `normalizeContext`), and
+    /// probed on 0.12.1, 1.0.2, 2.0.1 and 3.1.8 (corpus `probes/1084-copy`). A shortcode has no
+    /// `this` at all before 0.11.0-beta.3, which gets 0.11's here.
+    pub fn nunjucks_this_keys(&self) -> [&'static [&'static str]; 2] {
+        const CONTEXT: &[&str] = &["env", "ctx", "blocks", "exported"];
+        const AUGMENTED: &[&str] = &["env", "ctx", "blocks", "exported", "page", "eleventy"];
+        let before = |channel: &str, n: u64| self.prerelease(channel).is_some_and(|p| p < n);
+        let filter = match self.major() {
+            0 | 1 => CONTEXT,
+            2 if before("2.0.0-canary.", 19) => CONTEXT,
+            _ => AUGMENTED,
+        };
+        let shortcode: &[&str] = match self.major() {
+            0 => &["page"],
+            // Canaries 45 to 50 have `ctx`; the betas have it only from the 9th.
+            1 if before("1.0.0-canary.", 45) || before("1.0.0-beta.", 9) => &["page"],
+            1 => &["ctx", "page"],
+            2 if before("2.0.0-canary.", 5) => &["ctx", "page"],
+            2 => &["ctx", "page", "eleventy"],
+            3 if before("3.0.0-alpha.", 15) => &["ctx", "page", "eleventy"],
+            _ => &["ctx", "env", "page", "eleventy"],
+        };
+        [filter, shortcode]
+    }
+
     /// Whether `this` in `pagination.before` is 11ty's `javascriptFunctions`: from
     /// 2.0.0-canary.17 (read at the 11ty tags). Before that 11ty calls it as a method
     /// of the page's `pagination` object (probed on 0.12.1 and 1.0.2).

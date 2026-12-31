@@ -43,4 +43,4 @@ A site is excluded when 11ty itself doesn't build it on the runner, since there 
 
 ## Speed
 
-Speed is measured only on byte-identical sites, on the same runner for both tools. A site's ratio is the median of Brrrty's timed builds over the median of 11ty's. In the run above, the median ratio of a first build was 1.50 on 121 sites (96 of them slower than 11ty), and of a build after a content edit 0.94 on 103 sites (40 slower). [Node or Rhai](/docs/javascript-config/#what-each-costs-in-speed) says what that means for your site.
+Speed is measured only on byte-identical sites, on the same runner for both tools. Runs of 2027 start every timed build from an npm script, as sites are usually built, Brrrty's through the launcher its npm package installs; the run above called both tools directly. A site's ratio is the median of Brrrty's timed builds over the median of 11ty's. In the run above, the median ratio of a first build was 1.50 on 121 sites (96 of them slower than 11ty), and of a build after a content edit 0.94 on 103 sites (40 slower). [Node or Rhai](/docs/javascript-config/#what-each-costs-in-speed) says what that means for your site.

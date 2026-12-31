@@ -18,7 +18,7 @@
 //! 11ty would stop on. Those are refused; everything else gets exactly the
 //! content 11ty gives it.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use brrrty_js::Value;
@@ -70,7 +70,7 @@ enum State {
         /// its layouts must see the new order.
         reversed: bool,
         /// What its render changed in the page's data, for its layouts.
-        writes: Writes,
+        writes: Box<Writes>,
         /// Its render resolved to a Buffer (an `addExtension` render function or an async
         /// `11ty.js` `render`).
         buffer: bool,
@@ -447,7 +447,7 @@ impl Run<'_, '_> {
                     // What a JavaScript template gave, as it gave it.
                     content: js.unwrap_or_else(|| Value::String(html.into())),
                     reversed,
-                    writes,
+                    writes: Box::new(writes),
                     buffer,
                     reads: ready,
                     highlight,
@@ -502,6 +502,9 @@ pub(crate) struct With<'a> {
     /// Turns what a page read that nothing defined into its problem, if any.
     pub check: &'a (dyn Fn(usize, &BTreeSet<String>) -> Option<Problem> + Sync),
     pub bundles: Option<&'a Bundles>,
+    /// Whether 11ty renders the first page's template before the second's in every order it may
+    /// have.
+    pub surely_before: &'a (dyn Fn(usize, usize) -> bool + Sync),
     /// The pages the site's own markdown-it renders go one after another, in 11ty's order, which
     /// is known: some page changes a grammar in its Prism for the pages after it.
     pub library_in_order: bool,
@@ -567,6 +570,7 @@ pub(crate) fn render_all(
                 contents.refuse_changed_grammars(with, plugin, &order, pages);
             }
             contents.refuse_second_renders(pages);
+            contents.refuse_second_counts(pages, with.surely_before);
             contents.refuse_kept_lists();
             enter(Stage::Layouts);
             return contents;
@@ -926,14 +930,14 @@ impl Contents {
         rendered
     }
 
-    /// Refuses the pages that change their data in a template 11ty may render twice: the second
+    /// Refuses the pages whose tag changes their data in a template 11ty may render twice: the second
     /// render starts from what the first one wrote. It renders a template again when one of its pages
     /// shows content that isn't there yet. Whether it was there isn't always known (next to a
     /// JavaScript template), so showing any page's content counts. Only for pages out of the
-    /// collections: the others are refused for any change.
+    /// collections: the others are refused for any change a tag makes. For `increment` and
+    /// `decrement` see [`Contents::refuse_second_counts`].
     fn refuse_second_renders(&mut self, pages: &[ContentPage<'_>]) {
-        let changes =
-            |s: &State| matches!(s, State::Done { writes, .. } if writes.changed().is_some());
+        let changes = |s: &State| matches!(s, State::Done { writes, .. } if writes.changed_by_tag().is_some());
         if !self.states.iter().any(changes) {
             return;
         }
@@ -977,6 +981,124 @@ impl Contents {
         for (i, p) in refused {
             self.states[i] = State::Failed(p);
         }
+    }
+
+    /// The pages 11ty may stop at in its first pass, because they show content that may not be there
+    /// yet. It then renders their template again, from its first page. Only looked for in the
+    /// templates of the pages `of`, and those of what they show.
+    fn may_stop(
+        &self,
+        of: impl Iterator<Item = usize>,
+        pages: &[ContentPage<'_>],
+        surely_before: &(dyn Fn(usize, usize) -> bool + Sync),
+    ) -> Vec<bool> {
+        let mut stops: Vec<bool> = (self.states.iter())
+            .map(|s| !matches!(s, State::Done { .. } | State::Unrendered))
+            .collect();
+        let mut by_template: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, p) in pages.iter().enumerate() {
+            by_template.entry(p.template).or_default().push(i);
+        }
+        let mut templates: Vec<usize> = of.map(|i| pages[i].template).collect();
+        let mut asked: HashSet<usize> = HashSet::new();
+        let mut shows: Vec<(usize, &[usize])> = Vec::new();
+        while let Some(t) = templates.pop() {
+            if !asked.insert(t) {
+                continue;
+            }
+            for &i in &by_template[&t] {
+                if let State::Done { reads, .. } = &self.states[i] {
+                    templates.extend(reads.iter().map(|&r| pages[r].template));
+                    shows.push((i, reads));
+                }
+            }
+        }
+        // The first page of each template that may stop: it and those after it may have no content
+        // until the second pass.
+        let mut first: HashMap<usize, usize> = HashMap::new();
+        loop {
+            for (i, _) in stops.iter().enumerate().filter(|(_, stops)| **stops) {
+                let f = first.entry(pages[i].template).or_insert(i);
+                *f = i.min(*f);
+            }
+            let there = |r: usize, i: usize| {
+                let before = if pages[r].template == pages[i].template {
+                    r < i
+                } else {
+                    surely_before(r, i)
+                };
+                before && first.get(&pages[r].template).is_none_or(|&f| r < f)
+            };
+            let mut grew = false;
+            for &(i, reads) in &shows {
+                if !stops[i] && !reads.iter().all(|&r| there(r, i)) {
+                    stops[i] = true;
+                    grew = true;
+                }
+            }
+            if !grew {
+                return stops;
+            }
+        }
+    }
+
+    /// Refuses the pages with an `increment` or `decrement` that 11ty may render twice: the second
+    /// render counts on from the first. Those are the pages of a template up to the last one that
+    /// may stop ([`Contents::may_stop`]); the ones after it render once. A page that shows only
+    /// content that is there before it, like the posts of a collection, isn't refused. The pages that
+    /// show a refused one's content are refused with it.
+    fn refuse_second_counts(
+        &mut self,
+        pages: &[ContentPage<'_>],
+        surely_before: &(dyn Fn(usize, usize) -> bool + Sync),
+    ) {
+        let counter = |s: &State| match s {
+            State::Done { writes, .. } => {
+                (writes.counters().next()).map(|(key, tag)| format!("`{{% {tag} {key} %}}`"))
+            }
+            _ => None,
+        };
+        let counting: Vec<usize> = (0..pages.len())
+            .filter(|&i| counter(&self.states[i]).is_some())
+            .collect();
+        if counting.is_empty() {
+            return;
+        }
+        let stops = self.may_stop(counting.iter().copied(), pages, surely_before);
+        let mut last: HashMap<usize, usize> = HashMap::new();
+        for i in (0..pages.len()).filter(|&i| stops[i]) {
+            let l = last.entry(pages[i].template).or_insert(i);
+            *l = i.max(*l);
+        }
+        let mut refused = Vec::new();
+        for i in counting {
+            let Some(&stop) = last.get(&pages[i].template).filter(|&&stop| i <= stop) else {
+                continue;
+            };
+            let Some(tag) = counter(&self.states[i]) else {
+                continue;
+            };
+            let why = if stops[i] {
+                "in a page that shows the content of other pages (`templateContent`)"
+            } else if matches!(self.states[stop], State::Failed(_)) {
+                "in a page, and another page of its template has a problem of its own"
+            } else {
+                "in a page, and another page of its template shows the content of other pages (`templateContent`)"
+            };
+            let p = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                self.on_page(i, format!(
+                    "{tag} counts {why}: 11ty may render it twice, and the second time counts on from the first"
+                )),
+            )
+            .with_help("11ty builds this page; Brrrty can't match it yet. Count with `assign` and `plus` (`{% assign i = i | plus: 1 %}`) or `forloop.index0`, which start over in each render, or show that content in a layout: layouts render once, after every page's content.");
+            refused.push((i, self.at(i, p)));
+        }
+        let gone = refused.iter().map(|(i, _)| *i).collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+        self.refuse_readers(gone);
     }
 
     /// Refuses the pages that show the content of others and have a list a filter of the config

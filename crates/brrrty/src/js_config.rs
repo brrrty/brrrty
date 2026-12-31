@@ -964,11 +964,9 @@ fn filter_this(eleventy: &Value) -> Value {
 /// The parts of a filter's `this` Brrrty can't give, per engine. Nunjucks's filter `this` is
 /// its render `Context`: `ctx` (the template's variables) and `env` (the `Environment`).
 /// LiquidJS's is its filter context: `context`, of which Brrrty has `environments`, and `liquid`.
-/// `this.ctx` and `this.getVariables()` it does give (see [`brrrty_js::functions::NunjucksThis`]).
+/// `this.ctx` and `this.getVariables()` it does give (see [`brrrty_js::functions::NunjucksThis`]);
+/// the worker has stand-ins for `env`, `blocks` and `exported` (`NJK_PARTS` in main.mjs).
 const NUNJUCKS_FILTER_THIS: &[(&str, &str)] = &[
-    ("env", "the Nunjucks environment"),
-    ("blocks", "Nunjucks's template blocks"),
-    ("exported", "Nunjucks's exported names"),
     ("lookup", "Nunjucks's variable lookup"),
     ("setVariable", "Nunjucks's variable setter"),
     ("addBlock", "Nunjucks's template blocks"),
@@ -977,8 +975,8 @@ const NUNJUCKS_FILTER_THIS: &[(&str, &str)] = &[
     ("addExport", "Nunjucks's exported names"),
     ("getExported", "Nunjucks's exported names"),
 ];
-/// A shortcode's `this` is `{ ctx, env, page, eleventy }`.
-const NUNJUCKS_SHORTCODE_THIS: &[(&str, &str)] = &[("env", "the Nunjucks environment")];
+/// A shortcode's `this` has no methods.
+const NUNJUCKS_SHORTCODE_THIS: &[(&str, &str)] = &[];
 const LIQUID_FILTER_THIS: &[(&str, &str)] = &[("liquid", "the LiquidJS engine")];
 
 /// A Liquid shortcode's `this` is `{ ctx, page, eleventy }`. A template whose shortcode names `ctx`

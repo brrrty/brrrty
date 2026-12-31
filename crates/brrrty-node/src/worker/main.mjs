@@ -9983,6 +9983,67 @@ function guardedThis(target, set) {
   return new Proxy(target, set.handler);
 }
 
+// The parts of 11ty's Nunjucks `this` that Brrrty doesn't have. A function may list, copy and test
+// them, as in 11ty; one that looks inside is refused.
+function standIn(target, name, what) {
+  const fail = (key) => {
+    throw refuse(`reads \`this.${name}${typeof key === "string" ? `.${key}` : ""}\`, which is part of ${what} in 11ty`);
+  };
+  const any = (_t, k) => fail(k);
+  const whole = () => fail();
+  return new Proxy(target, {
+    get: any,
+    set: any,
+    has: any,
+    deleteProperty: any,
+    defineProperty: any,
+    getOwnPropertyDescriptor: any,
+    ownKeys: whole,
+    getPrototypeOf: whole,
+    setPrototypeOf: whole,
+    isExtensible: whole,
+    preventExtensions: whole,
+  });
+}
+const NJK_PARTS = {
+  env: standIn({}, "env", "the Nunjucks environment"),
+  blocks: standIn({}, "blocks", "Nunjucks's template blocks"),
+  exported: standIn([], "exported", "Nunjucks's exported names"),
+};
+// The prototype of a filter's `this`, which is Nunjucks's render `Context`: a `for...in` lists
+// these methods after the object's own keys, and reading one is refused.
+const NJK_CONTEXT_PROTO = Object.create(
+  Object.prototype,
+  Object.fromEntries(
+    ["constructor", "init", "lookup", "setVariable", "getVariables", "addBlock", "getBlock", "getSuper", "addExport", "getExported"].map((k) => [
+      k,
+      {
+        get() {
+          throw refuse(`reads \`this.${k}\`, a part of Nunjucks's \`this\` Brrrty doesn't have`);
+        },
+        set(value) {
+          Object.defineProperty(this, k, { value, writable: true, enumerable: true, configurable: true });
+        },
+        enumerable: true,
+        configurable: true,
+      },
+    ]),
+  ),
+);
+// The own keys of `this` in the installed 11ty (`EleventyVersion::nunjucks_this_keys`).
+const [NJK_FILTER_KEYS, NJK_SHORTCODE_KEYS] = (process.env.BRRRTY_NJK_THIS ?? "|").split("|").map((keys) => keys.split(" "));
+// 11ty's `this` in Nunjucks: a filter's is the `Context`, a shortcode's a plain object.
+// `augmented` has the `page` and `eleventy` 11ty puts on either, where there are any.
+function nunjucksContext(filter, ctx, augmented) {
+  const out = filter ? Object.create(NJK_CONTEXT_PROTO) : {};
+  for (const k of filter ? NJK_FILTER_KEYS : NJK_SHORTCODE_KEYS) {
+    if (k === "ctx") out.ctx = ctx;
+    else if (hasOwn.call(NJK_PARTS, k)) out[k] = NJK_PARTS[k];
+    else if (hasOwn.call(augmented, k)) out[k] = augmented[k];
+  }
+  return out;
+}
+
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
@@ -10097,7 +10158,12 @@ function nunjucksThis(target, sent, set, njk) {
   // Where the variables are on `this`, and what a message calls them.
   const key = liquid ? "context" : "ctx";
   const named = liquid ? "this.context.environments" : "this.ctx";
-  const base = guardedThis(sent === null ? target : { ...target, [key]: sent.vars }, set);
+  const base = guardedThis(
+    liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : nunjucksContext(filter, sent?.vars, target),
+    set,
+  );
+  // An old 11ty's shortcodes don't get the variables.
+  if (!liquid && !hasOwn.call(base, "ctx")) return base;
   const withheld = new Map(njk.withheld);
   const readOnly = (what) => () => {
     throw refuse(`${what} \`${named}\`, which Brrrty gives a function read-only`);
