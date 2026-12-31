@@ -377,6 +377,9 @@ pub struct SharedWrite {
     pub dates: Vec<f64>,
     /// It changed something else too, and what isn't known.
     pub other: bool,
+    /// The site's code may load a data file's module itself, so what it changed of one may show
+    /// without being read from a page's data.
+    pub required: bool,
     /// It was stopped where 11ty hands it `collections` itself, so what 11ty's goes on to change
     /// may be in any collection.
     pub every_collection: bool,
@@ -437,8 +440,36 @@ pub fn vars_read(page: usize, layouts: bool) -> Reads {
         .unwrap_or_default()
 }
 
+/// The renders that ran the site's JavaScript, by page (as [`Writer::Page`]) and whether it was
+/// a layout's.
+static RAN_JS: LazyLock<RwLock<HashSet<(usize, bool)>>> = LazyLock::new(RwLock::default);
+
+/// Note that the render this thread is in runs the site's JavaScript. What that reads of its own,
+/// such as a module it requires, isn't seen.
+pub fn note_ran_js() {
+    let Some(unit) = crate::functions::unit() else {
+        return;
+    };
+    let Some(page) = unit.page else { return };
+    let at = (page, unit.layouts);
+    if !RAN_JS.read().is_ok_and(|r| r.contains(&at))
+        && let Ok(mut r) = RAN_JS.write()
+    {
+        r.insert(at);
+    }
+}
+
+/// Whether the render of the page's content (or, with `layouts`, of its layouts) ran the site's
+/// JavaScript (see [`note_ran_js`]).
+pub fn ran_js(page: usize, layouts: bool) -> bool {
+    RAN_JS.read().is_ok_and(|r| r.contains(&(page, layouts)))
+}
+
 /// Forget what [`note_shared_write`] noted: a build starts.
 pub fn clear_shared_writes() {
+    if let Ok(mut r) = RAN_JS.write() {
+        r.clear();
+    }
     if let Ok(mut v) = SHARED_WRITES.lock() {
         v.clear();
     }
