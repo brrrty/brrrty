@@ -296,3 +296,74 @@ fn a_write_in_a_list_after_one_outside_it_under_the_same_key_is_refused() {
         ],
     );
 }
+
+/// A function puts an object the config keeps into its page's data, and the object changes after
+/// that. 11ty's pages show what is in it when they render: `1 6` three times for the first
+/// (https://github.com/brrrty/corpus/actions/runs/52912515180, 3.1.8;
+/// https://github.com/brrrty/corpus/actions/runs/52912519813, 2.0.1).
+#[test]
+fn a_kept_object_put_into_the_page_that_changes_later_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let page = |shows: &str| format!("---\nm:\n  k: v\n---\n{{{{ got }}}} {{{{ {shows} }}}}\n");
+    let data = |kept: &str, fns: &str| {
+        format!("const kept = {kept};\nmodule.exports = {{ eleventyComputed: {{ {fns} }} }};\n")
+    };
+    let stops = |shows: &str, data: &str, config: Option<&str>| {
+        eprintln!("{data}");
+        let page = page(shows);
+        let mut files = vec![
+            ("src/src.11tydata.js", data),
+            ("src/a.njk", &page),
+            ("src/b.njk", &page),
+            ("src/c.njk", &page),
+        ];
+        files.extend(config.map(|c| ("eleventy.config.js", c)));
+        let (ok, said, pages) = build(&files);
+        assert!(!ok, "{pages:?}");
+        assert!(said.contains("that the config keeps"), "{said}\n{pages:?}");
+        assert_eq!(pages, [], "{said}");
+    };
+    // Each page's call changes what the pages before it have.
+    let count = "got: (d) => { d.m.s = kept; kept.n++; return 1; }";
+    stops("m.s.n", &data("{ n: 0 }", count), None);
+    let list = "got: (d) => { kept.push(d.page.fileSlug); d.m.all = kept; return 1; }";
+    stops("m.all.length", &data("[]", list), None);
+    // Deeper in what is written, and after a wait.
+    let deep = "got: (d) => { d.m.s = { in: [{ kept }] }; kept.n++; return 1; }";
+    stops("m.s.in[0].kept.n", &data("{ n: 0 }", deep), None);
+    let waits =
+        "got: async (d) => { d.m.s = kept; Promise.resolve().then(() => kept.n++); return 1; }";
+    stops("m.s.n", &data("{ n: 0 }", waits), None);
+    // A later function of the page changes it, in the same trip to Node and in another.
+    for between in ["", "mid: \"{{ got }}\","] {
+        let later = format!(
+            "got: (d) => {{ d.m.s = kept[d.page.fileSlug] = {{ x: 1 }}; return 1; }}, {between} last: (d) => {{ kept[d.page.fileSlug].x = 2; return d.got; }}"
+        );
+        stops("m.s.x", &data("{}", &later), None);
+    }
+    // A filter does, while the page renders.
+    let config = "const kept = { x: 0 };\nglobalThis.kept = kept;\nmodule.exports = (c) => { c.addFilter(\"bump\", (v) => { kept.x++; return v; }); return { dir: { input: \"src\" } }; };\n";
+    let put = "got: (d) => { d.m.s = globalThis.kept; return 1; }";
+    stops("got | bump }} {{ m.s.x", &data("0", put), Some(config));
+}
+
+/// One that doesn't change after that is followed, and so is the page's own object around it, which
+/// later functions and nested computed keys go on writing into.
+#[test]
+fn a_kept_object_that_stays_and_the_pages_own_around_it_are_followed() {
+    if !has_node() {
+        return;
+    }
+    let data = "const kept = { n: 1 };\nmodule.exports = { eleventyComputed: { got: (d) => { d.m.s = kept; d.m.o.x = 1; return 1; }, two: (d) => { d.m.o.y = 2; return d.got; }, mid: \"{{ two }}\", three: (d) => { d.m.o.z = 3; return d.two; }, m: { extra: (d) => d.three + 3 } } };\n";
+    let page = "---\nm:\n  o:\n    x: 0\n---\n{{ got }} {{ m.s.n }} {{ m.o.x }}{{ m.o.y }}{{ m.o.z }} {{ m.extra }}\n";
+    built(
+        &[
+            ("src/src.11tydata.js", data),
+            ("src/a.njk", page),
+            ("src/b.njk", page),
+        ],
+        &[("a/index.html", "1 1 123 4"), ("b/index.html", "1 1 123 4")],
+    );
+}
