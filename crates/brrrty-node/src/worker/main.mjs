@@ -5761,7 +5761,30 @@ function takeFed(feed, kind) {
   return next;
 }
 
+// While `atFixedTime` runs, how many reads it made; else null.
+let fixedReads = null;
+// What each clock gives there: what its first read gave.
+const fixedValues = new Map();
+const CLOCKS = new Set(["now", "perf", "hrtime", "hrbig", "uptime"]);
+
+// Runs `read` with the clocks standing still, at the same time in every run, and outside the
+// record: for Brrrty's own reads of a site's getter, which compare what it gives.
+function atFixedTime(read) {
+  const outer = fixedReads;
+  fixedReads = 0;
+  try {
+    return read();
+  } finally {
+    fixedReads = outer;
+  }
+}
+
 function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
+  // Code that waits for time to pass would never end: past so many reads it gets the real clock.
+  if (fixedReads !== null && CLOCKS.has(kind) && fixedReads++ < STOPPED_READS) {
+    if (!fixedValues.has(kind)) fixedValues.set(kind, real());
+    return fixedValues.get(kind);
+  }
   const st = S();
   const calling = clockPhase === "calls";
   let fed = st.clockFeed === null ? undefined : takeFed(st.clockFeed, kind);

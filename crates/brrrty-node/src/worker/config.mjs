@@ -1742,10 +1742,10 @@ function configRecorder() {
     return keys.length === Object.keys(b).length && (!Array.isArray(a) || a.length === b.length) &&
       keys.every((k) => Object.prototype.hasOwnProperty.call(b, k) && alike(a[k], b[k], met));
   };
-  // Whether a getter in a collection's result no longer gives what it did.
+  // Whether a getter in a collection's result no longer gives what it did, time passing aside.
   const gaveOther = ({ of, key, gave }) => {
     try {
-      return !alike(gave, of[key]);
+      return !alike(gave, atFixedTime(() => of[key]));
     } catch {
       return true;
     }
@@ -1777,8 +1777,10 @@ function configRecorder() {
           else if (d && d.get && !standIn && !trapGetters.has(d.get)) {
             // One that gives something else at each read is refused where it is sent.
             try {
-              const gave = v[k];
-              if (!alike(gave, v[k])) continue;
+              // Read as a page does first: what the getter keeps from its first read is real.
+              void v[k];
+              const gave = atFixedTime(() => v[k]);
+              if (!alike(gave, atFixedTime(() => v[k]))) continue;
               getters.push({ of: v, key: k, gave });
               todo.push(gave);
             } catch {
