@@ -1774,3 +1774,35 @@ fn a_config_transform_on_a_feed_entry_sees_a_selector_bundles_placeholder() {
         "{feed}"
     );
 }
+
+/// 11ty writes a Buffer a bundle's `transforms` returns as its UTF-8 text, and hands the next
+/// function in the list the Buffer itself. Expected output is real 11ty 3.1.8's.
+#[test]
+fn a_bundle_transform_may_return_a_buffer() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addBundle(\"css\", { transforms: [async (code) => Buffer.from(code.replace(\"a\", \"é\"))] });\n  c.addBundle(\"two\", { transforms: [(code) => Buffer.from(code), (code) => `${Buffer.isBuffer(code)}:${code}`] });\n  c.addBundle(\"arr\", { transforms: [(code) => new Uint8Array(Buffer.from(code))] });\n};\n",
+        ),
+        ("package.json", "{}"),
+        (
+            "index.njk",
+            "{% css %}a{}{% endcss %}{% two %}b{}{% endtwo %}{% arr %}c{}{% endarr %}<style>{% getBundle \"css\" %}</style>[{% getBundle \"two\" %}][{% getBundle \"arr\" %}]<link href=\"{% getBundleFileUrl \"css\" %}\">\n",
+        ),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("index.html")).unwrap(),
+        "<style>é{}</style>[true:b{}][99,123,125]<link href=\"/grsX894sfv.css\">\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("grsX894sfv.css")).unwrap(),
+        "é{}"
+    );
+}
