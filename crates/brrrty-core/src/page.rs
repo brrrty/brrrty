@@ -33,7 +33,8 @@ static PATH_DATE: LazyLock<Regex> =
 /// The file name `name` without its template extension, as 11ty's `removeTemplateExtension`.
 ///
 /// It takes and returns the real name, so a name that isn't valid UTF-8 can't turn into an
-/// empty one: callers that need text convert the result (lossily) themselves.
+/// empty one: callers that need text convert the result (lossily) themselves. `custom` are the
+/// config's `addExtension` entries, in the order added.
 pub(crate) fn stem<'a>(name: &'a OsStr, custom: &[CustomExtension]) -> &'a OsStr {
     let text = name.to_string_lossy();
     let Some(ext) = template_extension(&text, custom) else {
