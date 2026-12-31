@@ -1943,10 +1943,8 @@ function configRecorder() {
       }
     }
   };
-  // `trial`: the call is a try that may lack some of the pages. What it gives is only whether anything
-  // changed, so a page that an earlier call named is still that page in a value written then.
+  // `trial`: nothing of the call is sent, only whether it changed anything.
   const writeFollower = (items, trial) => {
-    const isNamed = (v) => trial && itemNames.has(v);
     const written = new Map();
     let places = null;
     const placesOf = () => {
@@ -1963,13 +1961,15 @@ function configRecorder() {
     // Text, numbers, dates, items, and lists and plain objects of them. An item's `data` or
     // `page` on its own can't cross as the live object it is. `known`: the lists and objects found
     // to be so already, as one list may be written onto every page. Without `links`, no items:
-    // Brrrty makes a link anew only where it is in `data`.
-    const followable = (v, known, links, inside = new Set()) => {
+    // Brrrty makes a link anew only where it is in `data`. With `named`, also a page that isn't one
+    // of `items` but was linked to by an earlier call: a try may lack it, and a page that was sent
+    // again since is another object here. That does to tell whether a value is as it was, not to send it.
+    const followable = (v, known, links, named = false, inside = new Set()) => {
       if (v === null || typeof v !== "object") return typeof v !== "function" && typeof v !== "symbol" && typeof v !== "bigint";
       v = unwrapProxy(v);
       const at = placesOf().get(v);
       if (at !== undefined) return links && !at.data;
-      if (isNamed(v)) return links;
+      if (named && itemNames.has(v)) return links;
       if (known.has(v)) return true;
       if (inside.has(v) || utilTypes.isProxy(v) || isItem(v)) return false;
       if (isDateValue(v)) return true;
@@ -1977,7 +1977,7 @@ function configRecorder() {
       inside.add(v);
       const ok = Reflect.ownKeys(v).every((k) => {
         const d = ownDescriptor(v, k);
-        return typeof k === "string" && "value" in d && followable(d.value, known, links, inside);
+        return typeof k === "string" && "value" in d && followable(d.value, known, links, named, inside);
       });
       inside.delete(v);
       if (ok) known.add(v);
@@ -1986,7 +1986,7 @@ function configRecorder() {
     // The text of a followable value, an item in it by its name.
     const textOf = (value) => JSON.stringify(value, (k, v) => {
       const raw = isObject(v) ? unwrapProxy(v) : v;
-      if (!isObject(raw) || !(placesOf().has(raw) || isNamed(raw))) return v;
+      if (!isObject(raw) || !(placesOf().has(raw) || itemNames.has(raw))) return v;
       if (!itemNames.has(raw)) itemNames.set(raw, ++itemsNamed);
       return { "brrrty:item": itemNames.get(raw) };
     });
@@ -2028,23 +2028,32 @@ function configRecorder() {
       },
       // Every write of the call, and the earlier values it changed where they are.
       done() {
-        const known = new WeakSet();
-        const knownOwn = new WeakSet();
+        // By whether it is to be sent, and whether a link can be in it.
+        const known = [new WeakSet(), new WeakSet(), new WeakSet(), new WeakSet()];
         const texts = new Map();
         for (const [id, was] of writtenObjects) {
           const { at, key, value } = was;
           // Looked at for each place it is in: an item's own property can't hold a link.
-          if (!followable(value, at.data ? known : knownOwn, at.data)) throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
-          let text = texts.get(value);
-          if (text === undefined) {
+          const check = (sent) => {
+            if (followable(value, known[2 * Number(sent) + Number(at.data)], at.data, !sent)) return;
+            throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
+          };
+          check(false);
+          let now = texts.get(value);
+          if (now === undefined) {
+            // Brrrty reads it here, not the callback. That something in it may be old matters only
+            // when it is sent.
             const before = S().refusedInCall;
-            texts.set(value, (text = textOf(value)));
-            // A try sends none of it, so what is old in it reaches no page, and the callback
-            // didn't read it here. (What a real call sends has to be up to date.)
-            if (trial) S().refusedInCall = before;
+            const text = textOf(value);
+            texts.set(value, (now = { text, refused: S().refusedInCall }));
+            S().refusedInCall = before;
           }
-          if (text === was.text) continue;
-          was.text = text;
+          if (now.text === was.text) continue;
+          if (!trial) {
+            check(true);
+            S().refusedInCall ??= now.refused;
+          }
+          was.text = now.text;
           written.set(id, [at.i, at.data, key, value]);
         }
         return [...written.values()];
