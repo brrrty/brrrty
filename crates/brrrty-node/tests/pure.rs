@@ -367,6 +367,31 @@ const CASES: &[(&str, bool)] = &[
         "(v) => { const { lang } = v; return new Intl.DateTimeFormat(lang).format(new Date(v)); }",
         true,
     ),
+    // a built-in method that writes, run on an object of another's
+    ("(v) => { [].push.call(v.trim, 1); return v; }", false),
+    ("(v) => { [].push.apply(v.trim, [1]); return v; }", false),
+    (
+        "(v) => { const add = [].push.bind(v.trim); add(1); return v; }",
+        false,
+    ),
+    ("(v) => { [1].map([].push, v.trim); return v; }", false),
+    ("(v) => { [1].forEach([].push, v.trim); return v; }", false),
+    (
+        "(v) => { Array.from([1], [].push, v.trim); return v; }",
+        false,
+    ),
+    (
+        "(v) => { const add = [].push; [1].map(add, v.trim); return v; }",
+        false,
+    ),
+    (
+        "(v) => { const { push: add } = []; [1].map(add, v.trim); return v; }",
+        false,
+    ),
+    (
+        "(v) => { const l = [3, 1]; l.push(2); l?.sort(); return l.reverse?.().join() + v; }",
+        true,
+    ),
 ];
 
 /// The date filter of brrrty#533's shape: dates built from its argument, and formatted.

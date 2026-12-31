@@ -500,7 +500,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   // holds where each is, for the checks at the end.
   const members = [];
   const readsMember = (k) => {
-    if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v)) return false;
+    if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v) || borrows(tokens, k)) return false;
     if (member !== undefined && !member(tokens, k, isMade)) return false;
     members.push(k);
     return true;
@@ -849,7 +849,6 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const zoneHeld = process.env.TZ === startTimeZone;
   const usesZone = usesDate || usesIntl;
   if (usesZone && !zoneHeld) return false;
-  const handsOver = (k) => /^(?:call|apply|bind)$/.test(tokens[k].v);
   const here = {
     passesBuiltIn,
     writesMember,
@@ -860,8 +859,8 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     namesDate: decls.some((d) => d.name === "Date"),
     // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
     formatsAnything: members.some((k) => FORMATS_A_DATE.has(tokens[k].v) && !givenDate(k)),
-    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v) || handsOver(k)),
-    changesAnything: outer !== undefined && members.some((k) => handsOver(k) || !harmlessMember(tokens, k, isMade)),
+    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v)),
+    changesAnything: outer !== undefined && members.some((k) => !harmlessMember(tokens, k, isMade)),
   };
   for (const [what, does] of Object.entries(here)) group[what] ||= does;
   // An object made here could have its own `map`, which would get the built-in to do as it likes.
@@ -1064,6 +1063,18 @@ function looksUpVariable(fn) {
 // The methods that change what they are called on, and those that give a list no one else has.
 const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
 const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);
+
+// Whether the member at `k` could run a built-in on an object of the caller's choice: `call`,
+// `apply` and `bind` say which, and a method that writes, read without being called there, can be
+// given one, as in `list.map(other.push, shared)`. (One read by a key built at run time, `list[k]`,
+// isn't seen: a known limit, as is the `constructor` of anything read that way.)
+function borrows(tokens, k) {
+  const name = tokens[k].v;
+  if (name === "call" || name === "apply" || name === "bind") return true;
+  if (!CHANGES.has(name)) return false;
+  const at = tokens[k + 1]?.v === "?." ? k + 2 : k + 1;
+  return tokens[at]?.v !== "(";
+}
 
 // Whether the member at `k` runs none of the site's code and changes nothing the function was given.
 function harmlessMember(tokens, k, isMade) {
