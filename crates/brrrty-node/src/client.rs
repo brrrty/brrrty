@@ -1437,6 +1437,10 @@ impl Worker {
             .env("ELEVENTY_SOURCE", "cli")
             .env("ELEVENTY_RUN_MODE", run_mode.as_str())
             .env("ELEVENTY_VERSION", brrrty_js::eleventy_version(root).raw())
+            .env(
+                "BRRRTY_ELEVENTY_FILTERS",
+                brrrty_js::eleventy_version(root).filter_names().join(" "),
+            )
             .stdin(Stdio::piped());
         if brrrty_js::eleventy_version(root).disables_indented_code() {
             cmd.env_remove("BRRRTY_MARKDOWN_INDENTED_CODE");

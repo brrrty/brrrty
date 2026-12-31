@@ -132,6 +132,70 @@ impl EleventyVersion {
         self.orders_with_classic_graphs() && self.major() >= 3
     }
 
+    /// The filters and shortcodes 11ty itself puts in `javascriptFunctions` before the config's,
+    /// in its order: what JavaScript gets by name. Real 11ty's `Object.keys(this)` on 0.12.1,
+    /// 1.0.2, 2.0.0-canary.17, 2.0.1 and 3.1.8 (corpus `probes/1017-this` and
+    /// `probes/paginate-before-this-keys`); `getCollectionItemIndex` is in `defaultConfig.js`
+    /// from 2.0.0-canary.19. The bundle plugin's two come from 3.x's core; on 2.x a site adds
+    /// the plugin, and its bundles say so.
+    pub fn filter_names(&self) -> &'static [&'static str] {
+        const V0: &[&str] = &[
+            "slug",
+            "url",
+            "log",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+        ];
+        const V1: &[&str] = &[
+            "slug",
+            "slugify",
+            "url",
+            "log",
+            "serverlessUrl",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+        ];
+        const V2: &[&str] = &[
+            "slug",
+            "slugify",
+            "url",
+            "log",
+            "serverlessUrl",
+            "getCollectionItemIndex",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+        ];
+        const V3: &[&str] = &[
+            "getBundle",
+            "getBundleFileUrl",
+            "inputPathToUrl",
+            "slug",
+            "slugify",
+            "url",
+            "log",
+            "getCollectionItemIndex",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+            "renderTransforms",
+        ];
+        let early_canary = self
+            .raw
+            .strip_prefix("2.0.0-canary.")
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n < 19);
+        match self.major() {
+            0 => V0,
+            1 => V1,
+            2 if early_canary => V1,
+            2 => V2,
+            _ => V3,
+        }
+    }
+
     /// Whether `this` in `pagination.before` is 11ty's `javascriptFunctions`: from
     /// 2.0.0-canary.17 (read at the 11ty tags). Before that 11ty calls it as a method
     /// of the page's `pagination` object (probed on 0.12.1 and 1.0.2).
