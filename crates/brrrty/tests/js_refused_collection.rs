@@ -1992,3 +1992,77 @@ fn an_unsorted_get_all_list_beside_a_javascript_template_is_warned_about() {
     }
     assert!(!t.path().join("_site/list.json").exists(), "{out}");
 }
+
+/// A callback that keeps what `getAll()` gave it and counts its calls. Brrrty tries it in more than
+/// one order to tell whether its list follows the order, and 11ty calls it once: what the other
+/// calls leave must not reach a later collection (#966).
+#[test]
+fn what_the_tries_of_a_callback_leave_reaches_no_page() {
+    if !has_node() {
+        return;
+    }
+    let config = "let memo, n = 0;\n  c.addCollection('a', (col) => { n++; memo = col.getAll().map((p) => p.data.title || '-'); return memo.slice().sort(); });\n  c.addCollection('b', () => memo.slice());\n  c.addCollection('d', () => ['n' + n]);\n  c.addFilter('t', (l) => l.join(''));";
+    let page = |title: &str, day: u8| {
+        format!("---\ntitle: {title}\ndate: 2024-01-0{day}\npermalink: false\n---\n")
+    };
+    let (a, b, c) = (page("A", 1), page("B", 2), page("C", 3));
+    let t = site(
+        "() => []",
+        config,
+        &[
+            ("src/p/A.md", &a),
+            ("src/p/B.md", &b),
+            ("src/p/C.md", &c),
+            (
+                "src/out.njk",
+                "---\npermalink: /out.txt\n---\nb={{ collections.b | t }} d={{ collections.d | t }}",
+            ),
+        ],
+    );
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    let written = fs::read_to_string(t.path().join("_site/out.txt")).unwrap_or_default();
+    assert!(!build.status.success(), "{out}{written}");
+    assert!(written.is_empty(), "{written}: {out}");
+}
+
+/// The count alone, which a filter reads.
+#[test]
+fn a_count_of_the_calls_of_a_callback_is_elevens() {
+    if !has_node() {
+        return;
+    }
+    let config = "let n = 0;\n  c.addCollection('counted', (api) => { n++; return api.getAll().sort((a, b) => (a.inputPath < b.inputPath ? -1 : 1)); });\n  c.addFilter('n', () => n);";
+    let t = site(
+        "() => []",
+        config,
+        &[("src/out.njk", "---\npermalink: /out.txt\n---\n{{ 1 | n }}")],
+    );
+    let build = brrrty(&t, &["build"]);
+    let written = fs::read_to_string(t.path().join("_site/out.txt")).unwrap_or_default();
+    assert!(!build.status.success(), "{}{written}", text(&build));
+}
+
+/// One that keeps no state and sorts totally gives the same in every order, though it reads the
+/// clock, which the replay check hands the calls in the order the build made them.
+#[test]
+fn a_total_sort_that_reads_the_clock_still_builds() {
+    if !has_node() {
+        return;
+    }
+    let t = site(
+        "(api) => { const now = Date.now(); return api.getAll().filter(() => now > 0).map((p) => p.inputPath).sort(); }",
+        "c.addFilter('t', (l) => l.join(' '));",
+        &[(
+            "src/out.njk",
+            "---\npermalink: /out.txt\n---\n{{ collections.listed | t }}",
+        )],
+    );
+    let build = brrrty(&t, &["build"]);
+    assert!(build.status.success(), "{}", text(&build));
+    let written = fs::read_to_string(t.path().join("_site/out.txt")).unwrap();
+    assert_eq!(
+        written,
+        "./src/a/one.njk ./src/b/two.njk ./src/index.njk ./src/out.njk"
+    );
+}
