@@ -4138,13 +4138,19 @@ impl PlainReads<'_> {
         {
             return false;
         }
-        let plain = |v: &Value| match v {
-            Value::Object(o) if self.items.contains(&traps::object_id(o)) => match o.get("data") {
-                Some(Value::Object(data)) if of_data => traps::is_plain(data, key),
-                _ => !of_data && traps::is_plain(o, key),
-            },
-            // value-wildcard-ok: an item is an object.
-            _ => false,
+        let plain = |v: &Value| {
+            let Value::Object(item) = v else {
+                return false;
+            };
+            let holder = if of_data {
+                let Some(Value::Object(data)) = item.get("data") else {
+                    return false;
+                };
+                data
+            } else {
+                item
+            };
+            self.items.contains(&traps::object_id(item)) && traps::is_plain(holder, key)
         };
         match self.collections.and_then(|c| c.get(name)) {
             Some(Value::Array(l)) => l.iter().all(plain),
