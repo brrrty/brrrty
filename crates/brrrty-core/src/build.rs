@@ -4877,6 +4877,7 @@ fn build_once(
     nunjucks.enable_set_async();
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
+    nunjucks.set_waits_everywhere(brrrty_js::eleventy_version(&root).nunjucks_waits_everywhere());
     // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
     // once the pipeline exists.
     let render_hook = crate::plugins::render::Hook::default();

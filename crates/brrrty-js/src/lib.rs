@@ -219,6 +219,18 @@ impl EleventyVersion {
         self.major() >= 4 && alpha.is_none_or(|n| n >= 5)
     }
 
+    /// Whether 11ty waits for an asynchronous filter or shortcode wherever a Nunjucks template
+    /// calls it, macros, `{% set %}` blocks and files an `if` loads included: from
+    /// 4.0.0-alpha.9 (output probed on 3.1.8 and 4.0.0-alpha.5 to .13).
+    pub fn nunjucks_waits_everywhere(&self) -> bool {
+        let alpha = self
+            .raw
+            .strip_prefix("4.0.0-alpha.")
+            .and_then(|n| n.split('.').next())
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 4 && alpha.is_none_or(|n| n >= 9)
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw
@@ -377,6 +389,26 @@ mod eleventy_version_tests {
             assert_eq!(
                 EleventyVersion::new(raw).pagination_before_gets_functions(),
                 functions,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn knows_which_versions_wait_everywhere_in_nunjucks() {
+        for (raw, waits) in [
+            ("2.0.1", false),
+            ("3.1.8", false),
+            ("4.0.0-alpha.1", false),
+            ("4.0.0-alpha.8", false),
+            ("4.0.0-alpha.9", true),
+            ("4.0.0-alpha.13", true),
+            ("4.0.0-beta.1", true),
+            ("4.0.0", true),
+        ] {
+            assert_eq!(
+                EleventyVersion::new(raw).nunjucks_waits_everywhere(),
+                waits,
                 "{raw}"
             );
         }
