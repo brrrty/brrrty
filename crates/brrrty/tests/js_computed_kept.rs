@@ -349,6 +349,36 @@ fn a_macros_argument_named_like_the_key_is_built() {
     }
 }
 
+/// A macro sees nothing of the macro it is in, whose arguments hide nothing from it. Real 11ty 3.1.8
+/// shows the whole list (probes `rev4x1643-ownnested` and `rev4x1643-nestedcoll`,
+/// https://github.com/brrrty/corpus/actions/runs/52970979933).
+#[test]
+fn a_macro_inside_one_with_an_argument_named_like_the_key_is_refused() {
+    for post in [
+        "{% macro outer(a) %}{% macro inner() %}[{{ a }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        "{% macro outer(collections) %}{% macro inner() %}{% for p in collections.post %}[{{ p.data.a }}]{% endfor %}{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        // The same in the default of an argument, and one macro further in.
+        "{% macro outer(a) %}{% macro inner(v=a) %}[{{ v }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ outer(\"x\") }}",
+        "{% macro outer(a) %}{% macro mid(a) %}{% macro inner() %}[{{ a }}]{% endmacro %}{{ inner() }}{% endmacro %}{{ mid(\"x\") }}{% endmacro %}{{ outer(\"x\") }}",
+    ] {
+        match build_with(ONE, &keeps("", "list"), post, &[NJK]) {
+            Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+            Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+            None => return,
+        }
+    }
+}
+
+/// But the inner macro's own argument does hide the key from it.
+#[test]
+fn a_macro_inside_one_with_its_own_argument_named_like_the_key_is_built() {
+    let post = "{% macro outer(v) %}{% macro inner(a) %}[{{ a }}]{% endmacro %}{{ inner(v) }}{% endmacro %}{{ outer(\"x\") }}";
+    let Some(built) = build_with(ONE, &keeps("", "list"), post, &[NJK]) else {
+        return;
+    };
+    assert_eq!(built.expect(post), ["[x]"; 4]);
+}
+
 /// A collection the config makes can hold anything: here what an item gives as its `url` or under
 /// another key shows the list (real 11ty 3.1.8 shows the whole list, probes `rev1643-*`,
 /// https://github.com/brrrty/corpus/actions/runs/52947363566).
