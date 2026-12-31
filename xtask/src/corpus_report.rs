@@ -326,6 +326,7 @@ pub fn render(results: &[SiteResult]) -> String {
     let mut host = Vec::new();
     let mut native = Vec::new();
     let mut edits = Vec::new();
+    let mut launcher = Vec::new();
     for r in results {
         let Some(t) = &r.timing else { continue };
         if let Some(s) = speedup(&t.eleventy_docker_ms, &t.brrrty_docker_ms) {
@@ -339,6 +340,11 @@ pub fn render(results: &[SiteResult]) -> String {
         }
         if let Some(s) = speedup(&t.eleventy_native_ms, &t.brrrty_edit_ms) {
             edits.push(s);
+        }
+        if let (Some(npm), Some(direct)) =
+            (median(&t.brrrty_edit_ms), median(&t.brrrty_edit_direct_ms))
+        {
+            launcher.push(npm - direct);
         }
     }
     let _ = writeln!(out, "\n## Speed (medians of each site's runs)\n");
@@ -362,6 +368,15 @@ pub fn render(results: &[SiteResult]) -> String {
         "- 11ty vs Brrrty's build after a content edit, both on the same host: {}",
         spread(&edits)
     );
+    launcher.sort_by(f64::total_cmp);
+    if let (Some(low), Some(high)) = (launcher.first(), launcher.last()) {
+        let n = launcher.len();
+        let _ = writeln!(
+            out,
+            "- What `npm run` and the launcher add to Brrrty's build after a content edit, over the binary itself: {:.0} ms in the median of {n} sites ({low:.0} to {high:.0} ms)",
+            launcher[n / 2]
+        );
+    }
     out
 }
 
