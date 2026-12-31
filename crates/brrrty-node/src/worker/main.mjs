@@ -3147,6 +3147,8 @@ function textsOf(value) {
 async function together(req) {
   // Each page's data as its own function has it, by its item's: one object in 11ty.
   const ownOf = new Map();
+  // By the item's data too, what its functions set (see `startedAtOnce`).
+  const pages = new Map();
   // The keys written, by item's data, with the item.
   const written = new Map();
   const calls = req.calls.map((call) => {
@@ -3154,18 +3156,33 @@ async function together(req) {
     const { items, byPage } = collectionPages(own);
     const me = dataKeyOf(own);
     const self = me === null ? undefined : byPage.get(me);
-    if (self !== undefined) ownOf.set(self, own);
+    if (self !== undefined) {
+      ownOf.set(self, own);
+      if (!pages.has(self)) pages.set(self, { own, keys: new Set(), refused: false });
+      pages.get(self).keys.add(call.set);
+    }
     return { call, own, self, items };
   });
   // A call that failed after it wrote made the worker forget the values it was sent.
   let dropShared;
-  const group = calls.some((c) => c.call.late === "steps") ? startedAtOnce(new Set(ownOf.keys())) : null;
-  const run = async ({ call, own, self, items }) => {
+  const group = calls.some((c) => c.call.late === "steps") ? startedAtOnce(pages) : null;
+  // Makes a call. `ended` runs in the very step 11ty goes on from it in, when it has set the key.
+  const run = async ({ call, own, self, items }, ended) => {
     let gaveUp = false;
+    // Whether the function is still running, before it has given anything.
+    let running = true;
+    const goOn = () => {
+      if (self !== undefined) group?.ends(self, call.set);
+      ended();
+    };
     const send = (reply) => {
       if (gaveUp) return;
       if (reply.dropShared) dropShared = true;
+      if (reply.okText === undefined && self !== undefined) group?.fails(self);
       frame("r", call.id, reply, null, call.handle);
+      // 11ty waits for what the function gives, a promise or not: a step for any other value.
+      if (running) Promise.resolve().then(goOn);
+      else goOn();
     };
     const { followable } = writtenValues(items, call.set);
     const follower = {
@@ -3195,7 +3212,9 @@ async function together(req) {
       try {
         // Where the build followed no writes this doesn't either, and so looks at no more of what
         // the function returns than the build did.
-        await pageCall(call, call.writes === undefined ? null : follower, send, group, call.late === undefined ? undefined : self);
+        const made = pageCall(call, call.writes === undefined ? null : follower, send, group);
+        running = false;
+        await made;
       } catch (e) {
         if (e instanceof Stale) throw e;
         send(failedReply(e));
@@ -3209,22 +3228,31 @@ async function together(req) {
   };
   const states = [];
   const before = activeKinds();
-  const start = (c) => {
+  const start = (c, ended) => {
     const s = freshState();
     s.clockFeed = Array.isArray(c.call.feed) ? feedOf(c.call.feed) : null;
     states.push(s);
-    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c);
+    return requestContext.run({ ...requestContext.getStore(), op: "pageCall", s }, run, c, ended);
   };
-  // The pages start at once, but each page's own keys run one after another, as a later one may
-  // read an earlier one.
-  const last = new Map();
+  // The pages start at once, and each page's next key in the step its last one is set in, as in 11ty's
+  // `ComputedData._setupDataEntry`.
+  const ofPage = new Map();
+  for (const c of calls) {
+    const own = ofPage.get(c.call.page);
+    if (own === undefined) ofPage.set(c.call.page, [c]);
+    else own.push(c);
+  }
   await Promise.all(
-    calls.map((c) => {
-      const earlier = last.get(c.call.page);
-      const ended = earlier === undefined ? start(c) : earlier.then(() => start(c));
-      last.set(c.call.page, ended);
-      return ended;
-    }),
+    [...ofPage.values()].map(
+      (own) =>
+        new Promise((resolve, reject) => {
+          const next = (n) => {
+            if (n === own.length) resolve();
+            else start(own[n], () => next(n + 1)).catch(reject);
+          };
+          next(0);
+        }),
+    ),
   );
   if (group !== null) group.steps.done = true;
   // What they left running writes to the base state from here on (see `handleRequest`).
@@ -9413,11 +9441,14 @@ const trapWhys = new WeakMap();
 // made: a collection callback of the config, which 11ty runs before that, reads `""`.
 //
 // With `emptyAtStart`, a computed function that reads the collections may find it `""` too, for as
-// long as `emptyForNow` says.
+// long as `lateValue` says.
 function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   const get = () => {
     if (emptyInCollections && itemWrites !== null) return "";
-    if (emptyAtStart && emptyForNow(o)) return "";
+    if (emptyAtStart) {
+      const now = lateValue(o, k);
+      if (now !== null) return now.value;
+    }
     if (CONTENT_KEY_NAMES.has(k)) {
       const id = idOf.get(o);
       if (id !== undefined) S().itemTrapIds.add(id);
@@ -9436,54 +9467,64 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   });
 }
 
-// Whether a key that the computed function of the page with data `o` sets is still `""` in 11ty, for
-// the running computed function. 11ty starts the first of every page at once and only then goes on,
-// so it is for a function that hasn't waited yet. One that has finds what the others did in the
-// meantime. Brrrty's build runs them one after another and takes it that none was done; the order
-// check, which starts them at once too (see `together`), finds whether one was.
-function emptyForNow(o) {
+const STILL_EMPTY = { value: "" };
+
+// What 11ty has under the key `k`, which a computed function of the page with data `o` sets, for the
+// running computed function: `{ value }`, or null when that can't be told. 11ty starts the first of
+// every page at once and only then goes on, so it is `""` for a first one that hasn't waited yet. One
+// that has, and a page's later ones, find what the others did in the meantime. Brrrty's build runs
+// them one after another and takes it that none was done; the order check, which starts them at once
+// too (see `together`), hands over the value of one that was, and compares what the function gives.
+function lateValue(o, k) {
   const c = S().computed;
-  if (c === null || c.late === undefined) return false;
-  if (!c.returned) return true;
-  if (c.late !== "steps") return false;
+  if (c === null || c.late === undefined) return null;
+  const later = c.late === "later";
+  if (!c.returned && !later) return STILL_EMPTY;
+  if (c.late === "start") return null;
+  // (In the build, a later one that hasn't waited has no steps of its own yet.)
   const steps = c.group === null ? c.steps : c.group.steps;
   // After a wait for something else than a promise nothing is certain.
-  if (steps === null || steps.now === null || (c.group !== null && !c.group.finds(o))) {
-    c.foundDone = c.group !== null;
-    return false;
-  }
-  c.readLate = true;
-  return true;
+  const unsure = steps === null ? c.returned : steps.now === null;
+  const now = unsure ? null : c.group === null ? STILL_EMPTY : c.group.finds(o, k, later);
+  if (now === null) c.foundDone = c.group !== null;
+  else c.readLate = true;
+  return now;
 }
 
-// The computed functions `together` started, of the pages with the items' data `pages`: which are
-// done, and whether one looked at a page in the very step its function was done in, before that:
-// there another order of the pages has it after.
+// The computed functions `together` started, of the pages with the items' data `pages` (each with
+// the page's own data and the keys its functions set): which are done, and whether a page's first
+// function looked at a page in the very step that one's was done in, before that: there another order
+// of the pages has it after.
 function startedAtOnce(pages) {
-  const done = new Set();
+  // By page, the keys that are set.
+  const done = new Map([...pages.keys()].map((o) => [o, new Set()]));
   const found = new Map();
   const steps = promiseSteps(() => {});
   return {
     steps,
     tied: false,
-    finds(o) {
-      if (!pages.has(o) || done.has(o)) return false;
-      found.set(o, steps.now);
-      return true;
-    },
-    // The first function of the page with `o` gave `value`: 11ty sets the key once it has waited
-    // for that, whatever it is (`ComputedData._setupDataEntry`).
-    async ends(o, value) {
-      // Waiting for anything else with a `then` would call that twice.
-      if (utilTypes.isPromise(value)) {
-        try {
-          await value;
-        } catch {}
-      } else if (!isObject(value) || typeof value.then !== "function") {
-        await null;
+    finds(o, k, later) {
+      const page = pages.get(o);
+      if (page === undefined) return null;
+      const set = done.get(o);
+      if (set.has(k)) {
+        // One whose function was refused was never set: 11ty has a value there.
+        const held = ownDescriptor(page.own, k);
+        return page.refused || held === undefined || !("value" in held) ? null : { value: unwrapProxy(held.value) };
       }
-      done.add(o);
+      // Of a key whose function the build didn't come to nothing tells when it is done.
+      if (!page.keys.has(k) && set.size === page.keys.size) return null;
+      if (!later) found.set(o, steps.now);
+      return STILL_EMPTY;
+    },
+    // A function of the page with `o` is done, and 11ty sets its `key` in this step.
+    ends(o, key) {
+      done.get(o).add(key);
       if (found.has(o) && (steps.now === null || found.get(o) === steps.now)) this.tied = true;
+    },
+    // A function of the page with `o` gave nothing Brrrty can use.
+    fails(o) {
+      pages.get(o).refused = true;
     },
   };
 }
@@ -9952,7 +9993,6 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     try {
       value = navigationFns.has(fn) ? callNavigation(fn, self, handed) : fn.apply(self, handed);
       S().follower?.returns(value);
-      if (page !== null) S().computed?.ends?.(value);
       // Only ever set: a filter the function calls after a wait comes through here too.
       if (S().computed && stillWaits(value)) S().computed.waits = true;
     } finally {
@@ -11209,8 +11249,8 @@ function quickReply(req) {
 // One call of a page's function. `follower`: what follows its writes, when that isn't for the request
 // to say, and `send` what takes the reply in the step the function ends in, instead of the caller
 // (see `together`).
-// `group` and `item`: see `startedAtOnce`, for the first of the page's.
-function pageCall(req, follower = null, send = null, group = null, item = undefined) {
+// `group`: see `startedAtOnce`.
+function pageCall(req, follower = null, send = null, group = null) {
   const p = getPage(req.page);
   const handle = getHandle(req.handle);
   // A permalink function of a hooked extension's page goes to its `compileOptions.permalink` first.
@@ -11227,7 +11267,6 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   const state = S();
   state.follower = follower;
   const computed = req.at === undefined ? null : { waits: false, late: req.late, returned: false, steps: null, group, readLate: false, foundDone: false };
-  if (group !== null && item !== undefined) computed.ends = (value) => void group.ends(item, value);
   state.computed = computed;
   if (computed !== null && send === null) state.onto = { own: p.data, sent: null, log: [] };
   const done = () => {
@@ -11238,6 +11277,7 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   };
   // For the order check, a refusal because another page's function was done.
   const orLate = (reply) => {
+    if (computed?.readLate) reply.readLate = true;
     if (computed?.foundDone) reply.late = true;
     return reply;
   };
@@ -11252,7 +11292,6 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
     done();
     const reply = pageCalled(req, p, fn, adds, follower, without, r);
     if (computed?.waits) reply.waits = true;
-    if (computed?.readLate) reply.readLate = true;
     orLate(reply);
     return send === null ? reply : send(reply);
   };
@@ -11265,7 +11304,7 @@ function pageCall(req, follower = null, send = null, group = null, item = undefi
   if (!utilTypes.isPromise(r)) return then(r);
   if (computed !== null) {
     computed.returned = true;
-    if (computed.late === "steps" && group === null) computed.steps = promiseSteps(() => {});
+    if ((computed.late === "steps" || computed.late === "later") && group === null) computed.steps = promiseSteps(() => {});
   }
   return r.then(send === null ? then : undefined, threw);
 }

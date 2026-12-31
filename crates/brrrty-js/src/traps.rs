@@ -841,6 +841,20 @@ pub enum LateReads {
     /// As long as it waits for nothing but promises, too. The order check starts all the functions
     /// at once, and says whether the other page's was done by then.
     Steps,
+    /// The same for a page's second and later functions. Others may be done before one of these
+    /// starts, so each such read needs the order check, which hands over what 11ty has: the build
+    /// stands when the function gives the same then.
+    Later,
+}
+
+impl LateReads {
+    /// What the page's next function finds.
+    pub fn next(self) -> LateReads {
+        match self {
+            LateReads::Steps | LateReads::Later => LateReads::Later,
+            LateReads::No | LateReads::Start => LateReads::No,
+        }
+    }
 }
 
 thread_local! {
