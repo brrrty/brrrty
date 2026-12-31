@@ -1049,6 +1049,46 @@ fn a_compile_that_keeps_nothing_runs_a_few_times_not_once_per_page() {
     assert_eq!(compiled, 1);
 }
 
+/// A `compile` whose function has the same code each time, but shows how often `compile` ran. The
+/// order check finds that the pages follow the order, and the build that renders them one at a time
+/// runs `compile` for every `renderFile`, as 11ty 3 does.
+#[test]
+fn a_compile_that_counts_its_calls_counts_every_render_file() {
+    if !has_node() {
+        return;
+    }
+    let t = render_file_site("---\npermalink: /home/\n---\n");
+    let config = fs::read_to_string(t.path().join("eleventy.config.js")).unwrap();
+    let config = config
+        .replace(
+            "module.exports = function",
+            "let calls = 0;\nmodule.exports = function",
+        )
+        .replace(
+            "return async (data) => inputContent.toUpperCase() + (data.tone ? \"/\" + data.tone : \"\");",
+            "const call = ++calls;\n      return async () => `call ${call}`;",
+        );
+    fs::write(t.path().join("eleventy.config.js"), config).unwrap();
+    fs::create_dir(t.path().join("parts")).unwrap();
+    fs::rename(
+        t.path().join("src/style.css2"),
+        t.path().join("parts/style.css2"),
+    )
+    .unwrap();
+    for i in 1..=6 {
+        let page =
+            format!("---\npermalink: /p{i}.html\n---\n{{% renderFile \"parts/style.css2\" %}}");
+        fs::write(t.path().join(format!("src/p{i}.njk")), page).unwrap();
+    }
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let pages: Vec<String> = (1..=6)
+        .map(|i| fs::read_to_string(t.path().join(format!("_site/p{i}.html"))).unwrap())
+        .collect();
+    let expected: Vec<String> = (1..=6).map(|i| format!("call {i}")).collect();
+    assert_eq!(pages, expected, "{}", text(&o));
+}
+
 #[test]
 fn render_file_of_an_empty_custom_extension_file_prints_undefined_in_nunjucks() {
     if !has_node() {
