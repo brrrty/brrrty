@@ -26,6 +26,8 @@ pub(crate) struct PageReads<'a> {
     own: HashMap<(Lang, usize, usize), Option<Arc<TextReads>>>,
     /// The partials, by the path they were loaded from.
     partials: HashMap<(Lang, String), Option<Arc<TextReads>>>,
+    /// Give what may be shown ([`TextReads::shown`]) instead of what is read.
+    showing: bool,
 }
 
 impl<'a> PageReads<'a> {
@@ -36,6 +38,15 @@ impl<'a> PageReads<'a> {
             texts: HashMap::new(),
             chains: HashMap::new(),
             partials: HashMap::new(),
+            showing: false,
+        }
+    }
+
+    /// The same, giving what a page may show of its data.
+    pub fn showing(site: Site<'a>) -> PageReads<'a> {
+        PageReads {
+            showing: true,
+            ..PageReads::new(site)
         }
     }
 
@@ -137,8 +148,10 @@ impl<'a> PageReads<'a> {
 
     fn with_partials(&mut self, lang: Lang, file: Option<&Path>, text: &'a str) -> Option<Paths> {
         let mut paths = BTreeSet::new();
+        let showing = self.showing;
         self.each_text(lang, file, text, &mut |r| {
-            paths.extend(r.paths.iter().cloned());
+            let of = if showing { &r.shown } else { &r.paths };
+            paths.extend(of.iter().cloned());
         })
         .then(|| Arc::new(paths))
     }

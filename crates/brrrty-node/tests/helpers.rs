@@ -225,7 +225,7 @@ fn a_function_is_pure_with_its_helpers_and_tables_only_when_nothing_changes_them
     };
     let dir = tempfile::tempdir().unwrap();
     let mut script = format!(
-        "{START}{}\n{}\nouterHelpers = helpersAround;\nimport {{ createRequire }} from \"node:module\";\nconst require = createRequire(import.meta.url);\nlet given;\nglobalThis.out = (f) => {{ given = f; }};\nconst got = [];\n",
+        "{START}{}\n{}\nouterHelpers = (fn, names) => helpersAround(fn, names);\nimport {{ createRequire }} from \"node:module\";\nconst require = createRequire(import.meta.url);\nlet given;\nglobalThis.out = (f) => {{ given = f; }};\nconst got = [];\n",
         include_str!("../src/worker/pure.mjs"),
         include_str!("../src/worker/outer.mjs")
     );

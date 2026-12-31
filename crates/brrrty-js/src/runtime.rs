@@ -505,8 +505,12 @@ pub trait JsRuntime: Send {
     fn checks_order(&self) -> bool {
         true
     }
+    /// The pages are about to render: what [`JsRuntime::reads_of_this`] goes by of the site's
+    /// code is what is known of it now, whatever their calls return later.
+    fn pages_begin(&mut self) {}
+
     /// Whether a call of `f` may be answered with what the same call gave before, whatever was
-    /// called in between: then what that takes. `None` when unsure.
+    /// called in between: then what that takes. `None` when unsure. See [`ThisReads`].
     fn reads_of_this(&mut self, _f: FnHandle) -> Option<ThisReads> {
         None
     }

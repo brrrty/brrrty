@@ -500,7 +500,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   // holds where each is, for the checks at the end.
   const members = [];
   const readsMember = (k) => {
-    if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v)) return false;
+    if (BANNED_NAMES.has(tokens[k].v) || isPatched(tokens[k].v) || borrows(tokens, k)) return false;
     if (member !== undefined && !member(tokens, k, isMade)) return false;
     members.push(k);
     return true;
@@ -849,7 +849,6 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const zoneHeld = process.env.TZ === startTimeZone;
   const usesZone = usesDate || usesIntl;
   if (usesZone && !zoneHeld) return false;
-  const handsOver = (k) => /^(?:call|apply|bind)$/.test(tokens[k].v);
   const here = {
     passesBuiltIn,
     writesMember,
@@ -860,8 +859,8 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     namesDate: decls.some((d) => d.name === "Date"),
     // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
     formatsAnything: members.some((k) => FORMATS_A_DATE.has(tokens[k].v) && !givenDate(k)),
-    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v) || handsOver(k)),
-    changesAnything: outer !== undefined && members.some((k) => handsOver(k) || !harmlessMember(tokens, k, isMade)),
+    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v)),
+    changesAnything: outer !== undefined && members.some((k) => !harmlessMember(tokens, k, isMade)),
   };
   for (const [what, does] of Object.entries(here)) group[what] ||= does;
   // An object made here could have its own `map`, which would get the built-in to do as it likes.
@@ -907,7 +906,14 @@ const provenLate = new WeakSet();
 // Whether each of these names is, for this function, a constant around it, given how it uses them: then
 // the helpers among them, which have to be proven too, and null when one isn't. `helpersAround` of
 // outer.mjs, which main.mjs puts here. `top` is the function the proof is for.
-let outerHelpers = (_fn, _names, _top) => null;
+let outerHelpers = (_fn, _names, _top, _inside) => null;
+
+// The `Map` a function keeps in what it reads from files, and its text without the statement that does
+// (`keptAround` of kept.mjs, which main.mjs puts here), and what to do with it once all is proven.
+let outerKept = (_fn, _top) => null;
+let watchesKept = (_fn, _keeps) => {};
+// Whether that is worth asking: the text has what it takes.
+const mayKeepFiles = (fn) => ["readFileSync", ".has(", ".set("].every((s) => Function.prototype.toString.call(fn).includes(s));
 
 // The functions of `pureCache` that may be given a `Date`.
 const dateSafe = new WeakSet();
@@ -918,6 +924,11 @@ const readsOnly = new WeakSet();
 
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
+
+// Of the proven ones, those that keep what they read from files (see kept.mjs, which main.mjs puts
+// here), and whether something they kept isn't the same whatever the order of the calls.
+let keepsFiles = (_fn) => false;
+let keptUnsure = (_fn) => false;
 
 // Whether the site promised that `fn`'s result follows from its arguments. What `this` holds (the
 // page) isn't one of them, so a function that may read it is called every time all the same.
@@ -936,7 +947,8 @@ function touchesNoState(fn, args, proven) {
   if (args.some((a) => a !== null && (typeof a === "object" || typeof a === "function"))) return false;
   if (typeof fn !== "function") return false;
   // A transform runs in the worker's wrapper, which may hand it a Buffer the call before it left.
-  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn) === true;
+  if (fn.brrrtyTakesBuffer) return !fn.brrrtyTakesBuffer(...args) && isPureFunction(fn.brrrtyUserFn) === true && !keepsFiles(fn.brrrtyUserFn);
+  if (keptUnsure(fn)) return false;
   const known = isPureFunction(fn);
   return known === UNPROVEN || provenLate.has(fn) ? proven : known;
 }
@@ -954,16 +966,28 @@ function isPureFunction(fn, prove = false) {
       const group = {};
       // The function, then the helpers it calls, and theirs.
       const all = new Set([fn]);
+      const keeps = [];
       known = true;
       for (const one of all) {
         const outer = new Map();
         let helpers = null;
-        if (!one.brrrtyUserFn && analyzePure(one, undefined, undefined, group, outer)) {
+        let kept = null;
+        if (!one.brrrtyUserFn && mayKeepFiles(one)) {
+          if (!prove) {
+            pureCache.set(fn, UNPROVEN);
+            return UNPROVEN;
+          }
+          kept = outerKept(one, fn);
+          if (kept !== null) keeps.push([one, kept]);
+        }
+        if (!one.brrrtyUserFn && analyzePure(one, kept?.src, undefined, group, outer)) {
+          // What it does with that `Map` is proven already.
+          if (kept !== null) outer.delete(kept.name);
           if (outer.size > 0 && !prove) {
             pureCache.set(fn, UNPROVEN);
             return UNPROVEN;
           }
-          helpers = outer.size === 0 ? [] : outerHelpers(one, outer, fn);
+          helpers = outer.size === 0 ? [] : outerHelpers(one, outer, fn, kept?.holder);
         }
         if (helpers === null) {
           known = false;
@@ -972,6 +996,13 @@ function isPureFunction(fn, prove = false) {
         for (const helper of helpers) all.add(helper);
       }
       if (known && prove) provenLate.add(fn);
+      if (known && keeps.length > 0) {
+        // The proof is for plain arguments alone, and those of its own calls: no `Date`, no list.
+        watchesKept(fn, keeps);
+        if (group.usesZone) timeZoneCounts = true;
+        pureCache.set(fn, known);
+        return known;
+      }
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
@@ -1065,6 +1096,18 @@ function looksUpVariable(fn) {
 const CHANGES = new Set(["sort", "reverse", "push", "pop", "shift", "unshift", "splice", "fill", "copyWithin", "add", "set", "delete", "clear"]);
 const MAKES_A_LIST = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "split", "from", "of", "keys", "values", "entries", "sort", "reverse"]);
 
+// Whether the member at `k` could run a built-in on an object of the caller's choice: `call`,
+// `apply` and `bind` say which, and a method that writes, read without being called there, can be
+// given one, as in `list.map(other.push, shared)`. (One read by a key built at run time, `list[k]`,
+// isn't seen: a known limit, as is the `constructor` of anything read that way.)
+function borrows(tokens, k) {
+  const name = tokens[k].v;
+  if (name === "call" || name === "apply" || name === "bind") return true;
+  if (!CHANGES.has(name)) return false;
+  const at = tokens[k + 1]?.v === "?." ? k + 2 : k + 1;
+  return tokens[at]?.v !== "(";
+}
+
 // Whether the member at `k` runs none of the site's code and changes nothing the function was given.
 function harmlessMember(tokens, k, isMade) {
   const name = tokens[k].v;
@@ -1086,6 +1129,15 @@ function harmlessMember(tokens, k, isMade) {
   return !CHANGES.has(start.v) || harmlessMember(tokens, open - 1, isMade);
 }
 
+// What of the site's code had crossed when the pages began to render, which `repeatable` goes by.
+// What crosses after that is what some page's call returned, and which calls were asked about by
+// then changes from run to run: so did the calls a page was counted, and the pages refused for
+// having too many. Brrrty itself keeps no answer for arguments that hold such code.
+let settledCode = null;
+function settleCode() {
+  settledCode = { getters: getterKeys.size > 0, loose: looseCode, keys: new Set(codeKeys) };
+}
+
 // Whether a call of `fn` may be answered with what the same call gave before, though others came
 // between them: then what it reads of its `this` (see `readsOfThis`), and null when it may not. Where
 // that depends on the keys it is given, `{ names, keys, not }`: it may only when each argument at
@@ -1094,18 +1146,20 @@ function harmlessMember(tokens, k, isMade) {
 // `isPureFunction`. That is about plain arguments; this one is given pages, which hold the site's own
 // objects: none may have code of the site's under a name the function uses.
 function repeatable(fn) {
-  if (navigationFns.has(fn)) return getterKeys.size === 0 && navigationBuiltIns() ? [] : null;
+  // As it was when the pages began, once they have: see `settleCode`.
+  const code = settledCode ?? { getters: getterKeys.size > 0, loose: looseCode, keys: codeKeys };
+  if (navigationFns.has(fn)) return !code.getters && navigationBuiltIns() ? [] : null;
   const names = readsOfThis(fn);
-  if (names === null || getterKeys.size > 0 || looseCode) return null;
-  if (["toString", "valueOf", "toJSON", "then"].some((k) => codeKeys.has(k))) return null;
+  if (names === null || code.getters || code.loose) return null;
+  if (["toString", "valueOf", "toJSON", "then"].some((k) => code.keys.has(k))) return null;
   try {
     const src = Function.prototype.toString.call(fn).replace(/\bthis\.page\.[A-Za-z_$][\w$]*/g, "0");
     const group = {};
     if (!analyzePure(fn, src, harmlessMember, group)) return null;
     // A function in the data is reached by its name, or by going over an object's keys.
-    if (codeKeys.size === 0) return names;
+    if (code.keys.size === 0) return names;
     const tokens = pureTokens(src);
-    if (tokens.some((t) => t.t === "id" && (codeKeys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
+    if (tokens.some((t) => t.t === "id" && (code.keys.has(t.v) || t.v === "Object" || t.v === "in"))) return null;
     // The arguments it reads a member by.
     const keys = new Set();
     for (let k = 1; k < tokens.length; k++) {
@@ -1121,7 +1175,7 @@ function repeatable(fn) {
       keys.add(at);
     }
     if (keys.size === 0) return names;
-    return { names, keys: [...keys], not: [...codeKeys, ...Object.getOwnPropertyNames(Object.prototype), "prototype"] };
+    return { names, keys: [...keys], not: [...code.keys, ...Object.getOwnPropertyNames(Object.prototype), "prototype"] };
   } catch {
     return null;
   }

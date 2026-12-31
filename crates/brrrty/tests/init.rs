@@ -1082,3 +1082,98 @@ fn init_notes_a_computed_variable_the_config_reads() {
         .unwrap_or_else(|| panic!("no note: {rhai}"));
     assert!(note.contains("brrrty build"), "{note}");
 }
+
+/// Runs a rewritten package script as the shell would: its leading `NAME=value`
+/// settings in the environment, and the Brrrty command after them.
+fn run_script(root: &Path, script: &str) -> Output {
+    let mut words = script.split_whitespace();
+    let mut env = Vec::new();
+    for w in words.by_ref() {
+        if w == "brrrty" {
+            break;
+        }
+        if let Some((k, v)) = w.split_once('=') {
+            env.push((k.to_string(), v.to_string()));
+        }
+    }
+    watch::started();
+    Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .args(words)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .env_remove("SOURCE_DATE_EPOCH")
+        .env_remove("ELEVENTY_ENV")
+        .envs(env)
+        .output()
+        .unwrap()
+}
+
+/// brrrty#985: a config running in Node reads `process.env.ELEVENTY_ENV`, so the
+/// setting before the 11ty command goes to `build` and `start`.
+#[test]
+fn the_environment_the_config_reads_is_carried_into_build_and_start() {
+    let dir = site(&[
+        (
+            "package.json",
+            "{\"scripts\":{\"build\":\"ELEVENTY_ENV=prod eleventy\"},\"dependencies\":{\"@11ty/eleventy\":\"^3.1.6\"}}\n",
+        ),
+        (
+            ".eleventy.js",
+            "module.exports = function (c) { c.addNunjucksGlobal(\"E\", process.env.ELEVENTY_ENV); return { dir: { input: \"src\" } }; };\n",
+        ),
+        ("src/index.njk", "E=[{{ E }}]"),
+    ]);
+    let out = run_in(dir.path(), &["init", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let pkg: serde_json::Value = serde_json::from_str(&read(dir.path(), "package.json")).unwrap();
+    assert_eq!(pkg["scripts"]["build"], "ELEVENTY_ENV=prod brrrty build");
+    assert_eq!(pkg["scripts"]["start"], "ELEVENTY_ENV=prod brrrty serve");
+    let built = run_script(dir.path(), pkg["scripts"]["build"].as_str().unwrap());
+    assert_eq!(built.status.code(), Some(0), "{}", stderr(&built));
+    assert_eq!(read(dir.path(), "_site/index.html"), "E=[prod]");
+}
+
+/// Each script keeps its own settings; `start` without a `TZ` gets `build`'s, and a
+/// preload, which is marked for porting, isn't carried.
+#[test]
+fn each_script_keeps_its_own_environment() {
+    for (build, start, want_build, want_start) in [
+        (
+            "ELEVENTY_ENV=prod TZ=Asia/Tokyo eleventy",
+            "ELEVENTY_ENV=dev eleventy --serve",
+            "ELEVENTY_ENV=prod TZ=Asia/Tokyo brrrty build",
+            "ELEVENTY_ENV=dev TZ=Asia/Tokyo brrrty serve",
+        ),
+        (
+            "cross-env ELEVENTY_ENV=prod eleventy",
+            "eleventy --serve",
+            "cross-env ELEVENTY_ENV=prod brrrty build",
+            "brrrty serve",
+        ),
+        (
+            "TZ=Asia/Tokyo eleventy",
+            "cross-env ELEVENTY_ENV=dev eleventy --serve",
+            "TZ=Asia/Tokyo brrrty build",
+            "cross-env ELEVENTY_ENV=dev TZ=Asia/Tokyo brrrty serve",
+        ),
+        (
+            "NODE_OPTIONS=--require=./patch.cjs A=1 eleventy",
+            "eleventy --serve",
+            "A=1 brrrty build",
+            "brrrty serve",
+        ),
+    ] {
+        let package = serde_json::json!({
+            "scripts": { "build": build, "start": start },
+            "devDependencies": { "@11ty/eleventy": "^3.1.2" },
+        })
+        .to_string();
+        let dir = site(&[("package.json", &package), ("index.md", "# Hi\n")]);
+        let out = run_in(dir.path(), &["init", "--yes"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let pkg: serde_json::Value =
+            serde_json::from_str(&read(dir.path(), "package.json")).unwrap();
+        assert_eq!(pkg["scripts"]["build"], want_build, "{build}");
+        assert_eq!(pkg["scripts"]["start"], want_start, "{start}");
+    }
+}

@@ -1216,7 +1216,7 @@ fn a_compare_job_beside_an_11ty_build_is_marked() {
 }
 
 /// Review: init dropped a build script's `TZ=`, so Brrrty built with another time zone and
-/// the dates differed. It's carried into `brrrty build` now.
+/// the dates differed. The script's settings are carried into `brrrty build`.
 #[test]
 fn init_carries_the_build_scripts_tz() {
     for (build, want) in [
@@ -1232,10 +1232,11 @@ fn init_carries_the_build_scripts_tz() {
             "env TZ=Asia/Tokyo eleventy --input=src",
             "TZ=Asia/Tokyo brrrty build",
         ),
-        // Only TZ is carried: Brrrty isn't Node.
+        // Every setting is carried: the config, data files and modules Brrrty runs in
+        // Node can read any of them.
         (
             "NODE_ENV=production TZ=Asia/Tokyo eleventy --input=src",
-            "TZ=Asia/Tokyo brrrty build",
+            "NODE_ENV=production TZ=Asia/Tokyo brrrty build",
         ),
     ] {
         let dir = site(&[("package.json", &pkg(build)), ("src/index.md", "# Hi\n")]);

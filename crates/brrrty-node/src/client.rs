@@ -53,6 +53,8 @@ const WORKER_SOURCE: &str = concat!(
     "\n",
     include_str!("worker/outer.mjs"),
     "\n",
+    include_str!("worker/kept.mjs"),
+    "\n",
     include_str!("worker/noted.mjs"),
     "\n",
     include_str!("worker/plain.mjs"),
@@ -858,6 +860,8 @@ pub struct Worker {
     calls_missed: Vec<Json>,
     /// A call changed a value the worker kept.
     dropped: bool,
+    /// That a file changed which a function had read and kept, in words (see `worker/kept.mjs`).
+    relied_changed: Option<String>,
     phase: Phase,
     /// How many function handles the data files' values made.
     load_handles: u64,
@@ -1583,6 +1587,7 @@ impl Worker {
             ends_free: HashSet::new(),
             proven_late: HashSet::new(),
             calls_missed: Vec::new(),
+            relied_changed: None,
             dropped: false,
             phase: Phase::Loading,
             load_handles: 0,
@@ -2304,6 +2309,9 @@ impl Worker {
                     frame.head.get("moves").cloned(),
                 )
             });
+            if frame.head.get("unsettled").is_some() {
+                brrrty_js::functions::note_unsettled();
+            }
             let moved = frame.head.get("reordered").cloned();
             let lent = LentReply::of(&frame);
             let mut r = self.interpret(frame, &what);
@@ -3750,6 +3758,13 @@ impl Worker {
             }
             Err(f) => return JsResult::Failed(f),
         }
+        // Calls that read it were left out of the check. In 11ty's order they are right as they are.
+        if let Some(why) = self.relied_changed.take()
+            && self.order_check
+            && !self.serial
+        {
+            return JsResult::Failed(self.again_serially(&why, brrrty_js::serial::Why::State));
+        }
         let Some(replays) = self.replays.take() else {
             // Nothing to compare with: what the last check found still holds.
             let unsure = brrrty_js::order_check::unsure_after(&self.root);
@@ -4016,6 +4031,8 @@ impl Worker {
         };
         brrrty_js::order_check::set_called(&self.root, calls);
         let new = frame.head.get("unchecked").and_then(Json::as_str);
+        let relied = frame.head.get("relied").and_then(Json::as_str);
+        self.relied_changed = relied.map(str::to_string);
         Ok(if self.lent.follows_order() || changed {
             let why = "a list that a filter of the config keeps between pages changes";
             Some((why.to_string(), true))
@@ -4608,6 +4625,12 @@ impl JsRuntime for Worker {
 
     fn checks_order(&self) -> bool {
         self.order_check
+    }
+
+    fn pages_begin(&mut self) {
+        let text = op_text("isPure", |t| t.push_str(",\"settle\":true"));
+        // A worker that stopped says so at the next call.
+        let _ = self.request(Request::new("isPure", text), "what code the pages may meet");
     }
 
     fn reads_of_this(&mut self, f: FnHandle) -> Option<ThisReads> {

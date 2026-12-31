@@ -1735,13 +1735,49 @@ function configRecorder() {
     }
     return true;
   };
+  // Every list each collection's callback was given in its last call, by the collection: a getter
+  // may reorder one that no result holds. Past `MAX_GIVEN` entries in all for one callback (one
+  // that lists every page for each page) no more are noted, as they would fill the memory.
+  const listsGiven = new Map();
+  const MAX_GIVEN = 5_000_000;
+  // Runs `read`, which reads the getters of collections' results for Brrrty, where 11ty reads none
+  // yet: a list that reorders is put back as it was. Gives what `read` gave, and whether it
+  // reordered any. `lists`: those of a result that isn't in `returned` yet.
+  const leavingNoTrace = (read, lists = []) => {
+    const known = new Set(lists);
+    for (const was of returned.values()) for (const list of was.lists.keys()) known.add(list);
+    for (const given of listsGiven.values()) for (const list of given.lists) known.add(list);
+    const before = Array.from(known, (list) => [list, list.slice()]);
+    let moved = false;
+    try {
+      const gave = read();
+      return { gave, moved: before.some(([list, order]) => !sameOrder(list, order)) };
+    } finally {
+      for (const [list, order] of before) {
+        if (sameOrder(list, order)) continue;
+        list.length = 0;
+        for (const x of order) list.push(x);
+      }
+    }
+  };
+  // What a result with getters would be sent as now, time passing aside, to compare with later: by
+  // the encoder, so that whatever it takes is compared. Null where reading it throws.
+  const sentAs = (was) => {
+    try {
+      return leavingNoTrace(() => atFixedTime(() => JSON.stringify(encodeValue(was.value, register, false, false, null, null, "none")))).gave;
+    } catch {
+      return null;
+    }
+  };
   // The lists in a collection's result: itself, and any inside plain objects and lists of the
   // site's own. A collection item is a view of Brrrty's (a Proxy), whose changes are noted
   // where they are made.
-  let listsRecorded = 0;
+  // `getters`: whether one of those objects has a getter. None is read here: what it gives is sent
+  // again with each later result (see `followed`).
+  let resultsRecorded = 0;
   const listsIn = (value) => {
-    listsRecorded++;
     const lists = new Map();
+    let getters = false;
     const seen = new Set();
     const todo = [value];
     while (todo.length) {
@@ -1752,22 +1788,26 @@ function configRecorder() {
         lists.set(v, v.slice());
         for (const x of v) todo.push(x);
       } else if (isPlainObject11ty(v)) {
+        // The getters of a stand-in are Brrrty's (an item and its data).
+        const standIn = unwrapProxy(v) !== v;
         for (const k of Object.keys(v)) {
           const d = ownDescriptor(v, k);
           if (d && "value" in d) todo.push(d.value);
+          else if (d && d.get && !standIn && !trapGetters.has(d.get)) getters = true;
         }
       }
     }
-    return lists;
+    return { lists, getters };
   };
-  // The earlier collections whose lists were sorted since they were returned, as `[name, value]`.
+  // The earlier collections whose lists were sorted since they were returned, or that have
+  // getters, as `[name, value]`.
   // Once sorted, a collection is sent with every later result: Brrrty may not have been able to
   // use the one that would have carried it. A `trial` call is one 11ty doesn't make, so it may
   // sort none (`last` is each list's order when a callback last returned).
   const followed = (name, trial) => {
     const out = [];
     for (const [other, was] of returned) {
-      if (other === name) continue;
+      if (other === name || was.dropped) continue;
       for (const [list, order] of was.lists) {
         if (trial) {
           if (sameOrder(list, was.last.get(list) ?? order)) continue;
@@ -1781,6 +1821,15 @@ function configRecorder() {
         was.sorted = true;
         was.last.set(list, list.slice());
       }
+      // 11ty runs a getter when a page reads it, so what it gives after this callback is sent: always,
+      // as only reading it could tell whether that is something else. A trial's result carries none.
+      if (was.getters) {
+        if (trial && sentAs(was) !== was.before) {
+          throw new Error(`this callback, or one before it, changed what a getter in collection \`${other}\` gives, and its result may follow the order 11ty added the pages in`);
+        }
+        was.sorted = true;
+        if (!trial) was.before = undefined;
+      }
       if (was.sorted && !trial) out.push([other, was.value]);
     }
     return out;
@@ -1790,9 +1839,57 @@ function configRecorder() {
   // Brrrty must know which earlier collections it no longer has as 11ty does.
   const changedSince = (name) => {
     const before = [...returned]
-      .filter(([other]) => other !== name)
-      .map(([other, was]) => [other, [...was.lists.keys()].map((list) => [list, list.slice()])]);
-    return () => before.filter(([, lists]) => lists.some(([list, order]) => !sameOrder(list, order))).map(([other]) => other);
+      .filter(([other, was]) => other !== name && !was.dropped)
+      .map(([other, was]) => {
+        // As it was last sent: a trial that failed may have changed it since.
+        if (was.getters && was.before === undefined) was.before = sentAs(was);
+        return [other, was, was.before, [...was.lists.keys()].map((list) => [list, list.slice()])];
+      });
+    return () => before
+      .filter(([, was, text, lists]) => was.dropped || lists.some(([list, order]) => !sameOrder(list, order)) || (was.getters && sentAs(was) !== text))
+      .map(([other]) => other);
+  };
+  // What is wrong with sending a result with getters, or null.
+  const cannotSend = (was) => {
+    try {
+      const { gave, moved } = leavingNoTrace(() => atOneTime(() => JSON.stringify(encodeValue(was.value, register, false, false, null, null, "none"))));
+      return moved ? "moves" : gave.includes(REFUSED_PART) ? "refused" : null;
+    } catch {
+      return "throws";
+    }
+  };
+  // How a part Brrrty refuses begins in an encoded text; a string has no bare quote.
+  const REFUSED_PART = '{"$x":';
+  // Runs `encode`, which makes the text of the result of `name` and of the earlier ones sent with it.
+  // A getter that reorders a list when it is read is refused: what a page then shows follows how
+  // often pages read it. (One that has it back after the two reads of the encoder isn't seen.)
+  // One that can't be sent is `dropped`: Brrrty has no value for it any more (see `changedSince`),
+  // and sent again it would only fail each later collection.
+  const sending = (name, encode) => {
+    const read = [...returned].filter(([, was]) => was.getters && !was.dropped);
+    if (read.length === 0) return encode();
+    let sent = null;
+    let threw = null;
+    try {
+      sent = leavingNoTrace(() => atOneTime(encode));
+      if (!sent.moved && !sent.gave.includes(REFUSED_PART)) return sent.gave;
+    } catch (e) {
+      threw = e;
+    }
+    const wrong = read.map(([other, was]) => ({ other, was, why: cannotSend(was) })).filter(({ why }) => why !== null);
+    for (const { was } of wrong) was.dropped = true;
+    const moving = wrong.filter(({ why }) => why === "moves").map(({ other }) => other);
+    const refuse = (why) => {
+      throw Object.assign(new Error("a getter can't be sent"), { brrrtyRefusal: why });
+    };
+    if (moving.length > 0 || sent?.moved) {
+      const whose = moving.includes(name) || moving.length === 0 ? "has" : `comes with collection \`${moving[0]}\`, which has`;
+      refuse(`${whose} a getter that reorders a list when it is read, so what a page shows depends on how often pages read it: reorder a copy instead (\`[...list]\`)`);
+    }
+    if (threw !== null) throw threw;
+    const earlier = wrong.find(({ other }) => other !== name);
+    if (earlier) refuse(`comes with collection \`${earlier.other}\`, where a getter now gives something that can't cross from JavaScript to Brrrty exactly`);
+    return sent.gave;
   };
   // Like `changedSince`, for what a callback that failed wrote inside: gives a function that names
   // the earlier collections that hold one of the `stale` objects, or with `null` all of them. Not
@@ -1961,6 +2058,10 @@ function configRecorder() {
     else copy.is = v;
     return copy;
   };
+  const copyOfResult = (value) => {
+    const { lists, getters } = listsIn(value);
+    return getters ? leavingNoTrace(() => copyOf(value), lists.keys()).gave : copyOf(value);
+  };
   const sameCopy = (a, b, met = new Map()) => {
     if (met.get(a) === b) return true;
     met.set(a, b);
@@ -2005,7 +2106,16 @@ function configRecorder() {
     collectionNames.add(name);
     collectionsAdded[name] = fn;
     // Notes what the collection returned, to see a later callback change a list in it.
-    const record = (value) => returned.set(String(name), { value, lists: listsIn(value), last: new Map(), sorted: false });
+    const record = (value) => {
+      resultsRecorded++;
+      returned.set(String(name), { value, ...listsIn(value), last: new Map(), sorted: false, before: undefined, dropped: false });
+    };
+    // Notes a list the callback is given.
+    const giving = (list) => {
+      const given = listsGiven.get(String(name));
+      if ((given.entries += list.length) <= MAX_GIVEN) given.lists.push(list);
+      return list;
+    };
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = [], [lostDates, datesWhy] = [[], ""], [lostTags, tagsWhy] = [[], ""]) {
       // A call made only for what it writes, in a build that is thrown away (see `StoppedCallbacks`
       // in Brrrty): the callback was stopped where it asked for a list Brrrty can't give, and 11ty
@@ -2042,7 +2152,7 @@ function configRecorder() {
         const order = isSorted ? sorted : items.map((_, i) => i);
         const picked = order.filter((i) => keep(tags[i]) && keepItem(items[i]));
         if (isSorted) byChangedDate(picked);
-        return picked.map((i) => items[i]);
+        return giving(picked.map((i) => items[i]));
       };
       const api = {
         getAll: () => pick(false, () => true),
@@ -2071,7 +2181,7 @@ function configRecorder() {
           checkUndated(() => true);
           if (unordered && tiedDates) refuseOrder(`getSortedByDate() keeps pages with the same date in the order 11ty added them, ${unordered}`);
           byChangedDate(byDate);
-          return byDate.map((i) => items[i]);
+          return giving(byDate.map((i) => items[i]));
         },
       };
       if (process.env.BRRRTY_JS_TRACE) {
@@ -2080,6 +2190,7 @@ function configRecorder() {
         process.stderr.write(`note: collection ${name} sorted: ${first(sorted)}\n`);
         process.stderr.write(`note: collection ${name} by date: ${first(byDate)}\n`);
       }
+      listsGiven.set(String(name), { lists: [], entries: 0 });
       const follower = writeFollower(items);
       // Whether a call for writes got to the end of the callback by itself.
       let ended = false;
@@ -2149,7 +2260,7 @@ function configRecorder() {
       // list goes through Brrrty's view of it, so it should be read once, not once per order.
       const trace = process.env.BRRRTY_JS_TRACE;
       let reads = 0;
-      const recordedBefore = listsRecorded;
+      const recordedBefore = resultsRecorded;
       if (trace) {
         items = new Proxy(items, {
           get(list, key) {
@@ -2178,14 +2289,14 @@ function configRecorder() {
       let sorts = orders.length > 1 ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
-      const first = copyOf(firstResult);
+      const first = copyOfResult(firstResult);
       // The usual order again at the end: its result is the one that is kept.
       let result;
       let tried = 1;
       if (sorts !== null) {
         tried++;
         try {
-          if (!sameCopy(first, copyOf(await inOrder([...usual].reverse())))) sorts = null;
+          if (!sameCopy(first, copyOfResult(await inOrder([...usual].reverse())))) sorts = null;
         } catch {
           sorts = null;
         }
@@ -2199,7 +2310,7 @@ function configRecorder() {
         tried++;
         // Its sort left pages tied only this time.
         if (settled && sorts === null) left.push(...orders, usual);
-        if (sameCopy(first, copyOf(result))) continue;
+        if (sameCopy(first, copyOfResult(result))) continue;
         // Both orders ran to the end with no write or shared sort (`once` throws at those). When
         // the callback also only lists pages, its result is all that follows the order: only a
         // page that reads the collection can show it.
@@ -2227,7 +2338,7 @@ function configRecorder() {
       }
       record(result);
       if (trace) {
-        process.stderr.write(`note: collection ${name} tried in ${tried} orders: ${items.length} items, ${reads} item reads, ${listsRecorded - recordedBefore} results recorded\n`);
+        process.stderr.write(`note: collection ${name} tried in ${tried} orders: ${items.length} items, ${reads} item reads, ${resultsRecorded - recordedBefore} results recorded\n`);
       }
       return result;
     };
@@ -2265,6 +2376,7 @@ function configRecorder() {
     };
     Object.defineProperty(run, "brrrtyUserFn", { value: fn });
     Object.defineProperty(run, "brrrtyCollection", { value: String(name) });
+    Object.defineProperty(run, "brrrtySending", { value: (encode) => sending(String(name), encode) });
     functions.push({ kind: "collection", name: String(name), fn: run, givesList: givesNewList(fn), mayWrite: mayWriteOntoPages(fn) });
   };
   // `addExtension(extensions, options)` (11ty 3.1.8 UserConfig): a file with the extension is a
