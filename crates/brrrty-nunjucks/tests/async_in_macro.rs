@@ -13,6 +13,7 @@ impl Loader for Files {
     fn load(&self, name: &str) -> Result<(String, String), LoadError> {
         match name {
             "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
+            "pushes" => Ok(("/pushes".into(), "{{ 1 | later }}{{ arr.push(1) }}".into())),
             _ => Err(Default::default()),
         }
     }
@@ -32,6 +33,7 @@ fn engine() -> Engine {
     e.register_shortcode("fetch", false, same());
     e.mark_async_shortcode("fetch");
     e.register_shortcode("wrap", true, same());
+    e.enable_set_async();
     e
 }
 
@@ -211,9 +213,12 @@ fn a_change_a_cut_off_part_makes_is_refused() {
         m(&format!(
             "{{% asyncAll i in [1, 2] %}}{push}{call}{{% endall %}}"
         )),
+        m(&format!("{{% for i in [1] %}}{{% fetch i %}}{{% endfor %}}{push}")),
         m(&format!("{call}{{{{ arr['unshift'](1) }}}}")),
         m(&format!("{call}{{% set y = arr.pop() %}}")),
         m(&format!("a{{% include 'inc' %}}{push}")),
+        m("{% include 'pushes' %}"),
+        m(&format!("{{% block b %}}{call}{push}{{% endblock %}}")),
         m(&format!("{call}{{% setAsync 'k' %}}v{{% endsetAsync %}}")),
         m(&format!("{call}{{% set z %}}{push}{{% endset %}}")),
         format!("{arr}{{% macro p() %}}{push}{{% endmacro %}}") + &m(&format!("{call}{{{{ p() }}}}")),
@@ -244,12 +249,12 @@ fn a_cut_off_part_that_changes_nothing_outside_is_still_cut() {
     for body in [
         "{{ arr.push(1) }}{{ 'x' | later }}",
         "{% if true %}{% include 'inc' %}{% endif %}{{ arr.push(1) }}",
-        "{% for i in [1] %}{% fetch i %}{% endfor %}{{ arr.push(1) }}",
         "{{ 'x' | later }}{{ 'a b'.split(' ').pop() }}",
         "{{ 'x' | later }}{{ 'a b'.split(' ').reverse().pop() }}",
         "{{ 'x' | later }}{{ [1, 2].pop() }}",
         "{{ 'x' | later }}{{ 'A'.toLowerCase() }}{{ range(2) }}",
         "{{ 'x' | later }}{% set z = joiner() %}",
+        "{{ 'x' | later }}{% if false %}{% setAsync 'q' %}1{% endsetAsync %}{% endif %}",
     ] {
         let tpl =
             format!("{{% set arr = [] %}}{{% macro m() %}}{body}{{% endmacro %}}[{{{{ m() }}}}]");

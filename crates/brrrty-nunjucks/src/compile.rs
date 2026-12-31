@@ -286,6 +286,71 @@ pub(crate) enum E {
     Or(Vec<E>),
 }
 
+impl E {
+    /// Calls `f` on each expression directly inside this one. The statements of a
+    /// [`E::Capture`] or a [`E::Caller`] are not expressions.
+    pub(crate) fn children<'e>(&'e self, f: &mut dyn FnMut(&'e E)) {
+        match self {
+            E::Lit(_)
+            | E::Var(_)
+            | E::Lookup(_)
+            | E::OutOfScope(_)
+            | E::Caller(_)
+            | E::Capture(_) => {}
+            E::ChunkItems { generic }
+            | E::ChunkSafe { generic }
+            | E::ChunkReverse { generic }
+            | E::Floor(generic)
+            | E::Not(generic)
+            | E::Neg(generic)
+            | E::Pos(generic) => f(generic),
+            E::Comma(items) | E::Array(items) | E::And(items) | E::Or(items) => {
+                items.iter().for_each(f)
+            }
+            E::Dict(pairs) => pairs.iter().for_each(|(_, v)| f(v)),
+            E::Member { target, key, .. } => {
+                f(target);
+                f(key);
+            }
+            E::Call {
+                callee,
+                args,
+                kwargs,
+                ..
+            } => {
+                f(callee);
+                args.iter().for_each(&mut *f);
+                kwargs.iter().flatten().for_each(|(_, v)| f(v));
+            }
+            E::Filter { args, kwargs, .. } => {
+                args.iter().for_each(&mut *f);
+                kwargs.iter().flatten().for_each(|(_, v)| f(v));
+            }
+            E::Test { operand, arg, .. } => {
+                f(operand);
+                if let Some(arg) = arg {
+                    f(arg);
+                }
+            }
+            E::In { lhs, rhs, .. } | E::Pow(lhs, rhs) => {
+                f(lhs);
+                f(rhs);
+            }
+            E::Cond { cond, then, else_ } => {
+                f(cond);
+                f(then);
+                if let Some(e) = else_ {
+                    f(e);
+                }
+            }
+            E::Chain { first, rest } => {
+                f(first);
+                rest.iter().for_each(|(_, v)| f(v));
+            }
+        }
+    }
+}
+
 /// A name the compiler made a JavaScript variable for.
 #[derive(Debug, Clone, Copy)]
 struct Binding {

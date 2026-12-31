@@ -17,7 +17,9 @@
 
 use std::rc::Rc;
 
-use crate::compile::{Arm, E};
+mod rest;
+
+use crate::compile::{Arm, E, Stmt};
 use crate::context::Scope;
 use crate::jsops;
 use crate::parser::SHORTCODE_PREFIX;
@@ -84,21 +86,25 @@ impl Renderer<'_> {
             ))
             .with_help("call it outside, and pass the result in"));
         }
+        self.cut_by = Some(shown.to_string());
         Err(RenderErr::Cut)
     }
 
-    /// Runs `f` as the body of a function Nunjucks runs synchronously: what it wrote when
-    /// the first asynchronous call in it started is all it gives.
+    /// Runs `body` as a function Nunjucks runs synchronously: what it wrote when the first
+    /// asynchronous call in it started is all it gives. 11ty runs the rest once the call
+    /// finishes, which Brrrty never does, so a rest that changes something is refused.
     pub(crate) fn sync_function(
         &mut self,
         lexical: Lexical,
         scope: &Rc<Scope>,
-        f: impl FnOnce(&mut Self, &mut String) -> R<()>,
+        body: &[Stmt],
     ) -> R<String> {
         let outer = std::mem::replace(&mut self.lexical, lexical);
         self.sync += 1;
         let mut out = String::new();
-        let cut = self.until_cut(scope, |r| f(r, &mut out));
+        let outer_cut = self.cut_by.take();
+        let cut = self.until_cut(scope, |r| r.exec(body, scope, &mut out));
+        let cut_by = std::mem::replace(&mut self.cut_by, outer_cut);
         self.sync -= 1;
         self.lexical = outer;
         if cut? && lexical == Lexical::FilterBlock {
@@ -106,7 +112,30 @@ impl Renderer<'_> {
                 "Brrrty doesn't run an asynchronous call under a `{% filter %}` block",
             ));
         }
+        if let Some(call) = cut_by {
+            self.lost_change(&call, lexical, body, scope)?;
+        }
         Ok(out)
+    }
+
+    /// Refuses a cut of `body`, written in a function of this kind, whose rest changes
+    /// something.
+    pub(crate) fn lost_change(
+        &mut self,
+        call: &str,
+        lexical: Lexical,
+        body: &[Stmt],
+        scope: &Rc<Scope>,
+    ) -> R<()> {
+        if !self.rest_changes(body, scope) {
+            return Ok(());
+        }
+        Err(jsops::unsupported(format!(
+            "Brrrty doesn't run a change made after the asynchronous `{call}` in {}: \
+             11ty makes it when the call finishes, where later output can show it",
+            lexical.place()
+        ))
+        .with_help("make the change before the call, or call it outside"))
     }
 
     /// Runs the body of an `if` or a `for`.

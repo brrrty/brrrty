@@ -203,6 +203,8 @@ pub(crate) struct Renderer<'a> {
     pub sync: usize,
     /// The kind of function the statement that runs is written in.
     pub lexical: Lexical,
+    /// The asynchronous call that last cut the function being run (see `sync_calls`).
+    pub cut_by: Option<String>,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -266,6 +268,7 @@ impl<'a> Renderer<'a> {
             interleaved: 0,
             sync: 0,
             lexical: Lexical::default(),
+            cut_by: None,
         }
     }
 
@@ -427,6 +430,13 @@ impl<'a> Renderer<'a> {
             let scope = Scope::new(program.root.slots, None, tpl.clone());
             let mut out = String::new();
             if let Err(e) = self.exec(&program.root.stmts, &scope, &mut out) {
+                // An included or imported file's own rest is lost with the cut.
+                if let (RenderErr::Cut, Some(call)) = (&e, self.cut_by.clone())
+                    && let Err(lost) =
+                        self.lost_change(&call, Lexical::Template, &program.root.stmts, &scope)
+                {
+                    break Err(lost);
+                }
                 break Err(e);
             }
             let parent = tpl.parent_template.borrow_mut().take();
@@ -505,9 +515,7 @@ impl<'a> Renderer<'a> {
                 let v = match value {
                     SetValue::Expr(e) => self.eval(e, scope)?,
                     SetValue::Capture(body) => {
-                        Val::str(self.sync_function(Lexical::SetBlock, scope, |r, out| {
-                            r.exec(body, scope, out)
-                        })?)
+                        Val::str(self.sync_function(Lexical::SetBlock, scope, body)?)
                     }
                 };
                 for (name, r) in targets {
