@@ -12941,6 +12941,65 @@ fn syntaxhighlight_refuses_diff_blocks_that_depend_on_page_order() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// Loading `regex`, `css-extras` and the like changes grammars other pages are highlighted with,
+/// so with the site's own markdown-it too a fence in a changed grammar depends on the order pages
+/// render in, with every version of the plugin. It is refused, also when only data names the
+/// language that changes it.
+#[test]
+fn syntaxhighlight_library_refuses_grammars_another_page_changes() {
+    if !has_node() {
+        return;
+    }
+    let js = "```js\nlet a;\n```\n";
+    let regex = "```regex\na+\n```\n";
+    // No file has this fence as written: the data holds its backticks as JSON escapes.
+    let from_data = "{{ block }}\n";
+    let block = r#""\u0060\u0060\u0060regex\na+\n\u0060\u0060\u0060""#;
+    let mut wrong = Vec::new();
+    for version in ["4.2.0", "5.0.0", "5.0.2"] {
+        for (first, other, refused) in [
+            (js, regex, Some(("javascript", "regex"))),
+            (js, from_data, Some(("javascript", "regex"))),
+            ("```html\n<b>\n```\n", regex, Some(("markup", "regex"))),
+            (
+                "```diff-js\n-a\n```\n",
+                regex,
+                Some(("javascript", "regex")),
+            ),
+            (
+                "```css/1\na {}\n```\n",
+                "```css-extras\na {}\n```\n",
+                Some(("css", "css-extras")),
+            ),
+            (js, js, None),
+            ("```py\na\n```\n", regex, None),
+        ] {
+            let (_t, o) = build_highlight(
+                version,
+                HIGHLIGHT_LIBRARY_CONFIG,
+                &[
+                    ("src/a.md", first),
+                    ("src/b.md", other),
+                    ("src/_data/block.json", block),
+                ],
+            );
+            let out = text(&o);
+            let right = match refused {
+                Some((grammar, language)) => {
+                    !o.status.success()
+                        && out.contains(&format!("changes Prism's `{grammar}` grammar"))
+                        && out.contains(&format!("`{language}`"))
+                }
+                None => o.status.success(),
+            };
+            if !right {
+                wrong.push(format!("{version}, {first:?}, {other:?}:\n{out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// A library that highlights `diff` code no fence names (a container plugin, say) is refused
 /// too: the check on page order can't see it.
 #[test]
