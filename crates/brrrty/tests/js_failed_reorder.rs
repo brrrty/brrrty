@@ -110,6 +110,24 @@ fn a_list_reordered_by_a_callback_that_then_fails_is_not_shown_in_the_old_order(
     }
 }
 
+/// A getter is read when a page reads it, so what a callback that then fails changes under one
+/// is changed for that page too (brrrty#967).
+#[test]
+fn a_getter_changed_by_a_callback_that_then_fails_is_not_shown_as_it_was() {
+    if !has_node() {
+        return;
+    }
+    let list = "(() => { let u = \"/p/one/\"; globalThis.move = () => { u = \"/p/two/\"; }; \
+                return [{ get url() { return u; } }]; })()";
+    let (r, y, out) = built(list, "move(); throw new Error(\"no\");", "");
+    assert!(
+        r.is_none() || r.as_deref() == Some("(/p/two/)"),
+        "{r:?} {out}"
+    );
+    assert!(out.contains("collection `b`"), "{out}");
+    assert_eq!(y.as_deref(), Some(OLD), "{out}");
+}
+
 /// A callback that fails and leaves the earlier list as it was costs no page.
 #[test]
 fn a_list_a_failed_callback_left_alone_is_shown() {
