@@ -197,7 +197,7 @@ impl Nest for Nested<'_> {
                     "can't render {path}: JavaScript stopped earlier in this build"
                 ));
             };
-            return match calls.render_string(&c.name, &full, &source, &data, &[], shown) {
+            return match calls.render_file(&c.name, &full, &source, &data, shown) {
                 Ok(v @ (Value::String(_) | Value::Null | Value::Undefined)) => Ok(v),
                 Ok(other) => Err(format!(
                     "the `{}` extension's render function returned {}, not text",

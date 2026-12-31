@@ -8913,13 +8913,25 @@ function eleventyInputPath(file) {
 // called on what 11ty gives it, without the filters.
 const UNSEEN = Symbol("unseen");
 
-function customInstance(ext, inputPath, content, layout = false) {
+// `file`: for `renderFile`. 11ty 3 calls `compile` for each one, and 11ty 4 once per file. A `compile`
+// that keeps its result gives a cheap function from then on, where the first one makes the result
+// each time it runs (a site's CSS was minified for every page). One that keeps nothing (Sass, as in
+// 11ty's docs) costs the most itself. So `compile` runs again when the first render has ended and at
+// each power of two, and for every render once the code of the function it gives has changed.
+function customInstance(ext, inputPath, content, layout = false, file = false) {
   noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
   let compiled;
   let inner;
   let innerTrapped = false;
   let userFn;
+  const anew = file && eleventyMajor() < 4;
+  const codeOf = (fn) => Function.prototype.toString.call(fn);
+  let renders = 0;
+  // Whether a render has ended, and whether `compile` has run since.
+  let ended = false;
+  let looked = false;
+  let keeps = false;
   return {
     [UNSEEN]: true,
     get aliasedRender() {
@@ -8930,8 +8942,11 @@ function customInstance(ext, inputPath, content, layout = false) {
       return { name: `the \`${String(ext).toLowerCase()}\` extension's compiled render function`, fn: userFn };
     },
     async render(data) {
-      if (!compiled) {
-        await runCustomInit(entry);
+      renders++;
+      const due = anew && (keeps || (ended && !looked) || (renders & (renders - 1)) === 0);
+      if (!compiled || due) {
+        looked = ended;
+        if (!compiled) await runCustomInit(entry);
         // `defaultRenderer`: the aliased engine's render function for this file.
         const outer = this;
         const defaultRenderer = isJsAlias(entry)
@@ -8955,12 +8970,16 @@ function customInstance(ext, inputPath, content, layout = false) {
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
           if (typeof fn !== "function") throw new Error(`The \`compile\` function did not return a function. Received ${fn}`);
+          if (userFn !== undefined && codeOf(fn) !== codeOf(userFn)) keeps = true;
           userFn = fn;
           return fn.bind({ defaultRenderer });
         });
       }
       const fn = await compiled;
-      return fn === undefined ? fn : fn(data);
+      if (fn === undefined || !anew) return fn === undefined ? fn : fn(data);
+      const text = await fn(data);
+      ended = true;
+      return text;
     },
   };
 }
@@ -12368,10 +12387,11 @@ async function handle(req) {
     case "renderString": {
       // An `eleventyComputed` string of a custom extension's page: its `compile`, once per
       // extension, file and string.
-      const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true]);
+      // `file`: it is a file of that extension, for `renderFile`.
+      const key = JSON.stringify([req.ext, req.path, req.content, req.off === true, req.permalink === true, req.file === true]);
       let t = customStrings.get(key);
       if (!t) {
-        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content);
+        const inst = req.permalink === true ? customPermalinkInstance(req.ext, req.path, req.off === true ? false : req.content) : customInstance(req.ext, req.path, req.content, false, req.file === true);
         t = { inst, layout: false, pageSet: false };
         customStrings.set(key, t);
       }

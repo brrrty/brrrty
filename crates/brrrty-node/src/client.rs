@@ -2891,6 +2891,10 @@ impl Worker {
                         text.push_str(",\"content\":");
                         crate::wire::string(&mut text, content);
                     }
+                    Contents::File(content) => {
+                        text.push_str(",\"file\":true,\"content\":");
+                        crate::wire::string(&mut text, content);
+                    }
                     Contents::Undefined => {}
                     Contents::False => text.push_str(",\"off\":true"),
                 }
