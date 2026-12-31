@@ -16164,6 +16164,75 @@ line("slugify", f.slugify.call(self, "A b"));
     }
 }
 
+/// With the I18n plugin, a JavaScript template's `getCollectionItem` filters are locale aware as
+/// 11ty's are (`GetLocaleCollectionItem.js`): the neighbour is found in the default language, then
+/// localized and looked up in `this.collections.all`, which a template's `this` lacks unless it
+/// puts it there. The expected text is 11ty 3.1.8's (corpus `probes/1081-i18n-js`).
+#[test]
+fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
+    if !has_node() {
+        return;
+    }
+    let src = r#"exports.render = function (d) {
+  const pick = (re) => d.collections.all.filter((i) => re.test(i.inputPath)).sort((a, b) => (a.inputPath < b.inputPath ? -1 : 1));
+  const all = pick(/\/en\/p\d/);
+  const mixed = pick(/\/en\/(only|p2)\./);
+  const out = [];
+  const line = (k, v) => out.push(`${k}: ${v?.url}`);
+  line("prev", this.getPreviousCollectionItem(all));
+  line("own", this.getCollectionItem(all));
+  line("next", this.getNextCollectionItem(all));
+  line("untranslated", this.getPreviousCollectionItem(mixed));
+  line("lang-arg", this.getPreviousCollectionItem(all, undefined, "fr"));
+  this.collections = d.collections;
+  line("prev-with-all", this.getPreviousCollectionItem(all));
+  line("own-with-all", this.getCollectionItem(all));
+  line("lang-arg-with-all", this.getPreviousCollectionItem(all, undefined, "fr"));
+  this.collections = undefined;
+  return out.join("\n");
+};
+"#;
+    let njk = "{% set l = collections.all | pick %}njk: {{ l | prevOf }}\n";
+    let t = plugin_filters_site(
+        r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  // The real plugin's computed `page.lang`, which the stand-in package lacks.
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.page.url.split("/")[1]);
+  c.addFilter("pick", (a) => a.filter((i) => /\/en\/(p1|q)\./.test(i.inputPath)).sort((x, y) => (x.inputPath < y.inputPath ? -1 : 1)));
+  c.addFilter("prevOf", function (list) { return c.getFilter("getPreviousCollectionItem").call(this, list)?.url; });"#,
+        &[
+            ("src/en/p1.md", "hi\n"),
+            ("src/fr/p1.md", "hi\n"),
+            ("src/en/only.md", "only\n"),
+            ("src/en/p2.11ty.js", src),
+            ("src/fr/p2.11ty.js", src),
+            ("src/en/q.njk", njk),
+            ("src/fr/q.njk", njk),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |page: &str| fs::read_to_string(t.path().join("_site").join(page)).unwrap();
+    let none = "prev: undefined\nown: undefined\nnext: undefined";
+    for (page, expected) in [
+        (
+            "en/p2/index.html",
+            format!(
+                "{none}\nuntranslated: undefined\nlang-arg: undefined\nprev-with-all: /en/p1/\nown-with-all: /en/p2/\nlang-arg-with-all: /fr/p1/"
+            ),
+        ),
+        (
+            "fr/p2/index.html",
+            format!(
+                "{none}\nuntranslated: /en/only/\nlang-arg: undefined\nprev-with-all: /fr/p1/\nown-with-all: /fr/p2/\nlang-arg-with-all: /fr/p1/"
+            ),
+        ),
+        ("en/q/index.html", "njk: /en/p1/".to_string()),
+        ("fr/q/index.html", "njk: /fr/p1/".to_string()),
+    ] {
+        assert_eq!(read(page).trim_end(), expected, "{page}");
+    }
+}
+
 /// Called on nothing, a filter that reads `this.page` throws in 11ty (same probe): the page is
 /// refused by the filter's name. One that never reaches `this` runs.
 #[test]
@@ -18417,4 +18486,41 @@ fn js_collection_getter_that_reorders_its_list_is_compared_with_no_trace() {
         fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
         "AB"
     );
+}
+
+#[test]
+fn a_falsy_language_override_of_locale_url_is_no_override() {
+    if !has_node() {
+        return;
+    }
+    // `map` passes the index as the override, so the first link gets 0.
+    let about = r#"exports.render = function () { return ["/about/"].map(this.locale_url).join(); };
+"#;
+    let pkg = r#"function eleventyI18nPlugin(c, o){ c.addFilter("locale_url", () => ""); /* __locale_page_resolved */ } eleventyI18nPlugin.eleventyPackage = "@11ty/eleventy/i18n-plugin"; module.exports={EleventyI18nPlugin:eleventyI18nPlugin};"#;
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("package.json", r#"{"name":"x"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", pkg),
+        (
+            "eleventy.config.js",
+            "const { EleventyI18nPlugin } = require('@11ty/eleventy');\nmodule.exports = (c) => { c.addPlugin(EleventyI18nPlugin, { defaultLanguage: 'en' }); return { dir: { input: 'src' } }; };\n",
+        ),
+        ("src/en/about.11ty.js", about),
+        ("src/fr/about.11ty.js", about),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for lang in ["en", "fr"] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{lang}/about/index.html"))).unwrap(),
+            format!("/{lang}/about/")
+        );
+    }
 }
