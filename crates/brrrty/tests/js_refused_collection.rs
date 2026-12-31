@@ -2140,6 +2140,37 @@ fn a_result_beside_other_paginators_is_tried_with_what_a_later_callback_writes()
     }
 }
 
+/// A function that remembers its first answer gives that for every order Brrrty tries, so they all
+/// agree. The replay check tells, and only that collection is refused, not the whole build.
+#[test]
+fn a_result_a_function_remembers_beside_other_paginators_is_refused_alone() {
+    if !has_node() {
+        return;
+    }
+    // Kept by the sorted titles, which are the same in any order; what it gives is in the first one's.
+    let config = format!(
+        "const memo = new Map();\n  const kept = (list) => {{ const key = [...list].sort().join(); if (!memo.has(key)) memo.set(key, list); return memo.get(key); }};\n  {TOPICS_AND_SORTED}\n  c.addCollection('first', (api) => [kept(api.getAll().map((p) => p.data.title).filter(Boolean))[0]]);"
+    );
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let first = paginator("first", "x", excluded);
+    // Tried in every order, and where the other paginator is listed with and without its page.
+    for listed in [excluded, ""] {
+        let sorted = paginator("sorted", "x.data.title", listed);
+        let files = [
+            ("src/first.njk", first.as_str()),
+            ("src/sorted.njk", &sorted),
+        ];
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let build = brrrty(&t, &["build"]);
+        let out = text(&build);
+        assert!(!build.status.success(), "{out}");
+        assert!(out.contains("collection `first` failed"), "{out}");
+        assert_eq!(written(&t, "first/A.txt"), None, "{out}");
+        assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
+        assert_eq!(written(&t, "sorted/A.txt").as_deref(), Some("A"), "{out}");
+    }
+}
+
 /// Where the paginator's page would be in the result, that changes with the order: whether Brrrty
 /// has the page by then (`topics` is made after `sorted.njk`) or not yet (`sorted` before
 /// `topics.njk`).
