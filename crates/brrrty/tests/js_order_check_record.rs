@@ -968,6 +968,8 @@ module.exports = (c) => {
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
   c.addFilter('titles', (l) => l.map((p) => p.data.title).join());
+  c.addFilter('otherRealm', async (l, k) => (memo[k] ??= require('vm').runInNewContext('(l) => Array.from(l)')(l.filter((p) => p.data.rank > 0))));
+  c.addFilter('sortKey', (k) => { memo[k]?.sort(rank); return 'sorted'; });
   c.addShortcode('sortKept', () => { memo.x.sort(rank); return 'sorted'; });
   return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
 };
@@ -1192,6 +1194,40 @@ fn an_edit_that_sorts_a_list_an_async_filter_gives_js_templates_needs_the_check(
         let mut want = [shown.as_str(); 8];
         want[2] = "sorted";
         checks_and_shows(&s, &want);
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// The same, where the page sorts the list an `async` filter gave it before it waits for it: the
+/// order noted is the one the filter gave. The other pages wait, so that `q05` runs first. A list
+/// of another realm is read only later, so the check runs for it. Real 11ty 3.1.8: corpus run
+/// 52895347041.
+#[test]
+fn an_edit_that_sorts_an_async_filters_list_before_waiting_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for filter in ["tagged", "asyncTagged", "otherRealm"] {
+        let s = keeps_a_list(&[]);
+        let page = js_page(&format!(
+            "await new Promise((r) => setTimeout(r, 40)); return (await this.{filter}(l, 'x')){JS_TITLES}"
+        ));
+        for i in [0, 1, 2, 3, 4, 6, 7] {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+        }
+        let sorts = js_page(&format!(
+            "const [t] = await Promise.all([this.{filter}(l, 'x'), this.sortKey(l.some((p) => p.data.flag) ? 'x' : 'y')]); return t{JS_TITLES}"
+        ));
+        s.write("proj/src/q05.11ty.js", &sorts);
+        assert!(!s.skips(&[]));
+        assert_eq!(s.skips(&[]), filter != "otherRealm", "{filter}");
+        s.write(
+            "proj/src/p/one.md",
+            "---\ntitle: one\nrank: 2\ndate: 2024-01-01\ntags: post\nflag: true\n---\nx\n",
+        );
+        let (before, after) = (format!("{BY_TITLE},"), format!("{BY_RANK},"));
+        let mut want = [before.as_str(); 8];
+        want[5..].fill(&after);
         checks_and_shows(&s, &want);
     }
 }
