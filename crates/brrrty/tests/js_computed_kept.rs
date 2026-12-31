@@ -311,3 +311,100 @@ fn a_loop_over_a_collection_that_may_show_the_key_is_refused() {
         }
     }
 }
+
+/// The list kept by a function that reads no collection, so the config's own collections see it.
+const EARLY: &str = "const list = [];
+  c.addGlobalData(\"eleventyComputed.a\", () => (data) => { list.push(data.page.fileSlug); return list; });";
+
+/// A macro's argument hides the key of its name. Real 11ty 3.1.8 writes `x`, and the URLs of the
+/// loop (probes `rev1643-*`, https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_macros_argument_named_like_the_key_is_built() {
+    let urls = "/a/a1//a/a2//b/b1//b/b2/";
+    for (post, eleventy) in [
+        (
+            "{% macro card(a) %}{{ a }}{% endmacro %}{{ card(\"x\") }}",
+            "x",
+        ),
+        (
+            "{% macro card(a) %}{{ a }}{% endmacro %}{% for p in collections.post %}{{ card(p.url) }}{% endfor %}",
+            urls,
+        ),
+    ] {
+        let Some(built) = build_with(ONE, &keeps("", "list"), post, &[NJK]) else {
+            return;
+        };
+        assert_eq!(built.expect(post), [eleventy; 4], "{post}");
+    }
+}
+
+/// A collection the config makes can hold anything: here what an item gives as its `url` or under
+/// another key shows the list (real 11ty 3.1.8 shows the whole list, probes `rev1643-*`,
+/// https://github.com/brrrty/corpus/actions/runs/52947363566).
+#[test]
+fn a_loop_over_items_the_config_made_is_refused() {
+    let filter = "c.addFilter(\"f\", (v) => String(v.data.a));";
+    let url = "c.addCollection(\"w\", (api) => api.getAll().map((i) => ({
+    get url() { return \"[\" + i.data.a + \"]\"; }
+  })));";
+    let first = "c.addCollection(\"w\", (api) => api.getAll().map((i) => ({
+    url: i.url, data: { first: i }
+  })));";
+    let mixed = "c.addCollection(\"w\", (api) => [...api.getAll(), {
+    get url() { return \"[\" + api.getAll()[0].data.a + \"]\"; }
+  }]);";
+    for (made, show) in [
+        (url, "{{ p.url }}"),
+        (mixed, "{{ p.url }}"),
+        (first, "{{ p.data.first | f }}"),
+    ] {
+        let keys = format!("{filter}\n  {made}\n  {}", EARLY);
+        let post = format!("{{% for p in collections.w %}}{show}{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            match build_with(ONE, &keys, &post, extra) {
+                Some(Err(err)) => assert!(err.contains("changes it later"), "{post}: {err}"),
+                Some(Ok(pages)) => panic!("{post}: built {pages:?}"),
+                None => return,
+            }
+        }
+    }
+}
+
+/// But one that holds 11ty's own items is as a tag's.
+#[test]
+fn a_loop_over_11tys_items_that_the_config_picked_is_built() {
+    let picked = "c.addCollection(\"w\", (api) => api.getFilteredByTag(\"post\").reverse());";
+    let keys = format!("{picked}\n  {}", keeps("", "list"));
+    let post = "{% for p in collections.w %}{{ p.url }};{% endfor %}";
+    for extra in [&[][..], &[NJK]] {
+        let Some(built) = build_with(ONE, &keys, post, extra) else {
+            return;
+        };
+        assert_eq!(built.expect(post), ["/b/b2/;/b/b1/;/a/a2/;/a/a1/;"; 4]);
+    }
+}
+
+/// Nor does a key that the config wrote onto 11ty's items count as plain: here it is the list.
+#[test]
+fn a_loop_that_shows_what_the_config_wrote_onto_the_items_is_refused() {
+    let set = "c.addCollection(\"w\", (api) => {
+    const l = api.getFilteredByTag(\"post\");
+    for (const i of l) i.data.first = i.data.a;
+    return l;
+  });";
+    let keys = format!("{set}\n  {EARLY}");
+    for (of, show) in [("w", "first"), ("post", "first"), ("post", "title")] {
+        let post =
+            format!("{{% for p in collections.{of} %}}{{{{ p.data.{show} }}}}{{% endfor %}}");
+        for extra in [&[][..], &[NJK]] {
+            let Some(built) = build_with(ONE, &keys, &post, extra) else {
+                return;
+            };
+            match (built, show) {
+                (Ok(pages), "title") => assert_eq!(pages, [""; 4], "{post}"),
+                (Err(err), "first") => assert!(err.contains("changes it later"), "{post}: {err}"),
+                (built, _) => panic!("{post}: {built:?}"),
+            }
+        }
+    }
+}
