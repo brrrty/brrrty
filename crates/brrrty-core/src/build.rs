@@ -7477,7 +7477,18 @@ fn build_once(
         layout_drawn[*i] = Some(std::mem::take(d));
     }
     // What the templates of a page read of their data.
-    let page_reads = std::cell::RefCell::new(PageReads::new(&langs));
+    let page_reads = std::cell::RefCell::new(PageReads::new(crate::scan::Site {
+        langs: &langs,
+        own: (opts.config.js_filters.iter().map(|f| f.name.clone()))
+            .chain(opts.config.js_shortcodes.iter().map(|s| s.name.clone()))
+            .chain(
+                opts.config
+                    .js_liquid_shortcodes
+                    .iter()
+                    .map(|s| s.name.clone()),
+            )
+            .collect(),
+    }));
     // A computed function's list or object that changed after its call has its old value here, so
     // the build stops where a page shows its key (brrrty#1388).
     if let Some(c) = &js_calls {
@@ -7815,8 +7826,31 @@ fn build_once(
         Writer::Data => "a computed value".to_string(),
         Writer::Page(page) => prepared[page].source.shown.display().to_string(),
     };
+    // 11ty goes on to the page's later calls, and they may change what they are handed. They
+    // aren't run, which would give a function a value that is missing or old (brrrty#1440): the
+    // templates are read instead.
+    let mut later = HashMap::new();
+    for i in shared_writes.iter().filter_map(|w| w.by.page()) {
+        later.entry(i).or_insert_with(|| {
+            let p = &prepared[i];
+            // With its content made, it was refused in its layouts.
+            let chain = contents.random(i).is_some().then(|| p.layouts());
+            let mut reads = page_reads.borrow_mut();
+            let handed = reads.handed(
+                &p.source.engines,
+                p.source.real.as_deref(),
+                &p.source.body,
+                chain,
+            );
+            handed
+                .iter()
+                .filter_map(|h| crate::shared_writes::later(&p.data, h))
+                .collect()
+        });
+    }
     let shared_calls = crate::shared_writes::changes(
         shared_writes,
+        later,
         &crate::shared_writes::Shared {
             global: &shared.global,
             collections: page_collections.as_ref(),
@@ -7832,6 +7866,7 @@ fn build_once(
                 layouts || contents.shows(i, name) && !only_the_length(i, name)
             },
             folders: dir_data.ran_data().collect(),
+            template: &|i| Arc::as_ptr(&prepared[i].source) as usize,
         },
     );
     if !shared_calls.is_empty() {
@@ -7875,7 +7910,7 @@ fn build_once(
                         if let Some(name) = name {
                             return Some(the_collection(name));
                         }
-                        let list = call.lists.iter().any(|l| reach.shows_item_list(view, l));
+                        let list = call.lists.iter().any(|l| reach.shows_in_items(view, l));
                         list.then(|| "this page reads a list from another page's data".to_string())
                     });
                     if let Some(what) = changed {
@@ -8007,6 +8042,9 @@ fn build_once(
             }
             *r = Err(Refused::Page(problem, None));
         }
+    }
+    if !shared_calls.is_empty() {
+        crate::trace::looks();
     }
     let randomness = random_pages(&prepared, &contents, &layout_drawn);
     // Written on the writer threads: see `io_threads`.
