@@ -1703,10 +1703,9 @@ fn built_after_a_stopped_callback(
         r#"module.exports = (c) => {{
   let flag;
   c.addCollection("stopped", (api) => {{
-    const l = api.getAll();
+    const l = api.getSortedByDate();
     l[0].data.seen = l.length;
     flag = true;
-    l[0].fn = () => 1;
     return [l[0].url];
   }});
   {rest}
@@ -1716,6 +1715,8 @@ fn built_after_a_stopped_callback(
     );
     let mut all = WITH_ORIGIN.to_vec();
     all.extend([
+        ("p/one.md", "---\ntags: post\ndate: 2020-01-01\n---\none\n"),
+        ("p/two.md", "---\ntags: post\ndate: 2020-01-01\n---\ntwo\n"),
         (
             "js.11ty.js",
             "module.exports = { data: { permalink: \"/js/\" }, render: () => \"js\" };",
