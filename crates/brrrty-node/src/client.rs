@@ -4209,6 +4209,17 @@ fn call_request(
         if let Some(page) = brrrty_js::traps::computed_page() {
             let _ = write!(t, "{}{page}", crate::replay::AT);
         }
+        let mine = brrrty_js::traps::own_keys();
+        if set.is_some() && !mine.is_empty() {
+            t.push_str(",\"mine\":[");
+            for (i, key) in mine.iter().enumerate() {
+                if i > 0 {
+                    t.push(',');
+                }
+                crate::wire::string(t, key);
+            }
+            t.push(']');
+        }
         t.push_str(match late {
             LateReads::No => "",
             LateReads::Start => ",\"late\":\"start\"",
