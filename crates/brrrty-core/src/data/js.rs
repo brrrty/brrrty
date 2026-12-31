@@ -860,6 +860,12 @@ fn look(v: &Value, looks: &mut ByAddress<Look>) -> Look {
         }
         Value::Date(_) => Look { dates: 1, ..one },
         Value::Array(items) => look_inside(v, items.iter(), looks),
+        // Reading a key it lacks is refused, and one that holds the same and lacks none isn't: a call
+        // with the one says nothing of a call with the other.
+        Value::Object(map) if traps::withheld_keys(map).is_some() => Look {
+            plain: false,
+            ..one
+        },
         Value::Object(map) => look_inside(v, map.values(), looks),
         Value::Map(_)
         | Value::Function(_)
