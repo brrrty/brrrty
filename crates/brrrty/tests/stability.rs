@@ -581,7 +581,9 @@ fn every_test_and_job_the_page_names_exists() {
 }
 
 /// The check tries some orders, not every one, so the page that promises the output
-/// says so and links the shapes it is known to miss.
+/// says so. The known misses change with every issue, so it gives examples, one kind of function
+/// each, and points to the open issues for the rest: a count, or a kind of site they are all on,
+/// would tell the others they are safe.
 #[test]
 fn the_page_says_the_order_check_can_miss_an_order() {
     let check = section("The order check");
@@ -589,10 +591,17 @@ fn the_page_says_the_order_check_can_miss_an_order() {
         "not every one",
         "/issues/1529)",
         "/issues/1530)",
+        "/issues/1520)",
+        "/issues/1046)",
+        "for example",
+        "[open issues](https://github.com/brrrty/brrrty/issues)",
         "--order-check",
         "`brrrty doctor`",
     ] {
         assert!(check.contains(part), "no {part}: {check}");
+    }
+    for limit in ["we know of", "three or more"] {
+        assert!(!check.contains(limit), "{limit}: {check}");
     }
 }
 
