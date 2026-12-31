@@ -5890,6 +5890,7 @@ fn build_once(
                     names: order_unknown.names.is_some(),
                 }),
             graphs,
+            &opts.config.js_stopped,
             // Why each key a failed callback wrote is left out of the items.
             |key, why| {
                 lock(&shared.items_withheld)

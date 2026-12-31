@@ -1782,7 +1782,18 @@ fn js_collection(
         // (the worker does that), so only the callback's own result decides.
         let _own = brrrty_js::functions::UnitGuard::enter("");
         let Some(orders) = input.other_orders() else {
-            return first;
+            // 11ty may make it when it has other pages. Then only a result that is the same without
+            // them will do: of a list that isn't, no page could be tried in every order.
+            let Some(orders) = input.orders_of_some().filter(|_| !wrote_first) else {
+                return first;
+            };
+            return match call(input, Call::Trial(orders)) {
+                Ok(tried) if is_plain(&tried) => Ok(brrrty_core::CollectionOutput {
+                    tried_some: true,
+                    ..tried
+                }),
+                _ => first,
+            };
         };
         match call(input, Call::Trial(orders)) {
             // It also writes onto its items, which no order it can be tried in makes safe: that
@@ -1828,6 +1839,27 @@ fn js_collection(
         // What an earlier collection wrote is in its own result.
         take_lost_writes();
         take_changed_lists();
+        if let Some(orders) = input.again() {
+            let _own = brrrty_js::functions::UnitGuard::enter("");
+            let result = call(input, Call::Trial(orders));
+            let lost = take_lost_writes();
+            let changed_lists = take_changed_lists();
+            let why = match result {
+                Ok(tried) if is_plain(&tried) && lost.is_empty() && changed_lists.is_empty() => {
+                    return Ok(tried);
+                }
+                Ok(_) => CollectionFailure::Failed(Problem::error(
+                    codes::CONFIG_ERROR,
+                    format!("collection `{of}` failed: its result follows the order"),
+                )),
+                Err(why) => why,
+            };
+            return Err(CollectionError {
+                why,
+                lost,
+                changed_lists,
+            });
+        }
         if let Some(s) = stopped.as_ref().filter(|s| s.learns(&of)) {
             // In the place of the call 11ty makes, so it finds what 11ty's does. No page is made of
             // this pass.
@@ -1871,6 +1903,11 @@ fn js_collection(
         })
     };
     std::sync::Arc::new(run)
+}
+
+/// Whether a trial gave one result for all its orders, and its callback did nothing else.
+fn is_plain(tried: &brrrty_core::CollectionOutput) -> bool {
+    tried.sorted.is_empty() && tried.writes.is_empty() && lists_in_orders(&tried.value).is_none()
 }
 
 /// The lists a trial gives when they follow the order (see `inEveryOrder` in the worker's config), and
@@ -1922,6 +1959,7 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                 Some((name.to_string(), v.clone()))
             })
             .collect(),
+        tried_some: false,
         writes: writes
             .iter()
             .filter_map(|w| {

@@ -2249,7 +2249,7 @@ function configRecorder() {
       return result && typeof result.then === "function" ? result.then(check, failed) : check(result);
     };
     // With `orders` (each the index of every item, in another order they could have been added
-    // in), the callback is tried in each, and its result is given only when all agree: then it
+    // in, or of those there may be by then), the callback is tried in each, and its result is given only when all agree: then it
     // doesn't depend on the order. Trying them here takes one request however many there are.
     // When they don't agree, and the callback does nothing but list pages, Brrrty gets every list:
     // the pages that read the collection are then tried with each. `lists` holds the different
@@ -2274,7 +2274,7 @@ function configRecorder() {
       const inOrder = (order) => {
         const place = [];
         order.forEach((was, now) => (place[was] = now));
-        const moved = (list) => list.map((i) => place[i]);
+        const moved = (list) => list.map((i) => place[i]).filter((i) => i !== undefined);
         const at = (list) => order.map((i) => list[i]);
         const [tiedDates, trial, undatedPaths, undatedTags, [dates, datesWhy], lostTags] = rest;
         const call = () => once(at(items), moved(sorted), at(tags), unordered, moved(byDate), tiedDates, trial, undatedPaths, undatedTags, [moved(Array.from(dates)), datesWhy], lostTags);
@@ -2286,7 +2286,8 @@ function configRecorder() {
       // A callback whose sort leaves one order (`sortsAll`) gives one result from all of them, if
       // what it calls answers alike each time. The pages the other way round are tried still, to
       // see that it does: not one of `orders`, whose first may be the usual one again.
-      let sorts = orders.length > 1 ? sortsAll(fn) : null;
+      // A sort says nothing of a result with fewer items.
+      let sorts = orders.length > 1 && orders.every((o) => o.length === items.length) ? sortsAll(fn) : null;
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOfResult(firstResult);
