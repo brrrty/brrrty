@@ -3607,12 +3607,14 @@ fn remake_collections(
     rebuilt
 }
 
-/// Puts what a computed function wrote onto pages in their data, noting which in `written`.
+/// Puts what a computed function wrote onto pages in their data, noting which in `written`, and the
+/// keys in `keys`.
 /// `Err`: why it can't be.
 fn apply_writes(
     pages: &mut [Prepared],
     writes: Vec<PageWrite>,
     written: &mut BTreeSet<usize>,
+    keys: &mut BTreeSet<String>,
 ) -> Result<(), String> {
     let by_name = pages_by_name(pages);
     for w in writes {
@@ -3629,6 +3631,7 @@ fn apply_writes(
                 target.source.shown.display()
             ));
         }
+        keys.insert(w.key.clone());
         target.data.insert(w.key, w.value);
         written.insert(j);
     }
@@ -4105,26 +4108,64 @@ fn shared_problems(found: Vec<Problem>, noun: &str) -> Vec<Problem> {
         .collect()
 }
 
+/// Which reads of a collection's item show nothing else of the item.
+struct PlainReads<'a> {
+    collections: Option<&'a IndexMap<String, Value>>,
+    /// 11ty's own items, by address.
+    items: HashSet<usize>,
+    /// The keys, of an item or of its `data`, that the config's functions wrote onto items.
+    written: &'a BTreeSet<String>,
+}
+
+impl PlainReads<'_> {
+    /// Whether `read` of an item of the collection `name` is a plain property, or a key of its
+    /// `data`, that 11ty or the item's page gave it. An item the config made can have anything there.
+    fn has(&self, name: &str, read: &[String]) -> bool {
+        let key = match read {
+            [data, key, ..] if data == "data" => {
+                // These hold items.
+                if key == "collections" || key == "pagination" {
+                    return false;
+                }
+                key
+            }
+            [key, ..] => match key.as_str() {
+                "url" | "date" | "inputPath" | "outputPath" | "fileSlug" | "filePathStem" => key,
+                // The item's data as a whole, or its content.
+                _ => return false,
+            },
+            [] => return false,
+        };
+        let own = |v: &Value| match v {
+            Value::Object(o) => self.items.contains(&traps::object_id(o)),
+            // value-wildcard-ok: an item is an object.
+            _ => false,
+        };
+        let all_own = match self.collections.and_then(|c| c.get(name)) {
+            Some(Value::Array(l)) => l.iter().all(own),
+            // value-wildcard-ok: 11ty's collections are lists.
+            _ => false,
+        };
+        all_own && !self.written.contains(key)
+    }
+}
+
 /// Whether a template that shows `path` (see `TextReads::shown`) may show the computed key `key`
 /// (dotted): the path leads to it or into it, from the page's data or from the `data` of a
 /// collection item. A read of a whole collection may: a function it is handed to sees its items'
-/// data. How many items it has shows nothing of them, and neither does a plain property of an item.
-fn may_show(path: &[String], key: &str) -> bool {
+/// data. How many items it has shows nothing of them, and neither does a plain read of an item.
+fn may_show(path: &[String], key: &str, plain: &PlainReads<'_>) -> bool {
     let leads = |path: &[String]| path.iter().zip(key.split('.')).all(|(p, k)| p == k);
-    let in_data = || (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]));
-    if path.first().is_some_and(|p| p == ITEM) {
-        return match path.get(1).map(String::as_str) {
-            Some("url" | "date" | "inputPath" | "outputPath" | "fileSlug" | "filePathStem") => {
-                false
-            }
-            Some("data") => path.get(2).is_none_or(|k| k == "collections") || in_data(),
-            // The item itself, or its content.
-            _ => true,
-        };
+    let in_data =
+        |path: &[String]| (0..path.len()).any(|i| path[i] == "data" && leads(&path[i + 1..]));
+    if let [item, collection, read @ ..] = path
+        && item == ITEM
+    {
+        return in_data(read) || !plain.has(collection, read);
     }
     let collection = path.first().is_some_and(|p| p == "collections")
         && !(path.len() == 3 && matches!(path[2].as_str(), "length" | "size"));
-    collection || leads(path) || in_data()
+    collection || leads(path) || in_data(path)
 }
 
 /// Sort by path then code, and in strict mode keep only up to the first error.
@@ -5747,6 +5788,8 @@ fn build_once(
     let mut slot_items: Vec<Vec<Value>> = Vec::new();
     // The items whose data changed after they were made, for as long as a page may read them.
     let mut remade = Remade::default();
+    // The keys the config's functions wrote onto collection items, or their `data`.
+    let mut item_keys: BTreeSet<String> = BTreeSet::new();
     // Every template's input path: 11ty's content map has them all, pages or not.
     let mut template_inputs: Vec<String> = Vec::new();
     for t in templates {
@@ -5954,6 +5997,10 @@ fn build_once(
         // holder of an item has it as it is now.
         if !built.written.is_empty() {
             remade = built.remade;
+            for w in built.written.values() {
+                item_keys.extend(w.own.keys().chain(w.data.keys()).cloned());
+                item_keys.extend(w.output_path.iter().map(|_| "outputPath".to_string()));
+            }
             let hands_moved =
                 brrrty_js::eleventy_version(&root).transforms_get_the_items_output_path();
             for ((slot, made), items) in slots.iter_mut().zip(&mut made).zip(&mut slot_items) {
@@ -6417,7 +6464,7 @@ fn build_once(
                     return Ok(());
                 }
                 let shown = prepared[i].source.shown.clone();
-                apply_writes(&mut prepared, writes, &mut written).map_err(|why| {
+                apply_writes(&mut prepared, writes, &mut written, &mut item_keys).map_err(|why| {
                     Problem::error(
                         codes::DATA_UNSUPPORTED,
                         format!("a computed function writes onto other pages' data, {why}"),
@@ -6521,7 +6568,7 @@ fn build_once(
                     in_any_order.entry(at).or_default().push(w.key);
                 }
             }
-            if let Err(why) = apply_writes(&mut prepared, known, &mut written) {
+            if let Err(why) = apply_writes(&mut prepared, known, &mut written, &mut item_keys) {
                 problems.push((
                     last,
                     Problem::error(
@@ -7586,6 +7633,11 @@ fn build_once(
     // the build stops where a page shows its key (brrrty#1388).
     if let Some(c) = &js_calls {
         let mut reads = PageReads::showing(site());
+        let plain = PlainReads {
+            collections: page_collections.as_deref(),
+            items: page_item.iter().flatten().copied().collect(),
+            written: &item_keys,
+        };
         c.check_returned(|changed| {
             let mut shows = |i: usize, key: &str| {
                 let source = &prepared[i].source;
@@ -7598,7 +7650,7 @@ fn build_once(
                         let name = key.split('.').next().unwrap_or(key);
                         by_functions.all
                             || by_functions.reads(name)
-                            || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key)))
+                            || paths.is_none_or(|p| p.iter().any(|p| may_show(p, key, &plain)))
                     })
             };
             let shown = changed

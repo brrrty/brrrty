@@ -132,14 +132,15 @@ impl Found<'_> {
 
     /// Note what `path` shows: of a loop's item, what is read of it.
     fn show(&mut self, path: &[String]) {
-        let item = path
-            .first()
-            .is_some_and(|k| self.loops.iter().any(|(name, _)| name == k));
-        let mut path = path.to_vec();
-        if item {
-            path[0] = ITEM.to_string();
-        }
-        self.shown.insert(path);
+        let of = |name: &String| self.loops.iter().rev().find(|(item, _)| item == name);
+        let shown = match path.split_first().map(|(name, rest)| (of(name), rest)) {
+            Some((Some((_, collection)), rest)) => {
+                let item = [ITEM.to_string(), collection[1].clone()];
+                item.into_iter().chain(rest.iter().cloned()).collect()
+            }
+            _ => path.to_vec(),
+        };
+        self.shown.insert(shown);
     }
 
     /// Scan the body of a loop that gives the items of `collection` the name `item`.
@@ -216,6 +217,16 @@ impl Found<'_> {
         }
     }
 
+    /// Leave out what is read of a macro's arguments `args`, which hide the data.
+    fn hide(&mut self, args: &BTreeSet<String>) {
+        self.paths.retain(|p| !args.contains(&p[0]));
+        self.handed.retain(|h| !args.contains(&h.path[0]));
+        self.shown.retain(|p| {
+            let root = if p[0] == ITEM { "collections" } else { &p[0] };
+            !args.contains(root)
+        });
+    }
+
     /// Leave out what is handed to a method of a value the template made.
     fn settle_methods(&mut self) {
         let bound = &self.bound;
@@ -231,7 +242,8 @@ impl Found<'_> {
     }
 }
 
-/// Stands for an item of a collection in [`TextReads::shown`].
+/// Starts a path of [`TextReads::shown`] that is read of a collection's item. The collection's name
+/// comes next.
 pub(crate) const ITEM: &str = "\0item";
 
 /// Whether a loop over `path` goes through a whole collection (`collections.post`).
@@ -255,7 +267,7 @@ pub(crate) struct TextReads {
     /// See [`Found::paths`].
     pub paths: BTreeSet<Vec<String>>,
     /// `paths` by what may be shown: a loop over a whole collection shows nothing by itself, and
-    /// what is read of its item starts with [`ITEM`].
+    /// what is read of its item starts with [`ITEM`] and the collection's name.
     pub shown: BTreeSet<Vec<String>>,
     /// The partials it names that see its data.
     pub partials: Vec<String>,
@@ -1212,8 +1224,7 @@ mod nunjucks {
                     inner.shown.append(&mut default.shown);
                 }
                 nodes(&m.body, &mut inner);
-                inner.paths.retain(|p| !args.contains(&p[0]));
-                inner.handed.retain(|h| !args.contains(&h.path[0]));
+                inner.hide(&args);
                 inner.settle_methods();
                 f.handed.append(&mut inner.handed);
                 f.macros.append(&mut inner.macros);
