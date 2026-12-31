@@ -1581,9 +1581,36 @@ fn bundle_transform(
                 Settle::Await,
             );
             stats.record(started.elapsed());
-            called.map_err(|why| failed(&why))
+            called.and_then(bundle_code).map_err(|why| failed(&why))
         },
     )))
+}
+
+/// The reply of the worker's `bundleTransforms`: `[string, bytes, whether it is a Buffer]` for
+/// bytes, with a character for each byte, `[list]` for a list, and any other value as it is.
+fn bundle_code(reply: Value) -> Result<brrrty_core::BundleCode, String> {
+    use brrrty_core::BundleCode;
+    let Value::Array(list) = &reply else {
+        return Ok(BundleCode::Value(reply));
+    };
+    match list.as_slice() {
+        [value] => Ok(BundleCode::Value(value.clone())),
+        [
+            Value::String(string),
+            Value::String(bytes),
+            Value::Bool(buffer),
+        ] => Ok(BundleCode::Bytes {
+            string: string.to_string(),
+            bytes: bytes
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)))
+                .collect::<Result<_, _>>()
+                .map_err(|_| "its bytes didn't arrive whole".to_string())?,
+            buffer: *buffer,
+        }),
+        // value-wildcard-ok: the worker makes no other list, whatever is in it.
+        _ => Err("its result didn't arrive whole".to_string()),
+    }
 }
 
 /// A collection a JS config added: the function runs in Node over the items

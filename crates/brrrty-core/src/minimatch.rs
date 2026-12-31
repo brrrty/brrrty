@@ -137,6 +137,11 @@ fn tokens(name: &str) -> Result<Vec<Token>, &'static str> {
                 i += len + 1;
                 class
             }
+            // minimatch holds `*?+@!` until the next character, and these
+            // two don't put it down first, so it ends up after them.
+            Some(']' | '|') if i >= 2 && b"*?+@!".iter().any(|c| units[i - 2] == u16::from(*c)) => {
+                return Err("a `]` or `|` right after `*`, `?`, `+`, `@` or `!`");
+            }
             _ => Token::Lit(u),
         });
     }
@@ -311,6 +316,32 @@ mod tests {
         assert!(m("[[:alpha:]]", "p]"));
         assert!(!m("[[:alpha:]]", "b"));
         assert!(m("a]", "a]"));
+    }
+
+    /// minimatch writes a held `*`, `?`, `+`, `@` or `!` after a `]` or `|`
+    /// that follows it, so these match other files than they seem to.
+    #[test]
+    fn a_bracket_or_bar_after_a_held_character_is_refused() {
+        for glob in [
+            "*]", "?]", "+]*", "@]*", "a!]*", "*|", "?|", "+|*", "@|*", "a/**]", "[a]*]",
+            "[a-c]*|", "{*,b}]", "*{],b}",
+        ] {
+            assert!(Glob::new(glob).is_err(), "{glob:?}");
+        }
+        for glob in [
+            "a]",
+            "a|",
+            "*a]",
+            "[*]]",
+            "[?]|",
+            "*/]",
+            "[a]]",
+            "[[:alpha:]]",
+            "*[|]",
+            "]*",
+        ] {
+            assert!(Glob::new(glob).is_ok(), "{glob:?}");
+        }
     }
 
     #[test]
