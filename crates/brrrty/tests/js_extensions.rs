@@ -965,6 +965,90 @@ fn a_large_text_render_file_gives_again_crosses_once_not_once_per_page() {
     assert!(replies < 0.7, "{line}");
 }
 
+/// Builds 64 pages that print one file with `renderFile`, through a `compile` with this body, on this
+/// version of 11ty. Gives how many times the log has `compiled` and `minified`.
+fn compile_counts(body: &str, version: &str) -> (usize, usize) {
+    let t = render_file_site("---\npermalink: /home/\n---\n");
+    let config = fs::read_to_string(t.path().join("eleventy.config.js")).unwrap();
+    let (before, rest) = config
+        .split_once("compile: function (inputContent) {")
+        .unwrap();
+    let (_, after) = rest.split_once("    },\n  });").unwrap();
+    fs::write(
+        t.path().join("eleventy.config.js"),
+        format!("const kept = {{}};\n{before}compile: function (inputContent, inputPath) {{\n      console.error(\"compiled\");\n{body}\n    }},\n  }});{after}"),
+    )
+    .unwrap();
+    fs::write(
+        t.path().join("node_modules/@11ty/eleventy/package.json"),
+        format!(r#"{{"name":"@11ty/eleventy","version":"{version}","main":"index.js"}}"#),
+    )
+    .unwrap();
+    // Not a page of its own, whose render would keep the result before any `renderFile`.
+    fs::remove_file(t.path().join("src/empty.css2")).unwrap();
+    fs::create_dir(t.path().join("parts")).unwrap();
+    fs::rename(
+        t.path().join("src/style.css2"),
+        t.path().join("parts/style.css2"),
+    )
+    .unwrap();
+    for i in 0..64 {
+        let page =
+            format!("---\npermalink: /p{i}.html\n---\n{{% renderFile \"parts/style.css2\" %}}");
+        fs::write(t.path().join(format!("src/p{i}.njk")), page).unwrap();
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .args(["build", "--input", "src", "--no-order-check"])
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    for i in 0..64 {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/p{i}.html"))).unwrap(),
+            "BODY { COLOR: RED }"
+        );
+    }
+    let count = |what: &str| log.lines().filter(|l| *l == what).count();
+    (count("compiled"), count("minified"))
+}
+
+/// 11ty 3 compiles the file anew for each `renderFile`, so a `compile` that keeps its result gives
+/// a function that only hands it back. The first function, which makes it, must not run for every page.
+#[test]
+fn a_compile_that_keeps_its_result_makes_it_a_few_times_not_once_per_page() {
+    if !has_node() {
+        return;
+    }
+    let body = r#"
+      if (kept[inputPath]) return async () => kept[inputPath];
+      return async () => {
+        console.error("minified");
+        return (kept[inputPath] = inputContent.toUpperCase());
+      };"#;
+    let (_, minified) = compile_counts(body, "3.1.2");
+    assert!(minified <= 16, "minified {minified} times for 64 pages");
+}
+
+/// A `compile` that does its work each time gives the same function each time: Brrrty runs it now
+/// and then to see whether that is still so, not for every page. 11ty 4 keeps the function itself.
+#[test]
+fn a_compile_that_keeps_nothing_runs_a_few_times_not_once_per_page() {
+    if !has_node() {
+        return;
+    }
+    let body = "      const css = inputContent.toUpperCase();\n      return async () => css;";
+    let (compiled, _) = compile_counts(body, "3.1.2");
+    assert!(
+        (2..=9).contains(&compiled),
+        "compiled {compiled} times for 64 pages"
+    );
+    let (compiled, _) = compile_counts(body, "4.0.0-alpha.13");
+    assert_eq!(compiled, 1);
+}
+
 #[test]
 fn render_file_of_an_empty_custom_extension_file_prints_undefined_in_nunjucks() {
     if !has_node() {
