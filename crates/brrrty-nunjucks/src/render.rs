@@ -14,7 +14,7 @@ use crate::context::{Context, CtxVars, Frame, Scope, TplEnv};
 use crate::engine::Engine;
 use crate::error::{ErrorKind, NunjucksError};
 use crate::jsops::{self, BinOp, Ops};
-use crate::sync_calls::Lexical;
+use crate::sync_calls::{CutBy, Lexical};
 use crate::value::{Func, Global, Obj, Val};
 
 /// The most items a loop or `range()` may have.
@@ -203,8 +203,8 @@ pub(crate) struct Renderer<'a> {
     pub sync: usize,
     /// The kind of function the statement that runs is written in.
     pub lexical: Lexical,
-    /// The asynchronous call that last cut the function being run (see `sync_calls`).
-    pub cut_by: Option<String>,
+    /// What cut the function being run, when something has (see `sync_calls`).
+    pub cut: Option<CutBy>,
 }
 
 /// How a render treats a page's own pagination chunk, `pagination.items`.
@@ -268,7 +268,7 @@ impl<'a> Renderer<'a> {
             interleaved: 0,
             sync: 0,
             lexical: Lexical::default(),
-            cut_by: None,
+            cut: None,
         }
     }
 
@@ -431,9 +431,9 @@ impl<'a> Renderer<'a> {
             let mut out = String::new();
             if let Err(e) = self.exec(&program.root.stmts, &scope, &mut out) {
                 // An included or imported file's own rest is lost with the cut.
-                if let (RenderErr::Cut, Some(call)) = (&e, self.cut_by.clone())
+                if matches!(e, RenderErr::Cut)
                     && let Err(lost) =
-                        self.lost_change(&call, Lexical::Template, &program.root.stmts, &scope)
+                        self.lost_change(Lexical::Template, &program.root.stmts, &scope)
                 {
                     break Err(lost);
                 }
@@ -462,6 +462,7 @@ impl<'a> Renderer<'a> {
     pub fn exec(&mut self, stmts: &[Stmt], scope: &Rc<Scope>, out: &mut String) -> R<()> {
         for s in stmts {
             grow(|| self.stmt(s, scope, out))
+                .inspect_err(|e| self.note_cut(e, s))
                 .map_err(|e| e.locate(stmt_span(s), &scope.tpl.program.name))?;
         }
         Ok(())
@@ -713,7 +714,7 @@ impl<'a> Renderer<'a> {
                     moved: std::cell::Cell::new(false),
                 })),
             },
-            E::Var(r) => {
+            E::Var { var: r, .. } => {
                 let v = scope.get(r.up, r.slot);
                 self.note_slot(r.up, r.slot, &v);
                 v
@@ -1037,7 +1038,7 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    fn global(&self, name: &str) -> Option<Val> {
+    pub fn global(&self, name: &str) -> Option<Val> {
         let g = match name {
             "range" => Global::Range,
             "cycler" => Global::Cycler,

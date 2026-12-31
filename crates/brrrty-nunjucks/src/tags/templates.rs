@@ -177,8 +177,8 @@ impl Renderer<'_> {
             }
             let r = self.capture(&def.body.stmts, &scope);
             // The block's own rest is lost with the cut.
-            if let (Err(RenderErr::Cut), Some(call)) = (&r, self.cut_by.clone()) {
-                self.lost_change(&call, Lexical::Template, &def.body.stmts, &scope)?;
+            if matches!(r, Err(RenderErr::Cut)) {
+                self.lost_change(Lexical::Template, &def.body.stmts, &scope)?;
             }
             r
         })();

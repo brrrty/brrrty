@@ -23,7 +23,7 @@
 //!   becomes one flat [`E::Chain`], so a long comparison chain is never a
 //!   deep tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{self, BinaryOp, CompareOp, Expr, Literal, Node, Span, UnaryOp};
@@ -42,6 +42,11 @@ pub(crate) struct Program {
     pub path: Option<String>,
     pub root: FnBody,
     pub blocks: Vec<BlockDef>,
+    /// The names that may not hold one value for the whole render: all it binds, but for a
+    /// macro or an import bound once at the top.
+    pub loose: HashSet<String>,
+    /// The keys of its `{...}` literals, but for those of a plain value.
+    pub dict_keys: HashSet<String>,
 }
 
 pub(crate) struct FnBody {
@@ -210,7 +215,10 @@ pub(crate) enum Lit {
 /// An expression as the compiled JavaScript evaluates it.
 pub(crate) enum E {
     Lit(Lit),
-    Var(VarRef),
+    Var {
+        name: String,
+        var: VarRef,
+    },
     /// `runtime.contextOrFrameLookup(context, frame, name)`.
     Lookup(String),
     /// `pagination.items`, written out. `generic` is the plain member read.
@@ -292,7 +300,7 @@ impl E {
     pub(crate) fn children<'e>(&'e self, f: &mut dyn FnMut(&'e E)) {
         match self {
             E::Lit(_)
-            | E::Var(_)
+            | E::Var { .. }
             | E::Lookup(_)
             | E::OutOfScope(_)
             | E::Caller(_)
@@ -399,6 +407,10 @@ struct Compiler<'e> {
     /// In the body of a `{% set %}` block, which Nunjucks's transformer never sees: no `if` or
     /// `for` in it is made asynchronous, and no asynchronous filter lifted.
     in_set: bool,
+    /// Every name bound so far, and [`Program::loose`].
+    bound: HashSet<String>,
+    loose: HashSet<String>,
+    dict_keys: HashSet<String>,
 }
 
 pub(crate) fn compile(
@@ -416,6 +428,9 @@ pub(crate) fn compile(
         next_scope: 0,
         in_block: false,
         in_set: false,
+        bound: HashSet::new(),
+        loose: HashSet::new(),
+        dict_keys: HashSet::new(),
     };
     let mut blocks = Vec::new();
     collect_blocks(nodes, false, &mut blocks);
@@ -455,6 +470,8 @@ pub(crate) fn compile(
         path: path.map(str::to_string),
         root,
         blocks: defs,
+        loose: c.loose,
+        dict_keys: c.dict_keys,
     })
 }
 
@@ -1047,6 +1064,20 @@ impl Compiler<'_> {
         self.frames[self.cur].vars.insert(name.to_string(), b);
     }
 
+    /// Notes that the template gives `name` a value that may not be its only one.
+    fn note_loose(&mut self, name: &str) {
+        self.bound.insert(name.to_string());
+        self.loose.insert(name.to_string());
+    }
+
+    /// Notes a macro or an import, which keeps its name when it is the only one at the top.
+    fn note_defined(&mut self, name: &str) {
+        let at_top = self.fns.len() == 1 && !self.in_block && !self.has_parent();
+        if !self.bound.insert(name.to_string()) || !at_top {
+            self.loose.insert(name.to_string());
+        }
+    }
+
     fn var_ref(&self, b: &Binding) -> VarRef {
         VarRef {
             up: self.fns.len() - 1 - b.fn_level,
@@ -1239,6 +1270,7 @@ impl Compiler<'_> {
                 let def = self.macro_def(&m.args, &m.body, false)?;
                 let slot = self.new_slot();
                 self.bind(name, slot);
+                self.note_defined(name);
                 Stmt::Macro {
                     span: m.span,
                     name: name.to_string(),
@@ -1256,6 +1288,7 @@ impl Compiler<'_> {
                 self.open_callback()?;
                 let slot = self.new_slot();
                 self.bind(target, slot);
+                self.note_defined(target);
                 Stmt::Import {
                     span: i.span,
                     template,
@@ -1281,6 +1314,7 @@ impl Compiler<'_> {
                     };
                     let slot = self.new_slot();
                     self.bind(alias, slot);
+                    self.note_defined(alias);
                     names.push(FromName {
                         name: name.to_string(),
                         alias: alias.to_string(),
@@ -1337,6 +1371,7 @@ impl Compiler<'_> {
                 if names.contains(name) {
                     return Err(refuse(format!("the loop names `{name}` twice"), f.span));
                 }
+                self.note_loose(name);
                 names.push(name.clone());
             }
             if callbacks {
@@ -1414,6 +1449,7 @@ impl Compiler<'_> {
                     s.span,
                 ));
             };
+            self.note_loose(name);
             names.push(name.to_string());
         }
         let mut targets = Vec::new();
@@ -1500,10 +1536,12 @@ impl Compiler<'_> {
             for name in &positional {
                 let slot = c.new_slot();
                 c.bind(name, slot);
+                c.note_loose(name);
                 args.push((name.clone(), slot));
             }
             let mut kwargs = Vec::new();
             for (name, p) in kwargs_names.iter().zip(kw) {
+                c.note_loose(name);
                 kwargs.push((name.clone(), c.expr(&p.value)?));
             }
             let body = c.body(ScopeKind::Region, body)?;
@@ -1584,7 +1622,11 @@ impl Compiler<'_> {
                 let mut v = Vec::new();
                 for p in pairs {
                     let key = self.dict_key(&p.key)?;
-                    v.push((key, self.expr(&p.value)?));
+                    let value = self.expr(&p.value)?;
+                    if !matches!(value, E::Lit(_)) {
+                        self.dict_keys.insert(key.clone());
+                    }
+                    v.push((key, value));
                 }
                 self.atom(E::Dict(v), out)
             }
@@ -1616,7 +1658,10 @@ impl Compiler<'_> {
                 if self.in_block && is_super_call(e) {
                     // `liftSuper` made this a read of the block's result.
                     let v = match self.lookup(SUPER) {
-                        Some(b) if self.in_scope(&b) => E::Var(self.var_ref(&b)),
+                        Some(b) if self.in_scope(&b) => E::Var {
+                            name: SUPER.to_string(),
+                            var: self.var_ref(&b),
+                        },
                         _ => E::Lit(Lit::Undefined),
                     };
                     return self.atom(v, out);
@@ -1858,7 +1903,10 @@ impl Compiler<'_> {
 
     fn symbol(&self, name: &str) -> E {
         match self.lookup(name) {
-            Some(b) if self.in_scope(&b) => E::Var(self.var_ref(&b)),
+            Some(b) if self.in_scope(&b) => E::Var {
+                name: name.to_string(),
+                var: self.var_ref(&b),
+            },
             Some(_) => E::OutOfScope(name.to_string()),
             None => E::Lookup(name.to_string()),
         }

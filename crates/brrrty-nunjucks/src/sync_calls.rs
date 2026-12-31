@@ -15,6 +15,7 @@
 //! lifted, so 11ty fails or writes the promise. Brrrty refuses the page in all four. Compared
 //! with 11ty 3.1.8 and nunjucks 3.2.4.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 mod rest;
@@ -26,6 +27,14 @@ use crate::context::Scope;
 use crate::jsops;
 use crate::parser::SHORTCODE_PREFIX;
 use crate::render::{R, RenderErr, Renderer, grow};
+
+/// The asynchronous call that cut a function, and the statements it was cut in.
+#[derive(Clone)]
+pub(crate) struct CutBy {
+    call: String,
+    /// By address: they are part of a compiled template, which outlives the run of it.
+    at: HashSet<*const Stmt>,
+}
 
 /// The kind of function a statement is written in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -88,7 +97,11 @@ impl Renderer<'_> {
             ))
             .with_help("call it outside, and pass the result in"));
         }
-        self.cut_by = Some(shown.to_string());
+        // A loop's items can each be cut; the first call is the one named.
+        self.cut.get_or_insert_with(|| CutBy {
+            call: shown.to_string(),
+            at: HashSet::new(),
+        });
         Err(RenderErr::Cut)
     }
 
@@ -104,36 +117,45 @@ impl Renderer<'_> {
         let outer = std::mem::replace(&mut self.lexical, lexical);
         self.sync += 1;
         let mut out = String::new();
-        let outer_cut = self.cut_by.take();
+        let outer_cut = self.cut.take();
         let cut = self.until_cut(scope, |r| r.exec(body, scope, &mut out));
-        let cut_by = std::mem::replace(&mut self.cut_by, outer_cut);
         self.sync -= 1;
         self.lexical = outer;
-        if cut? && lexical == Lexical::FilterBlock {
-            return Err(jsops::unsupported(
+        let lost = match cut {
+            Ok(true) if lexical == Lexical::FilterBlock => Err(jsops::unsupported(
                 "Brrrty doesn't run an asynchronous call under a `{% filter %}` block",
-            ));
-        }
-        if let Some(call) = cut_by {
-            self.lost_change(&call, lexical, body, scope)?;
-        }
-        Ok(out)
+            )),
+            Ok(_) => self.lost_change(lexical, body, scope),
+            Err(e) => Err(e),
+        };
+        self.cut = outer_cut;
+        lost.map(|()| out)
     }
 
-    /// Refuses a cut of `body`, written in a function of this kind, whose rest changes
-    /// something.
+    /// Notes that the statement `s` was cut, if `e` says so.
+    pub(crate) fn note_cut(&mut self, e: &RenderErr, s: &Stmt) {
+        if let (RenderErr::Cut, Some(cut)) = (e, &mut self.cut) {
+            cut.at.insert(std::ptr::from_ref(s));
+        }
+    }
+
+    /// Refuses `body`, written in a function of this kind, if it was cut and what is left of
+    /// it may change something.
     pub(crate) fn lost_change(
         &mut self,
-        call: &str,
         lexical: Lexical,
         body: &[Stmt],
         scope: &Rc<Scope>,
     ) -> R<()> {
-        if !self.rest_changes(body, scope) {
+        let Some(cut) = self.cut.clone() else {
+            return Ok(());
+        };
+        if !self.rest_changes(&cut, lexical, body, scope) {
             return Ok(());
         }
+        let call = &cut.call;
         Err(jsops::unsupported(format!(
-            "Brrrty doesn't run a change made after the asynchronous `{call}` in {}: \
+            "Brrrty doesn't run what may be a change made after the asynchronous `{call}` in {}: \
              11ty makes it when the call finishes, where later output can show it",
             lexical.place()
         ))
@@ -180,7 +202,7 @@ impl Renderer<'_> {
     fn skipped_in(&mut self, e: &E) -> R<()> {
         match e {
             E::Lit(_)
-            | E::Var(_)
+            | E::Var { .. }
             | E::Lookup(_)
             | E::OutOfScope(_)
             | E::Caller(_)

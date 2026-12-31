@@ -1,94 +1,302 @@
-//! Whether the part of a cut function that 11ty runs later changes anything.
+//! Whether the part of a cut function that 11ty runs later may change anything.
 //!
-//! The body is read in the order it is written. From the first statement with something
-//! asynchronous in it, a call that changes a value is one Brrrty would lose. What an `if` or
-//! a `for` left synchronous holds ends with it, as the cut does.
+//! The body is read in the order it is written. From the statement that was cut, every
+//! statement and call must be known to change nothing. A name whose value may be another by
+//! then, a method not listed here or a function that can't be read counts as a change.
+//!
+//! Nunjucks puts the caller's frame back when a macro returns, which is before its rest runs.
+//! So a `{% set %}` there sets a variable of the caller, even one the macro set before.
+//!
+//! What an `if` or a `for` left synchronous holds ends with it, as the cut does. A file first
+//! included or imported in the rest is not read, and a function from JavaScript is taken to
+//! change nothing.
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use crate::compile::{Arm, E, ForStmt, Lit, SetValue, Stmt};
-use crate::context::Scope;
+use super::{CutBy, Lexical};
+use crate::compile::{Arm, E, ForStmt, Lit, MacroDef, SetValue, Stmt};
+use crate::context::{Scope, TplEnv};
 use crate::render::{Renderer, grow};
 use crate::value::{Func, Val};
 
-/// The methods that change what they are called on: an array's, and a `cycler`'s.
-const CHANGING: &[&str] = &[
-    "push", "unshift", "pop", "shift", "reverse", "next", "reset",
+use brrrty_js::Value;
+
+/// The methods that only read what they are called on, and call nothing they are given.
+/// `replace` and `replaceAll` can be given a function ([`Rest::method_changes`]).
+const READS: &[&str] = &[
+    // Of an array, some of a string too.
+    "at",
+    "concat",
+    "flat",
+    "includes",
+    "indexOf",
+    "join",
+    "lastIndexOf",
+    "slice",
+    "toReversed",
+    "toSpliced",
+    "with",
+    // Of a string. Those that write HTML are left out: a macro is often called `link`.
+    "charAt",
+    "charCodeAt",
+    "codePointAt",
+    "endsWith",
+    "isWellFormed",
+    "localeCompare",
+    "match",
+    "matchAll",
+    "normalize",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "replaceAll",
+    "search",
+    "split",
+    "startsWith",
+    "substr",
+    "substring",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "toLowerCase",
+    "toUpperCase",
+    "toWellFormed",
+    "trim",
+    "trimEnd",
+    "trimLeft",
+    "trimRight",
+    "trimStart",
+    // Of a number.
+    "toExponential",
+    "toFixed",
+    "toPrecision",
+    // Of a date.
+    "getDate",
+    "getDay",
+    "getFullYear",
+    "getHours",
+    "getMilliseconds",
+    "getMinutes",
+    "getMonth",
+    "getSeconds",
+    "getTime",
+    "getTimezoneOffset",
+    "getUTCDate",
+    "getUTCDay",
+    "getUTCFullYear",
+    "getUTCHours",
+    "getUTCMilliseconds",
+    "getUTCMinutes",
+    "getUTCMonth",
+    "getUTCSeconds",
+    "getYear",
+    "toDateString",
+    "toGMTString",
+    "toISOString",
+    "toJSON",
+    "toLocaleDateString",
+    "toLocaleTimeString",
+    "toTimeString",
+    "toUTCString",
+    // Of a `Map`.
+    "get",
+    "has",
+    // Of any value.
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
 ];
 
-/// The methods that give a value nothing else holds.
-const COPYING: &[&str] = &["split", "slice", "concat", "toReversed"];
+/// The methods that change only what they are called on, so that they change nothing on a value
+/// made on the spot.
+const CHANGES_ITS_OWN: &[&str] = &[
+    "copyWithin",
+    "exec",
+    "fill",
+    "pop",
+    "push",
+    "reverse",
+    "shift",
+    "splice",
+    "test",
+    "unshift",
+];
+
+/// The methods that give a list nothing else holds.
+const COPIES: &[&str] = &[
+    "concat",
+    "flat",
+    "slice",
+    "split",
+    "toReversed",
+    "toSpliced",
+    "with",
+];
 
 impl Renderer<'_> {
-    pub(super) fn rest_changes(&mut self, body: &[Stmt], scope: &Rc<Scope>) -> bool {
-        Rest {
+    /// Whether what is left of `body`, a function of this kind cut at `cut`, may change
+    /// anything.
+    pub(super) fn rest_changes(
+        &mut self,
+        cut: &CutBy,
+        lexical: Lexical,
+        body: &[Stmt],
+        scope: &Rc<Scope>,
+    ) -> bool {
+        let tpl = scope.tpl.clone();
+        let vars = match lexical {
+            Lexical::Template => Vars::Template {
+                running: true,
+                in_block: !std::ptr::eq(body, &*tpl.program.root.stmts),
+            },
+            Lexical::Macro
+            | Lexical::Caller
+            | Lexical::Default
+            | Lexical::SetBlock
+            | Lexical::FilterBlock => Vars::Callers,
+        };
+        let parent = tpl.parent_template.borrow().clone();
+        let mut rest = Rest {
             renderer: self,
-            after: false,
+            cut,
             read: HashSet::new(),
+            read_blocks: HashSet::new(),
+            later: false,
+            waited: false,
+            in_loop: false,
+            code: Code {
+                vars,
+                scope: Some(scope.clone()),
+                closure: None,
+                tpl: tpl.clone(),
+            },
+        };
+        if rest.stmts(body) {
+            return true;
         }
-        .stmts(body, Some(scope))
+        // The template it extends runs after it.
+        rest.later
+            && parent.is_some_and(|parent| {
+                let vars = Vars::Template {
+                    running: false,
+                    in_block: false,
+                };
+                rest.function(&parent.root.stmts, vars, None, tpl.runs(&parent))
+            })
     }
+}
+
+/// Where a `{% set %}` in the code being read puts its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Vars {
+    /// The function returned when it was cut: in its caller's variables.
+    Callers,
+    /// In those of a macro the rest calls.
+    Macro,
+    /// In those of a `{% call %}` block the rest calls, or from a loop in it, further out.
+    Block,
+    /// In those of a template or a block, or from a loop in it, further out.
+    Template {
+        /// It is the function that was cut, so its frame can be looked at.
+        running: bool,
+        in_block: bool,
+    },
+}
+
+/// The function whose code is being read.
+#[derive(Clone)]
+struct Code {
+    vars: Vars,
+    /// Its JavaScript variables, when it is the one that was cut.
+    scope: Option<Rc<Scope>>,
+    /// Else those of the function it is written in, when they are known.
+    closure: Option<Rc<Scope>>,
+    tpl: Rc<TplEnv>,
 }
 
 struct Rest<'r, 'e> {
     renderer: &'r mut Renderer<'e>,
-    /// Something asynchronous is written before this point.
-    after: bool,
-    /// The macros already read.
-    read: HashSet<*const Stmt>,
+    cut: &'r CutBy,
+    /// The macros and blocks already read.
+    read: HashSet<*const MacroDef>,
+    read_blocks: HashSet<*const Stmt>,
+    /// What is being read runs after the cut.
+    later: bool,
+    /// Something in this function that may be asynchronous comes before what is being read.
+    waited: bool,
+    in_loop: bool,
+    code: Code,
 }
 
-/// Each method gives whether it found a change. `scope` is that of the function the code is
-/// written in, when it is the one that was cut.
+/// Each method gives whether it found what may be a change.
 impl Rest<'_, '_> {
-    fn stmts(&mut self, stmts: &[Stmt], scope: Option<&Rc<Scope>>) -> bool {
-        stmts.iter().any(|s| grow(|| self.stmt(s, scope)))
+    fn stmts(&mut self, stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| grow(|| self.stmt(s)))
     }
 
-    fn stmt(&mut self, s: &Stmt, scope: Option<&Rc<Scope>>) -> bool {
+    /// What follows waits for something asynchronous.
+    fn wait(&mut self) {
+        self.later = true;
+        self.waited = true;
+    }
+
+    fn stmt(&mut self, s: &Stmt) -> bool {
+        let cut = self.cut.at.contains(&std::ptr::from_ref(s));
         match s {
-            Stmt::Text(_) | Stmt::Macro { .. } => false,
-            Stmt::Output { expr, .. } => self.expr(expr, scope),
+            Stmt::Text(_) => false,
+            Stmt::Output { expr, .. } => self.expr(expr, cut),
             Stmt::If {
                 branches, else_, ..
             } => {
                 let mut arms = Vec::new();
                 for (cond, arm) in branches {
-                    if self.expr(cond, scope) {
+                    if self.condition(cond, cut) {
                         return true;
                     }
                     // What is written under `if false` never runs.
                     if !matches!(cond, E::Lit(Lit::Bool(false))) {
-                        arms.push((self.after, arm));
+                        arms.push(((self.later, self.waited), arm));
                     }
                 }
-                arms.extend(else_.iter().map(|arm| (self.after, arm)));
-                let mut after = self.after;
+                arms.extend(else_.iter().map(|arm| ((self.later, self.waited), arm)));
+                let mut after = (self.later, self.waited);
                 for (before, arm) in arms {
-                    self.after = before;
-                    if self.stmts(&arm.body, scope) {
+                    (self.later, self.waited) = before;
+                    if self.stmts(&arm.body) {
                         return true;
                     }
-                    after |= arm.waits && self.after;
+                    if arm.waits {
+                        after = (after.0 || self.later, after.1 || self.waited);
+                    }
                 }
-                self.after = after;
+                (self.later, self.waited) = after;
                 false
             }
-            Stmt::For(f) => self.for_loop(f, scope),
-            Stmt::Set { value, .. } => match value {
-                SetValue::Expr(e) => self.expr(e, scope),
-                // A function of its own: a cut in it ends with it.
-                SetValue::Capture(body) => {
-                    let after = self.after;
-                    let found = self.stmts(body, scope);
-                    self.after = after;
-                    found
-                }
-            },
+            Stmt::For(f) => self.for_loop(f, cut),
+            Stmt::Set { targets, value, .. } => {
+                let found = match value {
+                    SetValue::Expr(e) => self.expr(e, cut),
+                    // A function of its own: a cut in it ends with it.
+                    SetValue::Capture(body) => {
+                        let before = (self.later, self.waited);
+                        let found = self.stmts(body);
+                        (self.later, self.waited) = before;
+                        found
+                    }
+                };
+                found
+                    || targets
+                        .iter()
+                        .any(|(name, var)| var.up > 0 && self.later || self.sets(name))
+            }
             // It sets a variable of the whole page once its body is done.
             Stmt::SetAsync { name, body, .. } => {
-                self.expr(name, scope) || self.stmts(body, scope) || self.after
+                self.condition(name, cut) || self.stmts(body) || self.later
             }
             Stmt::Switch {
                 expr,
@@ -96,128 +304,346 @@ impl Rest<'_, '_> {
                 default,
                 ..
             } => {
-                self.expr(expr, scope)
+                self.condition(expr, cut)
                     || cases
                         .iter()
-                        .any(|(test, body, _)| self.expr(test, scope) || self.stmts(body, scope))
-                    || default.as_ref().is_some_and(|d| self.stmts(d, scope))
+                        .any(|(test, body, _)| self.condition(test, cut) || self.stmts(body))
+                    || default.as_ref().is_some_and(|d| self.stmts(d))
             }
-            Stmt::Block { .. }
-            | Stmt::Extends { .. }
-            | Stmt::Include { .. }
-            | Stmt::Import { .. }
-            | Stmt::FromImport { .. } => {
-                self.after = true;
-                false
+            Stmt::Macro { nested, .. } => self.defines(*nested),
+            Stmt::Import {
+                template, nested, ..
+            }
+            | Stmt::FromImport {
+                template, nested, ..
+            } => {
+                // It gives the names once the file has run.
+                self.condition(template, cut) || self.runs_file(cut) || self.defines(*nested)
+            }
+            Stmt::Include { template, .. } | Stmt::Extends { template, .. } => {
+                self.condition(template, cut) || self.runs_file(cut)
+            }
+            Stmt::Block { name, .. } => {
+                if self.later && self.block(name) {
+                    return true;
+                }
+                self.runs_file(cut)
             }
         }
     }
 
-    fn for_loop(&mut self, f: &ForStmt, scope: Option<&Rc<Scope>>) -> bool {
-        if self.expr(&f.iter, scope) {
+    /// A file or block runs, which may wait for something. Finds no change itself.
+    fn runs_file(&mut self, cut: bool) -> bool {
+        if cut || self.later {
+            self.wait();
+        }
+        false
+    }
+
+    /// The condition of a statement, which was cut there or in its body.
+    fn condition(&mut self, e: &E, cut: bool) -> bool {
+        let cut = cut && self.asynchronous(e);
+        self.expr(e, cut)
+    }
+
+    fn for_loop(&mut self, f: &ForStmt, cut: bool) -> bool {
+        if self.condition(&f.iter, cut) {
             return true;
         }
-        let before = self.after;
+        let before = (self.later, self.waited);
+        let in_loop = std::mem::replace(&mut self.in_loop, true);
         let Arm { body, waits } = &f.body;
-        if self.stmts(body, scope) {
-            return true;
+        // A cut leaves the whole loop, so the items that follow run later too.
+        let mut found = self.stmts(body) || *waits && self.waited && !before.1 && self.stmts(body);
+        if !*waits {
+            (self.later, self.waited) = before;
         }
-        if *waits {
-            // A cut leaves the whole loop, so the items that follow run later too.
-            if self.after && !before && self.stmts(body, scope) {
-                return true;
-            }
-        } else {
-            self.after = before;
-        }
-        f.else_.as_ref().is_some_and(|e| self.stmts(e, scope))
-    }
-
-    fn expr(&mut self, e: &E, scope: Option<&Rc<Scope>>) -> bool {
-        // A paired shortcode's body and a `{% call %}`'s are run before the call, or by it.
-        if self.bodies(e, scope) {
-            return true;
-        }
-        self.after |= self.asynchronous(e);
-        self.after && self.changes(e, scope)
-    }
-
-    fn bodies(&mut self, e: &E, scope: Option<&Rc<Scope>>) -> bool {
-        match e {
-            E::Capture(body) => self.stmts(body, scope),
-            // Its variables are its own.
-            E::Caller(def) => self.stmts(&def.body, None),
-            _ => {
-                let mut found = false;
-                e.children(&mut |c| found = found || grow(|| self.bodies(c, scope)));
-                found
-            }
-        }
-    }
-
-    fn asynchronous(&self, e: &E) -> bool {
-        if let E::Filter { name, .. } = e
-            && self.renderer.engine.async_calls.contains(name)
-        {
-            return true;
-        }
-        let mut found = false;
-        e.children(&mut |c| found = found || grow(|| self.asynchronous(c)));
+        found = found || f.else_.as_ref().is_some_and(|e| self.stmts(e));
+        self.in_loop = in_loop;
         found
     }
 
-    fn changes(&mut self, e: &E, scope: Option<&Rc<Scope>>) -> bool {
-        if let E::Call { callee, .. } = e
-            && self.call_changes(callee, scope)
-        {
-            return true;
-        }
-        let mut found = false;
-        e.children(&mut |c| found = found || grow(|| self.changes(c, scope)));
-        found
+    /// Whether a `{% set %}` of `name` here may be seen outside the rest.
+    fn sets(&self, name: &str) -> bool {
+        self.later
+            && match self.code.vars {
+                Vars::Callers => true,
+                Vars::Macro => self.waited,
+                Vars::Block => self.waited || self.in_loop,
+                Vars::Template { running, .. } => {
+                    let frame = self.code.tpl.frame();
+                    let own = running && frame.is_own(name);
+                    !own && (self.in_loop || running && !frame.isolates_writes())
+                }
+            }
     }
 
-    fn call_changes(&mut self, callee: &E, scope: Option<&Rc<Scope>>) -> bool {
-        if let E::Member { target, key, .. } = callee
-            && let E::Lit(Lit::Str(key)) = &**key
-        {
-            if CHANGING.contains(&&**key) {
-                return !made_here(target);
+    /// Whether the name of a macro or an import here may be seen outside the rest. One that
+    /// isn't `nested` is a variable of the whole template.
+    fn defines(&self, nested: bool) -> bool {
+        self.later
+            && match self.code.vars {
+                Vars::Callers => true,
+                Vars::Macro | Vars::Block => self.waited || !nested,
+                Vars::Template { in_block, .. } => in_block && !nested,
             }
-            // A macro imported under a name.
-            return match self.value(target, scope) {
-                Some(Val::Obj(o)) => o.get(key).is_some_and(|f| self.function_changes(&f)),
-                _ => false,
+    }
+
+    /// Reads the block `name`, and those it replaces, which `super()` runs.
+    fn block(&mut self, name: &str) -> bool {
+        let context = self.code.tpl.context.clone();
+        let blocks = context.blocks.borrow().get(name).cloned();
+        // Nunjucks fails on a block that isn't there.
+        let Some(blocks) = blocks else { return true };
+        blocks.iter().any(|block| {
+            let body = &block.program.blocks[block.index].body.stmts;
+            let vars = Vars::Template {
+                running: false,
+                in_block: true,
             };
-        }
-        self.value(callee, scope)
-            .is_some_and(|f| self.function_changes(&f))
+            self.read_blocks.insert(body.as_ptr())
+                && self.function(body, vars, None, self.code.tpl.runs(&block.program))
+        })
     }
 
-    /// What a name holds. Reading it changes nothing.
-    fn value(&mut self, e: &E, scope: Option<&Rc<Scope>>) -> Option<Val> {
-        match (e, scope) {
-            (E::Var(_) | E::Lookup(_), Some(scope)) => self.renderer.eval(e, scope).ok(),
+    /// Reads a function the rest runs.
+    fn function(
+        &mut self,
+        body: &[Stmt],
+        vars: Vars,
+        closure: Option<Rc<Scope>>,
+        tpl: Rc<TplEnv>,
+    ) -> bool {
+        self.within(vars, closure, tpl, |r| r.stmts(body))
+    }
+
+    fn within(
+        &mut self,
+        vars: Vars,
+        closure: Option<Rc<Scope>>,
+        tpl: Rc<TplEnv>,
+        read: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let code = Code {
+            vars,
+            scope: None,
+            closure,
+            tpl,
+        };
+        let outer = std::mem::replace(&mut self.code, code);
+        let state = (self.later, self.waited, self.in_loop);
+        (self.later, self.waited, self.in_loop) = (true, false, false);
+        let found = grow(|| read(self));
+        (self.later, self.waited, self.in_loop) = state;
+        self.code = outer;
+        found
+    }
+
+    fn macro_def(&mut self, def: &MacroDef, closure: Option<Rc<Scope>>, tpl: Rc<TplEnv>) -> bool {
+        let vars = if def.keep_frame {
+            Vars::Block
+        } else {
+            Vars::Macro
+        };
+        self.within(vars, closure, tpl, |r| {
+            def.kwargs.iter().any(|(_, e)| r.expr(e, false)) || r.stmts(&def.body)
+        })
+    }
+
+    /// `cut`: the statement it is in was cut in it.
+    fn expr(&mut self, e: &E, cut: bool) -> bool {
+        // The body of a paired shortcode runs first.
+        if self.captures(e) {
+            return true;
+        }
+        if cut || self.later && self.asynchronous(e) {
+            self.wait();
+        }
+        self.later && self.changes(e)
+    }
+
+    fn captures(&mut self, e: &E) -> bool {
+        if let E::Capture(body) = e {
+            return self.stmts(body);
+        }
+        self.any_child(e, Self::captures)
+    }
+
+    fn any_child(&mut self, e: &E, f: fn(&mut Self, &E) -> bool) -> bool {
+        let mut found = false;
+        e.children(&mut |c| found = found || grow(|| f(self, c)));
+        found
+    }
+
+    fn asynchronous(&mut self, e: &E) -> bool {
+        matches!(e, E::Filter { name, .. } if self.renderer.engine.async_calls.contains(name))
+            || self.any_child(e, Self::asynchronous)
+    }
+
+    /// Whether `e`, which runs later, may change anything. What it holds in an
+    /// [`E::Capture`] was read before.
+    fn changes(&mut self, e: &E) -> bool {
+        let found = match e {
+            E::Call {
+                callee,
+                args,
+                kwargs,
+                ..
+            } => {
+                // `caller` is known by the block it is given, which is read as part of the call.
+                let hidden = kwargs
+                    .iter()
+                    .flatten()
+                    .any(|(name, v)| name == "caller" && !matches!(v, E::Caller(_)));
+                hidden || self.call_changes(callee, args)
+            }
+            E::Dict(pairs) => pairs.iter().any(|(k, _)| k == "__keywords"),
+            E::Caller(def) => {
+                let closure = self.code.scope.clone();
+                let tpl = self.code.tpl.clone();
+                self.macro_def(def, closure, tpl)
+            }
+            E::Lit(_)
+            | E::Var { .. }
+            | E::Lookup(_)
+            | E::ChunkItems { .. }
+            | E::ChunkSafe { .. }
+            | E::ChunkReverse { .. }
+            | E::OutOfScope(_)
+            | E::Comma(_)
+            | E::Array(_)
+            | E::Member { .. }
+            // One from JavaScript is taken to change nothing, and Nunjucks's own don't.
+            | E::Filter { .. }
+            | E::Test { .. }
+            | E::In { .. }
+            | E::Floor(_)
+            | E::Pow(..)
+            | E::Cond { .. }
+            | E::Capture(_)
+            | E::Not(_)
+            | E::Neg(_)
+            | E::Pos(_)
+            | E::Chain { .. }
+            | E::And(_)
+            | E::Or(_) => false,
+        };
+        found || self.any_child(e, Self::changes)
+    }
+
+    fn call_changes(&mut self, callee: &E, args: &[E]) -> bool {
+        match callee {
+            // In a macro the rest calls, it is a block read where it is given. In the one that
+            // was cut, the name is looked up where the macro was called.
+            E::Lookup(name) if name == "caller" => {
+                self.code.vars != Vars::Macro
+                    || self.waited
+                    || self.code.tpl.program.loose.contains(name)
+            }
+            E::Var { .. } | E::Lookup(_) => {
+                self.known(callee).is_none_or(|f| self.function_changes(&f))
+            }
+            E::Member { target, key, .. } => {
+                let E::Lit(Lit::Str(key)) = &**key else {
+                    return true;
+                };
+                match self.known(callee) {
+                    Some(f @ (Val::Func(_) | Val::V(Value::Function(_)))) => {
+                        self.function_changes(&f)
+                    }
+                    _ => self.method_changes(target, key, args),
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn method_changes(&mut self, target: &E, name: &str, args: &[E]) -> bool {
+        if READS.contains(&name) {
+            // An object the template made can have its own function under the name.
+            let own = self.code.tpl.program.dict_keys.contains(name);
+            let called = name.starts_with("replace")
+                && args.get(1).is_some_and(|with| self.may_be_function(with));
+            return own || called;
+        }
+        !(CHANGES_ITS_OWN.contains(&name) && made_here(target))
+    }
+
+    fn may_be_function(&mut self, e: &E) -> bool {
+        match e {
+            E::Lit(_)
+            | E::Chain { .. }
+            | E::Filter { .. }
+            | E::Capture(_)
+            | E::Array(_)
+            | E::Floor(_)
+            | E::Pow(..)
+            | E::Neg(_)
+            | E::Pos(_)
+            | E::Not(_) => false,
+            _ => self
+                .known(e)
+                .is_none_or(|v| matches!(v, Val::Func(_) | Val::V(Value::Function(_)))),
+        }
+    }
+
+    /// What `e` holds, when that is the same whenever the rest runs. Reading it changes
+    /// nothing.
+    fn known(&self, e: &E) -> Option<Val> {
+        let Code {
+            scope,
+            closure,
+            tpl,
+            ..
+        } = &self.code;
+        match e {
+            E::Var { name, var } if !tpl.program.loose.contains(name) => {
+                if let Some(scope) = scope {
+                    return Some(scope.get(var.up, var.slot));
+                }
+                let up = var.up.checked_sub(1)?;
+                Some(closure.as_ref()?.get(up, var.slot))
+            }
+            E::Lookup(name) if !tpl.program.loose.contains(name) => {
+                // One in a frame is of a template around this one, which can set it again.
+                if !tpl.frame().lookup(name).is_undefined() {
+                    return None;
+                }
+                let own = tpl.context.vars.borrow().get_own(name);
+                own.or_else(|| self.renderer.global(name))
+            }
+            E::Member { target, key, .. } => {
+                let E::Lit(Lit::Str(key)) = &**key else {
+                    return None;
+                };
+                match self.known(target)? {
+                    Val::Obj(o) => o.get(key),
+                    Val::V(Value::Object(o)) => o.get(&**key).cloned().map(Val::V),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
 
     fn function_changes(&mut self, f: &Val) -> bool {
-        let Val::Func(f) = f else { return false };
+        let f = match f {
+            Val::Func(f) => f,
+            Val::V(Value::Function(_)) => return false,
+            // Nunjucks fails on the call.
+            _ => return true,
+        };
         match &**f {
-            Func::Joiner { .. } | Func::CyclerNext { .. } | Func::CyclerReset { .. } => true,
-            Func::Method { name, .. } => CHANGING.contains(&&**name),
-            Func::Macro { def, .. } => {
-                if !self.read.insert(def.body.as_ptr()) {
-                    return false;
-                }
-                let after = std::mem::replace(&mut self.after, true);
-                // Its own variables are not made yet, so only names from the context are read.
-                let found = grow(|| self.stmts(&def.body, None));
-                self.after = after;
-                found
+            Func::Macro { def, scope } => {
+                self.read.insert(Arc::as_ptr(def))
+                    && self.macro_def(def, Some(scope.clone()), scope.tpl.clone())
             }
+            // It makes a new value.
             Func::Global(_) => false,
+            Func::Joiner { .. }
+            | Func::CyclerNext { .. }
+            | Func::CyclerReset { .. }
+            | Func::Method { .. } => true,
         }
     }
 }
@@ -225,10 +651,10 @@ impl Rest<'_, '_> {
 /// Whether `e` is a value made for this expression alone.
 fn made_here(e: &E) -> bool {
     match e {
-        E::Array(_) => true,
+        E::Array(_) | E::Lit(Lit::Re(_)) => true,
         E::Call { callee, .. } => match &**callee {
             E::Member { target, key, .. } => match &**key {
-                E::Lit(Lit::Str(m)) if COPYING.contains(&&**m) => true,
+                E::Lit(Lit::Str(m)) if COPIES.contains(&&**m) => true,
                 // `reverse` gives back what it was called on.
                 E::Lit(Lit::Str(m)) if &**m == "reverse" => made_here(target),
                 _ => false,

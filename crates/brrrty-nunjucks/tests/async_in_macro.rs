@@ -282,10 +282,10 @@ fn a_change_a_cut_off_part_makes_is_refused() {
          {% macro m() %}{{ 'x' | later }}{{ w(s) }}{% endmacro %}{{ m() }}{{ 'q' | later }}{{ s() }}"
             .to_string(),
         format!("{p}{{% set f = p %}}") + &m(&format!("{call}{{{{ f() }}}}")),
-        format!("{p}") + &m(&format!("{call}{{% set f = p %}}{{{{ f() }}}}")),
+        p.to_string() + &m(&format!("{call}{{% set f = p %}}{{{{ f() }}}}")),
         format!("{p}{{% macro h() %}}{{% endmacro %}}{{% set f = h %}}{{% macro m() %}}{call}{{{{ f() }}}}{{% endmacro %}}{{{{ m() }}}}{{% set f = p %}}{{{{ 'q' | later }}}}{{{{ arr.length }}}}"),
         format!("{p}{{% import 'macros' as ns %}}") + &m(&format!("{call}{{{{ ns.calls(p) }}}}")),
-        format!("{{% macro w(x=arr.push(1)) %}}{{% endmacro %}}") + &m(&format!("{call}{{{{ w() }}}}")),
+        "{% macro w(x=arr.push(1)) %}{% endmacro %}".to_string() + &m(&format!("{call}{{{{ w() }}}}")),
         m(&format!("{call}{{% block b %}}{push}{{% endblock %}}")),
         "{% set c = cycler(1, 2) %}{% macro m() %}{{ 'x' | later }}{{ c.next() }}{% endmacro %}{{ m() }}"
             .to_string(),
