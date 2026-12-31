@@ -754,6 +754,82 @@ fn this_env_and_a_write_to_this_ctx_refuse_naming_the_filter() {
     assert!(!t.path().join("_site/b/index.html").exists());
 }
 
+/// A config whose filters and shortcodes list their `this` two ways.
+const THIS_KEYS_CONFIG: &str = r#"module.exports = function (c) {
+  const keys = function () { return Object.keys(this).join(); };
+  const forIn = function () { const k = []; for (const x in this) k.push(x); return k.join(); };
+  for (const [n, f] of Object.entries({ keys, forIn })) {
+    c.addFilter(n, f);
+    c.addShortcode(n + "Short", f);
+    c.addPairedShortcode(n + "Pair", f);
+  }
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// The keys of a Nunjucks filter's and shortcode's `this`, in 11ty 3.1.8's order (brrrty#1084):
+/// the expected text is what 11ty wrote for these.
+#[test]
+fn a_nunjucks_this_lists_the_keys_11ty_gives_it() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", THIS_KEYS_CONFIG),
+            (
+                "src/a.njk",
+                "{{ 1 | keys }}\n{{ 1 | forIn }}\n{% keysShort %}\n{% forInShort %}\n{% keysPair %}x{% endkeysPair %}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "env,ctx,blocks,exported,page,eleventy\n\
+         env,ctx,blocks,exported,page,eleventy,constructor,init,lookup,setVariable,getVariables,addBlock,getBlock,getSuper,addExport,getExported\n\
+         ctx,env,page,eleventy\n\
+         ctx,env,page,eleventy\n\
+         ctx,env,page,eleventy"
+    );
+}
+
+/// The same `this` on the site's own environment (`setLibrary("njk", env)`), by the installed
+/// 11ty: before 2.0.0-canary.19 it adds nothing to Nunjucks's own.
+#[test]
+fn an_njk_librarys_filter_this_lists_the_keys_11ty_gives_it() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{}\nmodule.exports = function (c) {{ c.setLibrary(\"njk\", env); c.addFilter(\"keys\", function () {{ return Object.keys({{ ...this }}).join(); }}); return {{ dir: {{ input: \"src\" }} }}; }};",
+        NJK_STUB_ENV.replace("RENDER", "this.getFilter(\"keys\").call({ ctx: data }, 1)")
+    );
+    for (version, keys) in [
+        ("1.0.2", "env,ctx,blocks,exported"),
+        ("2.0.1", "env,ctx,blocks,exported,page,eleventy"),
+        ("3.1.8", "env,ctx,blocks,exported,page,eleventy"),
+    ] {
+        let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let (t, o) = build_with(
+            &[
+                ("node_modules/@11ty/eleventy/package.json", &package),
+                ("eleventy.config.js", &config),
+                (".eleventy.js", &config),
+                ("src/a.njk", "{{ 1 }}"),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{version}\n{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+            keys,
+            "{version}"
+        );
+    }
+}
+
 /// A filter is handed the `SafeString` Nunjucks makes of `safe`, as in 11ty (brrrty#396).
 #[test]
 fn a_safestring_given_to_a_config_filter_is_a_safestring() {

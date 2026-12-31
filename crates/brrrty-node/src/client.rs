@@ -1441,6 +1441,13 @@ impl Worker {
                 "BRRRTY_ELEVENTY_FILTERS",
                 brrrty_js::eleventy_version(root).filter_names().join(" "),
             )
+            .env(
+                "BRRRTY_NJK_THIS",
+                brrrty_js::eleventy_version(root)
+                    .nunjucks_this_keys()
+                    .map(|keys| keys.join(" "))
+                    .join("|"),
+            )
             .stdin(Stdio::piped());
         if brrrty_js::eleventy_version(root).disables_indented_code() {
             cmd.env_remove("BRRRTY_MARKDOWN_INDENTED_CODE");
