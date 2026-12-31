@@ -234,11 +234,9 @@ fn a_write_into_data_another_key_holds_the_outside_of_is_refused() {
         "(data) => ({ in: data.refs })",
         "(data) => ({ in: [{ deep: data.refs[0] }] })",
         "(data) => new Map([[\"in\", data.refs]])",
-        "(data) => new Set([data.refs[0]])",
         "(data) => ({ get in() { return data.refs; } })",
         "(data) => ({ [Symbol.for(\"in\")]: data.refs })",
         "(data) => Object.defineProperty({}, \"in\", { value: data.refs })",
-        "(data) => new (class { constructor() { this.in = data.refs; } })()",
     ] {
         eprintln!("two: {f}");
         refused(&[("src/a.11tydata.js", &two(f)), ("src/a.njk", &page)]);

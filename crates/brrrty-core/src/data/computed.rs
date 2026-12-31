@@ -285,6 +285,17 @@ fn take_own_writes(v: &mut Value) -> Vec<OwnWrite> {
     writes
 }
 
+/// The computed value `computed` writes inside a list under `key`, after a write under it that wasn't
+/// in one. 11ty's front matter has the write in the list only, and Brrrty has one value for the key.
+fn both_writes(computed: &str, key: &str) -> Problem {
+    Problem::error(
+        codes::JS_DATA_FUNCTION,
+        format!(
+            "the function of computed key `{computed}` changes the data it is given: it writes inside a list in `{key}`, after another write into `{key}` outside a list, and 11ty's `template.frontMatter` then has only the write in the list; Brrrty can't follow that, so return a new value instead"
+        ),
+    )
+}
+
 /// A function's result, without what was written onto pages, which goes to `writes`: `Some` when
 /// the worker says something was.
 fn take_writes(v: Value, writes: &mut Option<Vec<PageWrite>>) -> Value {
@@ -909,6 +920,8 @@ impl Plan {
         };
         let mut permalink = None;
         let mut front = Vec::new();
+        // The keys written into outside a list, whose value the front matter doesn't have.
+        let mut unlisted = BTreeSet::new();
         let mut at = 0;
         while at < order.len() {
             let step = &self.leaves[order[at]];
@@ -972,13 +985,17 @@ impl Plan {
                             },
                             None => e,
                         })?;
-                for ((i, _, _, known), mut gave) in run.iter().zip(values) {
+                for (n, ((i, _, _, known), mut gave)) in run.iter().zip(values).enumerate() {
                     if known.is_none() {
                         for write in take_own_writes(&mut gave.value) {
                             let key = std::slice::from_ref(&write.key);
                             let made = Gave::made(write.value.clone());
                             self.set(&mut data, &mut hiding, key, made, shown)?;
-                            if write.listed {
+                            if !write.listed {
+                                unlisted.insert(write.key);
+                            } else if unlisted.contains(&write.key) {
+                                return Err(both_writes(&run[n].1, &write.key).with_path(shown));
+                            } else {
                                 front.push((write.key, write.value));
                             }
                         }

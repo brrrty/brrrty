@@ -81,8 +81,6 @@ function freshState() {
     computed: null,
     // The keys of the data that are the running computed function's page's alone (see `followOwn`).
     mine: null,
-    // The keys of the data that are the running computed function's page's alone (see `followOwn`).
-    mine: null,
     callClock: [],
     clockFeed: null,
     // The time this call's clock is stopped at (`req.now`), or null.
@@ -9939,8 +9937,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
 // What a computed function wrote into objects of its own page's data, where Brrrty can follow it:
 // `[key, value, listed]` for each key written under. 11ty keeps the write in the page's data, so
 // Brrrty puts the key's new value there. Each object written to must be a plain object under one of
-// the `mine` keys, whose values no other page has, and be in the data once: one that is in two
-// places is one object in 11ty and would be two in Brrrty. `listed`: it is reached through a list,
+// the `mine` keys, whose values no other page has, and be in the data once, with everything around
+// it: one that is in two places is one object in 11ty and would be two in Brrrty. `listed`: it is reached through a list,
 // which 11ty's merge doesn't copy, so the front matter shows the write too. Null for anything else,
 // with the writes left for `takeWrote` to refuse.
 function followOwn(data, mine) {
@@ -9952,18 +9950,47 @@ function followOwn(data, mine) {
   for (const t of targets) if (!isObject(t) || utilTypes.isProxy(t) || !isPlainObject11ty(t)) return null;
   // Each target's places: `[key, listed]`.
   const found = new Map();
-  const seen = new Set([data]);
+  // Whether each value seen holds a target, and the values come to a second time: a target inside
+  // one of those is in the data twice, though it is met once.
+  const holds = new Map();
+  const again = new Set();
+  let unseen = false;
   const visit = (v, key, listed) => {
-    if (!isObject(v)) return;
-    if (targets.has(v)) {
+    // A list or object a function made around the page's data holds Brrrty's wrappers of it.
+    v = unwrapProxy(v);
+    if (!isObject(v)) return false;
+    let is = targets.has(v);
+    if (is) {
       if (!found.has(v)) found.set(v, []);
       found.get(v).push([key, listed]);
     }
-    if (seen.has(v)) return;
-    seen.add(v);
-    for (const k of Object.keys(v)) visit(v[k], key, listed || Array.isArray(v));
+    if (holds.has(v)) {
+      again.add(v);
+      return holds.get(v);
+    }
+    holds.set(v, is);
+    const inside = (x, inList) => {
+      if (visit(x, key, listed || inList)) is = true;
+    };
+    for (const k of Reflect.ownKeys(v)) {
+      const d = ownDescriptor(v, k);
+      if (d === undefined) continue;
+      // What a getter gives isn't known without running it.
+      if ("value" in d) inside(d.value, Array.isArray(v));
+      else unseen = true;
+    }
+    if (utilTypes.isMap(v)) {
+      Map.prototype.forEach.call(v, (x, k) => {
+        inside(k, true);
+        inside(x, true);
+      });
+    } else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => inside(x, true));
+    holds.set(v, is);
+    return is;
   };
   for (const k of Object.keys(data)) if (k !== "collections") visit(data[k], k, false);
+  if (unseen) return null;
+  for (const v of again) if (holds.get(v)) return null;
   const keys = new Map();
   for (const t of targets) {
     const at = found.get(t);
