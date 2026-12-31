@@ -577,8 +577,9 @@ impl Langs<'_> {
             .find_map(|n| self.liquid_loader.load_from(n, from).ok())
     }
 
-    /// Whether the site's own LiquidJS renders this Liquid source: it uses a custom tag
-    /// (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a partial that does, or one only the render can name.
+    /// Whether the site's own LiquidJS renders this Liquid source, a text of the file `from`: it
+    /// uses a custom tag (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a
+    /// partial that does, or one only the render can name.
     pub fn liquid_in_node(&self, from: &str, source: &str) -> bool {
         let Some(node) = &self.js_liquid else {
             return false;

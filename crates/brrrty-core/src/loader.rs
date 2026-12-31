@@ -232,7 +232,7 @@ impl FsLoader {
         found
     }
 
-    /// Look for `name` in the folders and read it.
+    /// Read `name` from the folders; for Liquid, `from` is the template that wrote it.
     fn read(&self, name: &str, from: Option<&str>) -> Result<(String, String), LoadError> {
         // Each path the name may have, as messages show it.
         let in_root = |r: &Root, rel: &Path| (r.shown.join(rel), r.real.join(rel));
