@@ -2295,3 +2295,32 @@ fn a_date_a_transform_shows() {
     );
     refused_or(&w, &["plain1999"], &err);
 }
+
+/// A refused page's later call changes the list, which Brrrty doesn't run.
+#[test]
+fn a_data_files_list_a_later_call_changes() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const nums = require("./src/_data/nums.js");
+module.exports = function (c) {
+  c.addFilter("push9", (l) => { l.push(9); return ""; });
+  c.addFilter("shown", () => nums.list.join());
+  return { dir: { input: "src" } };
+};
+"#;
+    for first in ["other.list", "collections.all"] {
+        let a = format!("{{{{ {first} | push9 }}}}{{{{ nums.list | push9 }}}}");
+        let (w, err) = build(
+            &[
+                ("eleventy.config.js", config),
+                NUMS_JS,
+                ("src/_data/other.json", r#"{"list":[1]}"#),
+                ("src/a.njk", &a),
+                ("src/b.njk", "{{ 1 | shown }}"),
+            ],
+            &["b"],
+        );
+        refused_or(&w, &["3,1,2,9"], &err);
+    }
+}
