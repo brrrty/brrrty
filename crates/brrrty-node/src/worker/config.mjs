@@ -1768,10 +1768,13 @@ function configRecorder() {
         lists.set(v, v.slice());
         for (const x of v) todo.push(x);
       } else if (isPlainObject11ty(v)) {
+        // The getters of a stand-in are Brrrty's (an item and its data): what is behind it is
+        // sent, and reading them would be reading it.
+        const standIn = unwrapProxy(v) !== v;
         for (const k of Object.keys(v)) {
           const d = ownDescriptor(v, k);
           if (d && "value" in d) todo.push(d.value);
-          else if (d && d.get && !trapGetters.has(d.get)) {
+          else if (d && d.get && !standIn && !trapGetters.has(d.get)) {
             // One that gives something else at each read is refused where it is sent.
             try {
               const gave = v[k];
