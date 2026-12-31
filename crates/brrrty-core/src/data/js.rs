@@ -641,8 +641,9 @@ struct Unproven {
     trips: Trips,
 }
 
-/// What calls that aren't proven cost over ones that are, where the order check is off: those are
-/// answered at once, with nothing looked at before or after them, whatever their arguments.
+/// What calls that aren't proven cost over ones that are. Where the order check is off, those are
+/// answered at once, with nothing looked at before or after them, whatever their arguments. Where it
+/// is on, a call that was made before isn't made at all, nor run again by the check.
 #[derive(Clone, Copy, Default)]
 struct Trips {
     /// On all calls so far.
@@ -667,9 +668,12 @@ const LONGEST_TRIP: Duration = Duration::from_micros(100);
 const LEAST_PAGES: usize = 16;
 
 impl Trips {
-    /// Note a call that took `trip`. About half of it is what an answer at once does without.
-    fn note(&mut self, trip: Duration, stage: Stage) {
-        let saves = trip.min(LONGEST_TRIP) / 2;
+    /// Note a call that took `trip`. About half of it is what an answer at once does without. With
+    /// `replayed`, the call is one that was made before, and the order check runs it again: that is
+    /// all of the trip, and in each of the check's two Nodes about half of one.
+    fn note(&mut self, trip: Duration, replayed: bool, stage: Stage) {
+        let trip = trip.min(LONGEST_TRIP);
+        let saves = if replayed { trip * 2 } else { trip / 2 };
         self.saves += saves;
         if self.stage != stage.number {
             (self.stage, self.here) = (stage.number, Duration::ZERO);
@@ -696,15 +700,17 @@ const LEAST_REPEATS: u32 = 16;
 impl Unproven {
     /// Note a call. Whether the proof, which takes `proof`, would have paid by now: the calls it
     /// would have saved took as long.
-    fn pays(&mut self, call: &PureCall, proof: Duration) -> bool {
-        if proof.is_zero() {
-            return true;
-        }
-        if self.seen.insert(hash_of(call)) {
-            return false;
+    /// Also whether the call was made before.
+    fn pays(&mut self, call: &PureCall, proof: Duration) -> (bool, bool) {
+        let again = !self.seen.insert(hash_of(call));
+        if !again {
+            return (proof.is_zero(), again);
         }
         self.repeats += 1;
-        self.repeats >= LEAST_REPEATS && self.quickest.is_some_and(|q| q * self.repeats >= proof)
+        let pays = proof.is_zero()
+            || self.repeats >= LEAST_REPEATS
+                && self.quickest.is_some_and(|q| q * self.repeats >= proof);
+        (pays, again)
     }
 
     /// Note that a call was answered after `waited`, with `at_once` calls on their way. Node runs
@@ -1839,7 +1845,7 @@ impl Caller for JsCalls {
         let tried = !matches!(traps::trying(), None | Some(Trying::First));
         let (purity, unproven) = match purity {
             Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked, tried),
-            known => (known, false),
+            known => (known, None),
         };
         let (key, dates) = self.pure_call(f, purity, this, args, settle);
         if let Some(key) = &key
@@ -1957,7 +1963,7 @@ impl Caller for JsCalls {
             settle,
         });
         let after_it = self.waiting.fetch_sub(1, relaxed);
-        if unproven {
+        if let Some(again) = unproven {
             let at_once = after_it.max(before_it + 1);
             let checks_order = self.checks_order();
             let mut pure = lock(&self.pure);
@@ -1965,10 +1971,10 @@ impl Caller for JsCalls {
             let of_it = pure.unproven.entry(f).or_default();
             let trip = of_it.took(sent.elapsed(), at_once);
             // One in a chain isn't answered at once, proven or not.
-            if !linked && !checks_order {
+            if !linked && (again || !checks_order) {
                 let stage = *lock(&self.stage);
-                of_it.trips.note(trip, stage);
-                pure.trips.note(trip, stage);
+                of_it.trips.note(trip, checks_order, stage);
+                pure.trips.note(trip, checks_order, stage);
             }
         }
         let r = results
@@ -2259,8 +2265,8 @@ impl JsCalls {
     }
 
     /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
-    /// if that pays by now or the call is of a page `tried` in several orders, and whether this
-    /// call counts towards that.
+    /// if that pays by now or the call is of a page `tried` in several orders. When this call counts
+    /// towards that, also whether it was made before.
     fn prove_if_it_pays(
         &self,
         f: FnHandle,
@@ -2269,10 +2275,10 @@ impl JsCalls {
         settle: Settle,
         linked: bool,
         tried: bool,
-    ) -> (Purity, bool) {
+    ) -> (Purity, Option<bool>) {
         // By the widest of what the proof may allow.
         let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
-            return (Purity::Unproven, false);
+            return (Purity::Unproven, None);
         };
         let checks_order = self.checks_order();
         {
@@ -2280,14 +2286,15 @@ impl JsCalls {
             let pure = &mut *pure;
             let (later, takes) = (proof_takes(true), proof_takes(pure.looked_at_one));
             let of_it = pure.unproven.entry(f).or_default();
-            let saves_calls = of_it.pays(&call, takes);
+            let (saves_calls, again) = of_it.pays(&call, takes);
             // What only the first proof takes, all of them share.
             let saves_trips = || {
                 let stage = *lock(&self.stage);
                 of_it.trips.pay(later, stage) && pure.trips.pay(takes, stage)
             };
-            if !tried && !saves_calls && (checks_order || linked || !saves_trips()) {
-                return (Purity::Unproven, true);
+            // (With the check on, only calls made before count, and this may be another.)
+            if !tried && !saves_calls && (checks_order && !again || linked || !saves_trips()) {
+                return (Purity::Unproven, Some(again));
             }
             pure.looked_at_one = true;
         }
@@ -2297,7 +2304,7 @@ impl JsCalls {
         let mut pure = lock(&self.pure);
         pure.known.insert(f, purity);
         pure.unproven.remove(&f);
-        (purity, false)
+        (purity, None)
     }
 
     /// The key of a call of a function of this `purity`, when what it gives may be remembered, and
@@ -2902,7 +2909,7 @@ mod tests {
             let mut u = Unproven::default();
             (0..10_000)
                 .position(|_| {
-                    let pays = u.pays(&call(1.0), ms(40));
+                    let (pays, _) = u.pays(&call(1.0), ms(40));
                     u.took(took, at_once);
                     pays
                 })
@@ -2916,7 +2923,7 @@ mod tests {
         let mut u = Unproven::default();
         assert!(!(0..1000).any(|n| {
             u.took(ms(500), 1);
-            u.pays(&call(f64::from(n)), ms(40))
+            u.pays(&call(f64::from(n)), ms(40)).0
         }));
     }
 
@@ -2925,7 +2932,7 @@ mod tests {
         let us = Duration::from_micros;
         let proof = Duration::from_millis(40);
         // How many of `pages` have begun when it is, with ten calls on each.
-        let until = |trip: Duration, pages: usize| {
+        let until_when = |trip: Duration, replayed: bool, pages: usize| {
             let mut trips = Trips::default();
             (1..=pages).find(|&begun| {
                 let stage = Stage {
@@ -2933,16 +2940,20 @@ mod tests {
                     pages,
                     begun,
                 };
-                (0..10).for_each(|_| trips.note(trip, stage));
+                (0..10).for_each(|_| trips.note(trip, replayed, stage));
                 trips.pay(proof, stage)
             })
         };
+        let until = |trip, pages| until_when(trip, false, pages);
         // Half of 40 us, 200 us a page: the pages to come make up for it twice from 400 of them on.
         assert_eq!(until(us(40), 420), Some(LEAST_PAGES));
         // Fewer don't, and all of them don't make up for it once.
         assert_eq!(until(us(40), 150), None);
         // They do once, which shows when it has happened.
         assert_eq!(until(us(40), 300), Some(200));
+        // With the order check, which runs each again, that is four times as much.
+        assert_eq!(until_when(us(40), true, 120), Some(LEAST_PAGES));
+        assert_eq!(until_when(us(40), true, 40), None);
         // A call that waited for something else says no more than a slow one.
         assert_eq!(until(us(50_000), 60), None);
 
@@ -2953,16 +2964,16 @@ mod tests {
             begun: 1000,
         };
         let mut trips = Trips::default();
-        (0..1000).for_each(|_| trips.note(us(40), content));
+        (0..1000).for_each(|_| trips.note(us(40), false, content));
         let layouts = Stage {
             number: 2,
             pages: 1000,
             begun: 20,
         };
         assert!(!trips.pay(proof, layouts));
-        trips.note(us(40), layouts);
+        trips.note(us(40), false, layouts);
         assert!(!trips.pay(proof, layouts));
-        (0..1000).for_each(|_| trips.note(us(40), layouts));
+        (0..1000).for_each(|_| trips.note(us(40), false, layouts));
         assert!(trips.pay(proof, layouts));
     }
 

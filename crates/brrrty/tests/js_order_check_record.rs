@@ -663,7 +663,7 @@ module.exports = (c) => {
         ),
         ("proj/eleventy.config.js", config),
         ("proj/parts/dot.txt", "dot"),
-        ("proj/parts/made.txt", "old"),
+        ("proj/parts/made.txt", "new"),
         ("proj/a.njk", "{% write \"new\" %}a"),
         ("proj/b.njk", "{% mark \"dot\" %}{% mark \"dot\" %}"),
     ]);
