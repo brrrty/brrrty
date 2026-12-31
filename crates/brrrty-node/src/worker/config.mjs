@@ -2313,8 +2313,9 @@ function configRecorder() {
       // A function that remembers its answer, by a key that is the same in every order, makes them all
       // agree, and only the replay check of the whole build would find it. Given each page twice, the
       // key is another one. A result that repeated pages don't change, but do when they come the other
-      // way round, follows the order. (Only where a list that follows it isn't of use: see `of_some`.)
-      if (orders.some((o) => o.length < items.length)) {
+      // way round, follows the order. (Only where a list that follows it isn't of use: see
+      // `orders_of_some` in options.rs.)
+      if (rest[1] === "some") {
         const gives = async (order) => {
           try {
             return sameCopy(first, copyOfResult(await inOrder(order)));

@@ -1607,6 +1607,8 @@ fn js_collection(
         First,
         /// In each of these orders the pages may have been added in.
         Trial(Vec<Vec<usize>>),
+        /// The same, where 11ty may make the collection when it has other pages.
+        TrialOfSome(Vec<Vec<usize>>),
         /// Only for what it writes: its result is always a failure.
         Writes,
     }
@@ -1694,11 +1696,17 @@ fn js_collection(
         // The orders to try the callback in, when this is a trial.
         let (orders, trial) = match kind {
             Call::First => (Value::Undefined, Value::Bool(false)),
-            Call::Trial(orders) => {
+            Call::Trial(ref orders) | Call::TrialOfSome(ref orders) => {
                 let numbers =
-                    |o: Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
-                let orders = list(orders.into_iter().map(numbers).collect());
-                (orders, Value::Bool(true))
+                    |o: &Vec<usize>| list(o.iter().map(|&i| Value::Number(i as f64)).collect());
+                let orders = list(orders.iter().map(numbers).collect());
+                let of_some = matches!(kind, Call::TrialOfSome(_));
+                let trial = if of_some {
+                    Value::String("some".into())
+                } else {
+                    Value::Bool(true)
+                };
+                (orders, trial)
             }
             Call::Writes => (Value::Undefined, Value::String("writes".into())),
         };
@@ -1789,7 +1797,7 @@ fn js_collection(
             let Some(orders) = input.orders_of_some().filter(|_| !wrote_first) else {
                 return first;
             };
-            return match call(input, Call::Trial(orders)) {
+            return match call(input, Call::TrialOfSome(orders)) {
                 Ok(tried) if is_plain(&tried) => {
                     *ran_whole = true;
                     Ok(brrrty_core::CollectionOutput {
@@ -1855,7 +1863,7 @@ fn js_collection(
         take_changed_lists();
         if let Some(orders) = input.again() {
             let _own = brrrty_js::functions::UnitGuard::enter("");
-            let result = call(input, Call::Trial(orders));
+            let result = call(input, Call::TrialOfSome(orders));
             let lost = take_lost_writes();
             let changed_lists = take_changed_lists();
             let why = match result {
