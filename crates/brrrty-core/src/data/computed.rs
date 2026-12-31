@@ -11,7 +11,7 @@
 //!   `{{ }}` outputs starts with that entry's exact name: LiquidJS's
 //!   `parseForSymbols` takes the text before the first `|`. Reads inside
 //!   tags, in strings, through an index or of a parent object are not seen.
-//!   Nunjucks's (`brrrty_nunjucks::symbols`) sees every variable, extended
+//!   Nunjucks's (`brrrty_nunjucks::Engine::symbols`) sees every variable, extended
 //!   by `.name` steps. The language is the page's preprocessor's, by its
 //!   extension, whatever its `templateEngineOverride`.
 //! - The entries run in the order `dependency-graph` 1.0.0 gives, and a
@@ -592,6 +592,7 @@ impl Plan {
     pub fn new(
         data: &Data,
         engine: DataEngine,
+        nunjucks: &brrrty_nunjucks::Engine,
         extension: Option<(String, std::path::PathBuf)>,
         shown: &Path,
     ) -> Result<Option<Plan>, Problem> {
@@ -675,7 +676,7 @@ impl Plan {
                     (Some((ext, file)), Some(marked)) => {
                         symbols.extend(marker_reads(ext, file, s, marked, &names, shown))
                     }
-                    _ => symbols.extend(symbols_of(engine, s, name)?),
+                    _ => symbols.extend(symbols_of(engine, nunjucks, s, name)?),
                 }
             }
             reads.push(Some(symbols));
@@ -1367,12 +1368,18 @@ fn marker_reads(
 }
 
 /// The names a computed value `s` (the entry `name`) reads, as 11ty's
-/// `parseForSymbols` of the page's preprocessor engine finds them.
-fn symbols_of(engine: DataEngine, s: &str, name: &str) -> Result<Vec<String>, Problem> {
+/// `parseForSymbols` of the page's preprocessor engine finds them, `nunjucks`'s with its
+/// shortcodes as tags.
+fn symbols_of(
+    engine: DataEngine,
+    nunjucks: &brrrty_nunjucks::Engine,
+    s: &str,
+    name: &str,
+) -> Result<Vec<String>, Problem> {
     match engine.symbols {
         Some(Lang::Liquid) => Ok(symbols(s)),
         Some(Lang::Nunjucks) => {
-            let found = crate::contain::catch(|| brrrty_nunjucks::symbols(s)).map_err(|why| {
+            let found = crate::contain::catch(|| nunjucks.symbols(s)).map_err(|why| {
                 Problem::error(
                     codes::NUNJUCKS_RENDER,
                     format!("Brrrty's Nunjucks engine crashed reading `eleventyComputed.{name}`: {why}"),

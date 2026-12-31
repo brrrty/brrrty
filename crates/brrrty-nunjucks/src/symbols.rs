@@ -13,6 +13,8 @@
 
 use crate::ast::{Args, Expr, Literal, Node, Span};
 use crate::error::NunjucksError;
+use crate::lexer::LexOptions;
+use crate::parser::{SHORTCODE_PREFIX, Shortcodes};
 
 /// What a `Value` node's `value.length` is.
 #[derive(Clone, Copy, PartialEq)]
@@ -37,11 +39,13 @@ struct Val {
     column: usize,
 }
 
-struct Walk {
+struct Walk<'a> {
+    /// The tags the config's shortcodes add.
+    shortcodes: &'a Shortcodes,
     values: Vec<Val>,
 }
 
-impl Walk {
+impl Walk<'_> {
     fn push(&mut self, symbol: bool, text: String, span: Span) {
         let length = Length::Of(text.encode_utf16().count());
         self.push_value(symbol, text, length, span);
@@ -176,10 +180,24 @@ impl Walk {
                 self.expr(callee);
                 self.args(args);
             }
-            Expr::Filter { span, name, args } => {
-                self.push(true, name.clone(), *span);
-                self.args(args);
-            }
+            Expr::Filter { span, name, args } => match name.strip_prefix(SHORTCODE_PREFIX) {
+                // 11ty's tag is a `CallExtension`: its name is no node, and a paired
+                // one's body is in a plain array, which `findAll` doesn't walk.
+                Some(tag) => {
+                    let body = self.shortcodes.get(tag).is_some_and(|t| t.end.is_some());
+                    for a in args.positional.iter().skip(usize::from(body)) {
+                        self.expr(a);
+                    }
+                    for p in &args.keyword {
+                        self.expr(&p.key);
+                        self.expr(&p.value);
+                    }
+                }
+                None => {
+                    self.push(true, name.clone(), *span);
+                    self.args(args);
+                }
+            },
             Expr::InlineIf {
                 cond, body, else_, ..
             } => {
@@ -211,8 +229,19 @@ impl Walk {
 /// `parseForSymbols` gives them. A template Nunjucks can't parse is an
 /// error, as it is in 11ty.
 pub fn symbols(source: &str) -> Result<Vec<String>, NunjucksError> {
-    let t = crate::parse("", source)?;
-    let mut walk = Walk { values: Vec::new() };
+    symbols_with(source, &Shortcodes::new())
+}
+
+/// [`symbols`] of a template that may call the shortcodes `shortcodes`.
+pub(crate) fn symbols_with(
+    source: &str,
+    shortcodes: &Shortcodes,
+) -> Result<Vec<String>, NunjucksError> {
+    let t = crate::parse_with("", source, shortcodes, LexOptions::default())?;
+    let mut walk = Walk {
+        shortcodes,
+        values: Vec::new(),
+    };
     walk.nodes(&t.nodes);
     // `str.split("\n")`, as UTF-16 for `charAt`.
     let lines: Vec<Vec<u16>> = source

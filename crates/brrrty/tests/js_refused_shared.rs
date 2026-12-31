@@ -2116,6 +2116,30 @@ fn a_data_files_list_a_computed_text_changes() {
     }
 }
 
+#[test]
+fn what_a_shortcode_in_a_computed_text_wrote() {
+    if !has_node() {
+        return;
+    }
+    let (written, err) = build(
+        &[
+            (
+                "eleventy.config.js",
+                r#"module.exports = (c) => { c.addShortcode("adds", (l) => { l.push(9); return "k"; }); };"#,
+            ),
+            ("_data/nums.json", r#"{"list":[3,1,2]}"#),
+            ("a.njk", "{{ nums.list }}"),
+            (
+                "z.njk",
+                "---\neleventyComputed:\n  k: \"{% adds nums.list %}\"\n---\n{{ k }}",
+            ),
+        ],
+        &["a", "z"],
+    );
+    // 11ty 3.1.8 (probed for brrrty#1486).
+    refused_or(&written, &["3,1,2,9", "k"], &err);
+}
+
 /// Build the repro of a data file's list that the config has from the file itself, with `require`:
 /// `a` changes it, and `b` shows it through a filter that reads nothing of the page's data.
 fn a_required_list(data: (&str, &str), read: &str) -> (Vec<Option<String>>, String) {
