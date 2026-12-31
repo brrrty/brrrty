@@ -2289,6 +2289,36 @@ fn a_result_a_function_remembers_is_found_before_the_pages_are_made() {
     }
 }
 
+/// Topics by how many pages have them. The try that gives pages more than once gives all of them
+/// equally often: with only some, the counts change, and a result that is certain looks as if it
+/// followed the order (#1673).
+#[test]
+fn a_result_that_counts_pages_beside_other_paginators_is_written() {
+    if !has_node() {
+        return;
+    }
+    let config = "c.addCollection('counted', (api) => { const n = new Map(); api.getAll().forEach((p) => p.data.topic && n.set(p.data.topic, (n.get(p.data.topic) ?? 0) + 1)); return [...n].sort(([a, i], [b, j]) => j - i || a.localeCompare(b)).map(([t], i) => `${i}${t}`); });\n  c.addCollection('sorted', (api) => api.getAll().filter((p) => p.data.title).sort((a, b) => a.inputPath.localeCompare(b.inputPath)));";
+    let excluded = "eleventyExcludeFromCollections: true\n";
+    let counted = paginator("counted", "x", excluded);
+    let sorted = paginator("sorted", "x.data.title", "");
+    // `t` and `u` have two pages each, `w` and `v` one, wherever in the list these are.
+    let files = [
+        ("src/counted.njk", counted.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/d.md", "---\ntopic: u\n---\n"),
+        ("src/e.md", "---\ntopic: v\n---\n"),
+        ("src/f.md", "---\ntopic: w\n---\n"),
+    ];
+    let t = beside_javascript(config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    for page in ["0t", "1u", "2v", "3w"] {
+        let file = format!("counted/{page}.txt");
+        assert_eq!(written(&t, &file).as_deref(), Some(page), "{out}");
+    }
+}
+
 /// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
 /// that only a tried result lets Brrrty build are refused again instead, and the rest is written.
 #[test]
