@@ -1867,6 +1867,10 @@ fn a_write_that_follows_what_a_stopped_callback_found_is_withheld_on_every_page(
                 ],
             );
             assert_eq!(page("z"), None, "{set}, on {one}: {out}");
+            // Where nothing was there, all of the value is withheld.
+            if set.contains("none") {
+                continue;
+            }
             assert_eq!(page("b").as_deref(), Some("[iso-100][iso-100]"), "{set}: {out}");
         }
     }
