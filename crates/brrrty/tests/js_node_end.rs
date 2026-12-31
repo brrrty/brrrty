@@ -55,9 +55,10 @@ const FILTER: &str = "  c.addFilter(\"up\", (s) => s.toUpperCase());";
 /// Its last words don't end their line.
 const AT_EXIT: &str = "process.on(\"exit\", () => { fs.writeFileSync(\"ended.txt\", \"yes\"); process.stderr.write(\"one more line\\nand then some\"); });";
 
-/// Whether both lines [`AT_EXIT`] writes are in `err`.
+/// Whether both lines [`AT_EXIT`] writes are in `err`, in the order written.
 fn shows_last_words(err: &str) -> bool {
-    err.contains("one more line\nand then some")
+    err.split_once("one more line\n")
+        .is_some_and(|(_, rest)| rest.contains("and then some"))
 }
 
 /// Brrrty writes its own lines as Node's arrive, so one can come between two of Node's.
