@@ -2320,7 +2320,8 @@ fn a_result_that_counts_pages_beside_other_paginators_is_written() {
 }
 
 /// Pages that call a function whose answers follow the order of the calls fail the whole build. Those
-/// that only a tried result lets Brrrty build are refused again instead, and the rest is written.
+/// that only a tried result lets Brrrty build are refused instead, and the rest is written: once the check
+/// has the pages rendered one at a time, no result is taken that needs the other paginator's pages.
 #[test]
 fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
     if !has_node() {
@@ -2331,6 +2332,7 @@ fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
     );
     let excluded = "eleventyExcludeFromCollections: true\n";
     let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
     let page = |name: &str, list: &str| {
         format!(
             "---\n{excluded}permalink: /{name}.txt\nlayout: kept.njk\n---\n{{{{ collections.sorted.length }}}}{{{{ {list} | kept }}}}"
@@ -2339,6 +2341,7 @@ fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
     let (one, two) = (page("one", "['a', 'b']"), page("two", "['b', 'a']"));
     let files = [
         ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
         (
             "src/_includes/kept.njk",
             "{{ content }}{{ ['c', page.url] | kept }}",
@@ -2347,10 +2350,18 @@ fn pages_a_tried_result_lets_fail_the_replay_check_are_refused_alone() {
         ("src/two.njk", &two),
     ];
     let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
-    let build = brrrty(&t, &["build"]);
+    let build = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(t.path())
+        .arg("build")
+        .env_remove("BRRRTY_NODE")
+        .env("BRRRTY_JS_TRACE", "1")
+        .output()
+        .expect("run brrrty");
     let out = text(&build);
     assert!(!build.status.success(), "{out}");
-    assert!(out.contains("collection `topics` failed"), "{out}");
+    // Once, one page at a time, and that build doesn't take the result: there is no third one.
+    assert_eq!(out.matches("the build is made again").count(), 1, "{out}");
+    assert!(out.contains("collection `sorted` failed"), "{out}");
     assert_eq!(written(&t, "x.txt").as_deref(), Some("x"), "{out}");
     assert_eq!(written(&t, "one.txt"), None, "{out}");
     assert_eq!(written(&t, "two.txt"), None, "{out}");
@@ -2418,7 +2429,7 @@ fn what_the_tries_of_a_callback_leave_reaches_no_page() {
     let out = text(&build);
     let written = fs::read_to_string(t.path().join("_site/out.txt")).unwrap_or_default();
     assert!(!build.status.success(), "{out}{written}");
-    assert!(out.contains("collection `a` failed"), "{out}");
+    assert!(out.contains("the callback of collection `"), "{out}");
     assert!(written.is_empty(), "{written}: {out}");
 }
 
