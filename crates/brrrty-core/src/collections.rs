@@ -1744,6 +1744,7 @@ pub(crate) fn build(
                             in_data: w.in_data,
                             key: w.key.clone(),
                             inside: Vec::new(),
+                            ended: true,
                         })
                         .collect();
                     if let Err((k, page)) = writes.apply(&added, out.writes) {

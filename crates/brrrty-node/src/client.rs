@@ -3244,6 +3244,7 @@ impl Worker {
         } = frame;
         // Whatever else the reply says.
         if let Some(lost) = reply.get("lost").and_then(Json::as_array) {
+            let ended = reply.get("lostEnded").is_some();
             let lost = lost.iter().filter_map(|w| {
                 let (page, in_data, key, inside) = match w.as_array()?.as_slice() {
                     [page, in_data, key] => (page, in_data, key, None),
@@ -3260,6 +3261,7 @@ impl Worker {
                     page: usize::try_from(page.as_u64()?).ok()?,
                     in_data: in_data.as_bool()?,
                     key: key.as_str()?.to_string(),
+                    ended,
                 })
             });
             let lost: Vec<_> = lost.collect();

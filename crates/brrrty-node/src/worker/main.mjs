@@ -2543,7 +2543,10 @@ function tellWrites(reply, lost, onto) {
     const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true, earlier) : null;
     if (earlier.length) reply.changedLists = [...new Set([...(reply.changedLists ?? []), ...earlier])];
     if (wrote !== null) reply.wroteOnto = wrote;
-    if (lose !== null) reply.lost = lose;
+    if (lose !== null) {
+      reply.lost = lose;
+      if (lost.ended) reply.lostEnded = true;
+    }
     return reply;
   } catch {
     const { okText, rawText, ...failed } = reply;

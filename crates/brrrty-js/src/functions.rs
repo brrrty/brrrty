@@ -247,7 +247,7 @@ thread_local! {
 
 /// A key of a collection item that a config collection's callback wrote. When the callback fails,
 /// Brrrty takes none of its writes, so it doesn't have the value 11ty's item holds there.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LostWrite {
     /// The item's index among those the callback was given.
     pub page: usize,
@@ -257,6 +257,8 @@ pub struct LostWrite {
     /// The path, from the key's value, of each key inside it that was written, in the order their
     /// object lists them, when the rest of the value is as it was. Empty: the value isn't known.
     pub inside: Vec<Vec<String>>,
+    /// The callback ran to its end by itself, on all it asked for.
+    pub ended: bool,
 }
 
 thread_local! {

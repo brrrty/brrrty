@@ -1321,8 +1321,8 @@ struct Stopped {
     learning: std::collections::BTreeSet<String>,
     /// Those stopped whose writes aren't known yet.
     found: std::collections::BTreeSet<String>,
-    /// The keys each writes, and whether each is one of the page's `data`.
-    keys: std::collections::BTreeMap<String, std::collections::BTreeSet<(bool, String)>>,
+    /// What each wrote when it was run to its end.
+    wrote: std::collections::BTreeMap<String, Vec<brrrty_js::functions::LostWrite>>,
     /// The earlier collections whose lists each changes.
     lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
@@ -1347,7 +1347,7 @@ impl StoppedCallbacks {
     /// didn't set, and would set more in 11ty.
     pub fn any(&self) -> bool {
         let s = self.lock();
-        !s.found.is_empty() || !s.keys.is_empty()
+        !s.found.is_empty() || !s.wrote.is_empty()
     }
 
     /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
@@ -1361,25 +1361,42 @@ impl StoppedCallbacks {
         let mut s = self.lock();
         let lists = s.lists.entry(name.to_string()).or_default();
         lists.extend(changed.iter().cloned());
-        let keys = s.keys.entry(name.to_string()).or_default();
-        keys.extend(wrote.iter().map(|w| (w.in_data, w.key.clone())));
+        let known = s.wrote.entry(name.to_string()).or_default();
+        known.extend_from_slice(wrote);
     }
 
     /// Collection `name` was stopped, over so many `pages`: what it would have written, on each of
     /// them, as Brrrty can't tell which pages a list it doesn't have holds, or where.
-    pub fn stopped(&self, name: &str, pages: usize) -> Vec<brrrty_js::functions::LostWrite> {
+    ///
+    /// Not so for one that failed only after another was stopped, and `wrote` this itself. Where it
+    /// wrote no more when the stopped one ran on, and got to its end by itself then, that is all.
+    pub fn stopped(
+        &self,
+        name: &str,
+        pages: usize,
+        wrote: Option<&[brrrty_js::functions::LostWrite]>,
+    ) -> Vec<brrrty_js::functions::LostWrite> {
         let mut s = self.lock();
-        let Some(keys) = s.keys.get(name) else {
+        let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();
         };
+        if let Some(wrote) = wrote {
+            let wrote: std::collections::HashSet<_> = wrote.iter().collect();
+            if learned.iter().all(|w| w.ended && wrote.contains(w)) {
+                return Vec::new();
+            }
+        }
+        let keys: std::collections::BTreeSet<_> =
+            learned.iter().map(|w| (w.in_data, &w.key)).collect();
         let on = |page| {
             keys.iter()
                 .map(move |(in_data, key)| brrrty_js::functions::LostWrite {
                     page,
                     in_data: *in_data,
-                    key: key.clone(),
+                    key: (*key).clone(),
                     inside: Vec::new(),
+                    ended: false,
                 })
         };
         (0..pages).flat_map(on).collect()
@@ -1399,7 +1416,7 @@ impl StoppedCallbacks {
         if !learned.is_empty() {
             // One that wasn't called this time writes nothing.
             for name in learned {
-                s.keys.entry(name).or_default();
+                s.wrote.entry(name).or_default();
             }
             return true;
         }
