@@ -62,16 +62,11 @@ pub(crate) struct Orders {
 
 /// The orders to try. `None`: there are too many to say what can happen.
 pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
-    let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
-    for (i, set) in site.sets.iter().enumerate() {
-        sets.entry(*set).or_default().push(i);
-    }
-    let first = sets.remove(&SetOf::NoFiles).unwrap_or_default();
+    let (first, sets) = by_set(site);
     let placed = site
         .templates
         .iter()
         .all(|t| t.unplaced.is_none() && !t.waits(site.timing));
-    let sets: Vec<Vec<usize>> = sets.into_values().collect();
     if placed && sets.len() <= FEW {
         let orders = once_each(every_order(site, &first, &sets));
         if orders.len() <= MANY {
@@ -85,6 +80,35 @@ pub(crate) fn load_orders(site: &Site) -> Option<Orders> {
         orders: once_each(covering_orders(site, first, sets)?),
         every: false,
     })
+}
+
+/// Every order the templates `of` are added in among themselves, whatever the others do, or `None`
+/// when that can't be told: one of them reads the disk or has no known place, or there are too many
+/// sets to go through. The others may wait for the disk. They have loaded all they load by then, so
+/// they change nothing for a template that comes after them.
+pub(crate) fn orders_among(site: &Site, of: &[usize]) -> Option<Vec<Vec<usize>>> {
+    let placed = site.templates.iter().all(|t| t.unplaced.is_none())
+        && of.iter().all(|&t| !site.templates[t].waits(site.timing));
+    let (first, sets) = by_set(site);
+    if !placed || sets.len() > FEW {
+        return None;
+    }
+    let of: HashSet<usize> = of.iter().copied().collect();
+    let mut orders = every_order(site, &first, &sets);
+    for order in &mut orders {
+        order.retain(|t| of.contains(t));
+    }
+    Some(once_each(orders))
+}
+
+/// The templates that have no JavaScript data file, and each set that has.
+fn by_set(site: &Site) -> (Vec<usize>, Vec<Vec<usize>>) {
+    let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();
+    for (i, set) in site.sets.iter().enumerate() {
+        sets.entry(*set).or_default().push(i);
+    }
+    let first = sets.remove(&SetOf::NoFiles).unwrap_or_default();
+    (first, sets.into_values().collect())
 }
 
 fn once_each(mut orders: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
