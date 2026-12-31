@@ -2113,6 +2113,33 @@ fn a_result_is_written_when_the_pages_of_other_paginators_do_not_change_it() {
     }
 }
 
+/// A callback made later may write onto the pages the first one was given, and 11ty may also make it
+/// before that one. A result the write doesn't reach is taken; one that shows it is refused.
+#[test]
+fn a_result_beside_other_paginators_is_tried_with_what_a_later_callback_writes() {
+    if !has_node() {
+        return;
+    }
+    for (key, taken) in [("other", true), ("topic", false)] {
+        let config = format!(
+            "{TOPICS_AND_SORTED}\n  c.addCollection('written', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.{key} = 'w'; }}); return list; }});"
+        );
+        let topics = paginator("topics", "x", "");
+        let sorted = paginator("sorted", "x.data.title", "");
+        let written_by = paginator("written", "x.data.title", "");
+        let files = [
+            ("src/topics.njk", topics.as_str()),
+            ("src/sorted.njk", &sorted),
+            ("src/written.njk", &written_by),
+        ];
+        let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+        let out = text(&brrrty(&t, &["build"]));
+        assert_eq!(!out.contains(REFUSED), taken, "{key}: {out}");
+        let page = written(&t, "topics/t.txt");
+        assert_eq!(page.as_deref(), taken.then_some("t"), "{key}: {out}");
+    }
+}
+
 /// Where the paginator's page would be in the result, that changes with the order: whether Brrrty
 /// has the page by then (`topics` is made after `sorted.njk`) or not yet (`sorted` before
 /// `topics.njk`).

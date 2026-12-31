@@ -1212,20 +1212,23 @@ fn of_each(of: &[usize], keep: impl Fn(&usize) -> bool) -> Vec<usize> {
     templates
 }
 
-/// Whether two results of a callback are the same. The items in them are, when they are the same one:
-/// a deep look at each would go through all of its data.
-fn same_result(a: &Value, b: &Value) -> bool {
+/// Whether two results of a callback are the same. `page_of` tells which page an item is, by its
+/// [`object_id`](brrrty_js::traps::object_id): the same one may have been written onto since.
+fn same_result(a: &Value, b: &Value, page_of: &HashMap<usize, usize>) -> bool {
     match (a, b) {
         (Value::Array(a), Value::Array(b)) => {
-            Arc::ptr_eq(a, b)
-                || a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| same_result(a, b))
+            let mut both = a.iter().zip(b.iter());
+            Arc::ptr_eq(a, b) || a.len() == b.len() && both.all(|(a, b)| same_result(a, b, page_of))
         }
         (Value::Object(a), Value::Object(b)) => {
+            let page = |o| page_of.get(&brrrty_js::traps::object_id(o));
+            if let (Some(a), Some(b)) = (page(a), page(b)) {
+                return a == b;
+            }
+            let mut both = a.iter().zip(b.iter());
             Arc::ptr_eq(a, b)
                 || a.len() == b.len()
-                    && a.iter()
-                        .zip(b.iter())
-                        .all(|((k, a), (l, b))| k == l && same_result(a, b))
+                    && both.all(|((k, a), (l, b))| k == l && same_result(a, b, page_of))
         }
         (a, b) => a == b,
     }
@@ -2116,11 +2119,12 @@ pub(crate) fn build(
             if later.is_empty() {
                 return Some(true);
             }
-            // The callback was given the items as they were before a later one wrote onto them.
-            let as_they_were = writes.pages.is_empty()
-                && writes.lost_order.dates.pages.is_empty()
-                && writes.lost_order.tags.pages.is_empty();
-            if !as_they_were || later.iter().any(|e| !made.contains(e)) {
+            // The items have by now what later callbacks wrote onto them. 11ty may make those first
+            // too, so the result has to be the same with it. What a failed one wrote is withheld,
+            // but for the dates and tags that the lists go by.
+            let lost = &writes.lost_order;
+            let lists_known = lost.dates.pages.is_empty() && lost.tags.pages.is_empty();
+            if !lists_known || later.iter().any(|e| !made.contains(e)) {
                 return Some(false);
             }
             let known: HashSet<usize> = orders.templates()?.first()?.iter().copied().collect();
@@ -2144,7 +2148,16 @@ pub(crate) fn build(
             input.again = orders.of_some(&of);
             let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
             let again = (config.run)(&input).ok()?;
-            Some(same_result(&again.value, &value))
+            let versions = writes
+                .versions
+                .iter()
+                .flat_map(|(&i, v)| v.iter().map(move |v| (i, v)));
+            let items = added.iter().enumerate().map(|(i, p)| (i, &p.item));
+            let page_of: HashMap<usize, usize> = versions
+                .chain(items)
+                .filter_map(|(i, v)| Some((brrrty_js::traps::object_id(object(v)?), i)))
+                .collect();
+            Some(same_result(&again.value, &value, &page_of))
         };
         if settled() != Some(true) {
             stopped.found_to_follow_order(&key);
