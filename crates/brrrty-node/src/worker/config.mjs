@@ -2036,7 +2036,13 @@ function configRecorder() {
           // Looked at for each place it is in: an item's own property can't hold a link.
           if (!followable(value, at.data ? known : knownOwn, at.data)) throw new Error(`a callback put something in \`${at.data ? "data." : ""}${key}\` of a page that Brrrty can't follow, after it wrote it there`);
           let text = texts.get(value);
-          if (text === undefined) texts.set(value, (text = textOf(value)));
+          if (text === undefined) {
+            const before = S().refusedInCall;
+            texts.set(value, (text = textOf(value)));
+            // A try sends none of it, so what is old in it reaches no page, and the callback
+            // didn't read it here. (What a real call sends has to be up to date.)
+            if (trial) S().refusedInCall = before;
+          }
           if (text === was.text) continue;
           was.text = text;
           written.set(id, [at.i, at.data, key, value]);
