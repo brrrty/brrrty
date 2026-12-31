@@ -2629,7 +2629,7 @@ function wroteTo(targets) {
     if (id !== undefined) ids.add(id);
     else if (utilTypes.isDate(v) || forgotten.has(v)) other = true;
   }
-  const required = (ids.size > 0 || dates.size > 0) && dataModuleRequired();
+  const required = (ids.size > 0 || dates.size > 0 || other) && dataModuleRequired();
   return { ids: [...ids].sort((a, b) => a - b), dates: [...dates].sort((a, b) => a - b), other, required };
 }
 

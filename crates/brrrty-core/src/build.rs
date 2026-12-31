@@ -8024,8 +8024,9 @@ fn build_once(
                 let read = layout_drawn[i].as_ref().map_or(&[][..], |l| &l.reads);
                 read.iter().any(|&j| shown_in[j])
             };
-            let wrapped = !prepared[i].layouts().is_empty();
-            if !shown_in[i] && !(wrapped && (in_layouts(i) || shows(i, true))) {
+            // The page's transforms run in the render of its layouts, which a page without one has
+            // too.
+            if !shown_in[i] && !in_layouts(i) && !shows(i, true) {
                 continue;
             }
             let by = shown_of(call.by);
