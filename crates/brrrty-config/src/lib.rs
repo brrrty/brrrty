@@ -196,9 +196,8 @@ pub struct SiteConfig {
     /// `set_template_formats`, plus `add_template_formats`; `None` builds
     /// 11ty's defaults.
     pub template_formats: Option<Vec<String>>,
-    /// `template_formats` was set (by `set_template_formats` or a returned
-    /// `templateFormats`), not just added to.
-    pub template_formats_set: bool,
+    /// What set `template_formats`, when it was set and not just added to.
+    pub template_formats_from: brrrty_core::FormatsFrom,
     /// `add_template_formats` names, in order.
     pub added_template_formats: Vec<String>,
     /// `add_passthrough_copy` entries, in 11ty's order: one per source as
@@ -298,7 +297,7 @@ impl SiteConfig {
             nunjucks_autoescape: None,
             liquid_timezone_offset: None,
             date_time_zone: None,
-            template_formats_set: self.template_formats_set,
+            template_formats_from: self.template_formats_from,
             added_template_formats: self.added_template_formats.clone(),
             reads: self.reads.clone(),
             late_problems: self.late_problems.clone(),
@@ -488,7 +487,11 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
     let (dir, template_engines, returned_formats) = read_returned(returned, &mut problems)?;
     // 11ty: the `setTemplateFormats` call wins over the returned `templateFormats`;
     // `addTemplateFormats` adds to either.
-    let template_formats_set = state.template_formats.is_some() || returned_formats.is_some();
+    let template_formats_from = match (&state.template_formats, &returned_formats) {
+        (Some(_), _) => brrrty_core::FormatsFrom::Call,
+        (None, Some(_)) => brrrty_core::FormatsFrom::Returned,
+        (None, None) => brrrty_core::FormatsFrom::Unset,
+    };
     let added_template_formats = state.added_template_formats.clone();
     let template_formats = match state.template_formats.or(returned_formats) {
         Some(f) => Some(f),
@@ -564,7 +567,7 @@ fn evaluate(src: &str, clock: Clock, root: &Path) -> Result<SiteConfig, Vec<Prob
         dir,
         template_engines,
         template_formats,
-        template_formats_set,
+        template_formats_from,
         added_template_formats,
         passthrough: state
             .passthrough

@@ -145,6 +145,8 @@ pub(crate) struct Site<'l> {
     pub load: Option<Load<'l>>,
     /// The major version of `@11ty/eleventy-plugin-rss` the site installs.
     pub rss: Option<u64>,
+    /// The major version of `@11ty/eleventy` the site installs.
+    pub eleventy: Option<u64>,
     /// Port for `config.set_js_config("node")`: what the JS config runs is not a TODO.
     pub js: bool,
 }
@@ -3569,6 +3571,13 @@ impl<'o, 'l> Reader<'o, 'l> {
                 "port this to config.add_global_data",
                 format!("{DOCS}#the-config-object"),
             ),
+            // 11ty 3 reads the list before it runs the plugins, so a plugin's call changes
+            // nothing.
+            "setTemplateFormats"
+                if self.out.in_plugin && self.out.site.eleventy.is_none_or(|m| m >= 3) =>
+            {
+                true
+            }
             "setTemplateFormats" | "addTemplateFormats" => {
                 let formats = match args {
                     [one] => self
@@ -4809,6 +4818,7 @@ module.exports = function (eleventyConfig) {
         // Version 3's filters are ported.
         let site = Site {
             rss: Some(3),
+            eleventy: None,
             ..Site::default()
         };
         let p3 = port_site(src, "eleventy.config.mjs", site);
@@ -4871,6 +4881,7 @@ module.exports = function (eleventyConfig) {
             Site {
                 load: Some(&load),
                 rss: Some(3),
+                eleventy: None,
                 ..Site::default()
             },
         )
@@ -5363,6 +5374,7 @@ module.exports = function (eleventyConfig) {
             "eleventy.config.js",
             Site {
                 rss: Some(3),
+                eleventy: None,
                 ..Site::default()
             },
         );
@@ -5989,6 +6001,7 @@ module.exports = function (eleventyConfig) {
             Site {
                 load: Some(&load),
                 rss: Some(3),
+                eleventy: None,
                 js: true,
                 ..Site::default()
             },

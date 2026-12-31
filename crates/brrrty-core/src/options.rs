@@ -247,6 +247,19 @@ pub enum JsThis {
     Highlight,
 }
 
+/// What set the list of template formats. The JS config's `setTemplateFormats` call, which Rust
+/// only learns of once Node has run, goes between the two: a call beats any returned list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FormatsFrom {
+    /// Nothing: the defaults, plus what was added.
+    #[default]
+    Unset,
+    /// A returned `templateFormats`.
+    Returned,
+    /// `set_template_formats`.
+    Call,
+}
+
 /// What a config file (`brrrty.config.rhai`) set, besides the folders,
 /// which go in [`BuildOptions`] itself.
 #[derive(Debug, Clone, Default)]
@@ -333,8 +346,8 @@ pub struct ConfigOptions {
     /// `setDateTimeZone(zone)`: the IANA zone front matter date strings with no offset are read in
     /// (UTC when `None`).
     pub date_time_zone: Option<String>,
-    /// `template_formats` was set, not just added to.
-    pub template_formats_set: bool,
+    /// What set `template_formats`.
+    pub template_formats_from: FormatsFrom,
     /// `add_template_formats` names, in order.
     pub added_template_formats: Vec<String>,
     /// `addLayoutAlias` aliases: a layout name and the file it stands for,

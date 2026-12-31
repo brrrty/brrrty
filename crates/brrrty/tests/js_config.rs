@@ -18514,3 +18514,141 @@ fn a_falsy_language_override_of_locale_url_is_no_override() {
         );
     }
 }
+
+/// 11ty 3 reads `setTemplateFormats` once the config function returns, before it runs the
+/// plugins: a queued plugin's call changes nothing (brrrty/corpus `probes/formats-1196-set*`).
+/// 11ty 2 reads it after them.
+#[test]
+fn a_plugins_set_template_formats_counts_only_before_11ty_3() {
+    if !has_node() {
+        return;
+    }
+    let plugin = r#"module.exports = (c) => {
+  c.setTemplateFormats(["css", "html"]);
+  c.addExtension("css", { outputFileExtension: "css", compile: async (text) => async () => text.toUpperCase() });
+};"#;
+    let config = r#"module.exports = function (c) { c.addPlugin(require("css-plugin"), {}); return { dir: { input: "src" } }; };"#;
+    let mut files = vec![
+        (".eleventy.js", config),
+        ("node_modules/css-plugin/index.js", plugin),
+        ("src/a.md", "a"),
+        ("src/b.njk", "b"),
+        ("src/c.html", "c"),
+        ("src/x.css", "x"),
+    ];
+    let built = |t: &tempfile::TempDir| -> Vec<&str> {
+        ["a/index.html", "b/index.html", "c/index.html", "x.css"]
+            .into_iter()
+            .filter(|p| t.path().join("_site").join(p).exists())
+            .collect()
+    };
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(built(&t), ["a/index.html", "b/index.html", "c/index.html"]);
+
+    files.push(("node_modules/@11ty/eleventy/index.js", ""));
+    files.push((
+        "node_modules/@11ty/eleventy/package.json",
+        r#"{ "name": "@11ty/eleventy", "version": "2.0.1" }"#,
+    ));
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(built(&t), ["c/index.html", "x.css"]);
+}
+
+/// An `immediate` plugin runs inside the config function, so its call counts
+/// (brrrty/corpus `probes/formats-1222-immediate`).
+#[test]
+fn an_immediate_plugins_set_template_formats_counts() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) { c.addPlugin((p) => p.setTemplateFormats(["html"]), { immediate: true }); return { templateFormats: ["md"] }; };"#,
+            ),
+            ("a.md", "a"),
+            ("c.html", "c"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/c/index.html").exists());
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
+
+/// A call `brrrty init` leaves for Node beats the returned list it ported, as the call does in
+/// 11ty (brrrty/corpus `probes/formats-1222-computed`).
+#[test]
+fn a_set_call_left_for_node_beats_the_ported_returned_list() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.setTemplateFormats(["htm"].concat("l").join(""));
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "a"),
+        ("src/b.njk", "b"),
+        ("src/c.html", "c"),
+    ]);
+    let o = run(t.path(), "init", &["-y"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert!(out.join("c/index.html").exists(), "{}", text(&o));
+    assert!(!out.join("a/index.html").exists() && !out.join("b/index.html").exists());
+}
+
+/// 11ty 3 takes an empty string for no call, so the returned list is used
+/// (brrrty/corpus `probes/formats-1222-empty`).
+#[test]
+fn an_empty_set_template_formats_call_leaves_the_returned_list() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                ".eleventy.js",
+                r#"module.exports = function (c) { c.setTemplateFormats(""); return { templateFormats: ["md"] }; };"#,
+            ),
+            ("a.md", "a"),
+            ("c.html", "c"),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(t.path().join("_site/a/index.html").exists(), "{}", text(&o));
+    assert!(!t.path().join("_site/c/index.html").exists());
+}
+
+/// `brrrty init` reads a plugin of the site's own as the installed 11ty runs it.
+#[test]
+fn init_ports_a_plugins_set_template_formats_only_before_11ty_3() {
+    let config = "module.exports = function (c) {\n  c.addPlugin(function (p) { p.setTemplateFormats([\"html\"]); });\n  return { templateFormats: [\"md\"] };\n};\n";
+    for (range, ported) in [("^3.1.8", false), ("^2.0.1", true)] {
+        let package = format!("{{ \"devDependencies\": {{ \"@11ty/eleventy\": \"{range}\" }} }}");
+        let t = site(&[
+            (".eleventy.js", config),
+            ("package.json", &package),
+            ("a.md", "a"),
+        ]);
+        let o = run(t.path(), "init", &["-y"]);
+        assert!(o.status.success(), "{}", text(&o));
+        let rhai = fs::read_to_string(t.path().join("brrrty.config.rhai")).unwrap();
+        assert_eq!(
+            rhai.contains("set_template_formats"),
+            ported,
+            "{range}: {rhai}"
+        );
+    }
+}
