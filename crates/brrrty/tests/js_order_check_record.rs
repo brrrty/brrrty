@@ -960,6 +960,9 @@ module.exports = (c) => {
   c.addFilter('withTag', (l) => Object.assign(Promise.resolve(l.length), { tag: 'T' }));
   c.addFilter('cached', (l) => (memo.promise ??= Promise.resolve(l.length)));
   c.addFilter('later', async (l) => l.length);
+  c.addFilter('asyncTagged', async (l, k) => (memo[k] ??= l.filter((p) => p.data.rank > 0)));
+  c.addFilter('slowTagged', async (l, k) => { await wait(); return (memo[k] ??= l.filter((p) => p.data.rank > 0)); });
+  c.addFilter('fails', async () => { throw new Error('nobody waits'); });
   c.addFilter('plainLater', (l) => Promise.resolve(l.length));
   c.addFilter('slowRank', async (l) => { l.sort(rank); await wait(); return l; });
   c.addFilter('slowTitle', async (l) => { l.sort(title); await wait(); return l; });
@@ -1163,6 +1166,49 @@ fn an_edit_that_sorts_a_list_kept_for_js_templates_needs_the_check() {
     want[2] = "sorted";
     checks_and_shows(&s, &want);
     checks_and_shows(&s, &want);
+}
+
+/// The same, where the filter is `async` (#1564): the list is the one its promise gives, settled
+/// when the filter returns or after it has waited. Real 11ty 3.1.8: corpus run 52808674054.
+#[test]
+fn an_edit_that_sorts_a_list_an_async_filter_gives_js_templates_needs_the_check() {
+    if !has_node() {
+        return;
+    }
+    for filter in ["asyncTagged", "slowTagged"] {
+        let s = keeps_a_list(&[]);
+        let page = js_page(&format!("return (await this.{filter}(l, 'x')){JS_TITLES}"));
+        for i in [0, 1, 3, 4, 5, 6, 7] {
+            s.write(&format!("proj/src/q{i:02}.11ty.js"), &page);
+        }
+        s.write("proj/src/q02.md", "plain\n");
+        assert!(!s.skips(&[]));
+        // A filter that waits before it gives the list is only seen late: the check runs
+        // for its kept list even while that never changes.
+        assert_eq!(s.skips(&[]), filter == "asyncTagged", "{filter}");
+        s.write("proj/src/q02.md", "{% sortKept %}\n");
+        let shown = format!("{BY_TITLE},");
+        let mut want = [shown.as_str(); 8];
+        want[2] = "sorted";
+        checks_and_shows(&s, &want);
+        checks_and_shows(&s, &want);
+    }
+}
+
+/// A rejected promise that nothing waits for is left unhandled, though the list another one gives is
+/// noted: the build stops, as 11ty does.
+#[test]
+fn a_rejection_a_js_template_does_not_wait_for_stays_unhandled() {
+    if !has_node() {
+        return;
+    }
+    let s = keeps_a_list(&[]);
+    s.write(
+        "proj/src/q00.11ty.js",
+        &js_page("this.fails(); await new Promise((r) => setTimeout(r, 20)); return 'x';"),
+    );
+    let (ok, text) = s.run(&mut s.command(&["build"]));
+    assert!(!ok && text.contains("nobody waits"), "{text}");
 }
 
 /// The same, where the filter keeps the list the first page passed it: that page is handed its own
