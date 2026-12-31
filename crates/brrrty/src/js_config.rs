@@ -1753,7 +1753,9 @@ fn js_collection(
     #[allow(clippy::result_large_err)]
     let attempt = |call: &CallOf<'_>,
                    input: &brrrty_core::CollectionInput,
-                   was_stopped: &mut bool| {
+                   was_stopped: &mut bool,
+                   follows: &mut bool,
+                   ran_whole: &mut bool| {
         let only_the_list = |refused: Result<_, CollectionFailure>, lists| match refused {
             Err(CollectionFailure::Failed(p)) => Err(CollectionFailure::OnlyTheList(p, lists)),
             other => other,
@@ -1788,10 +1790,19 @@ fn js_collection(
                 return first;
             };
             return match call(input, Call::Trial(orders)) {
-                Ok(tried) if is_plain(&tried) => Ok(brrrty_core::CollectionOutput {
-                    tried: true,
-                    ..tried
-                }),
+                Ok(tried) if is_plain(&tried) => {
+                    *ran_whole = true;
+                    Ok(brrrty_core::CollectionOutput {
+                        tried: true,
+                        ..tried
+                    })
+                }
+                // It ran to its end each time, with nothing written.
+                Err(CollectionFailure::Failed(p)) if p.message.contains(FOLLOWS_ORDER) => {
+                    *follows = true;
+                    *ran_whole = true;
+                    first
+                }
                 _ => first,
             };
         };
@@ -1876,12 +1887,20 @@ fn js_collection(
                 changed_lists,
             });
         }
-        let mut was_stopped = false;
-        let result = attempt(&call, input, &mut was_stopped);
+        let (mut was_stopped, mut follows, mut ran_whole) = (false, false, false);
+        let result = attempt(&call, input, &mut was_stopped, &mut follows, &mut ran_whole);
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let mut lost = take_lost_writes();
         // A result that is taken carries the new order of each list itself.
         let mut changed_lists = take_changed_lists();
+        if let Some(s) = &stopped {
+            if follows {
+                s.refused_its_order(&of);
+            }
+            if ran_whole && lost.is_empty() && changed_lists.is_empty() {
+                s.wrote_nothing(&of);
+            }
+        }
         // The callback didn't get to all it writes, and 11ty runs all of it. After one that was
         // stopped, any failure may be for a key that one didn't set.
         if let Some(s) = stopped
@@ -1907,6 +1926,9 @@ fn js_collection(
     };
     std::sync::Arc::new(run)
 }
+
+/// What the worker's `inEveryOrder` says of a result that isn't the same in all of them.
+const FOLLOWS_ORDER: &str = "the result follows the order the pages were added in";
 
 /// Whether a trial gave one result for all its orders, and its callback did nothing else.
 fn is_plain(tried: &brrrty_core::CollectionOutput) -> bool {

@@ -299,7 +299,7 @@ pub(crate) struct Record {
     pub one_way: bool,
     /// It ran after a call sent with it changed a value the worker kept:
     /// what it gave isn't used, and a replay's won't be the same. Or its
-    /// reply says so itself (`itemTraps`, `readsKept`).
+    /// reply says so itself (`itemTraps`, `readsKept`, `remembers`).
     pub unchecked: bool,
     /// See [`Frame::images`].
     pub images: bool,
@@ -2265,10 +2265,11 @@ impl Worker {
                     // the page renders again, and a replay's worker, which
                     // has the content by then, gives another reply. One refused
                     // for reading what the config kept read a value that lacks
-                    // a refused change, and a replay has no such value.
+                    // a refused change, and a replay has no such value. One refused because it
+                    // remembers an answer has remembered another in a replay, and no page shows it.
                     unchecked: unchecked
                         || frame.as_ref().is_some_and(|f| {
-                            ["itemTraps", "readsKept"]
+                            ["itemTraps", "readsKept", "remembers"]
                                 .iter()
                                 .any(|key| f.head.get(key).is_some())
                         }),

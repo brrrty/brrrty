@@ -1333,6 +1333,8 @@ struct Stopped {
     lists: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// Those whose result follows the order the pages are added in, found once all pages were made.
     follow_order: std::collections::BTreeSet<String>,
+    /// Those that were run to their end when they were tried, and write nothing.
+    write_nothing: std::collections::BTreeSet<String>,
 }
 
 impl StoppedCallbacks {
@@ -1356,6 +1358,19 @@ impl StoppedCallbacks {
     pub fn any(&self) -> bool {
         let s = self.lock();
         !s.found.is_empty() || !s.wrote.is_empty()
+    }
+
+    /// A try ran collection `name` to its end, and it wrote nothing: no pass is needed to learn that.
+    /// Not after a callback that was stopped, as it may write where that one's keys are.
+    pub fn wrote_nothing(&self, name: &str) {
+        if !self.any() {
+            self.lock().write_nothing.insert(name.to_string());
+        }
+    }
+
+    /// Collection `name` follows the order: it isn't tried in a later pass.
+    pub fn refused_its_order(&self, name: &str) {
+        self.lock().follow_order.insert(name.to_string());
     }
 
     /// Collection `name`, called for what it writes, wrote these, and changed the lists of the
@@ -1387,7 +1402,11 @@ impl StoppedCallbacks {
         failed_after: bool,
     ) -> Vec<brrrty_js::functions::LostWrite> {
         use brrrty_js::functions::{Inside, LostWrite};
+        let any = self.any();
         let mut s = self.lock();
+        if !any && s.write_nothing.contains(name) {
+            return Vec::new();
+        }
         let Some(learned) = s.wrote.get(name) else {
             s.found.insert(name.to_string());
             return Vec::new();

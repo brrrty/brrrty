@@ -2301,6 +2301,25 @@ function configRecorder() {
       const usual = items.map((_, i) => i);
       const firstResult = await inOrder(usual);
       const first = copyOfResult(firstResult);
+      // A function that remembers its answer, by a key that is the same in every order, makes them all
+      // agree, and only the replay check of the whole build would find it. Given each page twice, the
+      // key is another one. A result that repeated pages don't change, but do when they come the other
+      // way round, follows the order. (Only where a list that follows it isn't of use: see `of_some`.)
+      if (orders.some((o) => o.length < items.length)) {
+        const gives = async (order) => {
+          try {
+            return sameCopy(first, copyOfResult(await inOrder(order)));
+          } catch {
+            return null;
+          }
+        };
+        const turned = [...usual].reverse();
+        if ((await gives([...turned, ...turned])) === false && (await gives([...usual, ...usual, ...usual]))) {
+          // What it remembers by now isn't what it would in a replay, which may not find this.
+          S().refusedInCall ??= FOLLOWS;
+          throw new Error(FOLLOWS);
+        }
+      }
       // The usual order again at the end: its result is the one that is kept.
       let result;
       let tried = 1;
@@ -2326,7 +2345,7 @@ function configRecorder() {
         // the callback also only lists pages, its result is all that follows the order: only a
         // page that reads the collection can show it.
         const keeps = onlyListsPages(fn, heldIn(items));
-        if (!keeps) throw new Error("the result follows the order the pages were added in");
+        if (!keeps) throw new Error(FOLLOWS);
         const at = new Map(items.map((item, i) => [item, i]));
         const lists = [];
         const byOrder = [];
