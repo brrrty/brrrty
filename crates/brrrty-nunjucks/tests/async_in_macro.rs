@@ -14,6 +14,7 @@ impl Loader for Files {
         match name {
             "inc" => Ok(("/inc".into(), "i{{ 1 | later }}j".into())),
             "outer" => Ok(("/outer".into(), "o{% include 'inc' %}".into())),
+            "back" => Ok(("/back".into(), "i{{ 1 | called_back }}j".into())),
             "plain" => Ok(("/plain".into(), "p".into())),
             "macro" => Ok((
                 "/macro".into(),
@@ -212,6 +213,24 @@ fn a_file_that_waits_in_a_synchronous_if_or_for_is_refused() {
         let err = render(tpl).expect_err(tpl);
         assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {err}");
         assert!(err.to_string().contains("`later`"), "{tpl}: {err}");
+    }
+}
+
+/// 11ty writes all of it when the filter calls back before it returns.
+#[test]
+fn a_callback_filter_in_such_a_file_is_refused_as_one_that_may_be_written() {
+    for tpl in [
+        "{% if true %}b{% include 'back' %}c{% endif %}",
+        "{% for i in [1, 2] %}b{% include 'back' %}c{% endfor %}",
+    ] {
+        let err = render(tpl).expect_err(tpl);
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{tpl}: {err}");
+        assert!(
+            err.message
+                .contains("`called_back`, which takes a callback, in a file or block"),
+            "{tpl}: {err}"
+        );
+        assert!(!err.message.contains("leaves it out"), "{tpl}: {err}");
     }
 }
 
