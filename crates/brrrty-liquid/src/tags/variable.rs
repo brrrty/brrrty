@@ -38,7 +38,11 @@ pub(super) fn increment(r: &mut Renderer<'_>, name: &str, step: f64, out: &mut S
         _ => 0.0,
     };
     let next = n + step;
-    r.ctx.env.insert(name.to_string(), Value::Number(next));
+    let counter = crate::Counter {
+        value: Value::Number(next),
+        tag: if step > 0.0 { "increment" } else { "decrement" },
+    };
+    r.ctx.env.insert(name.to_string(), counter);
     r.ctx.environments.take();
     let shown = if step > 0.0 { n } else { next };
     r.write(out, &ops::num(shown))

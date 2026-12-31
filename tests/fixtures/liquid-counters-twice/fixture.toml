@@ -1,0 +1,12 @@
+# 11ty stops at content that isn't there yet and renders that template again after every other, and
+# the counts go on from the first render: `a`, `b` and the first of `pages`. `late` reads the content
+# before it counts, which Brrrty doesn't tell apart. `shows` has the content of `a`. The pages of
+# `pages` after the one that stops render once. Built by 11ty 3.1.8.
+input = "."
+
+[refused]
+"a.liquid" = "a/index.html"
+"b.liquid" = "b/index.html"
+"late.liquid" = "late/index.html"
+"pages.liquid" = "pages/0/index.html"
+"shows.liquid" = "shows/index.html"

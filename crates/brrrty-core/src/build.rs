@@ -6615,6 +6615,8 @@ fn build_once(
         page_items.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = refused.iter().map(|r| !r);
+        page_entry.retain(|_| keep.next().unwrap_or(true));
     }
     if let Some(handlers) = &opts.config.js_content_map {
         // The build has failed already; what it still writes may lack the missing pages' URLs.
@@ -7015,8 +7017,14 @@ fn build_once(
     // One that doesn't may have code that 11ty highlights.
     let all_pages_render =
         !has_error(&report) && report.refused.is_empty() && layout_refusals.is_empty();
+    let surely_before = |a: usize, b: usize| match (&add_orders, &order_unknown.pages) {
+        (_, None) => page_template[a] < page_template[b],
+        (Some(orders), Some(_)) => orders.always_visited_before(page_entry[a], page_entry[b]),
+        (None, Some(_)) => false,
+    };
     let contents = content::render_all(
         content::With {
+            surely_before: &surely_before,
             pipeline: &pipeline,
             names: names.as_ref(),
             check: &check,

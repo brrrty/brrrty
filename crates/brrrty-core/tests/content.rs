@@ -605,3 +605,88 @@ fn a_missing_yaml_load_renders_again_only_the_pages_it_changes() {
     assert_eq!(calls["a"], 2, "{calls:?}");
     assert!(calls["b"] >= 2, "{calls:?}");
 }
+
+/// 11ty 3.1.8 stops `pages` at its second page, whose content to show isn't there yet, and renders
+/// all three again after the other templates: the first two count on from their first render (`1`),
+/// the third counts from 0.
+#[test]
+fn counting_in_a_page_11ty_renders_twice_is_refused_by_the_tag_and_counter() {
+    const LAST: &str = "{% for p in collections.t %}{% if p.url == '/z/' %}{{ p.templateContent }}{% endif %}{% endfor %}";
+    let t = site(&[
+        ("_includes/l.liquid", "<{{ content }}>"),
+        (
+            "a.liquid",
+            &format!(
+                "---\ndate: 2020-01-01\ntags: t\nlayout: l.liquid\n---\n{{% decrement left %}}:{LAST}"
+            ),
+        ),
+        (
+            "pages.liquid",
+            &format!(
+                "---\ndate: 2020-01-01\ntags: t\nlayout: l.liquid\nitems: [1, 2, 3]\npagination:\n  data: items\n  size: 1\npermalink: 'pages/{{{{ pagination.pageNumber }}}}/'\n---\n{{% increment n %}}:{{% if pagination.pageNumber == 1 %}}{LAST}{{% endif %}}"
+            ),
+        ),
+        (
+            "z.liquid",
+            "---\ndate: 2020-01-01\ntags: t\nlayout: l.liquid\n---\nZ",
+        ),
+    ]);
+    let root = t.path();
+    let r = run(root);
+    let messages: Vec<&str> = errors(&r).iter().map(|p| p.message.as_str()).collect();
+    assert_eq!(messages.len(), 3, "{messages:#?}");
+    assert_eq!(
+        messages[0],
+        "`{% decrement left %}` counts in a page that shows the content of other pages (`templateContent`): 11ty may render it twice, and the second time counts on from the first"
+    );
+    let first = "`{% increment n %}` counts in a page, and another page of its template shows the content of other pages (`templateContent`): 11ty may render it twice, and the second time counts on from the first (pagination page 0)";
+    assert!(messages.contains(&first), "{messages:#?}");
+    for p in errors(&r) {
+        assert_eq!(p.code, codes::DATA_UNSUPPORTED);
+        assert_eq!(
+            p.help.as_deref(),
+            Some(
+                "11ty builds this page; Brrrty can't match it yet. Count with `assign` and `plus` (`{% assign i = i | plus: 1 %}`) or `forloop.index0`, which start over in each render, or show that content in a layout: layouts render once, after every page's content."
+            )
+        );
+    }
+    assert!(!exists(root, "pages/1/index.html"));
+    assert_eq!(read(root, "pages/2/index.html"), "<0:>");
+    assert_eq!(read(root, "z/index.html"), "<Z>");
+}
+
+/// 11ty 3.1.8 builds the page with a counter named `page`, and fails the build with one named
+/// `layout`: it takes the number as the page's layout.
+#[test]
+fn a_counter_named_as_what_11ty_reads_is_refused_by_the_tag_and_counter() {
+    let t = site(&[
+        ("page.liquid", "{% increment page %}"),
+        ("layout.liquid", "{% increment n %}{% decrement layout %}"),
+        ("ok.liquid", "{% increment pages %}"),
+    ]);
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 2, "{:#?}", r.problems);
+    let p = error_for(&r, "src/page.liquid");
+    assert_eq!(
+        p.message,
+        "`{% increment page %}` writes its count to `page` in the page's data, which 11ty goes by after the render"
+    );
+    assert_eq!(
+        p.help.as_deref(),
+        Some(
+            "11ty builds this page; Brrrty can't follow that write yet. Give the counter another name, or count with `assign` and `plus` (`{% assign i = i | plus: 1 %}`)."
+        )
+    );
+    let p = error_for(&r, "src/layout.liquid");
+    assert_eq!(
+        p.message,
+        "`{% decrement layout %}` writes its count to `layout` in the page's data, which 11ty goes by after the render"
+    );
+    assert_eq!(
+        p.help.as_deref(),
+        Some(
+            "11ty stops the whole build here: it takes the number as the page's layout. Give the counter another name, or count with `assign` and `plus` (`{% assign i = i | plus: 1 %}`)."
+        )
+    );
+    assert_eq!(read(t.path(), "ok/index.html"), "0");
+}
