@@ -8913,11 +8913,17 @@ function eleventyInputPath(file) {
 // called on what 11ty gives it, without the filters.
 const UNSEEN = Symbol("unseen");
 
+// A function of the site's keeps state, so the pages render one at a time, in 11ty's order.
+const keepsState = process.env.BRRRTY_JS_KEEPS_STATE === "1";
+delete process.env.BRRRTY_JS_KEEPS_STATE;
+
 // `file`: for `renderFile`. 11ty 3 calls `compile` for each one, and 11ty 4 once per file. A `compile`
 // that keeps its result gives a cheap function from then on, where the first one makes the result
 // each time it runs (a site's CSS was minified for every page). One that keeps nothing (Sass, as in
 // 11ty's docs) costs the most itself. So `compile` runs again when the first render has ended and at
-// each power of two, and for every render once the code of the function it gives has changed.
+// each power of two, and for every render once the code of the function it gives has changed. A
+// `compile` that counts its calls gives the same code: the order check sees that, and where it has
+// found a function that keeps state, every render is 11ty's.
 function customInstance(ext, inputPath, content, layout = false, file = false) {
   noteRan(content, relFile(inputPath));
   const entry = customExtensions.get(String(ext).toLowerCase());
@@ -8931,7 +8937,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
   // Whether a render has ended, and whether `compile` has run since.
   let ended = false;
   let looked = false;
-  let keeps = false;
+  let keeps = keepsState;
   return {
     [UNSEEN]: true,
     get aliasedRender() {

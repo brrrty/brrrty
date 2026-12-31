@@ -1464,6 +1464,12 @@ impl Worker {
         } else {
             cmd.env_remove("BRRRTY_JS_TAG_WRITES");
         }
+        // The pages render one at a time, as a function of the site's keeps state.
+        if brrrty_js::serial::keeps_state(root) {
+            cmd.env("BRRRTY_JS_KEEPS_STATE", "1");
+        } else {
+            cmd.env_remove("BRRRTY_JS_KEEPS_STATE");
+        }
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
         }
