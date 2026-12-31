@@ -540,6 +540,8 @@ pub(crate) fn changes(
             without: RefCell::default(),
         }
     };
+    let in_a_module =
+        |twins: &Twins<'_>, at: usize| twins.js.contains_key(&at) || anew.all.contains(&at);
     let names_of = |v: &Value| match v {
         Value::Array(l) => traps::collections_of(l),
         // value-wildcard-ok: a collection is a list.
@@ -593,8 +595,7 @@ pub(crate) fn changes(
                 change.in_module |= w.required;
                 continue;
             };
-            change.in_module |=
-                w.required && (twins.js.contains_key(&at) || anew.all.contains(&at));
+            change.in_module |= w.required && in_a_module(&twins, at);
             // What a computed text wrote onto a page is told by its keys
             // (`brrrty_js::functions::WroteOnto`).
             let of_item =
@@ -663,6 +664,7 @@ pub(crate) fn changes(
                         continue;
                     }
                     if matches!(v, Value::Array(_)) {
+                        change.in_module |= w.required && in_a_module(&twins, at);
                         let group = groups
                             .entry((global.same.contains(&at), of_template))
                             .or_default();
