@@ -1246,23 +1246,26 @@ fn add_filters(
                 let this = filter_this(&eleventy);
                 let started = std::time::Instant::now();
                 let safe_args = fctx.safe.clone();
+                let seals = brrrty_js::functions::seals_maps(&n, all);
                 let _calling =
                     brrrty_js::functions::CallingGuard::enter(format!("the {what} `{n}`"));
                 let result = match vars_this {
                     Some(kind) => {
                         let call = |vars: Vars<'_>| {
                             brrrty_js::functions::with_safe_args(safe_args.clone(), || {
-                                caller.call(
-                                    h,
-                                    This::Nunjucks(&brrrty_js::functions::NunjucksThis {
-                                        base: &this,
-                                        guard,
-                                        vars,
-                                        kind,
-                                    }),
-                                    all,
-                                    settle,
-                                )
+                                brrrty_js::functions::with_sealed_maps(seals, || {
+                                    caller.call(
+                                        h,
+                                        This::Nunjucks(&brrrty_js::functions::NunjucksThis {
+                                            base: &this,
+                                            guard,
+                                            vars,
+                                            kind,
+                                        }),
+                                        all,
+                                        settle,
+                                    )
+                                })
                             })
                         };
                         // Most functions never read `this.ctx`: send the variables only to
@@ -1282,7 +1285,9 @@ fn add_filters(
                             },
                         }
                     }
-                    None => caller.call(h, This::Guarded(&this, guard), all, settle),
+                    None => brrrty_js::functions::with_sealed_maps(seals, || {
+                        caller.call(h, This::Guarded(&this, guard), all, settle)
+                    }),
                 };
                 stats.record(started.elapsed());
                 let safe = brrrty_js::functions::take_safe_result();

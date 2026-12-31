@@ -133,6 +133,20 @@ pub(crate) fn run(
     args: &[Val],
     scope: &Rc<Scope>,
 ) -> R<Val> {
+    let javascript = matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name);
+    // These move, keep or count items. Of 11ty's and its RSS plugin's, one reads the items'
+    // dates and the others their paths.
+    let items_as_they_are = javascript
+        || [
+            "getNewestCollectionItemDate",
+            "getCollectionItem",
+            "getPreviousCollectionItem",
+            "getNextCollectionItem",
+            "getCollectionItemIndex",
+        ]
+        .contains(&name)
+        || matches!(filter, Filter::Builtin(_))
+            && ["reverse", "first", "last", "slice", "batch", "random"].contains(&name);
     brrrty_js::functions::check_filter_args_live(
         name,
         args.iter().filter_map(|a| {
@@ -148,7 +162,8 @@ pub(crate) fn run(
         // Checked against nunjucks 3.2.4: an empty Map's `first`, `list`
         // and `join` give what `runtime.fromIterator` makes of it.
         &["first", "list", "join"],
-        matches!(filter, Filter::User(_)) && r.engine.js_filters.contains(name),
+        javascript,
+        items_as_they_are,
     );
     let asynchronous = matches!(filter, Filter::User(_)) && r.engine.async_calls.contains(name);
     // A macro or a `caller` is cut there, so no other item starts inside it.

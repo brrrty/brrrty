@@ -2645,6 +2645,9 @@ impl Worker {
                 {
                     let _ = write!(text, ",\"unit\":{unit}");
                 }
+                if context.sealed_maps {
+                    text.push_str(",\"sealedMaps\":true");
+                }
                 if context.remembers_date {
                     text.push_str(",\"remembersDate\":true");
                 }
