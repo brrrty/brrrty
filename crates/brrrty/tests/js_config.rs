@@ -17847,3 +17847,488 @@ fn a_later_plugins_filter_replaces_the_rss_plugins() {
         assert_eq!(out, want, "{page}");
     }
 }
+
+/// The collections of the getter fixtures (brrrty#967): `d1` returns `first`, `d2` sorts the
+/// list `g` by title, last first, and `d1.l` and `d2` are printed.
+fn built_over_a_getter(first: &str) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let g, n = 0;
+  c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ n = 5; g.sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); return g.slice(0, 1); }});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    build_with(
+        &[
+            ("eleventy.config.js", &config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
+            (
+                "src/getter.njk",
+                "---\npermalink: /getter.txt\n---\nd1={{ collections.d1.l | t }} d2={{ collections.d2 | t }}",
+            ),
+            (
+                "src/first.njk",
+                "---\npermalink: /first.txt\n---\n{{ collections.d1.l | t }} {{ collections.d1.first }}",
+            ),
+        ],
+        &[],
+    )
+}
+
+/// Expected from 11ty 3.1.8 (probe `coll-sort-shared-edges`): a list behind a getter in a
+/// collection's result is the same list, so a later sort in place shows through it.
+#[test]
+fn js_collection_in_place_sort_shows_through_a_getter() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get l() { return g; } }",
+        "{ get l() { return g; }, x: 1 }",
+        "({ get l() { return ({ get l() { return g; } }).l; } })",
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+            "d1=DCBA d2=D",
+            "{first}"
+        );
+    }
+}
+
+/// 11ty runs a getter when a page reads it, after every callback, so it shows what a later one
+/// changed. Expected from 11ty 3.1.8 (probe `coll-getter-later-callback`).
+#[test]
+fn js_collection_getter_changed_by_a_later_callback_shows_the_new_value() {
+    if !has_node() {
+        return;
+    }
+    for (first, want) in [
+        (
+            "{ l: g, get first() { return g[0].data.title; } }",
+            "DCBA D",
+        ),
+        ("{ get l() { return g.slice(); } }", "DCBA "),
+        ("{ get l() { return g.filter(() => true); } }", "DCBA "),
+        (
+            "{ l: [], get first() { return new Date(g[0].date).toISOString().slice(0, 10); } }",
+            " 2024-01-04",
+        ),
+        ("{ l: [], get first() { return n; } }", " 5"),
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+            want,
+            "{first}"
+        );
+    }
+}
+
+/// A list a getter gives only after a later callback is watched from then on: a third callback
+/// that sorts it changes what the page shows too.
+#[test]
+fn js_collection_list_a_getter_gives_later_is_followed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  let g = [];
+  c.addCollection("d1", () => ({ get l() { return g; } }));
+  c.addCollection("d2", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return []; });
+  c.addCollection("d3", () => { g.reverse(); return []; });
+  c.addCollection("d4", () => []);
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            (
+                "src/getter.njk",
+                "---\npermalink: /getter.txt\n---\n{{ collections.d1.l | t }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+        "BA"
+    );
+}
+
+/// Time that passes is no change by a callback: a getter that reads the clock is compared at one
+/// time, so it costs no page (11ty 3.1.8 writes `ABCD`), and what else changes under it is seen.
+#[test]
+fn js_collection_getter_that_reads_the_clock_is_compared_at_one_time() {
+    if !has_node() {
+        return;
+    }
+    for (first, want) in [
+        (
+            "{ l: g.slice(), get now() { return Date.now(); } }",
+            "ABCD ",
+        ),
+        // It takes a few milliseconds, so two reads one after the other are at other times.
+        (
+            "{ l: g.slice(), get now() { const at = Date.now(); for (let i = 0; i < 2e7; i++); return at; } }",
+            "ABCD ",
+        ),
+        (
+            "{ l: [], get first() { return new Date().getFullYear() > 2000 ? n : -1; } }",
+            " 5",
+        ),
+        (
+            "{ get l() { return g.filter((p) => p.date < Date.now()); } }",
+            "DCBA ",
+        ),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  let g, n = 0;
+  c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{
+    n = 5;
+    g.reverse();
+    for (const end = Date.now() + 5; Date.now() < end; );
+    return [];
+  }});
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                ("src/p/C.md", &dated("C", "2024-01-03")),
+                ("src/p/D.md", &dated("D", "2024-01-04")),
+                (
+                    "src/first.njk",
+                    "---\npermalink: /first.txt\n---\n{{ collections.d1.l | t }} {{ collections.d1.first }}",
+                ),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+            want,
+            "{first}"
+        );
+    }
+}
+
+/// A callback Brrrty tries in several orders (`getAll()` beside a `.11ty.js` page) can't carry what
+/// it changed under a getter, so it is refused rather than leave the old value on the page. One
+/// that changes nothing builds, after a callback that did too.
+#[test]
+fn js_collection_getter_changed_by_a_callback_tried_in_orders_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let build = |d3: &str| {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  let n = 0;
+  c.addCollection("d1", () => ({{ get first() {{ return n; }} }}));
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", (col) => {{ {d3} return col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date); }});
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+        );
+        build_with(
+            &[
+                ("eleventy.config.js", &config),
+                ("src/p/A.md", &dated("A", "2024-01-01")),
+                ("src/p/B.md", &dated("B", "2024-01-02")),
+                (
+                    "src/x.11ty.js",
+                    "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+                ),
+                (
+                    "src/first.njk",
+                    "---\npermalink: /first.txt\n---\n{{ collections.d1.first }} {{ collections.d3 | length }}",
+                ),
+            ],
+            &[],
+        )
+    };
+    let (t, o) = build("");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/first.txt")).unwrap(),
+        "5 2"
+    );
+    let (t, o) = build("n = 6;");
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("a getter in collection `d1`"), "{out}");
+    assert!(!t.path().join("_site/first.txt").exists(), "{out}");
+}
+
+/// A getter that gives the same after the later callback, as a new value each time it is read
+/// too, builds.
+#[test]
+fn js_collection_getter_a_later_callback_leaves_alone_builds() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get l() { return [...g].sort((x, y) => (x.data.title < y.data.title ? 1 : -1)); } }",
+        "{ l: g, get n() { return { at: new Date(0), size: g.length, items: [g.length] }; } }",
+    ] {
+        let (t, o) = built_over_a_getter(first);
+        assert!(o.status.success(), "{first}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/getter.txt")).unwrap(),
+            "d1=DCBA d2=D",
+            "{first}"
+        );
+    }
+}
+
+/// Builds `src/p/A.md` to `D.md` and one page `/out.txt` that prints `body`, with the collections
+/// that `calls` adds.
+fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
+    let config = format!(
+        r#"module.exports = (c) => {{
+  let g, n = 0;
+  const desc = (l) => l.sort((x, y) => (x.data.title < y.data.title ? 1 : -1));
+  {calls}
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let page = format!("---\npermalink: /out.txt\n---\n{body}");
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", &config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            ("src/p/C.md", &dated("C", "2024-01-03")),
+            ("src/p/D.md", &dated("D", "2024-01-04")),
+            ("src/out.njk", &page),
+        ],
+        &[],
+    );
+    (
+        fs::read_to_string(t.path().join("_site/out.txt")).ok(),
+        text(&o),
+    )
+}
+
+/// What Brrrty reads of a getter must not show on a page: one that reorders its list each time it
+/// is read leaves the list as 11ty has it, for the collection itself and for later ones. Expected
+/// from 11ty 3.1.8 (probe `coll-getter-reads`).
+#[test]
+fn js_collection_getter_that_reorders_its_list_leaves_no_trace_of_brrrtys_reads() {
+    if !has_node() {
+        return;
+    }
+    let posts = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get newest() { return g.reverse(); } }; });
+  c.addCollection("d2", () => g.slice(0, 1));"#;
+    let only = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { get newest() { return g.reverse(); } }; });
+  c.addCollection("d2", () => []);
+  c.addCollection("d3", () => g.slice());"#;
+    for (calls, body, want) in [
+        (posts, "{{ collections.d1.posts | t }}", "ABCD"),
+        (
+            posts,
+            "{{ collections.d1.posts | t }}{{ collections.d1.newest | t }}{{ collections.d1.posts | t }}",
+            "ABCDABCDABCD",
+        ),
+        (only, "{{ collections.d3 | t }}", "ABCD"),
+    ] {
+        let (page, out) = built_with_getters(calls, body);
+        assert_eq!(page.as_deref(), Some(want), "{body}: {out}");
+    }
+}
+
+/// One that moves its list on at each read gives each page something else, by how often pages read
+/// it. The collection is refused, and a later one that has the list gets it as 11ty does.
+#[test]
+fn js_collection_getter_that_moves_its_list_on_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get next() { g.push(g.shift()); return g; } }; });
+  c.addCollection("d2", () => []);
+  c.addCollection("d3", () => g.slice());"#;
+    let (page, out) = built_with_getters(calls, "{{ collections.d3 | t }}");
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
+    let (page, out) = built_with_getters(calls, "{{ collections.d1.posts | t }}");
+    assert_eq!(page, None, "{out}");
+    assert!(
+        out.contains("collection `d1`") && out.contains("reorders a list"),
+        "{out}"
+    );
+}
+
+/// A getter that starts to move a list on after a later callback is refused then, and the
+/// collections after that are made as ever.
+#[test]
+fn js_collection_getter_that_starts_to_move_a_list_is_refused_then() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get next() { if (n) g.push(g.shift()); return g; } }; });
+  c.addCollection("d2", () => { n = 5; return []; });
+  c.addCollection("d3", () => g.slice());"#;
+    let (page, out) = built_with_getters(calls, "{{ collections.d3 | t }}");
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
+    let (page, out) = built_with_getters(calls, "{{ collections.d1.posts | t }}");
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+}
+
+/// What a getter gives is sent again whatever kind of value it is: there is none the encoder takes
+/// and the watcher can't compare. Expected from 11ty 3.1.8 (probe `coll-getter-reads`).
+#[test]
+fn js_collection_getter_that_gives_a_map_shows_a_later_sort() {
+    if !has_node() {
+        return;
+    }
+    for (first, body) in [
+        (
+            "{ get m() { return new Map(g.map((p) => [p.data.title, 1])); } }",
+            "{% for k, v in collections.d1.m %}{{ k }}{% endfor %}",
+        ),
+        (
+            "{ in: { get m() { return [new Map(g.map((p) => [p.data.title, 1]))]; } } }",
+            "{% for k, v in collections.d1.in.m[0] %}{{ k }}{% endfor %}",
+        ),
+        (
+            "{ get s() { return { toString: undefined, all: g.map((p) => p.data.title).join('') }; } }",
+            "{{ collections.d1.s.all }}",
+        ),
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ desc(g); return []; }});"#
+        );
+        let (page, out) = built_with_getters(&calls, body);
+        assert_eq!(page.as_deref(), Some("DCBA"), "{first}: {out}");
+    }
+}
+
+/// The same for a callback that then fails, which has no result to send a `Map` again with.
+#[test]
+fn js_collection_map_a_getter_gives_is_not_shown_as_it_was_after_a_failure() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { get m() { return new Map([[n, 1]]); } }; });
+  c.addCollection("d2", () => { n = 5; throw new Error("no"); });"#;
+    let (page, out) = built_with_getters(
+        calls,
+        "{% for k, v in collections.d1.m %}{{ k }}{% endfor %}",
+    );
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+}
+
+/// A collection Brrrty can't take for what its getter gives costs no later collection, though its
+/// result would be sent again with theirs.
+#[test]
+fn js_collection_getter_that_is_refused_costs_no_later_collection() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get v() { return new Set([n]); } }",
+        "{ get v() { return Math.random(); } }",
+        "{ get v() { return null.x; } }",
+        "{ get v() { return g.reverse(); } }",
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", () => g.slice());"#
+        );
+        let (page, out) = built_with_getters(&calls, "{{ collections.d3 | t }}");
+        assert_eq!(page.as_deref(), Some("ABCD"), "{first}: {out}");
+        assert!(out.contains("collection `d1` failed"), "{first}: {out}");
+        assert!(!out.contains("collection `d2`"), "{first}: {out}");
+        assert!(!out.contains("collection `d3`"), "{first}: {out}");
+    }
+}
+
+/// One that Brrrty takes at first and can't after a later callback isn't shown as it was, and the
+/// collections after that are made as ever.
+#[test]
+fn js_collection_getter_that_is_refused_later_is_not_shown_as_it_was() {
+    if !has_node() {
+        return;
+    }
+    for first in [
+        "{ get v() { return n ? new Set([n]) : 1; } }",
+        "{ get v() { return n ? null.x : 1; } }",
+    ] {
+        let calls = format!(
+            r#"c.addCollection("d1", (col) => {{ g = col.getFilteredByGlob("src/p/*.md"); return {first}; }});
+  c.addCollection("d2", () => {{ n = 5; return []; }});
+  c.addCollection("d3", () => g.slice());"#
+        );
+        let (page, out) = built_with_getters(&calls, "{{ collections.d3 | t }}");
+        assert_eq!(page.as_deref(), Some("ABCD"), "{first}: {out}");
+        let (page, out) = built_with_getters(&calls, "{{ collections.d1.v }}");
+        assert_eq!(page, None, "{first}: {out}");
+        assert!(out.contains("collection `d1`"), "{first}: {out}");
+    }
+}
+
+/// Brrrty tries a callback that lists pages with `getAll()` in several orders and compares the
+/// results: reading a getter for that leaves no trace either.
+#[test]
+fn js_collection_getter_that_reorders_its_list_is_compared_with_no_trace() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("d1", (col) => {
+    const g = col.getAll().filter((p) => p.data.title).sort((x, y) => x.date - y.date);
+    return { posts: g, get newest() { return g.reverse(); } };
+  });
+  c.addFilter("t", (l) => l.map((p) => p.data.title).join(""));
+  return { dir: { input: "src" } };
+};
+"#;
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/p/A.md", &dated("A", "2024-01-01")),
+            ("src/p/B.md", &dated("B", "2024-01-02")),
+            (
+                "src/x.11ty.js",
+                "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n",
+            ),
+            (
+                "src/out.njk",
+                "---\npermalink: /out.txt\n---\n{{ collections.d1.posts | t }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/out.txt")).unwrap(),
+        "AB"
+    );
+}
