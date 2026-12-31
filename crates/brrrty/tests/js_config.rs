@@ -13000,6 +13000,37 @@ fn syntaxhighlight_library_refuses_grammars_another_page_changes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// `{% raw %}` right after a fence's language writes nothing, so the language is the word before
+/// it (or none), not one a template picks: the pages build unless that word is a language that
+/// changes a grammar. Brrrty's own highlighter and the site's markdown-it are checked alike.
+#[test]
+fn syntaxhighlight_reads_a_fence_language_before_a_raw_tag() {
+    if !has_node() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for config in [HIGHLIGHT_4_CONFIG, HIGHLIGHT_LIBRARY_CONFIG] {
+        let library = config == HIGHLIGHT_LIBRARY_CONFIG;
+        for (info, refused) in [
+            ("html{% raw %}", false),
+            ("{% raw %}", false),
+            ("{%raw %}", false),
+            ("regex{% raw %}", true),
+        ] {
+            let other = format!("```{info}\n<b>{{{{ x }}}}</b>\n```\n{{% endraw %}}\n");
+            let files = [("src/a.md", "```js\nlet a;\n```\n"), ("src/b.md", &other)];
+            let (_t, o) = build_highlight("4.2.0", config, &files);
+            let out = text(&o);
+            let named = out.contains("changes Prism's `javascript` grammar")
+                && out.contains("names the language `regex`");
+            if o.status.success() == refused || named != refused {
+                wrong.push(format!("library {library}, {info:?}:\n{out}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// A library that highlights `diff` code no fence names (a container plugin, say) is refused
 /// too: the check on page order can't see it.
 #[test]

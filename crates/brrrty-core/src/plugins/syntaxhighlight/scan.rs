@@ -1057,6 +1057,50 @@ mod tests {
         );
     }
 
+    /// The tags of a raw block write nothing, so a fence's language is what is around them. A tag
+    /// that takes the line break after it joins the next line to the word: any language.
+    #[test]
+    fn raw_tags_in_a_fence_s_info_string_are_not_part_of_its_language() {
+        let words = |info: &str| -> Vec<String> {
+            let found = fences(&format!("```{info}\nregex\n"));
+            found.into_iter().map(|(_, l)| l).collect()
+        };
+        for (info, language) in [
+            ("html{% raw %}", "html"),
+            ("html{%raw%}", "html"),
+            ("html {% raw %}", "html"),
+            ("html{%- raw %}", "html"),
+            ("regex{% raw %}", "regex"),
+            ("{% raw %}regex", "regex"),
+            ("{% raw %} regex", "regex"),
+            ("reg{% raw -%} ex", "regex"),
+            ("reg {%- raw %}ex", "regex"),
+            ("js/1{% verbatim %}", "js/1"),
+            ("js{% raw %}{% endraw %}", "js"),
+            ("html {% raw -%}", "html"),
+        ] {
+            assert_eq!(words(info), [language], "{info}");
+        }
+        for info in ["{% raw %}", "{%raw %}", " {% raw %}", "{% endraw %}"] {
+            assert!(words(info).is_empty(), "{info}");
+        }
+        for info in [
+            "{%- raw -%}",
+            "html{% raw -%}",
+            "html {%- raw -%}",
+            "html{% raw",
+            "{% if x %}js{% endif %}",
+            "{% raw %}{% endraw %}{{ lang }}",
+            "{%}",
+        ] {
+            let any = |l: &String| {
+                changes(l, DiffPlugin::Always, grammars())
+                    .is_some_and(|k| k.iter().any(|k| k == "javascript"))
+            };
+            assert!(words(info).iter().any(any), "{info}");
+        }
+    }
+
     #[test]
     fn nunjucks_arguments_other_than_one_string_could_be_any_language() {
         let text = "{% highlight \"regex 1\" %}\n{% highlight lang %}\n{%- highlight \"js\" ~ x -%}\n{% highlight'css' -%}\n{% highlight\n";
