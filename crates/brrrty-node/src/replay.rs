@@ -50,8 +50,9 @@
 //! one of them.
 //! That is also how it is known what a function finds under a key that another
 //! page's function sets: `""` until that one is done. The build takes it that none
-//! is, and a start in which one was, or may be in another order, is a
-//! [`Failure::Late`]: the build is made again, and refuses such a read by name.
+//! is. A start hands over the value of one that is, and where the function then
+//! gives something else, or the value can't be told, that is a [`Failure::Late`]:
+//! the build is made again, and refuses such a read by name.
 //!
 //! A definition that changes a collection item the workers had (its `$as`)
 //! waits for its moment: 11ty makes such a change between two phases (the
@@ -157,6 +158,8 @@ pub(crate) struct Calls {
     pub starts: Option<Arc<Vec<Vec<usize>>>>,
     /// See [`brrrty_js::runtime::JsRuntime::starts_again`].
     pub starts_again: Option<Arc<Vec<Vec<usize>>>>,
+    /// See [`brrrty_js::runtime::JsRuntime::computed_read_late`].
+    pub read_late: bool,
     /// The last of `records` aren't made yet.
     pub planned: Option<Arc<Planned>>,
     /// What to compare once every call is made.
@@ -238,8 +241,9 @@ pub(crate) enum Failure {
     /// A reply differed: why, for the build's problem, and the first run's
     /// handle of the function called, when it was a call, to name it.
     Differs(String, Option<u64>),
-    /// A computed function read another page's key once that page's function was done, or in the
-    /// very step it was: the build gave it `""` (see [`brrrty_js::traps::LateReads::Steps`]).
+    /// A computed function read another page's key once that page's function was done, and gives
+    /// something else than in the build, which gave it `""`; or a page's first function did in the
+    /// very step the other was done in (see [`brrrty_js::traps::LateReads::Steps`]).
     Late,
     /// A replay's Node couldn't run.
     Runtime(RuntimeFailure),
@@ -710,7 +714,8 @@ fn work_with(
 /// build got.
 ///
 /// A call may take long, so the orders share the pages out ([`share`]): together they make each
-/// page's calls about once more, however many they are.
+/// page's calls about once more, however many they are. Not where one looks at what the others gave
+/// by then: that takes them all.
 fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option<usize> {
     let (starts, again) = (calls.starts.as_deref()?, calls.starts_again.as_deref()?);
     if !calls.plain() {
@@ -721,11 +726,11 @@ fn starts_again(w: &mut Worker, calls: &Calls, cancelled: &AtomicBool) -> Option
     let order = order_of(calls, &units, false);
     let again = &again[..again.len().min(MOST_STARTS)];
     for (n, pages) in again.iter().enumerate() {
-        let some = share(pages, n, again.len());
+        let some = (!calls.read_late).then(|| share(pages, n, again.len()));
         let Together {
             before,
             calls: at_once,
-        } = Together::of(calls, &units, &order, starts.len() + n, Some(&some));
+        } = Together::of(calls, &units, &order, starts.len() + n, some.as_ref());
         let mut steps: Vec<Step> = before.into_iter().map(Step::Call).collect();
         steps.push(Step::Together(at_once));
         if ahead(w, calls, &steps, &mut Vec::new(), cancelled).is_err() {
@@ -1161,6 +1166,7 @@ impl<'a> AtOnce<'a> {
         let gave = [
             r#"{"ok":"#,
             r#"{"waits":true,"ok":"#,
+            r#"{"readLate":true,"ok":"#,
             r#"{"waits":true,"readLate":true,"ok":"#,
         ];
         if r.body.is(got) && !r.made && gave.iter().any(|ok| got.starts_with(ok)) {
@@ -1180,6 +1186,10 @@ impl<'a> AtOnce<'a> {
             return Err(Failure::Late);
         }
         if !r.unchecked && !same(&first, &got_now) {
+            // It had `""` in the build, and here what the other page's function gave.
+            if parse(got).get("readLate").is_some() {
+                return Err(Failure::Late);
+            }
             return Err(Failure::Differs(
                 difference(r, got),
                 r.handle.map(u64::from),
@@ -1388,6 +1398,7 @@ impl Calls {
             serial: self.serial,
             starts: self.starts.clone(),
             starts_again: self.starts_again.clone(),
+            read_late: self.read_late,
             planned: None,
             noted: None,
         }
