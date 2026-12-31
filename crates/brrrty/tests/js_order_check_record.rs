@@ -1480,6 +1480,30 @@ module.exports = (c) => {
     assert_eq!(page.trim(), "<p>flipped ba ba</p>");
 }
 
+/// The build may learn that it has to start again while a call still waits in Node, from a request
+/// that isn't a call of its own: here the one that asks whether `up` is pure, which `q01` comes to
+/// after a long loop. The waiting call, which then finds Node gone, doesn't turn the restart into a
+/// crash.
+#[test]
+fn a_restart_learned_while_another_call_waits_is_no_crash() {
+    if !has_node() {
+        return;
+    }
+    let config = "const memo = { n: 0 };
+module.exports = (c) => {
+  c.addShortcode('slow', async () => { await new Promise((r) => setTimeout(r, 3000)); memo.n++; return 'slow'; });
+  c.addFilter('up', (s) => s.toUpperCase());
+  return { dir: { input: 'src' }, markdownTemplateEngine: 'njk' };
+};
+";
+    let late = "{% for i in range(0, 200000) %}{% endfor %}{{ 'a' | up }}\n";
+    let s = keeps_a_list(&["plain\n", late]);
+    s.write("proj/eleventy.config.js", config);
+    assert!(!s.skips(&[]));
+    s.write("proj/src/q00.md", "{% slow %}\n");
+    checks_and_shows(&s, &["slow", "A"]);
+}
+
 /// One page is given a kept list by a filter, another page sorts the list, and only then does the
 /// first page's next filter take it: it is put back in the order the page left it in. Loops that are
 /// given it after that show that order too, and 11ty's show the sorted one.
