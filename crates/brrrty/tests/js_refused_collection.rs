@@ -2140,6 +2140,34 @@ fn a_result_beside_other_paginators_is_tried_with_what_a_later_callback_writes()
     }
 }
 
+/// What the later callback writes may be links to other pages, and the pages of a paginator are left
+/// out of some of the tries. The link to such a page is still the one that was written: no try has
+/// changed it.
+#[test]
+fn a_result_is_tried_without_pages_that_a_later_callback_linked_to() {
+    if !has_node() {
+        return;
+    }
+    let config = format!(
+        "{TOPICS_AND_SORTED}\n  c.addCollection('written', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = {{ pages: api.getFilteredByGlob('src/*.njk') }}; }}); return list; }});"
+    );
+    let topics = paginator("topics", "x", "");
+    let sorted = paginator("sorted", "x.data.title", "");
+    let written_by = paginator("written", "x.data.title", "");
+    let files = [
+        ("src/topics.njk", topics.as_str()),
+        ("src/sorted.njk", &sorted),
+        ("src/written.njk", &written_by),
+    ];
+    let t = beside_javascript(&config, "permalink: '/x.txt'", &files);
+    let build = brrrty(&t, &["build"]);
+    let out = text(&build);
+    assert!(build.status.success(), "{out}");
+    for (file, body) in [("topics/t.txt", "t"), ("sorted/A.txt", "A")] {
+        assert_eq!(written(&t, file).as_deref(), Some(body), "{file}: {out}");
+    }
+}
+
 /// A function that remembers its first answer gives that for every order Brrrty tries, so they all
 /// agree. The replay check tells, and only that collection is refused, not the whole build.
 #[test]
