@@ -24,7 +24,7 @@ impl Loader for Files {
             )),
             "waits_first" => Ok((
                 "/waits_first".into(),
-                "{{ 1 | later }}{% macro p() %}{% endmacro %}".into(),
+                "{{ 1 | later }}{% macro p() %}P{% endmacro %}{% macro calls(f) %}{{ f() }}{% endmacro %}{% macro looks() %}{{ far() }}{% endmacro %}".into(),
             )),
             "reads" => Ok(("/reads".into(), "{{ y }}".into())),
             "macros" => Ok((
@@ -291,7 +291,11 @@ fn a_change_a_cut_off_part_makes_is_refused() {
         format!("{p}{{% import 'macros' as ns %}}") + &m(&format!("{call}{{{{ ns.calls(p) }}}}")),
         "{% macro w(x=arr.push(1)) %}{% endmacro %}".to_string() + &m(&format!("{call}{{{{ w() }}}}")),
         // One from a file that waits, which gives its names in the rest.
-        m("{% from 'waits_first' import p %}{{ p() }}"),
+        p.to_string() + &m("{% from 'waits_first' import calls %}{{ calls(p) }}"),
+        p.to_string() + &m("{% import 'waits_first' as w %}{{ w.calls(p) }}"),
+        m("{% from 'waits_first' import looks %}{{ looks() }}"),
+        p.to_string() + &m("{% from 'waits_first' import p as g %}{% set g = p %}{{ g() }}"),
+        m("{% for i in [1, 2] %}{% from 'waits_first' import p %}{{ p() }}{% endfor %}"),
         m(&format!("{call}{{% block b %}}{push}{{% endblock %}}")),
         "{% set c = cycler(1, 2) %}{% macro m() %}{{ 'x' | later }}{{ c.next() }}{% endmacro %}{{ m() }}"
             .to_string(),
@@ -366,6 +370,8 @@ fn a_cut_off_part_that_changes_nothing_outside_is_still_cut() {
         "{% import 'macros' as ns %}{{ 'x' | later }}{{ arr.length }}",
         "{% set y = 1 %}{{ 'x' | later }}{{ y }}",
         // Functions that can be read.
+        "{% from 'waits_first' import p %}{{ p() }}",
+        "{% import 'waits_first' as w %}{{ w.p() }}",
         "{{ 'x' | later }}{{ b.box('t') }}{{ ok(arr) }}",
         "{{ 'x' | later }}{% call b.box('t') %}{{ arr | length }}{% endcall %}",
         "{{ 'x' | later }}{{ 'a'.replace('a', 'b').trim() }}{{ arr.slice(0, 1).join(', ') }}",

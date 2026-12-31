@@ -11,13 +11,13 @@
 //! included or imported in the rest is not read, and a function from JavaScript is taken to
 //! change nothing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{CutBy, Lexical};
-use crate::compile::{Arm, E, ForStmt, Lit, MacroDef, SetValue, Stmt};
-use crate::context::{Scope, TplEnv};
+use crate::compile::{Arm, E, ForStmt, Lit, MacroDef, Program, SetValue, Stmt};
+use crate::context::{Context, CtxVars, Frame, Scope, TplEnv};
 use crate::render::{Renderer, grow};
 use crate::value::{Func, Val};
 
@@ -180,6 +180,7 @@ impl Renderer<'_> {
             waited: false,
             in_loop: false,
             variables: false,
+            imported: HashMap::new(),
             code: Code {
                 vars,
                 scope: Some(scope.clone()),
@@ -245,6 +246,9 @@ struct Rest<'r, 'e> {
     in_loop: bool,
     /// It may set a variable ([`Change::Variables`]).
     variables: bool,
+    /// By JavaScript variable of the cut function, the file it imports a macro of that name
+    /// from, or all of them. Only a file it was cut in.
+    imported: HashMap<usize, (Arc<Program>, Option<String>)>,
     code: Code,
 }
 
@@ -305,6 +309,11 @@ impl Rest<'_, '_> {
                         found
                     }
                 };
+                if self.code.scope.is_some() {
+                    for (_, var) in targets {
+                        self.imported.remove(&var.slot);
+                    }
+                }
                 self.variables |= targets
                     .iter()
                     .any(|(name, var)| var.up > 0 && self.later || self.sets(name));
@@ -332,15 +341,34 @@ impl Rest<'_, '_> {
                 self.variables |= self.defines(*nested);
                 false
             }
+            // Both give the names once the file has run.
             Stmt::Import {
-                template, nested, ..
-            }
-            | Stmt::FromImport {
-                template, nested, ..
+                template,
+                nested,
+                slot,
+                ..
             } => {
-                // It gives the names once the file has run.
                 let found = self.condition(template, cut) || self.runs_file(cut);
                 self.variables |= self.defines(*nested);
+                if cut && let Some(file) = self.cut_file(template) {
+                    self.imported.insert(*slot, (file, None));
+                }
+                found
+            }
+            Stmt::FromImport {
+                template,
+                nested,
+                names,
+                ..
+            } => {
+                let found = self.condition(template, cut) || self.runs_file(cut);
+                self.variables |= self.defines(*nested);
+                if cut && let Some(file) = self.cut_file(template) {
+                    for n in names {
+                        self.imported
+                            .insert(n.slot, (file.clone(), Some(n.name.clone())));
+                    }
+                }
                 found
             }
             Stmt::Include { template, .. } | Stmt::Extends { template, .. } => {
@@ -353,6 +381,63 @@ impl Rest<'_, '_> {
                 self.runs_file(cut)
             }
         }
+    }
+
+    /// The file an import of the cut function was cut in, unless a loop could set its names
+    /// again.
+    fn cut_file(&mut self, template: &E) -> Option<Arc<Program>> {
+        let E::Lit(Lit::Str(name)) = template else {
+            return None;
+        };
+        if self.code.scope.is_none() || self.in_loop {
+            return None;
+        }
+        let from = self.code.tpl.program.clone();
+        let name = Val::str(name.clone());
+        // It was loaded to be run.
+        self.renderer
+            .get_template(&name, from.path.as_deref(), true)
+            .ok()?
+    }
+
+    /// Whether calling `callee` runs a macro of a file in `imported` that changes nothing.
+    fn imported_reads(&mut self, callee: &E) -> bool {
+        let (var, member) = match callee {
+            E::Var { var, .. } => (var, None),
+            E::Member { target, key, .. } => match (&**target, &**key) {
+                (E::Var { var, .. }, E::Lit(Lit::Str(key))) => (var, Some(&**key)),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if self.code.scope.is_none() || var.up > 0 {
+            return false;
+        }
+        let Some((file, name)) = self.imported.get(&var.slot).cloned() else {
+            return false;
+        };
+        let name = match (&name, member) {
+            (Some(name), None) => name,
+            (None, Some(member)) => member,
+            _ => return false,
+        };
+        if file.loose.contains(name) {
+            return false;
+        }
+        let def = file.root.stmts.iter().find_map(|s| match s {
+            Stmt::Macro { name: n, def, .. } if n == name => Some(def.clone()),
+            _ => None,
+        });
+        def.is_some_and(|def| {
+            // Nothing is known of what the file sets: a name it looks up is refused.
+            let tpl = Rc::new(TplEnv {
+                program: file.clone(),
+                context: Context::new(CtxVars::empty(), &file),
+                frame: std::cell::RefCell::new(Frame::new()),
+                parent_template: std::cell::RefCell::new(None),
+            });
+            !self.macro_def(&def, None, tpl)
+        })
     }
 
     /// A file or block runs, which may wait for something. Finds no change itself.
@@ -555,6 +640,9 @@ impl Rest<'_, '_> {
     }
 
     fn call_changes(&mut self, callee: &E, args: &[E]) -> bool {
+        if self.imported_reads(callee) {
+            return false;
+        }
         match callee {
             // In a macro the rest calls, it is a block read where it is given. In the one that
             // was cut, the name is looked up where the macro was called.
@@ -574,6 +662,7 @@ impl Rest<'_, '_> {
                     Some(f @ (Val::Func(_) | Val::V(Value::Function(_)))) => {
                         self.function_changes(&f)
                     }
+                    // value-wildcard-ok: looked at by its value
                     _ => self.method_changes(target, key, args),
                 }
             }
@@ -642,6 +731,7 @@ impl Rest<'_, '_> {
                 match self.known(target)? {
                     Val::Obj(o) => o.get(key),
                     Val::V(Value::Object(o)) => o.get(&**key).cloned().map(Val::V),
+                    // value-wildcard-ok: not known, which is refused
                     _ => None,
                 }
             }
@@ -654,6 +744,7 @@ impl Rest<'_, '_> {
             Val::Func(f) => f,
             Val::V(Value::Function(_)) => return false,
             // Nunjucks fails on the call.
+            // value-wildcard-ok: Nunjucks fails on a call of anything else, so it is refused
             _ => return true,
         };
         match &**f {
