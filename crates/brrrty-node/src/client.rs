@@ -2239,9 +2239,16 @@ impl Worker {
                 let never = frame
                     .as_ref()
                     .is_some_and(|f| f.head.get("never").is_some());
+                // It didn't try a callback that may keep what it is given: nor does a replay's.
+                let unproven = frame
+                    .as_ref()
+                    .is_some_and(|f| f.head.get("unproven").is_some());
                 let mut last = self.last_texts.remove(&unit);
                 let text = if never {
                     let text = req.text.replacen('{', "{\"never\":true,", 1);
+                    held::request(text.into(), &mut last)
+                } else if unproven {
+                    let text = req.text.replacen('{', "{\"unproven\":true,", 1);
                     held::request(text.into(), &mut last)
                 } else if let Some(text) = same_text {
                     text.into()

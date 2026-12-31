@@ -53,6 +53,8 @@ function freshState() {
     // share the base one, and each gets a number of its own (see `beginRequest`).
     turn: ++turns,
     mentionedMade: false,
+    // A collection's callback may keep what it is given, so it wasn't tried (see `keepsNothing`).
+    unproven: false,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
     imagePass: false,
@@ -5496,6 +5498,9 @@ let itemsMayBeOld = false;
 const mayBeOld = new WeakSet();
 
 const READS_KEPT = "reads a value that the config kept from an earlier call, which may lack what a refused function changed since";
+
+// What a try of a collection's callback says of a result that isn't the same in every order.
+const FOLLOWS = "the result follows the order the pages were added in";
 
 // The kept values lack a change that was refused, or will once Brrrty sends them again. (A replay
 // runs only what the build didn't refuse.)
@@ -13002,6 +13007,7 @@ function beginRequest(req, overlapped) {
   s.turn = ++turns;
   s.inFunction = false;
   s.mentionedMade = false;
+  s.unproven = req.unproven === true;
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
@@ -13055,6 +13061,7 @@ function finishRequest(req, run, reply) {
   }
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
+  if (s.unproven) reply.unproven = true;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

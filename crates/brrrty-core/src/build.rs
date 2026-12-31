@@ -5919,8 +5919,12 @@ fn build_once(
                     why,
                     orders,
                     names: order_unknown.names.is_some(),
+                    // The pages that only such a result lets Brrrty build may be what the replay
+                    // check found, and a build that failed it too would be made once more.
+                    tries_some: tries_orders,
                 }),
             graphs,
+            |name| opts.config.js_stopped.follows_order(name),
             // Why each key a failed callback wrote is left out of the items.
             |key, why| {
                 lock(&shared.items_withheld)
@@ -6029,9 +6033,14 @@ fn build_once(
             },
         );
         // The runtime's own ask for another pass comes first: it ended this one.
-        if !rerun.load(std::sync::atomic::Ordering::SeqCst) && opts.config.js_stopped.start_over() {
-            *learns = true;
-            return report;
+        if !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+            let stopped = &opts.config.js_stopped;
+            // What a stopped callback writes isn't known in a pass that is made again to learn it,
+            // so a result that fails its second try there may pass in the next one.
+            if stopped.start_over() || stopped.found_to_follow_order(&built.follow_order) {
+                *learns = true;
+                return report;
+            }
         }
         for (place, &i) in built.order.iter().enumerate() {
             template_order[i] = place;
