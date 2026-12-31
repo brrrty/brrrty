@@ -2363,9 +2363,13 @@ function keysThatDiffer(a, b) {
 //
 // `heldSince`, for a failed callback, is given the objects that are now other than what was made of
 // them before it: those written inside, and what they are copies of (see `lostFromShared`).
-function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared = false, earlier = []) {
+//
+// `learns`: the call is for what the callback writes on any page. One that may make the value of a key,
+// or an object inside it, where a page has none may write all of it.
+function lostWrites({ items, log, ended = false, learns = false, heldSince }, succeeded, shared = false, earlier = []) {
   const found = new Map();
   const add = (i, inData, key, inside = null) => {
+    if (learns && inside !== null && siteAssigns(new Set([key, ...inside.flatMap((path) => path.slice(0, -1))]))) inside = null;
     const id = `${i} ${inData} ${key}`;
     // One written itself is unknown whole.
     if (inside === null) found.set(id, [i, inData, toWellFormed(key)]);
@@ -2440,6 +2444,56 @@ function lostWrites({ items, log, ended = false, heldSince }, succeeded, shared 
     if (heldSince !== undefined) earlier.push(...heldSince(stale, places));
   }
   return [...found.values()];
+}
+
+// Whether the site's own code, as loaded so far, assigns to a member of one of `names`. Blind to a
+// name that is computed, to `Object.assign` and the like, and to what packages do.
+function siteAssigns(names) {
+  const name = `(?:${[...names].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
+  const assigns = new RegExp(String.raw`(?:\.\s*${name}|\[\s*(["'\x60])${name}\1\s*\])\s*(?:\?\?|\|\||&&)?=(?![=>])`);
+  return [...loadedModules].some((file) => {
+    if (file.endsWith(".json") || /[\\/]node_modules[\\/]/.test(file)) return false;
+    try {
+      return assigns.test(readFileRaw(file, "utf8"));
+    } catch {
+      return true;
+    }
+  });
+}
+
+// The keys of an item, and of its `data`, that Brrrty keeps as they were whatever is lost.
+let keptKeys = [new Set(), new Set()];
+
+// Whether Brrrty withholds all that the writes of a failed callback changed. `found`: what
+// `lostWrites` made of `log`. Not so where one is under a key that Brrrty keeps, or under none.
+function allWithheld({ items, log }, found) {
+  if (found.some(([, inData, key]) => keptKeys[inData ? 1 : 0].has(key))) return false;
+  const places = new Set();
+  const raws = items.map((item) => {
+    const raw = unwrapProxy(item);
+    const data = dataNow(raw);
+    places.add(raw).add(data);
+    return [raw, data];
+  });
+  const left = new Set();
+  for (const { target, key } of log) {
+    if (!places.has(target)) left.add(target);
+    else if (typeof key !== "string") return false;
+  }
+  const seen = new Set();
+  const todo = [];
+  for (const [i, inData, key] of found) {
+    if (left.size === 0) break;
+    todo.push(plainAt(raws[i][inData ? 1 : 0], key));
+    while (todo.length !== 0 && left.size !== 0) {
+      const v = todo.pop();
+      if (!isObject(v) || seen.has(v) || places.has(v)) continue;
+      seen.add(v);
+      left.delete(v);
+      if (!utilTypes.isProxy(v)) for (const k of Reflect.ownKeys(v)) todo.push(plainAt(v, k));
+    }
+  }
+  return left.size === 0;
 }
 
 // What each page's computed functions returned, by the key each sets. Two pages given one object
@@ -2547,7 +2601,10 @@ function tellWrites(reply, lost, onto) {
     const lose = lost !== null && lost.log.length ? lostWrites(lost, gaveValue(reply), true, earlier) : null;
     if (earlier.length) reply.changedLists = [...new Set([...(reply.changedLists ?? []), ...earlier])];
     if (wrote !== null) reply.wroteOnto = wrote;
-    if (lose !== null) reply.lost = lose;
+    if (lose !== null) {
+      reply.lost = lose;
+      lost.withheld = allWithheld(lost, lose);
+    }
     return reply;
   } catch {
     const { okText, rawText, ...failed } = reply;
@@ -5390,6 +5447,12 @@ function takeWrote() {
     for (const t of st.writes) targets.add(t);
     st.writes = new Set();
   }
+  if (out && !itemsMayBeOld) {
+    const told = new Set(S().lost?.log.map((w) => w.target));
+    // Not a date: an item holds its own in more places than the key that is told.
+    // Whether what is told is withheld is known once it is (see `finishRequest`).
+    itemsMayBeOld = targets.size === 0 || ![...targets].every((t) => told.has(t) && !dateBefore.has(t));
+  }
   return out ? wroteTo(targets) : null;
 }
 
@@ -5418,6 +5481,11 @@ function dropPersistent() {
 
 // Set once a change is refused. A build whose calls Brrrty follows never has it, and pays nothing.
 let sentMayBeOld = false;
+// Set once something was changed that no key withheld from an item stands for: what isn't in a
+// collection callback's log, and what `allWithheld` says no to. For the rest, Brrrty sends the items
+// again with a trap under each key written, so one kept since can be read. (One kept before a later refused change lacks the traps of
+// that: its id is forgotten.) Of any other change the items say nothing.
+let itemsMayBeOld = false;
 const mayBeOld = new WeakSet();
 
 const READS_KEPT = "reads a value that the config kept from an earlier call, which may lack what a refused function changed since";
@@ -5464,6 +5532,8 @@ function handThis(self) {
 // Before a read of anything of `o`, whatever the key.
 function noteOldRead(o) {
   if (!isObject(o) || !mayBeOld.has(o)) return;
+  // Every key of this item that lacks a change is a trap, here and in a page that is given it.
+  if (!itemsMayBeOld && idOf.has(o) && isItem(o)) return;
   const s = S();
   if (!s.handed.has(o)) s.refusedInCall ??= READS_KEPT;
 }
@@ -11649,6 +11719,7 @@ async function handle(req) {
     }
     case "load": {
       sentMayBeOld = false;
+      itemsMayBeOld = false;
       const state = { changed: false };
       let value;
       try {
@@ -11870,6 +11941,7 @@ async function handle(req) {
       return { okText: "null" };
     }
     case "configLoad": {
+      keptKeys = req.kept.map((keys) => new Set(keys));
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
@@ -12762,6 +12834,7 @@ function finishRequest(req, run, reply) {
     refusedChange();
     dropPersistent();
     reply.dropShared = true;
+    if (!lost.withheld) itemsMayBeOld = true;
   }
   if (req.t !== undefined && PAGE_STEPS.has(req.op) && (reply.thrown !== undefined || reply.refused !== undefined || reply.invalid !== undefined)) {
     brokenTicket = req.t;

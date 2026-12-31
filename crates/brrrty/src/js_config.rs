@@ -1836,7 +1836,7 @@ fn js_collection(
             .as_ref()
             .filter(|s| result.is_err() && (was_stopped || s.any()))
         {
-            lost.extend(s.stopped(&of, input.pages.len()));
+            lost.extend(s.stopped(&of, input.pages.len(), !was_stopped));
             changed_lists.extend(s.changed_lists(&of));
         }
         result.map_err(|why| CollectionError {
