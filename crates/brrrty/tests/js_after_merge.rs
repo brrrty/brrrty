@@ -471,3 +471,132 @@ c.addFilter("said", () => [c.pathPrefix, built.getPathPrefix(), c.dir.output, se
         assert_eq!(page(&t, "f/index.html"), "/ _site", "{event}");
     }
 }
+
+/// 11ty reads these from `eleventyConfig` after `eleventy.before` too. Brrrty has been sent what
+/// the config gave by then, so a call it would lose is refused by name (brrrty#1494).
+fn refused_before_the_build(method: &str, call: &str, files: &[(&str, &str)]) {
+    for event in ["eleventy.before", "beforeBuild"] {
+        let (_t, o) = late(event, "", call, files);
+        let out = text(&o);
+        assert!(!o.status.success(), "{event}: {out}");
+        assert!(out.contains(&format!("`{method}`")), "{event}: {out}");
+        assert!(out.contains("in the config function"), "{event}: {out}");
+    }
+}
+
+#[test]
+fn a_collection_a_before_handler_adds_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_before_the_build(
+        "addCollection",
+        r#"c.addCollection("bc", () => [1, 2]);"#,
+        &[("index.njk", "{{ collections.bc.length }}")],
+    );
+}
+
+#[test]
+fn a_data_extension_a_before_handler_adds_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_before_the_build(
+        "addDataExtension",
+        r#"c.addDataExtension("txt2", (s) => ({ v: s.trim() }));"#,
+        &[("_data/d.txt2", "value\n"), ("index.njk", "[{{ d.v }}]")],
+    );
+}
+
+#[test]
+fn a_url_transform_a_before_handler_adds_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_before_the_build(
+        "addUrlTransform",
+        r#"c.addUrlTransform(() => "/changed/");"#,
+        &[("index.njk", "{{ page.url }}")],
+    );
+}
+
+#[test]
+fn a_date_parser_a_before_handler_adds_is_refused() {
+    if !has_node() {
+        return;
+    }
+    refused_before_the_build(
+        "addDateParsing",
+        r#"c.addDateParsing(() => new Date(0));"#,
+        &[(
+            "index.njk",
+            "---\ndate: 2020-01-01\n---\n{{ page.date.getTime() }}",
+        )],
+    );
+}
+
+#[test]
+fn a_handler_that_catches_the_refusal_still_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let (_t, o) = late(
+        "eleventy.before",
+        "",
+        r#"try { c.addCollection("bc", () => [1]); } catch {}"#,
+        &[("index.njk", "x")],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("`addCollection`"), "{}", text(&o));
+}
+
+/// Where the config registered one itself, Brrrty runs the list or map the handler adds to.
+#[test]
+fn a_before_handler_adds_to_what_the_config_registered() {
+    if !has_node() {
+        return;
+    }
+    for (early, add, files, expected) in [
+        (
+            r#"c.addUrlTransform(() => undefined);"#,
+            r#"c.addUrlTransform(() => "/changed/");"#,
+            vec![("index.njk", "{{ page.url }}")],
+            "/changed/",
+        ),
+        (
+            r#"c.addDateParsing(() => undefined);"#,
+            r#"c.addDateParsing(() => new Date(0));"#,
+            vec![(
+                "index.njk",
+                "---\ndate: 2020-01-01\n---\n{{ page.date.getTime() }}",
+            )],
+            "0",
+        ),
+        (
+            r#"c.addDataExtension("txt2", () => ({ v: "early" }));"#,
+            r#"c.addDataExtension("txt2", (s) => ({ v: s.trim() }));"#,
+            vec![("_data/d.txt2", "value\n"), ("index.njk", "{{ d.v }}")],
+            "value",
+        ),
+    ] {
+        let (t, o) = late("eleventy.before", early, add, &files);
+        assert!(o.status.success(), "{add}: {}", text(&o));
+        assert_eq!(page(&t, "index.html"), expected, "{add}");
+    }
+}
+
+/// The build is over by the after events: 11ty reads nothing they add, and neither does Brrrty.
+#[test]
+fn an_after_handler_that_adds_a_collection_does_not_stop_the_build() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = late(
+        "eleventy.after",
+        "",
+        r#"c.addCollection("bc", () => [1]);"#,
+        &[("index.njk", "x")],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(page(&t, "index.html"), "x");
+}

@@ -134,6 +134,15 @@ const AFTER_MERGE = {
     return options?.immediate ? LIVE : COPIED;
   },
 };
+// The `LIVE` ones that 11ty still reads after `beforeBuild` and `eleventy.before`, where Brrrty has
+// been sent what the config gave: whether the call would be lost. The URL transforms, date parsers
+// and data parsers stay here, so a handler may add to those that were sent (brrrty#1494).
+const LOST_BEFORE = {
+  addCollection: () => true,
+  addUrlTransform: (_given, sent) => !sent.urlTransforms,
+  addDateParsing: (_given, sent) => !sent.dateParsing,
+  addDataExtension: ([extensions], sent) => String(extensions).split(",").some((name) => name.trim() && !sent.dataExtensions.has(name.trim())),
+};
 // The ones 11ty chains.
 const CHAINS = new Set(["addPassthroughCopy", "addGlobalData"]);
 
@@ -1161,6 +1170,11 @@ function configRecorder() {
   let merged = false;
   let eventNow = null;
   let sent = false;
+  // The kinds `done` sent (see `LOST_BEFORE`), the before event whose handlers run now, and the
+  // first call they made that would be lost, kept in case the handler catches the error.
+  let sentKinds;
+  let beforeEvent = null;
+  let lostCall = null;
   // The path prefix and folders of 11ty's own config, which stay what they were at the merge:
   // `eleventyConfig` only gives back what a handler sets on it.
   let built;
@@ -2809,9 +2823,17 @@ function configRecorder() {
             fileMisses.paused = false;
           }
         }
-        else await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+        else {
+          const event = name === "beforeSurvey" ? "eleventy.before" : name;
+          beforeEvent = event === "beforeBuild" || event === "eleventy.before" ? event : null;
+          lostCall = null;
+          await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
+          if (lostCall !== null) throw lostCall;
+        }
       } catch (e) {
         return handlerThrew(name === "beforeSurvey" ? "eleventy.before" : name, e);
+      } finally {
+        beforeEvent = null;
       }
     }
     return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
@@ -2938,6 +2960,11 @@ function configRecorder() {
   const call = (key, given) => {
     const namespace = activeNamespace;
     const known = Object.hasOwn(methods, key);
+    if (beforeEvent !== null && Object.hasOwn(LOST_BEFORE, key) && LOST_BEFORE[key](given, sentKinds)) {
+      const error = new Error(`\`${key}\` called in a \`${beforeEvent}\` handler is not supported by Brrrty yet: call it in the config function or a plugin`);
+      lostCall ??= error;
+      throw error;
+    }
     if (merged && REGISTERS.test(key)) {
       const does = afterMerge(key, given);
       if (does === COPIED) {
@@ -3065,6 +3092,7 @@ function configRecorder() {
       if (posthtmlPlugins > 0) functions.push({ kind: "posthtmlRunner", name: "posthtml", fn: runPosthtml });
       // As 11ty's `Object.assign({}, directories)`: a folder that isn't set is there, undefined.
       sent = true;
+      sentKinds = { urlTransforms: urlTransforms.length > 0, dateParsing: dateParsers.length > 0, dataExtensions: new Set(values.dataExtensions) };
       return { returned, values, functions: functions.filter((f) => f.kind !== "nativeFilter"), lateEvents, unsupported, directories: { ...directories } };
     },
   };
