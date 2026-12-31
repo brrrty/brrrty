@@ -973,3 +973,135 @@ fn a_filter_that_reads_the_clock_many_times_shows_each_order_the_same_times() {
     assert!(o.status.success(), "{out}");
     assert!(written(&t, "tags/post/index.html").is_some(), "{out}");
 }
+
+/// A site with two JavaScript data files that cover different templates, where only the pages in
+/// posts/ have tags: whichever file loads first, 11ty comes to the names in one order. `files` are
+/// added, or replace its own.
+fn one_tagged_set(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let tags = tag_pages("date: 2024-02-01\n", "{{ tag }}").replace(
+        "  filter: [all]\n",
+        "  filter: [all]\n  addAllPagesToCollections: true\n",
+    );
+    let base = [
+        (
+            "src/notes/notes.11tydata.js",
+            "module.exports = { kind: 'note' };",
+        ),
+        (
+            "src/posts/a.md",
+            "---\ndate: 2024-01-02\ntags: [red, blue]\n---\na",
+        ),
+        (
+            "src/posts/b.md",
+            "---\ndate: 2024-01-01\ntags: [green]\n---\nb",
+        ),
+        ("src/notes/n.md", "---\ndate: 2024-01-03\n---\nn"),
+        ("src/about.md", "about"),
+        ("src/tags.njk", tags.as_str()),
+        (
+            "src/list.njk",
+            "---\npagination:\n  data: collections.post\n  size: 1\n  alias: one\npermalink: /list/{{ pagination.pageNumber }}/\neleventyExcludeFromCollections: true\n---\n{{ one.url }}",
+        ),
+        (
+            "src/keys.njk",
+            "---\npermalink: /keys.txt\neleventyExcludeFromCollections: true\n---\n{{ collections | getKeys | join(' ') }}",
+        ),
+        (
+            "src/sitemap.njk",
+            "---\npermalink: /sitemap.txt\neleventyExcludeFromCollections: true\n---\n{% for p in collections.all %}{% if p.url != '/about/' %}{{ p.url }} {% endif %}{% endfor %}",
+        ),
+    ];
+    let all: Vec<(&str, &str)> = base.into_iter().chain(files.iter().copied()).collect();
+    site(&all)
+}
+
+/// `probes/1616-one-set` in brrrty/corpus: what 11ty 3.1.8 writes.
+#[test]
+fn names_that_come_from_one_set_of_data_files_are_in_a_known_order() {
+    if !has_node() {
+        return;
+    }
+    let t = one_tagged_set(&[]);
+    let (o, text) = build(&t);
+    assert!(o.status.success(), "{text}");
+    assert_eq!(
+        written(&t, "keys.txt").as_deref(),
+        Some("post red blue green all"),
+        "{text}"
+    );
+    assert_eq!(
+        written(&t, "sitemap.txt").as_deref(),
+        Some("/posts/b/ /posts/a/ /notes/n/ /tags/post/ /tags/red/ /tags/blue/ /tags/green/ "),
+        "{text}"
+    );
+}
+
+/// Each of these can move a name, so the pages that show the order are refused.
+#[test]
+fn names_that_anything_else_can_move_are_still_refused() {
+    if !has_node() {
+        return;
+    }
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "the other set has a tag",
+            &[(
+                "src/notes/n.md",
+                "---\ndate: 2024-01-03\ntags: [own]\n---\nn",
+            )],
+        ),
+        (
+            "a tagged page with no data file has a layout, which the posts may pass",
+            &[
+                ("src/_includes/one.njk", "{{ content | safe }}"),
+                (
+                    "src/about.md",
+                    "---\ndate: 2024-01-03\ntags: [own]\nlayout: one.njk\n---\nabout",
+                ),
+            ],
+        ),
+        (
+            "a tagged page waits for the disk",
+            &[("src/posts/a.md", "---\ntags: [red, blue]\n---\na")],
+        ),
+        (
+            "the other set may have loaded the layout of the second page",
+            &[
+                ("src/_includes/one.njk", "{{ content | safe }}"),
+                ("src/_includes/two.njk", "{{ content | safe }}"),
+                (
+                    "src/posts/a.md",
+                    "---\ndate: 2024-01-02\ntags: [red]\nlayout: one.njk\n---\na",
+                ),
+                (
+                    "src/posts/b.md",
+                    "---\ndate: 2024-01-01\ntags: [green]\nlayout: two.njk\n---\nb",
+                ),
+                (
+                    "src/notes/n.md",
+                    "---\ndate: 2024-01-03\nlayout: two.njk\n---\nn",
+                ),
+            ],
+        ),
+        (
+            "a page imports `all`",
+            &[(
+                "src/about.md",
+                "---\neleventyImport:\n  collections: [all]\n---\nabout",
+            )],
+        ),
+        (
+            "a page made from a collection has a tag",
+            &[(
+                "src/list.njk",
+                "---\ntags: [listed]\npagination:\n  data: collections.post\n  size: 1\n  alias: one\npermalink: /list/{{ pagination.pageNumber }}/\n---\n{{ one.url }}",
+            )],
+        ),
+    ];
+    for (what, files) in cases {
+        let t = one_tagged_set(files);
+        let (o, text) = build(&t);
+        assert!(!o.status.success(), "{what}: {text}");
+        assert_eq!(written(&t, "keys.txt"), None, "{what}: {text}");
+    }
+}

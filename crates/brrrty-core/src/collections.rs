@@ -854,6 +854,61 @@ impl AddOrders {
         }
     }
 
+    /// Whether 11ty comes to the names in `collections` in one order, whatever order the data files
+    /// load in. `false` when that can't be told.
+    ///
+    /// Its graph goes through the templates that consume no collection first, in the order they were
+    /// added, each with the tags that are new with it. So only the tagged ones among them move a name,
+    /// as long as the rest is one of these:
+    /// - a template with no tags that consumes nothing: nothing in the graph follows from it;
+    /// - one with no tags that consumes the names, or tags those have. The graph comes to it after
+    ///   them all, and finds nothing new through it. That takes `all` to be the graph's first root,
+    ///   which it isn't when a template consumes `all`.
+    pub fn names_are_certain(&self) -> bool {
+        if self.graphs != Graphs::Current {
+            return false;
+        }
+        let consumes =
+            |m: &Membership| m.pagination.is_some() || !m.imports.is_empty() || m.unknown_import;
+        let has_tags = |m: &Membership| m.publishes().iter().any(|name| name != "all");
+        let (consumers, others): (Vec<usize>, Vec<usize>) =
+            (0..self.entries.len()).partition(|&i| consumes(&self.entries[i].membership));
+        let tagged: Vec<usize> = others
+            .into_iter()
+            .filter(|&i| has_tags(&self.entries[i].membership))
+            .collect();
+        let tags: HashSet<String> = tagged
+            .iter()
+            .flat_map(|&i| self.entries[i].membership.publishes())
+            .filter(|name| name != "all" && !self.config.contains(name))
+            .collect();
+        let finds_nothing_new = |&i: &usize| {
+            let m = &self.entries[i].membership;
+            let known = |name: &str| name == "[keys]" || tags.contains(name);
+            !has_tags(m)
+                && !m.unknown_import
+                && m.pagination.as_deref().is_none_or(known)
+                && m.imports
+                    .iter()
+                    .all(|(name, string)| *string && known(name))
+        };
+        if !consumers.iter().all(finds_nothing_new) {
+            return false;
+        }
+        let Some(orders) = load_orders::orders_among(&self.site, &tagged) else {
+            return false;
+        };
+        let names = |order: &Vec<usize>| -> Vec<String> {
+            let entries = order.iter().map(|&i| &self.entries[i]);
+            let mut nodes = visits(entries, &self.config, self.graphs);
+            nodes.retain(|node| node.starts_with(PREFIX));
+            nodes
+        };
+        let mut orders = orders.iter().map(names);
+        let first = orders.next();
+        orders.all(|names| Some(&names) == first.as_ref())
+    }
+
     fn found(&self) -> Option<&Found> {
         let find = || {
             let known: Vec<usize> = (0..self.entries.len()).collect();
