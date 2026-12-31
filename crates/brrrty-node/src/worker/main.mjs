@@ -7598,16 +7598,63 @@ const configTouched = new Set();
 let configChecked = null;
 let uncheckedCall = null;
 
-// `free`: the call is proven to touch no state.
-function noteConfigCall(handle, free = false) {
+// A call of the config's function `handle`, which may change state.
+function noteConfigCall(handle) {
   if (handle >= configHandles) return;
   configCalled.add(handle);
-  if (free) return;
   configTouched.add(handle);
   if (configChecked !== null && uncheckedCall === null && !configChecked.has(handle)) uncheckedCall = handle;
 }
 
-// What that call is of, once there is such a list: the build has to run again, with the check.
+// A call of it that is proven to touch no state.
+function noteFreeCall(handle) {
+  if (handle < configHandles) configCalled.add(handle);
+}
+
+// A call with `args`, whichever way it goes. `free`: it is proven to touch no state. One that only
+// reads the lists and objects it is given touches none either, if reading them runs no code.
+function noteCallWith(handle, fn, args, free) {
+  if (free || (callMayCount(handle) && readsArgumentsOnly(fn) && args.every(readsWithoutCode))) noteFreeCall(handle);
+  else noteConfigCall(handle);
+}
+
+// Whether `noteConfigCall` would change what the build does, now or once the pages' calls begin: the
+// arguments are only looked through where it would.
+function callMayCount(handle) {
+  if (handle >= configHandles || configTouched.has(handle)) return false;
+  return configChecked === null ? clockPhase !== "calls" : uncheckedCall === null && !configChecked.has(handle);
+}
+
+// How many more values a build looks at for that. Past it a call counts as one that may change state.
+let readsLeft = 100000;
+
+// Whether nothing done with `v` can run code of the site's: it is a plain value, or a list or object
+// that holds only such, with no function (its own `toString`, `toJSON` or `join`), no getter and no
+// class of its own. Looking runs none either.
+function readsWithoutCode(v) {
+  const todo = [v];
+  const seen = new Set();
+  while (todo.length > 0) {
+    const x = todo.pop();
+    if (typeof x === "function") return false;
+    if (x === null || typeof x !== "object" || seen.has(x)) continue;
+    if (utilTypes.isProxy(x)) return false;
+    seen.add(x);
+    const proto = Object.getPrototypeOf(x);
+    if (proto !== null && proto !== Object.prototype && proto !== Array.prototype) return false;
+    const keys = Reflect.ownKeys(x);
+    readsLeft -= keys.length + 1;
+    if (readsLeft < 0) return false;
+    for (const key of keys) {
+      const own = Object.getOwnPropertyDescriptor(x, key);
+      if (!("value" in own)) return false;
+      todo.push(own.value);
+    }
+  }
+  return true;
+}
+
+// What that call is of, if there was one: the build has to run again, with the check.
 function needsCheckFor() {
   return uncheckedCall !== null ? describeFn(handles[uncheckedCall]) : undefined;
 }
@@ -10634,8 +10681,7 @@ function callFunction(req) {
   // A refusal forgets the values that were sent, and `wroteOnto` looks for the pages in them.
   if (req.computed === true) S().onto = { own: null, sent: objects, log: [] };
   const free = touchesNoState(fn, args, req.proven === true);
-  // A list it only reads is no state it changes either, as on the shorter way (`provenCall`).
-  noteConfigCall(req.handle, free || readsArgumentsOnly(fn));
+  noteCallWith(req.handle, fn, args, free);
   // `open`: only in the arguments of a call that waits with a list, which this one may change.
   // `render`: only where the render has made a call with `keep` or `owned`, this one or one before.
   const link =
@@ -11529,7 +11575,7 @@ async function handle(req) {
       // each is a call of its own (its `this`, its checks), and only the page's text between
       // two of them stays here. `at` is the last one that ran.
       const fns = req.handles.map(getHandle);
-      req.handles.forEach(noteConfigCall);
+      for (const handle of req.handles) noteConfigCall(handle);
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
@@ -12146,7 +12192,7 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
-  noteConfigCall(req.handle, true);
+  noteCallWith(req.handle, fn, args, !shared);
   let text;
   try {
     text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
