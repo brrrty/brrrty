@@ -27,4 +27,10 @@ pub struct LoadError {
 /// cycle is then found however the name is spelled.
 pub trait Loader: Send + Sync {
     fn load(&self, name: &str) -> Result<(String, String), LoadError>;
+
+    /// [`load`](Loader::load) for a name written in the template `from`, which LiquidJS
+    /// looks next to when the name starts with `./` or `../`.
+    fn load_from(&self, name: &str, _from: &str) -> Result<(String, String), LoadError> {
+        self.load(name)
+    }
 }

@@ -1,0 +1,4 @@
+# Output of real 11ty 3.1.8 with `dir.input = "src"`:
+# https://github.com/brrrty/corpus/actions/runs/53028724941
+input = "src"
+source_date_epoch = 1767268800

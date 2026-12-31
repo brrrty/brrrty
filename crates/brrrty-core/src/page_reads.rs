@@ -11,7 +11,7 @@ use brrrty_js::Loader;
 use crate::layout::{Kind, LayoutFile};
 use crate::render::Engines;
 use crate::scan::{Handed, Site, TextReads, text_reads};
-use crate::templates::{Compiled, Lang, has_tags, liquid_partial_names};
+use crate::templates::{Compiled, Lang, has_tags};
 
 /// Each variable read, with the properties read from it by a plain name.
 pub(crate) type Paths = Arc<BTreeSet<Vec<String>>>;
@@ -169,9 +169,10 @@ impl<'a> PageReads<'a> {
             return true;
         }
         let site = &self.site;
+        let from = file.map(|f| f.display().to_string()).unwrap_or_default();
         let own = (self.own)
             .entry((lang, text.as_ptr() as usize, text.len()))
-            .or_insert_with(|| text_reads(site, lang, text).map(Arc::new));
+            .or_insert_with(|| text_reads(site, lang, &from, text).map(Arc::new));
         let Some(own) = own.clone() else {
             return false;
         };
@@ -192,7 +193,7 @@ impl<'a> PageReads<'a> {
                 let reads = self
                     .partials
                     .entry((lang, real.clone()))
-                    .or_insert_with(|| text_reads(site, lang, &source).map(Arc::new))
+                    .or_insert_with(|| text_reads(site, lang, &real, &source).map(Arc::new))
                     .clone();
                 match reads {
                     Some(reads) => todo.push((Some(real.into()), reads)),
@@ -206,9 +207,10 @@ impl<'a> PageReads<'a> {
     /// The path and text of the partial that a template at `from` calls `name`.
     fn load(&self, lang: Lang, from: Option<&Path>, name: &str) -> Option<(String, String)> {
         match lang {
-            Lang::Liquid => liquid_partial_names(name)
-                .iter()
-                .find_map(|n| self.site.langs.liquid_loader.load(n).ok()),
+            Lang::Liquid => {
+                let from = from.map(|f| f.display().to_string()).unwrap_or_default();
+                self.site.langs.liquid_partial(name, &from)
+            }
             Lang::Nunjucks if name.starts_with("./") || name.starts_with("../") => {
                 let at = from?.parent()?.join(name);
                 self.site.langs.nunjucks_loader.load(at.to_str()?).ok()

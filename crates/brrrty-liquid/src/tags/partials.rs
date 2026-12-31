@@ -6,7 +6,8 @@
 //!   (`{% include name %}` reads the variable `name`), and it must hold a
 //!   string. `.liquid` is added when the name has no extension, by Node's
 //!   `path.extname` rule. The engine does that and the [`Loader`] gets the
-//!   final file name, so a loader only has to try its roots in order.
+//!   final file name, and the template that names it: a `./` or `../` name
+//!   is looked for next to that template first.
 //! - **`include`** renders the partial in the caller's context. Its
 //!   arguments are a new innermost scope, so they shadow variables and
 //!   vanish afterwards, but `assign` in the partial reaches the caller.
@@ -98,7 +99,7 @@ fn with_extension(name: &str) -> String {
 /// parsed template, which is kept for the next use.
 fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
     let file = with_extension(name);
-    let (path, source) = match r.loader.load(&file) {
+    let (path, source) = match r.loader.load_from(&file, &r.template) {
         Ok(found) => found,
         Err(LoadError { io: Some(io), .. }) => {
             return Err(RenderErr::new(

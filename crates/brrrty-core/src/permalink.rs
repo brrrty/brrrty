@@ -11,7 +11,7 @@ use crate::frontmatter::Data;
 use crate::options::CustomExtension;
 use crate::problem::{Problem, codes};
 use crate::render::DataEngine;
-use crate::templates::{Langs, TplError};
+use crate::templates::{Langs, PageText, TplError};
 
 /// The outcome of resolving a page's permalink.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -777,7 +777,17 @@ impl Locator<'_> {
             .expect("only a page with a template language compiles");
         let scope = crate::data::scope_with(data, self.collections);
         self.langs
-            .render_string(lang, "permalink", template, &scope, self.traps, undefined)
+            .render_string(
+                lang,
+                PageText {
+                    name: "permalink",
+                    page: self.shown,
+                    source: template,
+                },
+                &scope,
+                self.traps,
+                undefined,
+            )
             .map_err(fail)
     }
 }

@@ -38,6 +38,15 @@ pub(crate) fn liquid_partial_names(name: &str) -> Vec<String> {
     names
 }
 
+/// A string of a page that is a template of its own, such as its permalink.
+pub(crate) struct PageText<'a> {
+    /// What messages about the text call it.
+    pub name: &'a str,
+    /// The page's file: a `./` or `../` partial is looked for next to it.
+    pub page: &'a Path,
+    pub source: &'a str,
+}
+
 /// Both engines and their loaders.
 pub(crate) struct Langs<'a> {
     pub liquid: &'a brrrty_liquid::Engine,
@@ -396,7 +405,7 @@ impl Langs<'_> {
             texts.note(name, source);
         }
         match lang {
-            Lang::Liquid if self.liquid_in_node(source) => {
+            Lang::Liquid if self.liquid_in_node(name, source) => {
                 Ok(Compiled::JsLiquid(Arc::new(WebcSource {
                     name: name.to_string(),
                     path: path.map(Path::to_path_buf),
@@ -594,14 +603,22 @@ impl Langs<'_> {
         }
     }
 
-    /// Whether the site's own LiquidJS renders this Liquid source: it uses a custom tag
-    /// (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a partial that does, or one only the render can name.
-    pub fn liquid_in_node(&self, source: &str) -> bool {
+    /// The path and text of the partial that the Liquid template `from` calls `name`.
+    pub fn liquid_partial(&self, name: &str, from: &str) -> Option<(String, String)> {
+        liquid_partial_names(name)
+            .iter()
+            .find_map(|n| self.liquid_loader.load_from(n, from).ok())
+    }
+
+    /// Whether the site's own LiquidJS renders this Liquid source, a text of the file `from`: it
+    /// uses a custom tag (`addLiquidTag`) or a shortcode that reads `this.ctx`, or includes a
+    /// partial that does, or one only the render can name.
+    pub fn liquid_in_node(&self, from: &str, source: &str) -> bool {
         let Some(node) = &self.js_liquid else {
             return false;
         };
         let mut seen = HashSet::new();
-        let uses = self.reaches_tag(node, source, &mut seen);
+        let uses = self.reaches_tag(node, from, source, &mut seen);
         if !uses {
             // Nothing any of them includes has a tag. (When one does, the others aren't all seen.)
             let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
@@ -613,6 +630,7 @@ impl Langs<'_> {
     fn reaches_tag(
         &self,
         node: &LiquidInNode<'_>,
+        from: &str,
         source: &str,
         seen: &mut HashSet<String>,
     ) -> bool {
@@ -631,10 +649,7 @@ impl Langs<'_> {
         let (names, unnamed) = crate::scan::liquid_partials(&t);
         unnamed
             || names.iter().any(|name| {
-                let Some((real, source)) = liquid_partial_names(name)
-                    .iter()
-                    .find_map(|n| self.liquid_loader.load(n).ok())
-                else {
+                let Some((real, source)) = self.liquid_partial(name, from) else {
                     return false;
                 };
                 let known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
@@ -645,7 +660,7 @@ impl Langs<'_> {
                 if !seen.insert(real.clone()) {
                     return false;
                 }
-                let uses = self.reaches_tag(node, &source, seen);
+                let uses = self.reaches_tag(node, &real, &source, seen);
                 if uses {
                     let mut known = node.partials.lock().unwrap_or_else(|e| e.into_inner());
                     known.insert(real, true);
@@ -800,14 +815,13 @@ impl Langs<'_> {
         }
     }
 
-    /// Compiles and renders a string that has no file, such as a
-    /// permalink, adding what it read undefined to `undefined`. `data` is the
+    /// Compiles and renders a string that has no file of its own, adding what it read
+    /// undefined to `undefined`. `data` is the
     /// page's, so its `page` is the `this.page` of what the text calls.
     pub fn render_string(
         &self,
         lang: Lang,
-        name: &str,
-        source: &str,
+        text: PageText<'_>,
         data: &Value,
         lacks: &Lacks,
         undefined: &mut BTreeSet<String>,
@@ -817,7 +831,12 @@ impl Langs<'_> {
             // value-wildcard-ok: a page's data is an object
             _ => None,
         };
-        let t = self.compile(lang, name, None, source)?;
+        // The first name a text is noted by is the one kept.
+        if let Some(texts) = &self.texts {
+            texts.note(text.name, text.source);
+        }
+        let page = text.page.display().to_string();
+        let t = self.compile(lang, &page, None, text.source)?;
         let r = self.render(&t, data, lacks)?;
         undefined.extend(r.undefined);
         Ok(r.output)

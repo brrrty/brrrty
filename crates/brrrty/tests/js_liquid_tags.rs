@@ -1535,3 +1535,23 @@ fn an_item_put_on_an_images_bytes_and_printed_is_read_whole() {
         assert!(!ok, "{bytes}: {}: {text}", s.page("z/index.html"));
     }
 }
+
+#[test]
+fn a_tag_in_a_relative_partial_is_found() {
+    let Some(modules) = packages() else {
+        return;
+    };
+    let site = Site::new(
+        HI,
+        "",
+        &[
+            ("s/page.liquid", "{% include './rel' %}"),
+            ("s/rel.liquid", "{% hi %}"),
+            ("_includes/rel.liquid", "the other one"),
+        ],
+    );
+    let (ok, out) = site.build(Some(&modules));
+    assert!(ok, "{out}");
+    let page = fs::read_to_string(site.0.path().join("_site/s/page/index.html")).unwrap();
+    assert_eq!(page, "HI");
+}
