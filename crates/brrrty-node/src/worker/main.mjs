@@ -5764,7 +5764,47 @@ function takeFed(feed, kind) {
   return next;
 }
 
+// While `atFixedTime` runs, how many reads it made; else null.
+let fixedReads = null;
+// What each clock gives there: what its first read gave.
+const fixedValues = new Map();
+const CLOCKS = new Set(["now", "perf", "hrtime", "hrbig", "uptime"]);
+
+// Runs `read` with the clocks standing still, at the same time in every run, and outside the
+// record: for Brrrty's own reads of a site's getter, which compare what it gives.
+function atFixedTime(read) {
+  const outer = fixedReads;
+  fixedReads = 0;
+  try {
+    return read();
+  } finally {
+    fixedReads = outer;
+  }
+}
+
+// While `atOneTime` runs, the time its first read gave, and how many reads it made; else null.
+let oneTime = null;
+
+// Runs `read` with `Date.now()` standing still at the time it is, which is read and recorded once:
+// for sending a value whose getters are read twice, a moment apart.
+function atOneTime(read) {
+  const outer = oneTime;
+  oneTime = { at: undefined, reads: 0 };
+  try {
+    return read();
+  } finally {
+    oneTime = outer;
+  }
+}
+
 function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
+  // Code that waits for time to pass would never end: past so many reads it gets the real clock.
+  if (fixedReads !== null && CLOCKS.has(kind) && fixedReads++ < STOPPED_READS) {
+    if (!fixedValues.has(kind)) fixedValues.set(kind, real());
+    return fixedValues.get(kind);
+  }
+  const still = oneTime !== null && kind === "now" && oneTime.reads++ < STOPPED_READS ? oneTime : null;
+  if (still !== null && still.at !== undefined) return still.at;
   const st = S();
   const calling = clockPhase === "calls";
   let fed = st.clockFeed === null ? undefined : takeFed(st.clockFeed, kind);
@@ -5775,7 +5815,9 @@ function ambient(kind, real, toJson = (v) => v, fromJson = (v) => v) {
   const last = record.length > (calling ? 0 : clockSeal) ? record[record.length - 1] : undefined;
   if (last !== undefined && last[0] === kind && last[1] === json) last[2] = (last[2] ?? 1) + 1;
   else record.push([kind, json]);
-  return fed === undefined ? v : fromJson(json);
+  const gave = fed === undefined ? v : fromJson(json);
+  if (still !== null) still.at = gave;
+  return gave;
 }
 
 // A clock frozen at `SOURCE_DATE_EPOCH` (whole seconds) needs
@@ -10320,6 +10362,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       // don't cross.
       const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
       const sent = safe === undefined ? undefined : encodeValue(safe, register);
+      const encoded = () => JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none"));
       text =
         typeof sent === "string"
           ? safeString === "keep"
@@ -10329,7 +10372,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
             ? JSON.stringify({ $url: href })
             : page !== null
               ? computedText(fn, result)
-              : JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none"));
+              : fn?.brrrtySending !== undefined
+                ? fn.brrrtySending(encoded)
+                : encoded();
     } catch (e) {
       if (e && e.brrrtyRefusal) return { refused: `${describeFn(fn)} returns something that ${e.brrrtyRefusal}`, ...chained() };
       throw e;
