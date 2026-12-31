@@ -119,15 +119,23 @@ pub struct TagError {
 
 pub use brrrty_js::{LoadError, Loader};
 
+/// What `increment` or `decrement` left in the data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counter {
+    pub value: Value,
+    /// The last tag that counted: `increment` or `decrement`.
+    pub tag: &'static str,
+}
+
 /// A render's output, and the variables it read that were not defined, in
 /// sorted order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rendered {
     pub output: String,
     pub undefined: Vec<String>,
-    /// What `increment` and `decrement` wrote into the data, with each counter's last value.
+    /// What `increment` and `decrement` wrote into the data, by the counter's name.
     /// LiquidJS writes into the data object itself, so these are there for whatever reads it next.
-    pub counters: Vec<(String, Value)>,
+    pub counters: Vec<(String, Counter)>,
 }
 
 /// A registered filter: one the embedder added, or one of the standard set.

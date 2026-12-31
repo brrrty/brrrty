@@ -253,15 +253,19 @@ pub(crate) struct Writes {
     made: bool,
     /// The numbers Brrrty's own Liquid left with `increment` and `decrement`. A page in the
     /// collections isn't refused for them, unlike what a tag wrote (`left`).
-    counters: Vec<(String, Value)>,
+    counters: Vec<(String, brrrty_liquid::Counter)>,
 }
 
 impl Writes {
     /// A key it changed, if it did, whether or not it put it back.
     pub fn changed(&self) -> Option<&str> {
         let counter = || self.counters.first().map(|(k, _)| k.as_str());
-        let top = self.changed_top().or_else(|| self.inside().next());
-        top.or_else(counter)
+        self.changed_by_tag().or_else(counter)
+    }
+
+    /// As [`Writes::changed`], but not a counter: what a tag of the site changed.
+    pub fn changed_by_tag(&self) -> Option<&str> {
+        self.changed_top().or_else(|| self.inside().next())
     }
 
     /// As [`Writes::changed`], but not one it only wrote inside, or a counter.
@@ -316,7 +320,7 @@ impl Writes {
                 .counters
                 .iter()
                 .zip(&other.counters)
-                .all(|((k, x), (l, y))| k == l && same(x, y))
+                .all(|((k, x), (l, y))| k == l && same(&x.value, &y.value))
             && self.inside.len() == other.inside.len()
             && self
                 .inside
@@ -325,16 +329,21 @@ impl Writes {
                 .all(|((k, x), (l, y))| k == l && same(x, y))
     }
 
-    /// Each key it left changed, counters included.
+    /// Each key a tag of the site left changed. Counters aren't among them.
     pub fn keys_left(&self) -> impl Iterator<Item = &str> {
-        let left = self.left.iter().map(|(k, _)| k.as_str());
-        left.chain(self.counters.iter().map(|(k, _)| k.as_str()))
+        self.left.iter().map(|(k, _)| k.as_str())
+    }
+
+    /// Each counter it left, with the tag that wrote it.
+    pub fn counters(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.counters.iter().map(|(k, c)| (k.as_str(), c.tag))
     }
 
     /// `data` as it is after them.
     pub fn over<'d>(&self, data: &'d IndexMap<String, Value>) -> Cow<'d, IndexMap<String, Value>> {
         let mut data = Cow::Borrowed(data);
-        for (key, value) in self.inside.iter().chain(&self.counters) {
+        let counters = self.counters.iter().map(|(k, c)| (k, &c.value));
+        for (key, value) in self.inside.iter().map(|(k, v)| (k, v)).chain(counters) {
             data.to_mut().insert(key.clone(), value.clone());
         }
         for (key, value) in &self.left {

@@ -354,7 +354,7 @@ impl<'a> Renderer<'a> {
                 .get_or_insert_with(|| {
                     let mut vars = brrrty_js::TemplateVars::new(&data, &lacks);
                     for (k, v) in &env {
-                        vars.set(k, v.clone());
+                        vars.set(k, v.value.clone());
                     }
                     std::sync::Arc::new(vars)
                 })
