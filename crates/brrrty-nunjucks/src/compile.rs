@@ -382,9 +382,10 @@ enum ScopeKind {
     Region,
     /// A `switch` case body, where a callback is a syntax error.
     Case,
-    /// A `switch` default or a loop's `else`, where a callback is a syntax
-    /// error.
+    /// A loop's `else`, where a callback is a syntax error.
     Tail,
+    /// A `switch` default, where a callback is a syntax error too.
+    Default,
 }
 
 /// The longest comparison chain Brrrty runs. Nunjucks's generated
@@ -407,6 +408,10 @@ struct Compiler<'e> {
     /// In the body of a `{% set %}` block, which Nunjucks's transformer never sees: no `if` or
     /// `for` in it is made asynchronous, and no asynchronous filter lifted.
     in_set: bool,
+    /// In a `switch`'s value or cases, which Nunjucks's transformer never walks.
+    in_case: bool,
+    /// In a `switch` default, with no function between.
+    in_default: bool,
     /// Every name bound so far, and [`Program::loose`].
     bound: HashSet<String>,
     loose: HashSet<String>,
@@ -428,6 +433,8 @@ pub(crate) fn compile(
         next_scope: 0,
         in_block: false,
         in_set: false,
+        in_case: false,
+        in_default: false,
         bound: HashSet::new(),
         loose: HashSet::new(),
         dict_keys: HashSet::new(),
@@ -699,6 +706,10 @@ fn node_any(
                 || s.default.as_deref().is_some_and(nodes_have)
         }
     })
+}
+
+fn default_syntax_error() -> Fail {
+    Fail::js("SyntaxError", "missing ) after argument list")
 }
 
 fn at(span: Span) -> Option<(usize, usize)> {
@@ -994,16 +1005,16 @@ impl Compiler<'_> {
     }
 
     /// Opens a callback that lasts to the end of the enclosing region.
+    /// The kind of body written in, callbacks aside.
+    fn enclosing(&self) -> Option<ScopeKind> {
+        let mut kinds = self.open.iter().rev().map(|(_, k)| *k);
+        kinds.find(|k| *k != ScopeKind::Callback)
+    }
+
     fn open_callback(&mut self) -> CRes<()> {
-        let enclosing = self
-            .open
-            .iter()
-            .rev()
-            .find(|(_, k)| *k != ScopeKind::Callback)
-            .map(|(_, k)| *k);
-        match enclosing {
+        match self.enclosing() {
             Some(ScopeKind::Case) => Err(Fail::js("SyntaxError", "Illegal break statement")),
-            Some(ScopeKind::Tail) => Err(Fail::js("SyntaxError", "missing ) after argument list")),
+            Some(ScopeKind::Tail | ScopeKind::Default) => Err(default_syntax_error()),
             _ => {
                 self.new_scope(ScopeKind::Callback);
                 Ok(())
@@ -1096,7 +1107,9 @@ impl Compiler<'_> {
         let saved = self.push_frame(linked.is_some());
         self.fns.push(0);
         let id = self.new_scope(ScopeKind::Function);
+        let outer = std::mem::replace(&mut self.in_default, false);
         let r = f(self);
+        self.in_default = outer;
         self.close_scope(id);
         let slots = self.fns.pop().unwrap_or(0);
         self.cur = saved;
@@ -1151,6 +1164,25 @@ impl Compiler<'_> {
                 .strip_prefix(SHORTCODE_PREFIX)
                 .and_then(|n| self.engine.shortcodes.get(n))
                 .is_some_and(|tag| tag.end.is_some())
+    }
+
+    /// Fails where 11ty's JavaScript for the asynchronous call `e` is a syntax error: a
+    /// shortcode written straight in a case or a default, and anything the transformer makes
+    /// asynchronous in a default.
+    fn check_switch(&self, e: &Expr) -> CRes<()> {
+        if self.engine.waits_everywhere || !self.is_async_call(e) {
+            return Ok(());
+        }
+        let shortcode =
+            matches!(e, Expr::Filter { name, .. } if name.starts_with(SHORTCODE_PREFIX));
+        match self.enclosing() {
+            Some(ScopeKind::Case) if shortcode => {
+                Err(Fail::js("SyntaxError", "Illegal break statement"))
+            }
+            Some(ScopeKind::Default) if shortcode => Err(default_syntax_error()),
+            _ if self.in_default && !self.in_case && !self.in_set => Err(default_syntax_error()),
+            _ => Ok(()),
+        }
     }
 
     fn has_async(&self, nodes: &[Node]) -> bool {
@@ -1330,6 +1362,7 @@ impl Compiler<'_> {
                 }
             }
             Node::Switch(s) => {
+                let unwalked = std::mem::replace(&mut self.in_case, true);
                 let expr = self.expr(&s.expr)?;
                 let mut cases = Vec::new();
                 for c in &s.cases {
@@ -1337,8 +1370,14 @@ impl Compiler<'_> {
                     let body = self.body(ScopeKind::Case, &c.body)?;
                     cases.push((cond, body, !c.body.is_empty()));
                 }
+                self.in_case = unwalked;
                 let default = match &s.default {
-                    Some(d) => Some(self.body(ScopeKind::Tail, d)?),
+                    Some(d) => {
+                        let outer = std::mem::replace(&mut self.in_default, true);
+                        let body = self.body(ScopeKind::Default, d)?;
+                        self.in_default = outer;
+                        Some(body)
+                    }
                     None => None,
                 };
                 Stmt::Switch {
@@ -1491,7 +1530,9 @@ impl Compiler<'_> {
     /// the current frames.
     fn capture(&mut self, body: &[Node]) -> CRes<Vec<Stmt>> {
         let id = self.new_scope(ScopeKind::Function);
+        let outer = std::mem::replace(&mut self.in_default, false);
         let r = self.body(ScopeKind::Region, body);
+        self.in_default = outer;
         self.close_scope(id);
         r
     }
@@ -1684,6 +1725,7 @@ impl Compiler<'_> {
                 self.atom(v, out)
             }
             Expr::Filter { span, name, args } => {
+                self.check_switch(e)?;
                 let (args, kwargs) = self.args(args)?;
                 self.atom(
                     E::Filter {

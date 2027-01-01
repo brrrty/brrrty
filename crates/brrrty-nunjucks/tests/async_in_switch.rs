@@ -98,7 +98,10 @@ fn a_shortcode_written_in_a_case_fails_as_in_11ty() {
 fn an_asynchronous_shortcode_that_runs_under_an_if_in_a_case_is_refused_by_name() {
     for (body, name) in [
         ("{% if true %}{% fetch 1 %}{% endif %}", "`fetch`"),
-        ("{% for i in [1] %}{% apair %}p{% endapair %}{% endfor %}", "`apair`"),
+        (
+            "{% for i in [1] %}{% apair %}p{% endapair %}{% endfor %}",
+            "`apair`",
+        ),
     ] {
         refused(&case(1, body), name);
     }
@@ -124,18 +127,21 @@ fn what_11ty_makes_asynchronous_in_a_default_fails_as_in_11ty() {
 fn what_11ty_runs_is_still_written() {
     for (tpl, out) in [
         (case(2, "{{ 'x' | later }}"), "[]"),
-        (case(1, "{% if true %}{% pair %}p{% endpair %}{% endif %}"), "[p]"),
+        (
+            case(1, "{% if true %}{% pair %}p{% endpair %}{% endif %}"),
+            "[p]",
+        ),
         (case(2, "{% if true %}{% fetch 1 %}{% endif %}"), "[]"),
         (default(2, "d"), "[d]"),
         // A macro is a function of its own, cut at the call.
         (
-            default(2, "{% macro n() %}z{{ 'x' | later }}{% endmacro %}{{ n() }}"),
+            default(
+                2,
+                "{% macro n() %}z{{ 'x' | later }}{% endmacro %}{{ n() }}",
+            ),
             "[z]",
         ),
-        (
-            format!("{}{{{{ 'x' | later }}}}", case(1, "c")),
-            "[c]x",
-        ),
+        (format!("{}{{{{ 'x' | later }}}}", case(1, "c")), "[c]x"),
     ] {
         assert_eq!(render(false, &tpl).as_deref(), Ok(out), "{tpl}");
     }

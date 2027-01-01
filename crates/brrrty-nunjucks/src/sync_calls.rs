@@ -19,6 +19,9 @@
 //! lifted, so 11ty fails or writes the promise. Brrrty refuses the page in all four. Compared
 //! with 11ty 3.1.8 and nunjucks 3.2.4.
 //!
+//! Nor does Nunjucks's transformer walk a `{% switch %}`'s value or cases: nothing there
+//! gets a callback. It does walk the default, where one is a syntax error.
+//!
 //! From 4.0.0-alpha.9, 11ty waits in all of these, and none of this applies
 //! ([`Engine::set_waits_everywhere`](crate::Engine::set_waits_everywhere)):
 //! [`Renderer::asynchronous_call`] is the one place that decides.
@@ -131,6 +134,23 @@ impl Renderer<'_> {
         Err(RenderErr::Cut)
     }
 
+    /// Refuses the asynchronous `name` in a `switch`'s value or cases, where Nunjucks calls
+    /// it with no callback.
+    pub(crate) fn call_in_case(&self, name: &str) -> R<()> {
+        if !self.in_case || self.engine.waits_everywhere {
+            return Ok(());
+        }
+        let eleventy = match name.strip_prefix(SHORTCODE_PREFIX) {
+            Some(_) => "11ty leaves out what it writes",
+            None => "11ty fails there",
+        };
+        let name = name.strip_prefix(SHORTCODE_PREFIX).unwrap_or(name);
+        Err(jsops::unsupported(format!(
+            "Brrrty doesn't run the asynchronous `{name}` in a `{{% switch %}}` case: {eleventy}"
+        ))
+        .with_help("call it before the `switch`, or use `if` and `elif`"))
+    }
+
     /// Runs `body` as a function Nunjucks runs synchronously: what it wrote when the first
     /// asynchronous call in it started is all it gives. 11ty runs the rest once the call
     /// finishes, which Brrrty never does, so a rest that changes something is refused.
@@ -142,10 +162,12 @@ impl Renderer<'_> {
     ) -> R<String> {
         let outer = std::mem::replace(&mut self.lexical, lexical);
         self.sync += 1;
+        let in_case = std::mem::replace(&mut self.in_case, false);
         let mut out = String::new();
         let outer_cut = self.cut.take();
         let cut = self.until_cut(scope, |r| r.exec(body, scope, &mut out));
         self.sync -= 1;
+        self.in_case = in_case;
         self.lexical = outer;
         let lost = match cut {
             Ok(true) if lexical == Lexical::FilterBlock => Err(jsops::unsupported(
@@ -212,7 +234,9 @@ impl Renderer<'_> {
     pub(crate) fn load<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         let outer = self.loaded_in_sync_arm;
         self.loaded_in_sync_arm |= self.in_sync_arm;
+        let in_case = std::mem::replace(&mut self.in_case, false);
         let r = f(self);
+        self.in_case = in_case;
         self.loaded_in_sync_arm = outer;
         r
     }
@@ -236,7 +260,8 @@ impl Renderer<'_> {
     /// The operands `and`, `or` or an inline `if` did not evaluate. Nunjucks lifts an
     /// asynchronous filter out of its statement, so it is called there all the same.
     pub(crate) fn skipped<'e>(&mut self, operands: impl IntoIterator<Item = &'e E>) -> R<()> {
-        if self.sync == 0 && !self.loaded_in_sync_arm && self.sets_later.is_none() {
+        // In a `switch`'s cases nothing is lifted.
+        if self.in_case || self.sync == 0 && !self.loaded_in_sync_arm && self.sets_later.is_none() {
             return Ok(());
         }
         for e in operands {

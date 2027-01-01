@@ -179,6 +179,9 @@ pub(crate) fn run(
     match filter {
         Filter::Builtin(n) => builtin::run(r, n, args),
         Filter::User(f) => {
+            if asynchronous {
+                r.call_in_case(name)?;
+            }
             let out = run_user(r, f, name, args, scope)?;
             if asynchronous {
                 r.asynchronous_call(name)?;
