@@ -19705,3 +19705,48 @@ fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
         );
     }
 }
+
+/// 11ty takes the last `setTemplateFormats` call, so a literal one `brrrty init` could port must
+/// not win over a later one that Node runs (the `null` case: brrrty/corpus
+/// `probes/formats-1708-null-after`).
+#[test]
+fn a_set_call_left_for_node_beats_an_earlier_literal_one() {
+    if !has_node() {
+        return;
+    }
+    // The later calls, and the page 11ty then builds.
+    for (later, built) in [
+        (
+            r#"c.setTemplateFormats(["htm"].concat("l").join(""));"#,
+            "c",
+        ),
+        (
+            r#"if (c.dir) { c.setTemplateFormats(["html"]); } c.setTemplateFormats(["html"].join());"#,
+            "c",
+        ),
+        (r#"if (!c.nope) { c.setTemplateFormats(["html"]); }"#, "c"),
+        (r#"c.setTemplateFormats(null);"#, "b"),
+    ] {
+        let config = format!(
+            "module.exports = function (c) {{\n  c.setTemplateFormats([\"md\"]);\n  {later}\n  return {{ templateFormats: [\"njk\"], dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            (".eleventy.js", config.as_str()),
+            ("src/a.md", "a"),
+            ("src/b.njk", "b"),
+            ("src/c.html", "c"),
+        ]);
+        let o = run(t.path(), "init", &["-y"]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        for page in ["a", "b", "c"] {
+            assert_eq!(
+                t.path().join(format!("_site/{page}/index.html")).exists(),
+                page == built,
+                "{later}: {page}: {}",
+                text(&o)
+            );
+        }
+    }
+}
