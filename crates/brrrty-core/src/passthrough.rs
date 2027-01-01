@@ -320,9 +320,10 @@ pub(crate) fn copy_passthrough_avoiding(
             &mut c,
         );
     }
-    // 11ty 3 renders a static page at once, and its writes are done before a folder's copy is.
-    // 2.x and 4.0 alpha keep the template (corpus probe runs 53075417776, 53075547251).
-    if brrrty_js::eleventy_version(&root).major() == 3 {
+    // 11ty 3.1.6 and later write a static page before a folder's copy is done. Older ones and the
+    // 4.0 alpha keep the template on a site of ordinary size (corpus probe runs 53086898304 for
+    // 3.1.6, 53086898292 for 3.1.5, 53075417776 for 2.0.1 and 53075547251 for 4.0.0-alpha.6).
+    if brrrty_js::eleventy_version(&root).copies_win_over_static_pages() {
         c.yields = c
             .plan
             .iter()
@@ -352,7 +353,7 @@ pub(crate) fn copy_passthrough_avoiding(
     }
 }
 
-/// Whether 11ty 3 ends with the copy of `source`, a file of a copied folder, where `page` is
+/// Whether 11ty 3.1.6 and later end with the copy of `source`, a file of a copied folder, where `page` is
 /// the template that writes the same path: when `source` is that template, an `.html` file with
 /// nothing to render it through. 11ty writes both at once, and such a page is written first.
 /// With front matter, a single file copied or a custom extension, the template is left to win:
@@ -877,7 +878,7 @@ fn copy_file(
                     format!(
                         "passthrough file {source} is copied over the page template {page_name} renders"
                     ),
-                    "11ty writes both and which one ends up in the output depends on timing. For an .html file with no front matter in a copied folder, 11ty 3 normally ends with the copy, so Brrrty does too. Move the file out of the folder if you meant it to be rendered.",
+                    "11ty writes both and which one ends up in the output depends on timing. For an .html file with no front matter in a copied folder, 11ty 3.1.6 and later normally end with the copy, so Brrrty does too. Move the file out of the folder if you meant it to be rendered.",
                 )
             } else {
                 (
