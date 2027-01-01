@@ -654,6 +654,27 @@ fn with_edit<T>(page: &Path, f: impl FnOnce() -> T) -> std::io::Result<T> {
     Ok(out)
 }
 
+/// Copy the folder `from` to `to`, in place of what is there, with its files' times: what Brrrty
+/// keeps in a cache folder may go by them.
+fn copy_as_is(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        fs::remove_dir_all(to)?;
+    }
+    let status = Command::new("cp").arg("-a").arg(from).arg(to).status()?;
+    if !status.success() {
+        return Err(std::io::Error::other(format!("cp: {status}")));
+    }
+    Ok(())
+}
+
+/// Put the folder `kept` in place of `at`.
+fn put_back(kept: &Path, at: &Path) -> std::io::Result<()> {
+    if at.exists() {
+        fs::remove_dir_all(at)?;
+    }
+    fs::rename(kept, at)
+}
+
 /// The Node that runs the launcher from the project in `npm`, which names it to Brrrty.
 fn launchers_node(npm: &Path) -> Option<String> {
     let mut c = Command::new("node");
@@ -2002,6 +2023,21 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         let ms = |step: &Step| (step.secs * 1000.0).round() as u64;
         let page = page_to_edit(&host);
         let node = launchers_node(&npm);
+        // What a first build left in the cache folder, for both builds after an edit.
+        let first = p.tmp.join("cache-first");
+        let direct_build = |page: &Path, node: &str, log: &str, trace: bool| -> Option<Step> {
+            put_back(&first, &cache).ok()?;
+            let step = with_edit(page, || {
+                let _ = fs::remove_dir_all(&tmp);
+                let (brrrty, offline) = (&ctx.brrrty, ctx.brrrty_offline);
+                let mut c = direct_brrrty(brrrty, offline, &tmp, &host, &cache, node);
+                if trace {
+                    c.env("BRRRTY_JS_TRACE", "1");
+                }
+                p.run(&mut c, left(deadline), &d.logs.join(log), None)
+            });
+            step.ok().filter(|s| s.ok)
+        };
         // Each first build, and the one after an edit that goes by what the first one found.
         for _ in 0..runs {
             let _ = fs::remove_dir_all(&cache);
@@ -2014,25 +2050,18 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             }
             t.brrrty_host_ms.push(ms(&step));
             let Some(page) = &page else { continue };
+            let kept = copy_as_is(&cache, &first);
             // A site that doesn't build with the edit has no time for it.
             if let Ok(step) = with_edit(page, || build("time-brrrty-edit.log", false))
                 && step.ok
             {
                 t.brrrty_edit_ms.push(ms(&step));
                 let short = step.secs < DIRECT_UNDER.as_secs_f64();
-                let Some(node) = node.as_deref().filter(|_| short) else {
+                let Some(node) = node.as_deref().filter(|_| short && kept.is_ok()) else {
                     continue;
                 };
-                let direct = with_edit(page, || {
-                    let _ = fs::remove_dir_all(&tmp);
-                    let (brrrty, offline) = (&ctx.brrrty, ctx.brrrty_offline);
-                    let mut c = direct_brrrty(brrrty, offline, &tmp, &host, &cache, node);
-                    let log = d.logs.join("time-brrrty-edit-direct.log");
-                    p.run(&mut c, left(deadline), &log, None)
-                });
-                if let Ok(direct) = direct
-                    && direct.ok
-                {
+                let log = "time-brrrty-edit-direct.log";
+                if let Some(direct) = direct_build(page, node, log, false) {
                     t.brrrty_edit_direct_ms.push(ms(&direct));
                 }
             }
@@ -2043,7 +2072,12 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             let _ = fs::remove_dir_all(&cache);
             build("time-brrrty-trace.log", true);
             if let Some(page) = page.as_ref().filter(|_| !t.brrrty_edit_ms.is_empty()) {
+                let kept = copy_as_is(&cache, &first);
                 let _ = with_edit(page, || build("time-brrrty-edit-trace.log", true));
+                let direct = !t.brrrty_edit_direct_ms.is_empty() && kept.is_ok();
+                if let Some(node) = node.as_deref().filter(|_| direct) {
+                    direct_build(page, node, "time-brrrty-edit-direct-trace.log", true);
+                }
             }
         }
     });
