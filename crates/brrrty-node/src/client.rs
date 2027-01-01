@@ -2542,6 +2542,7 @@ impl Worker {
                         Settle::Await => "true",
                         Settle::AwaitOrReason => "\"orReason\"",
                         Settle::AsIs => "false",
+                        Settle::Printed => "\"printed\"",
                     }
                 );
                 // What a SafeString the function returns becomes: Nunjucks keeps it safe,

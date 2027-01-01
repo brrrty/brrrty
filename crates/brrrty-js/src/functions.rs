@@ -120,6 +120,10 @@ pub enum Settle {
     AwaitOrReason,
     /// Take the result as it is, as Nunjucks does: a promise can't cross.
     AsIs,
+    /// As a Nunjucks template calls a function from data: it doesn't wait, so all a page has of a
+    /// promise is `[object Promise]` ([`crate::Refused::promise`]). The runtime still waits, so
+    /// that one that rejects ends the build, as it does 11ty's.
+    Printed,
 }
 
 /// The runtime that calls functions for the pages on this thread.
