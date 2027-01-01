@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.216 - 2026-12-31
+
+- Changes output: beside a `.11ty.js` template, more collection callbacks that use `getAll()` are now built instead of refused, where Brrrty can show they keep nothing and their result is the same in every order. One test site now has 2,553 files identical, up from 1,043. Some newly written pages differ where the site's LiquidJS is older and they use `truncate` or `truncatewords` (#1673, #1681).
+- Changes output: front matter in a `markdown` code block, highlighted through your own markdown-it, now follows 11ty's page order, where it could be written wrong with no error (#1225, #1713).
+- Changes output: `getBundle` and `getBundleFileUrl` now print 11ty's own placeholder, so a transform, a filter or Markdown sees the same text as in 11ty (#1493, #1727).
+- Changes output: with `RenderPlugin`, a `renderContent` filter you add after it now wins in Liquid, as in 11ty, where the plugin's was used with no error (#1480, #1728).
+- Changes output: a virtual template added with `addTemplate` is now compiled by its `addExtension` engine, where it was rendered as Liquid with no error (#1343, #1718).
+- Changes output: `setTemplateFormats` called from a plugin, or computed beside a returned list, now gives the format list 11ty gives, where other pages were written with no error (#1222, #1708).
+- Changes output: with the HTML `<base>` plugin, `renderTransforms` with a full base URL now keeps the `pathPrefix` (#1262, #1715).
+- Changes output: with the i18n plugin, `locale_links` and `locale_page` now find `permalink: false` pages as 11ty does (#1228, #1714).
+- Changes output: a Nunjucks filter or shortcode now has the `this` keys of the 11ty version you have installed, and `{ ...this }` builds (#1084, #1690).
+- Changes output: the Liquid `*_exp` filters now follow the truthiness of the LiquidJS you have installed (#1451, #1722).
+- Changes output: with LiquidJS 10.19 or older, `first` and `last` of a string now give nothing, as in 11ty (#1431, #1717).
+- Changes output: what Liquid's `increment` and `decrement` write in a page is now seen by its layouts. Some pages that 11ty may render twice are now refused, including a few that were written right before (#1160, #1694).
+- Changes output: a Liquid partial named with `./` or `../` is now looked for next to the file that names it (#1162, #1698).
+- Changes output: from 11ty 3.1.2, every page of a pagination now gets the first page's text for an array in `eleventyComputed`, as in 11ty. Where Brrrty can't write that, the page is refused (#1178, #1705).
+- Changes output: `page.filePathStem` and `page.fileSlug` now drop a top folder with a one-character name, as 11ty does (#1191, #1703).
+
 ## 0.2.215 - 2026-12-31
 
 - The order check is now skipped on CI when the cache folder is kept, and when Brrrty runs through `npx` or an npm script, where it ran on every build. `XDG_CACHE_HOME` may now put the cache in the project's `.cache`. A new page has the setup for GitHub Actions, Netlify, Vercel and Cloudflare Pages (#1663, #1675).

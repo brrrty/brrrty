@@ -1394,6 +1394,23 @@ fn the_sites_liquidjs_gets_the_filters_that_won() {
     assert_eq!(s.page("l/index.html"), "tag later:/a/ https://x.org/");
 }
 
+/// `renderContent` of the config, added after `RenderPlugin`, in the site's own LiquidJS too.
+#[test]
+fn the_sites_liquidjs_calls_the_configs_later_render_content() {
+    let Some(m) = packages() else { return };
+    let config = r#"
+        const tag = () => ({ parse() {}, render: async () => "tag" });
+        c.addLiquidTag("t", tag);
+        c.addPlugin(require("@11ty/eleventy").RenderPlugin);
+        c.addPlugin((c) => { c.addFilter("renderContent", (s) => `SYNC:${s}`); });
+"#;
+    let page = "{% t %} {{ \"*a*\" | renderContent: \"md\" }}";
+    let s = Site::new(config, "", &[("l.liquid", page)]);
+    let (ok, text) = s.build(Some(&m));
+    assert!(ok, "{text}");
+    assert_eq!(s.page("l/index.html"), "tag SYNC:*a*");
+}
+
 /// How many times a build of `s` told the worker a render was over, and what it said.
 fn renders_ended(s: &Site, modules: &Path) -> (bool, String) {
     std::os::unix::fs::symlink(modules, s.0.path().join("node_modules")).unwrap();

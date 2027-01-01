@@ -310,12 +310,8 @@ fn do_file(
     })
 }
 
-/// Adds the plugin's tags and filter to both engines.
-pub fn register(
-    liquid: &mut brrrty_liquid::Engine,
-    nunjucks: &mut brrrty_nunjucks::Engine,
-    hook: &Hook,
-) {
+/// Adds the plugin's tags and filter to Liquid.
+pub fn register_liquid(liquid: &mut brrrty_liquid::Engine, hook: &Hook) {
     let h = hook.clone();
     liquid.register_raw_shortcode(
         "renderTemplate",
@@ -352,7 +348,10 @@ pub fn register(
                 .map(|s| Value::String(s.into()))
         }),
     );
+}
 
+/// Adds the plugin's tags and filter to Nunjucks.
+pub fn register_nunjucks(nunjucks: &mut brrrty_nunjucks::Engine, hook: &Hook) {
     let h = hook.clone();
     nunjucks.register_raw_shortcode(
         "renderTemplate",
