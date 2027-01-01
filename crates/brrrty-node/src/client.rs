@@ -131,6 +131,8 @@ fn base_source() -> &'static str {
 /// Where a refusal's message lacks the place of the function it is about (see `refuserNamed` in the
 /// worker).
 const PLACE_MARK: &str = "\u{1}place\u{1}";
+/// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in the worker).
+const LISTS_NAMES: &str = "lists the names in `collections`";
 
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
@@ -3453,9 +3455,12 @@ impl Worker {
             return JsResult::Refused(Refusal {
                 why: match reply.get("refuser").and_then(Json::as_u64) {
                     Some(refuser) => {
-                        // A draft is thrown away, message and all, but not what it wrote.
+                        // A draft is thrown away, message and all, but not what it wrote. So is
+                        // the refusal of a first try that only says to try every order.
                         let wrote = reply.get("wrote").is_some_and(wrote_any);
-                        let shown = wrote || !brrrty_js::traps::is_draft();
+                        let unseen = brrrty_js::traps::is_draft()
+                            || (brrrty_js::traps::is_order_probe() && why.contains(LISTS_NAMES));
+                        let shown = wrote || !unseen;
                         let place = shown.then(|| self.place_of(refuser));
                         why.replace(PLACE_MARK, &place.unwrap_or_default())
                     }
