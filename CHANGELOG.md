@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.218 - 2027-01-01
+
+- `{% layout "file" %}` and `{% block %}` in Liquid now work as in 11ty, where pages that used them were refused (#1697, #1757).
+- Changes output: a WebC page may now reverse or sort a list that other pages share, as in 11ty, where it was refused. Some pages that now build still differ from 11ty with no error: a WebC component used in a layout is written as an empty tag, without its CSS and JavaScript (#1679, #1762, #1763).
+- Changes output: with a custom template engine, a page may now reorder a collection that the config filtered and sorted, where it was refused (#1679, #1752).
+- Changes output: after `brrrty init`, the last `setTemplateFormats` call now wins, where a later computed one could be lost with no error. An empty list builds no pages, and `null`, `false` and `0` mean what your 11ty version says (#1706, #1716, #1759).
+- Changes output: a page that reads another page's `increment` or `decrement` counter through `collections` is now refused, where it was written empty with no error (#1693, #1760).
+- Changes output: on 11ty 1.x, an index page's `fileSlug` now keeps its folder's date, where it was stripped with no error (#1707, #1761).
+- Changes output: with a bundle added, `.11ty.js` templates now have its paired shortcode on `this`, such as `this.css`, where it was missing (#1680, #1753).
+- Changes output: templates in `.11ty.js` files that share state are now caught when the config adds the `js` extension, where they built with no error (#1686, #1755).
+- Changes output: a class instance or `Set` from `addGlobalData` is no longer printed as empty text with no error. A page that reads it is refused and other pages build (#1578, #1744).
+- With the i18n plugin, calling `getCollectionItem` after a JavaScript template has rendered now ends the build with an error, where Node crashed (#1689, #1756).
+
 ## 0.2.217 - 2027-01-01
 
 - Changes output: sites that use 11ty's serverless plugin now build, where every page was refused. The function bundle and redirects aren't fully written, and Brrrty warns about it (#1648, #1749).
