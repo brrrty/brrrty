@@ -1084,6 +1084,7 @@ mod tests {
                     use_layouts: true,
                     plain_data: *plain_data,
                     reads_text: true,
+                    writes_virtual: false,
                 })
                 .collect()
         };

@@ -1470,10 +1470,7 @@ fn a_virtual_template_of_a_javascript_alias_is_written_as_it_is() {
     assert!(o.status.success(), "{}", text(&o));
     let out = t.path().join("_site");
     for (path, expected) in [
-        (
-            "v/index.html",
-            "module.exports = () => '{{ page.url }}';",
-        ),
+        ("v/index.html", "module.exports = () => '{{ page.url }}';"),
         (
             "fm/index.html",
             "---\ntitle: t\nlayout: l.njk\npermalink: /no/\n---\nplain {{ title }} {% if %}",

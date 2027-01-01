@@ -980,7 +980,7 @@ fn js_template_data(d: &brrrty_js::runtime::Decoded, shown: &Path) -> Result<Dat
 fn unread_virtual_template(shown: &Path, ext: &str) -> Problem {
     Problem::error(
         codes::JS_TEMPLATE_INVALID,
-        format!("a virtual template (`addTemplate`) of the `{ext}` extension, which aliases `11ty.js` or imports its files: 11ty writes its content as it is, and Brrrty can't yet"),
+        format!("a virtual template (`addTemplate`) of the `{ext}` extension, which aliases `11ty.js` or imports its files: 11ty doesn't read its content as text, and Brrrty can't follow that yet"),
     )
     .with_path(shown)
     .with_help("put the template in a file")
@@ -1047,9 +1047,11 @@ fn load_js_templates(
             continue;
         }
         let loaded = match config.custom_extension(rel) {
-            // 11ty writes the content of a virtual template of a `11ty.js` alias (or of an
-            // entry that imports its files) as it is. Text no engine would change is left to
-            // the render below; the rest is refused.
+            // Written as it is: nothing to load.
+            Some(c) if c.writes_virtual && virtuals.contains_key(rel) => continue,
+            // 11ty gives the `compile` of any other `11ty.js` alias (or of an entry that
+            // imports its files) the content of a virtual template unread. Text no engine
+            // would change is left to the render below; the rest is refused.
             Some(c) if !c.reads_text && virtuals.contains_key(rel) => {
                 let content = &virtuals[rel].content;
                 if content.contains("{{") || content.contains("{%") {
@@ -1987,8 +1989,13 @@ fn load_page_inner(
             })?
         }
     };
+    // A virtual template 11ty writes as it is has no front matter to split off.
+    let as_written = virt.is_some_and(|f| f.feed.is_none())
+        && js.is_none()
+        && custom_of(shared, rel).is_some_and(|c| c.writes_virtual);
     let (mut front, body) = match js {
         Some(t) => (t.data.clone(), ""),
+        None if as_written => (Data::new(), text.as_str()),
         None => {
             split_front_matter_js(&text, shared.front_js, &full).map_err(|p| p.with_path(&shown))?
         }
@@ -1996,8 +2003,10 @@ fn load_page_inner(
     // The line the body starts on is the source's, before an excerpt separator leaves it.
     let source_body_line = body_line(&text, body);
     let excerpted = match (shared.excerpt, js) {
-        (Some(opts), None) => crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
-            .map_err(|p| p.with_path(&shown))?,
+        (Some(opts), None) if !as_written => {
+            crate::frontmatter::apply_excerpt(&mut front, &text, body, opts)
+                .map_err(|p| p.with_path(&shown))?
+        }
         _ => None,
     };
     let body = excerpted.as_deref().unwrap_or(body);
@@ -2229,6 +2238,29 @@ fn load_page_inner(
         (None, over) => match (pre, over) {
             (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
             (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
+            (_, None) if as_written => (
+                Engines::Raw,
+                custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone()),
+                Some(DataEngine::raw()),
+            ),
+            // An override renders the whole text. Computed strings come first, so which
+            // engine they get depends on what 11ty rendered before them.
+            (_, Some(over)) if as_written => {
+                let mut computed = Vec::new();
+                if let Some(v) = data.get("eleventyComputed") {
+                    template_strings("eleventyComputed", v, None, &mut computed);
+                }
+                if let Some((key, _, _)) = computed.first() {
+                    return Err(Problem::error(
+                        codes::TEMPLATE_ENGINE_UNSUPPORTED,
+                        format!("`templateEngineOverride` on a virtual template of an `11ty.js` alias with a computed string (`{key}`), which Brrrty doesn't follow yet"),
+                    )
+                    .with_path(&shown)
+                    .with_help("Remove `templateEngineOverride` from this template's data."));
+                }
+                let (engines, syntax) = override_engines(over).map_err(over_problem)?;
+                (engines, syntax.unwrap_or_default(), Some(DataEngine::raw()))
+            }
             (_, Some(over)) if custom.is_some() => {
                 let (engines, syntax) = override_engines(over).map_err(over_problem)?;
                 let syntax = syntax.or_else(custom_syntax).unwrap_or_default();
