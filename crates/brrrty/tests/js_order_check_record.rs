@@ -1002,6 +1002,38 @@ fn what_is_made_in_the_configs_own_output_folder_ends_nothing() {
     }
 }
 
+/// So it is where that folder is in the input, as with the project itself as the input, and where
+/// the config names none, so that it is `_site` (#1765).
+#[test]
+fn what_is_made_in_an_own_output_folder_in_the_input_or_unnamed_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let args = &["--output", "../out"];
+    let code = "fs.writeFileSync('dist/icon.png', String(Math.random()));";
+    let root = writes_in_dist(".", code);
+    let unnamed = |input: &str| {
+        let named = writes_in_dist(input, code);
+        let unnamed = named
+            .replace(", output: 'dist'", "")
+            .replace("dist", "_site");
+        assert!(!unnamed.contains("output"));
+        unnamed
+    };
+    for (what, page, config) in [
+        ("in the input", "proj/post.md", root),
+        ("unnamed", "proj/src/post.md", unnamed("src")),
+        ("both", "proj/post.md", unnamed(".")),
+    ] {
+        let s = Site::new(&[SITE[0], (page, "{{ 'post' | shout }}\n")]);
+        s.write("proj/eleventy.config.js", &config);
+        assert!(!s.skips(args), "the first build checks: {what}");
+        settle();
+        s.write(page, "{{ 'edited' | shout }}\n");
+        assert!(s.skips(args), "after an edit: {what}");
+    }
+}
+
 /// The same where the config's output folder is in the input folder, as it is for every site whose
 /// input is `.`: a service worker made for the pages there is no source (#1766). Code, data and
 /// templates there still count.
@@ -1119,6 +1151,25 @@ fn code_and_pages_in_the_configs_own_output_folder_count() {
     assert!(s.skips(args));
     s.write("proj/dist/old.njk", "{{ 'new' | shout }}\n");
     assert!(!s.skips(args), "a page's template changed");
+
+    // The same in the folder that is the output's where the config names none.
+    let s = Site::new(&[
+        SITE[0],
+        ("proj/index.njk", "{{ 'home' | shout }}\n"),
+        ("proj/_site/old.njk", "{{ 'old' | shout }}\n"),
+        ("proj/_site/made.js", "module.exports = 1;\n"),
+        (
+            "proj/eleventy.config.js",
+            "require('./_site/made.js');\nmodule.exports = (c) => { c.addFilter('shout', (s) => s); };\n",
+        ),
+    ]);
+    assert!(!s.skips(args));
+    assert!(s.skips(args));
+    s.write("proj/_site/old.njk", "{{ 'new' | shout }}\n");
+    assert!(!s.skips(args), "a page's template changed in _site");
+    assert!(s.skips(args));
+    s.write("proj/_site/made.js", "module.exports = 2;\n");
+    assert!(!s.skips(args), "a loaded file changed in _site");
 }
 
 /// `brrrty doctor` always checks, and what it refuses isn't written by the next build.

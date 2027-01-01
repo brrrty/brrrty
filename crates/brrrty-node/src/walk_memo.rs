@@ -221,10 +221,10 @@ impl Walk {
 }
 
 /// Which folders' builds walk, and for how long. A build that was sent back runs again walking,
-/// and one that walked from the start says so; the build after that looks again (under `brrrty
+/// and one that walked from the start says so; so do the ones after it, eight in all. Then one looks again (under `brrrty
 /// serve` the code may have been fixed). A folder found to walk again and again does so for
-/// twice as many builds each time, up to 64, so a site that can't be frozen stops paying for
-/// the try.
+/// twice as many builds each time, up to 64. One that looks again and is sent back costs a whole
+/// start more, so the first builds after an edit mustn't be that one (#1765).
 ///
 /// The walk that a build sent back runs again with is apart from the entries: without it the
 /// build fails, so it is never read from a file, nor counted in one. Only that one has
@@ -308,6 +308,8 @@ pub(crate) fn file_of(folder: Option<&Path>, root: &Path) -> Option<PathBuf> {
 }
 
 impl WalkMemo {
+    /// How many builds walk the first time, and at most.
+    const FIRST: u32 = 8;
     const MOST: u32 = 64;
 
     /// The [`key`] of a worker of `root`, as this process first took it: a build that is sent
@@ -366,7 +368,7 @@ impl WalkMemo {
         });
         w.key = key;
         w.why = why;
-        w.last = w.last.saturating_mul(2).clamp(1, Self::MOST);
+        w.last = w.last.saturating_mul(2).clamp(Self::FIRST, Self::MOST);
         w.left = w.last - spoken_for;
         w.save();
     }
@@ -436,36 +438,33 @@ mod tests {
             let walks = |m: &mut WalkMemo, why: &str| {
                 m.sent_back(root, 1, folder, Walk::because(why));
             };
+            // How many builds walk from here on, and why the first does.
+            let walking = |m: &mut WalkMemo| {
+                let whys: Vec<_> = std::iter::from_fn(|| starting(m)).collect();
+                (whys.first().cloned().unwrap_or_default(), whys.len())
+            };
             assert_eq!(starting(&mut m), None);
             walks(&mut m, "why");
             // Several requests of the one build may say so.
             walks(&mut m, "another request");
-            assert_eq!(starting(&mut m).as_deref(), Some("why"));
-            // The build after the rerun tries again.
-            assert_eq!(starting(&mut m), None);
+            // The rerun and the seven after it; the next one tries again.
+            assert_eq!(walking(&mut m), ("why".to_string(), 8));
             walks(&mut m, "again");
-            assert_eq!(starting(&mut m).as_deref(), Some("again"));
-            assert_eq!(starting(&mut m).as_deref(), Some("again"));
-            assert_eq!(starting(&mut m), None);
+            assert_eq!(walking(&mut m), ("again".to_string(), 16));
             walks(&mut m, "third");
-            let walked = std::iter::from_fn(|| starting(&mut m)).count();
-            assert_eq!(walked, 4);
-            for _ in 0..10 {
-                walks(&mut m, "more");
-                while starting(&mut m).is_some() {}
+            assert_eq!(walking(&mut m).1, 32);
+            for _ in 0..3 {
+                walks(&mut m, "most");
+                assert_eq!(walking(&mut m).1, 64);
             }
-            walks(&mut m, "most");
-            assert_eq!(std::iter::from_fn(|| starting(&mut m)).count(), 64);
             // A build that froze and passed starts over.
             m.froze(root, folder);
             walks(&mut m, "new");
-            assert_eq!(starting(&mut m).as_deref(), Some("new"));
-            assert_eq!(starting(&mut m), None);
+            assert_eq!(walking(&mut m), ("new".to_string(), 8));
             // One found to walk without being sent back has no rerun to count.
+            m.froze(root, folder);
             m.walked(root, 1, folder, "walked".to_string());
-            assert_eq!(starting(&mut m).as_deref(), Some("walked"));
-            assert_eq!(starting(&mut m).as_deref(), Some("walked"));
-            assert_eq!(starting(&mut m), None);
+            assert_eq!(walking(&mut m), ("walked".to_string(), 8));
             // Something the entry rests on changed.
             m.walked(root, 1, folder, "old".to_string());
             assert_eq!(m.starting(root, 2, folder), None);
@@ -505,9 +504,8 @@ mod tests {
         m.sent_back(root, 1, folder, shared);
         let rerun = m.starting(root, 1, folder).unwrap();
         assert!(rerun.shared_lists && rerun.refuse_item_writes && rerun.each_call);
-        m.walked(root, 1, folder, "walked".to_string());
         let next = WalkMemo::default().starting(root, 1, folder);
-        assert_eq!(next, Some(Walk::because("walked")));
+        assert_eq!(next, Some(Walk::because("why")));
     }
 
     /// An entry that can't be counted down isn't followed: it would never end.
