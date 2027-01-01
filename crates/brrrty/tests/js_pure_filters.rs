@@ -839,7 +839,8 @@ fn a_filter_that_replaces_safestring_stops_a_build_that_remembers_one() {
     assert!(out.contains("replaces Nunjucks's `SafeString`"), "{out}");
 }
 
-/// The parts of Luxon that a date filter uses, in the shape of its own `build/node/luxon.js`.
+/// The parts of Luxon that a date filter uses, in the shape of its own `build/node/luxon.js`. Like it,
+/// it reads the clock for any text, whether it says the whole date or only the time of day.
 const LUXON: &str = r#"let now = () => Date.now(), defaultZone = "system", defaultLocale = null;
 class Settings {
   static get now() { return now; }
@@ -852,7 +853,7 @@ class Settings {
 class DateTime {
   constructor(ts, zone) { this.ts = ts; this.zone = zone ?? Settings.defaultZone; }
   static now() { return new DateTime(Settings.now()); }
-  static fromISO(text, { zone } = {}) { return new DateTime(Date.parse(text), zone); }
+  static fromISO(text, { zone } = {}) { Settings.now(); return new DateTime(Date.parse(text), zone); }
   static fromJSDate(date, { zone } = {}) { return new DateTime(date.valueOf(), zone); }
   setZone(zone) { return new DateTime(this.ts, zone); }
   get isValid() { return !Number.isNaN(this.ts); }
@@ -932,8 +933,9 @@ fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
     let more = r#"eleventyConfig.addFilter("ms", (date) => {
     for (let i = 0; i < 30000; i++) String(i);
     return (date === "now" ? DateTime.now() : DateTime.fromISO(date)).ts;
-  });"#;
-    let body = "{% for n in range(0, 60) %}{{ \"now\" | ms }},{{ \"1970-01-01T00:00:01Z\" | ms }};{% endfor %}";
+  });
+  eleventyConfig.addFilter("valid", (time) => DateTime.fromISO(time).isValid);"#;
+    let body = "{% for n in range(0, 60) %}{{ \"now\" | ms }},{{ \"1970-01-01T00:00:01Z\" | ms }};{% endfor %}{% for n in range(0, 60) %}{% set t = \"T10:00\" | valid %}{% endfor %}";
     let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
     for check in [true, false] {
         let mut c = command(t.path());
@@ -956,8 +958,11 @@ fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
         assert_eq!(times.len(), 60);
         assert!(times.is_sorted(), "{times:?}");
         assert!(times[59] - times[0] >= 30, "{times:?}");
-        let calls = calls_of(&out, 2);
-        assert!((60..90).contains(&calls), "{calls} calls\n{out}");
+        // (A time of day is one of today: that text is read anew too.)
+        for (f, most) in [(2, 90), (3, 61)] {
+            let calls = calls_of(&out, f);
+            assert!((60..most).contains(&calls), "{calls} calls of #{f}\n{out}");
+        }
     }
 }
 
