@@ -6,11 +6,11 @@ tz = "America/Chicago"
 lang = "en_US.UTF-8"
 
 # 11ty prints a function's source text (here Nunjucks's own method
-# wrapper) and an unawaited Promise as "[object Promise]"; Brrrty refuses
-# both pages rather than guess at JavaScript's text for them.
+# wrapper), which Brrrty refuses rather than guess at JavaScript's text,
+# and an unawaited Promise as "[object Promise]" (promise.njk), which
+# Brrrty writes too.
 [refused]
 "src/print-fn.njk" = "print-fn/index.html"
-"src/promise.njk" = "promise/index.html"
 # fx/: a function read as a value where 11ty reads its `name` or `length`,
 # prints its source or hands it to a filter.
 "src/fx/l10.liquid" = "l10/index.html"

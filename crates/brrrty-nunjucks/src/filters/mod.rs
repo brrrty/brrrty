@@ -153,7 +153,8 @@ pub(crate) fn run(
             // `safe` writes `String(x)` unescaped, which is the printed text.
             let safe_url = name == "safe"
                 && matches!(filter, Filter::Builtin(_))
-                && matches!(a, Val::V(Value::Url(_) | Value::Printable(_)));
+                && (matches!(a, Val::V(Value::Url(_) | Value::Printable(_)))
+                    || matches!(a, Val::V(Value::Refused(what)) if what.printed().is_some()));
             match a {
                 Val::V(v) if !safe_url => Some(v),
                 _ => None,
