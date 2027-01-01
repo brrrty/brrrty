@@ -18652,3 +18652,95 @@ fn init_ports_a_plugins_set_template_formats_only_before_11ty_3() {
         );
     }
 }
+
+/// A site with one `addExtension` entry per `(key, tag)`, each writing its tag and the file's
+/// text, over `files` and a Markdown page.
+fn case_of_keys_site(formats: &str, keys: &[(&str, &str)], files: &[&str]) -> tempfile::TempDir {
+    let entries: String = keys
+        .iter()
+        .map(|(key, tag)| {
+            format!("  c.addExtension(\"{key}\", {{ compile: (s) => () => \"{tag} \" + s }});\n")
+        })
+        .collect();
+    let cfg = format!(
+        "export default function (c) {{\n  c.addTemplateFormats({formats});\n{entries}  return {{ templateFormats: [\"md\"] }};\n}}\n"
+    );
+    let bodies: Vec<String> = files.iter().map(|f| format!("body {f}\n")).collect();
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg.as_str()),
+        ("z.md", "md\n"),
+    ];
+    all.extend(files.iter().zip(&bodies).map(|(f, b)| (*f, b.as_str())));
+    site(&all)
+}
+
+/// 11ty 3.1.8 lowercases template format names and file names but not `addExtension` keys, so
+/// no file is a template through a key with an uppercase letter: its listed format is copied.
+#[test]
+fn an_uppercase_add_extension_key_makes_no_file_a_template() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site(
+        "[\"TXT\", \"Foo\"]",
+        &[("TXT", "txt"), ("Foo", "foo"), ("MD", "md"), ("Baz", "baz")],
+        &["a.TXT", "b.txt", "c.Foo", "d.foo", "e.FOO", "f.Baz"],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    for name in ["a.TXT", "b.txt", "c.Foo", "d.foo", "e.FOO"] {
+        assert_eq!(
+            fs::read_to_string(out.join(name)).unwrap(),
+            format!("body {name}\n")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(out.join("z/index.html")).unwrap(),
+        "<p>md</p>\n"
+    );
+    for page in ["a", "b", "c", "d", "e", "f", "f.Baz"] {
+        assert!(!out.join(page).join("index.html").exists(), "{page}");
+    }
+    // `Baz` is in no format list, so 11ty neither renders nor copies it.
+    assert!(!out.join("f.Baz").exists());
+}
+
+/// With the lowercase key added first, 11ty runs its `compile`, whatever comes after.
+#[test]
+fn a_lowercase_add_extension_key_first_wins_over_an_uppercase_one() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site(
+        "\"txt\"",
+        &[("txt", "lower"), ("TXT", "upper")],
+        &["a.TXT", "b.txt"],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, name) in [("a", "a.TXT"), ("b", "b.txt")] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+            format!("lower body {name}\n")
+        );
+    }
+}
+
+/// With the uppercase key added first, 11ty takes the files through the lowercase key but runs
+/// the uppercase one's `compile`, with the other's options. Brrrty doesn't, and says so.
+#[test]
+fn an_uppercase_add_extension_key_before_its_lowercase_twin_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site("\"txt\"", &[("TXT", "upper"), ("txt", "lower")], &["a.txt"]);
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("differs only in case"), "{}", text(&o));
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
