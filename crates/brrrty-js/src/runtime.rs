@@ -188,6 +188,10 @@ pub type FilterCall<'a> = dyn FnMut(&str, &[Value]) -> Result<Value, String> + '
 /// request's caller has.
 pub const ADD_TO_PAGE: &str = "addToPage:";
 
+/// The start of the name under which the worker asks for a bundle's paired shortcode on a
+/// `.11ty.js` template's `this` (`this.css(code)`), followed by the bundle's name.
+pub const BUNDLE_THIS: &str = "bundleThis:";
+
 /// Brrrty's filters by name, shared: see [`JsRuntime::set_filters`].
 pub type Filters = std::sync::Arc<dyn Fn(&str, &[Value]) -> Result<Value, String> + Send + Sync>;
 
@@ -803,6 +807,7 @@ pub trait JsRuntime: Send {
         &mut self,
         filters: &[String],
         node: &[(String, u32)],
+        bundles: &[String],
         twins: &Twins,
     ) -> JsResult<()>;
     /// Set up the config's markdown library (`library` renders with it) as 11ty does when it reads

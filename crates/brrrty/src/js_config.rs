@@ -1149,6 +1149,12 @@ fn add_filters(
                 }
                 continue;
             }
+            Some("bundleThis") => {
+                if let Some(name) = text(get(f, "name")) {
+                    config.js_this.push((name, JsThis::Bundle));
+                }
+                continue;
+            }
             Some("eventRunner") => {
                 if let Some(Value::Function(h)) = get(f, "fn") {
                     events_runner = Some(*h);
