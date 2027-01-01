@@ -16921,6 +16921,45 @@ fn doctor_loads_webc_as_the_plugin_does() {
     assert!(!t.path().join("site-handler-ran").exists(), "{s}");
 }
 
+/// brrrty#1763: eleventy-plugin-webc compiles `.webc` files with `addExtension`, which is where
+/// it gives them the site's components. A `.webc` layout is compiled by it as a page is; the
+/// extension here stands for the plugin, putting `x-card`'s markup where the tag is.
+#[test]
+fn a_webc_layout_is_compiled_by_the_extension_added_for_webc() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addTemplateFormats('webc');\n  c.addExtension('webc', {\n    outputFileExtension: 'html',\n    compile: async (input) => async (data) => input.replace('<x-card></x-card>', '<h1>card</h1>').replace('CONTENT', () => data.content),\n  });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "src/_includes/base.webc",
+            "<body><x-card></x-card><main>CONTENT</main></body>\n",
+        ),
+        (
+            "src/_includes/post.webc",
+            "---\nlayout: base.webc\n---\n<article>CONTENT</article>\n",
+        ),
+        ("src/a.webc", "---\nlayout: base.webc\n---\n<p>a</p>\n"),
+        ("src/b.md", "---\nlayout: post.webc\n---\nb\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, main) in [
+        ("a/index.html", "<p>a</p>\n"),
+        ("b/index.html", "<article><p>b</p>\n</article>\n"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!("<body><h1>card</h1><main>{main}</main></body>\n"),
+            "{out}"
+        );
+    }
+}
+
 #[test]
 fn a_url_transform_11ty_cannot_use_stops_the_build() {
     if !has_node() {
