@@ -42,6 +42,7 @@ const ownSymbols = Object.getOwnPropertySymbols;
 const Error = globalThis.Error;
 // JavaScript's own, whatever the site puts in its place: the replies to Brrrty are written with it.
 const JSON = Object.freeze({ parse: globalThis.JSON.parse, stringify: globalThis.JSON.stringify });
+const globalJson = globalThis.JSON;
 const errorToString = Error.prototype.toString;
 const reflectOwnDescriptor = Reflect.getOwnPropertyDescriptor;
 const objectIsFrozen = Object.isFrozen;

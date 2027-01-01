@@ -1474,6 +1474,7 @@ function pathHash(file) {
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+isGlobalTo = meansGlobal;
 nunjucksSafeString = siteSafeString;
 outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
 outputFolder = () => resolvedConfig("directories").output;

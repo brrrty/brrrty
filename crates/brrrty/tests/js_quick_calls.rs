@@ -1122,6 +1122,37 @@ fn a_json_of_the_sites_own_is_called_once_for_each_use() {
     }
 }
 
+/// The names a file has around such a filter don't make it one to call, as long as none is `JSON`.
+#[test]
+fn a_json_filter_with_other_names_around_it_doesnt_go_to_node() {
+    if !has_node() {
+        return;
+    }
+    let body = "{ const mine = c; const other = () => [n, mine]; c.addGlobalData(\"other\", () => other().length); c.addFilter(\"json\", (v) => JSON.stringify(v)); }";
+    for (config, kind) in [
+        (
+            format!("let n = 0;\nmodule.exports = (c) => {body};\n"),
+            "commonjs",
+        ),
+        (
+            format!(
+                "import {{ sep }} from \"node:path\";\nexport let n = sep;\nexport default function (c) {body}\n"
+            ),
+            "module",
+        ),
+    ] {
+        let package = format!("{{ \"type\": \"{kind}\" }}");
+        let x = "{% for i in range(50) %}{{ i | json }}{% endfor %}";
+        let t = site(&config, &[("package.json", &package), ("x.njk", x)]);
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{config}\n{all}");
+        let made = calls_made(&all);
+        assert!(made < 10, "{config}\n{made} calls went to Node:\n{all}");
+        let wrote: String = (0..50).map(|n| n.to_string()).collect();
+        assert_eq!(page(t.path(), "x"), wrote);
+    }
+}
+
 /// Two whose text has the same words as one that gives the JSON of its argument.
 #[test]
 fn a_filter_that_only_looks_like_json_stringify_is_still_called() {
