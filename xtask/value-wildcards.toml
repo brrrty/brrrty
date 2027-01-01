@@ -46,7 +46,7 @@
 "crates/brrrty-js/src/traps.rs" = 1
 "crates/brrrty-js/src/value.rs" = 6
 "crates/brrrty-liquid/src/context.rs" = 2
-"crates/brrrty-liquid/src/filters/array.rs" = 5
+"crates/brrrty-liquid/src/filters/array.rs" = 4
 "crates/brrrty-liquid/src/filters/date.rs" = 1
 "crates/brrrty-liquid/src/filters/json.rs" = 1
 "crates/brrrty-liquid/src/filters/misc.rs" = 2

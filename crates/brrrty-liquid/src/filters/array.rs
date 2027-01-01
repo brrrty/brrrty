@@ -234,10 +234,13 @@ pub(super) fn size(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
             match ops::own_property(&v, "size").unwrap_or_else(|| ops::size_of(&v, sizing)) {
                 // Only a number is kept, whatever the value's own `size` is.
                 n @ Value::Number(_) if sizing > Sizing::Length => n,
+                // value-wildcard-ok: a size that isn't a number is dropped, whatever it is.
                 _ => Value::Undefined,
             }
         }
-        _ => Value::Undefined,
+        Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Date(_) => {
+            Value::Undefined
+        }
     };
     Ok(
         if len.js_truthy() || sizing > Sizing::Length && matches!(len, Value::Number(_)) {
