@@ -20943,3 +20943,112 @@ fn virtual_templates_of_an_extension_render_in_the_order_they_were_added() {
     assert_eq!(page("m/index.html"), "m 1");
     assert_eq!(page("c/index.html"), "c 2");
 }
+
+/// A site with only `brrrty.config.rhai`, and the files that say what is installed.
+fn build_rhai_highlight(options: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        "config.add_plugin(\"syntaxhighlight\", #{{ {options} }});\n#{{ dir: #{{ input: \"src\" }} }}\n"
+    );
+    let mut all = vec![("brrrty.config.rhai", config.as_str())];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+const HL_MANIFEST: &str = "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json";
+
+/// Plugin 4.2.0 never reads `errorOnInvalidLanguage`: it always throws.
+#[test]
+fn a_ported_highlighter_ignores_error_on_invalid_language_as_4_2_does() {
+    let (_t, o) = build_rhai_highlight(
+        "error_on_invalid_language: false",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            ("src/md.md", "```nolang-xyz\nx\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("\"nolang-xyz\" is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Plugin 4.2.0 never reads `languages`, so YAML isn't loaded for a Markdown fence.
+#[test]
+fn a_ported_highlighter_ignores_languages_as_4_2_does() {
+    let (t, o) = build_rhai_highlight(
+        "languages: [\"yaml\"]",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            (
+                "src/md.md",
+                "```markdown\n---\ntitle: a\nn: 1\n---\n\n# Hi\n```\n",
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(
+        html.contains(
+            "<span class=\"token front-matter yaml language-yaml\">title: a<br>n: 1</span>"
+        ),
+        "{html}"
+    );
+}
+
+/// Plugin 2.0.3 reads only `templateFormats`.
+#[test]
+fn a_ported_highlighter_ignores_what_2_0_doesnt_read() {
+    let (t, o) = build_rhai_highlight(
+        "line_separator: \"|\", pre_attributes: object(#{ tabindex: 0 })",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            ("src/md.md", "```js\na\nb\n```\n"),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(html.contains("<br>"), "{html}");
+    assert!(!html.contains('|') && !html.contains("tabindex"), "{html}");
+}
+
+/// Brrrty's grammars aren't those of Prism 1.27.
+#[test]
+fn a_ported_highlighter_refuses_a_prism_it_doesnt_have() {
+    let lock = r#"{ "packages": {
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "3.2.2" },
+  "node_modules/prismjs": { "version": "1.27.0" } } }"#;
+    let (_t, o) = build_rhai_highlight(
+        "",
+        &[
+            ("package-lock.json", lock),
+            ("src/md.md", "```js\na\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("Prism 1.27.0"), "{}", text(&o));
+}
+
+/// With only package.json, a range installs the newest release it takes.
+#[test]
+fn a_ported_highlighter_reads_a_range_as_npm_does() {
+    for range in [">=3 <5", "<5", "^3 || ^4", "4", "~4", "4.2", "3 - 4"] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (t, o) = build_rhai_highlight(
+            "",
+            &[
+                ("package.json", package.as_str()),
+                ("src/md.md", "```js\na\nb\n```\n"),
+            ],
+        );
+        assert!(o.status.success(), "{range}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        // 5.x would join the lines with a newline.
+        assert!(html.contains("<br>"), "{range}: {html}");
+    }
+}
