@@ -13967,6 +13967,76 @@ fn js_collection_writes_brrrty_cannot_follow_are_refused() {
     );
 }
 
+/// A map of pages made with `reduce` and no initial value is the first page with the others set
+/// on it by url (brrrty#1696). The expected output is real 11ty 3.1.8's (corpus probe `1696`):
+/// its first page there is `l.liquid`, also beside a `.11ty.js` page.
+#[test]
+fn js_collection_map_of_pages_by_url_reduced_without_a_start() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addCollection("byUrl", (api) =>
+    api.getAll().reduce((map, page) => { map[page.url] = page; return map; }));
+  return { dir: { input: "src" } };
+};
+"#;
+    let b = "---\npermalink: /b.txt\n---\n[{{ collections.byUrl[\"/a/\"].data.title }}][{{ collections.byUrl[\"/nope/\"].data.title }}][{{ collections.byUrl[\"/c/\"].data.title }}]";
+    let l = "---\npermalink: /l.txt\n---\n[{{ collections.byUrl[\"/a/\"].data.title }}][{{ collections.byUrl[\"/c/\"].data.title }}]";
+    let page = "module.exports = { data: { permalink: '/x.txt' }, render: () => 'x' };\n";
+    let files = |js: bool, more: &[(&'static str, &'static str)]| {
+        let mut files = vec![
+            ("eleventy.config.js", config),
+            ("src/a.md", "---\ntitle: A\n---\na\n"),
+            ("src/c.md", "---\ntitle: C\n---\nc\n"),
+        ];
+        if js {
+            files.push(("src/x.11ty.js", page));
+        }
+        files.extend_from_slice(more);
+        files
+    };
+    for js in [false, true] {
+        let mut all = files(js, &[]);
+        all.push(("src/b.njk", b));
+        all.push(("src/l.liquid", l));
+        let (t, o) = build_with(&all, &[]);
+        assert!(o.status.success(), "{js}: {}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        assert_eq!(read("b.txt").trim(), "[A][][C]", "{js}");
+        assert_eq!(read("l.txt").trim(), "[A][C]", "{js}");
+    }
+    // What is the first page's own, or lists the map, follows which page is first. So does it
+    // once another page holds items, which makes them anew.
+    let pages = "---\npagination:\n  data: collections.all\n  size: 99\npermalink: /p.txt\n---\n{{ pagination.items.length }}";
+    for read in [
+        "{{ collections.byUrl.url }}",
+        "{{ collections.byUrl.data.title }}",
+        "{% for k in collections.byUrl %}{{ k }}{% endfor %}",
+        "{{ collections.byUrl | length }}",
+    ] {
+        for paged in [false, true] {
+            let out = format!("---\npermalink: /o.txt\n---\n{read}");
+            let mut all = files(true, &[]);
+            all.push(("src/o.njk", &out));
+            if paged {
+                all.push(("src/p.njk", pages));
+            }
+            let (t, o) = build_with(&all, &[]);
+            let said = text(&o);
+            assert!(!o.status.success(), "{read} {paged}: {said}");
+            assert!(
+                said.contains("`collections.byUrl`"),
+                "{read} {paged}: {said}"
+            );
+            assert!(
+                !t.path().join("_site/o.txt").exists(),
+                "{read} {paged}: {said}"
+            );
+        }
+    }
+}
+
 /// A property a callback sets on its items (`p.year`) is on the live page everywhere it is held.
 /// The expected output is real 11ty 3.1.8's (corpus probe `1165-own`).
 #[test]
