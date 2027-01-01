@@ -19453,6 +19453,259 @@ exports.before = () => { languages.yaml ??= {}; };"#,
     assert!(text(&o).contains("uses Prism's YAML"), "{}", text(&o));
 }
 
+/// `this.page` of a filter or shortcode is the page's own `page` in 11ty, so what one writes to it
+/// shows on that page and in the collections. Brrrty can't carry that, so it refuses (#1633).
+#[test]
+fn a_write_to_this_page_is_refused_not_lost() {
+    let config = r#"
+module.exports = (c) => {
+  c.addShortcode("mark", function () { this.page.extra = "E"; return "m"; });
+  c.addPairedShortcode("pair", function (s) { this.page.extra = "E"; return s; });
+  c.addFilter("fm", function () { this.page.extra = "E"; return "m"; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let later = "---\ndate: 2021-03-05\n---\n{% for p in collections.all %}{{ p.page.extra }};{% endfor %}\n";
+    let computed = |call: &str| {
+        format!(
+            "---\ndate: 2021-03-04\neleventyComputed:\n  x: \"{call}\"\n---\n{{{{ x }}}}{{{{ page.extra }}}}\n"
+        )
+    };
+    for ext in ["njk", "liquid"] {
+        let pages = [
+            "---\ndate: 2021-03-04\n---\n{% mark %}{{ page.extra }}\n".to_string(),
+            "---\ndate: 2021-03-04\n---\n{% pair %}y{% endpair %}{{ page.extra }}\n".to_string(),
+            "---\ndate: 2021-03-04\n---\n{{ 1 | fm }}{{ page.extra }}\n".to_string(),
+            computed("{% mark %}"),
+            computed("{{ 1 | fm }}"),
+            "---\ndate: 2021-03-04\npermalink: \"/p/{% mark %}/\"\n---\n{{ page.extra }}\n"
+                .to_string(),
+        ];
+        for page in pages {
+            let (t, o) = build_with(
+                &[
+                    (
+                        "brrrty.config.rhai",
+                        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+                    ),
+                    ("eleventy.config.js", config),
+                    (&format!("src/a.{ext}"), &page),
+                    ("src/b.njk", later),
+                ],
+                &[],
+            );
+            assert!(!o.status.success(), "{ext} {page}: {}", text(&o));
+            assert!(
+                text(&o).contains("changes the data it is given"),
+                "{ext} {page}: {}",
+                text(&o)
+            );
+            assert!(
+                !t.path().join("_site/a/index.html").exists(),
+                "{ext} {page}"
+            );
+            assert!(
+                !t.path().join("_site/p/m/index.html").exists(),
+                "{ext} {page}"
+            );
+            // The page that shows the value isn't written without it either.
+            assert!(
+                !t.path().join("_site/b/index.html").exists(),
+                "{ext} {page}"
+            );
+        }
+    }
+}
+
+/// `this.page` is the same object as the template's `page` and a collection item's (#1117).
+#[test]
+fn this_page_is_the_same_object_as_page() {
+    let config = r#"
+module.exports = (c) => {
+  c.addFilter("f", function (page) { return [page === this.page, page.url === this.page.url].join(); });
+  c.addFilter("at", function (items) { return items.findIndex((i) => i.page === this.page); });
+  c.addShortcode("s", function (page) { return [page === this.page, page.url === this.page.url].join(); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "{{ page | f }} {{ collections.t | at }} {% s page %}\n";
+    let n = format!("---\ndate: 2021-03-04\npermalink: /n.txt\ntags: t\n---\n{body}");
+    let l = format!("---\ndate: 2021-03-05\npermalink: /l.txt\ntags: t\n---\n{body}");
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/n.njk", &n),
+            ("src/l.liquid", &l),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("n.txt").trim_end(), "true,true 0 true,true");
+    assert_eq!(read("l.txt").trim_end(), "true,true 1 true,true");
+}
+
+/// A page's functions may keep something on `this.page` for each other, as 11ty has one `page` for
+/// all of a page's calls: footnotes, a counter, a cache. Nothing else looks at it, so the pages are
+/// right and aren't refused (#1745). Expected output: real 11ty 3.1.8.
+#[test]
+fn what_functions_keep_on_this_page_for_each_other_is_followed() {
+    let config = r#"
+module.exports = (c) => {
+  c.addPairedShortcode("fn", function (s) { (this.page.notes ||= []).push(s); return "[" + this.page.notes.length + "]"; });
+  c.addShortcode("notes", function () { return (this.page.notes || []).join(); });
+  c.addFilter("count", function (s) { this.page.n = (this.page.n || 0) + 1; return s + this.page.n; });
+  c.addFilter("cache", function (s) { this.page._c ??= { by: s }; return this.page._c.by; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "{% fn %}a{% endfn %}{% fn %}b{% endfn %}{% notes %} {{ 'x' | count }}{{ 'x' | count }} {{ 'p' | cache }}{{ 'q' | cache }}\n";
+    let paged = format!(
+        "---\npagination:\n  data: l\n  size: 1\nl: [1, 2]\npermalink: \"/p-EXT/{{{{ pagination.pageNumber }}}}/\"\n---\n{body}"
+    );
+    let in_layout = "---\nlayout: l.njk\n---\n{% fn %}a{% endfn %}{% fn %}b{% endfn %}\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/_includes/l.njk", "{{ content | safe }}{% notes %}"),
+            ("src/a.njk", body),
+            ("src/b.liquid", body),
+            ("src/c.njk", &paged.replace("EXT", "njk")),
+            ("src/d.liquid", &paged.replace("EXT", "liquid")),
+            ("src/e.njk", in_layout),
+            ("src/f.liquid", in_layout),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    for page in ["a", "b", "p-njk/0", "p-njk/1", "p-liquid/0", "p-liquid/1"] {
+        let html = read(&format!("{page}/index.html"));
+        assert_eq!(html, "[1][2]a,b x1x2 pp\n", "{page}");
+    }
+    for page in ["e", "f"] {
+        let html = read(&format!("{page}/index.html"));
+        assert_eq!(html, "[1][2]\na,b", "{page}");
+    }
+}
+
+/// On a paginated page, 11ty's `this.page` isn't the object a collection item has (#1745).
+#[test]
+fn this_page_of_a_paginated_page_is_no_collection_items_page() {
+    let config = r#"
+module.exports = (c) => {
+  c.addFilter("at", function (items) { return items.findIndex((i) => i.page === this.page); });
+  return { dir: { input: "src" } };
+};
+"#;
+    for all in ["true", "false"] {
+        let page = |ext: &str| {
+            format!(
+                "---\ntags: t\npagination:\n  data: l\n  size: 1\n  addAllPagesToCollections: {all}\nl: [1, 2]\npermalink: \"/{ext}{{{{ pagination.pageNumber }}}}.txt\"\n---\n{{{{ collections.t | at }}}}\n"
+            )
+        };
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("src/a.njk", &page("n")),
+                ("src/b.liquid", &page("l")),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{}", text(&o));
+        for f in ["n0", "n1", "l0", "l1"] {
+            let out = fs::read_to_string(t.path().join(format!("_site/{f}.txt"))).unwrap();
+            assert_eq!(out, "-1\n", "{f}, all: {all}");
+        }
+    }
+}
+
+const KEEPS_ON_PAGE: &str = r#"
+module.exports = (c) => {
+  c.addFilter("n", function (s) { (this.page.notes ||= []).push(s); return s + this.page.notes.length; });
+  c.addFilter("list", function () { return (this.page.notes || []).join(); });
+  c.addFilter("theirs", (l) => l.map((i) => String((i.page.notes || []).length)).join());
+  c.addFilter("keys", (l) => l.map((i) => String("notes" in i.page)).join());
+  c.addTransform("t", function (s) { return s + (this.page.notes || []).join(); });
+  c.addFilter("v8", function () { const v8 = require("v8"); return v8.deserialize(v8.serialize(this.page)).url; });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// 11ty has one `page` from the page's computed text and `permalink` to its transforms, so what is
+/// kept on it goes along, on a paginated page too. Expected output: real 11ty 3.1.8.
+#[test]
+fn what_is_kept_on_this_page_goes_from_the_data_to_the_transforms() {
+    let computed = "---\neleventyComputed:\n  x: \"{{ 'x' | n }}\"\n---\n{{ x }} {{ 'b' | n }}\n";
+    let link = "---\npermalink: \"/EXT/{{ 'p' | n }}/\"\n---\n{{ 'b' | n }} {{ 1 | v8 }}\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", KEEPS_ON_PAGE),
+            ("src/a.njk", computed),
+            ("src/b.liquid", computed),
+            ("src/c.njk", &link.replace("EXT", "njk")),
+            ("src/d.liquid", &link.replace("EXT", "liquid")),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("a/index.html"), "x1 b2\nx,b");
+    assert_eq!(read("b/index.html"), "x1 b2\nx,b");
+    assert_eq!(read("njk/p1/index.html"), "b2 /njk/p1/\np,b");
+    assert_eq!(read("liquid/p1/index.html"), "b2 /liquid/p1/\np,b");
+}
+
+/// Where anything but the page's own functions looks for what they keep, the pages are refused, and
+/// the one that shows it isn't written without it (#1633).
+#[test]
+fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
+    let page = "---\ntags: t\n---\n{{ 'u' | n }}\n";
+    for (name, reader) in [
+        ("z.njk", "{{ collections.t | theirs }}"),
+        ("z.liquid", "{{ collections.t | keys }}"),
+        (
+            "z.njk",
+            "{% for i in collections.t %}{{ i.page.notes }}{% endfor %}",
+        ),
+        (
+            "z.liquid",
+            "{% for i in collections.t %}{{ i.page.notes }}{% endfor %}",
+        ),
+        ("z.njk", "{{ 'u' | n }}{{ page | dump }}"),
+        ("z.liquid", "{{ 'u' | n }}{{ page | json }}"),
+        (
+            "z.njk",
+            "{{ 'u' | n }}{% for k, v in page %}{{ k }}{% endfor %}",
+        ),
+    ] {
+        // Of one language, so that 11ty renders it first.
+        let before = name.replace("z.", "src/a.");
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", KEEPS_ON_PAGE),
+                (&before, page),
+                (&format!("src/{name}"), reader),
+            ],
+            &[],
+        );
+        assert!(!o.status.success(), "{name} {reader}: {}", text(&o));
+        assert!(
+            text(&o).contains("changes the data it is given"),
+            "{name} {reader}: {}",
+            text(&o)
+        );
+        assert!(
+            !t.path().join("_site/z/index.html").exists(),
+            "{name} {reader}"
+        );
+    }
+}
+
 /// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross
 /// to Brrrty, so a page that reads one is refused by name, not written with empty text (#1578).
 #[test]

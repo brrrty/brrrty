@@ -319,18 +319,19 @@ function eleventyLoaded() {
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
 // site can only hold one of them once it has loaded the package itself, so until then there are
 // none, and the worker doesn't load it: 11ty loads `node:vm`, which would have the values walked.
-const NO_EXPORTS = { render: new Set(), i18n: new Set() };
+const NO_EXPORTS = { render: new Set(), i18n: new Set(), serverless: new Set() };
 let eleventyExports;
 function eleventyPackageExports() {
   if (!eleventyExports) {
     if (!eleventyLoaded()) return NO_EXPORTS;
-    eleventyExports = { render: new Set(), i18n: new Set() };
+    eleventyExports = { render: new Set(), i18n: new Set(), serverless: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
       for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
         if (m && typeof m[k] === "function") eleventyExports.render.add(m[k]);
       }
       if (m && typeof m.EleventyI18nPlugin === "function") eleventyExports.i18n.add(m.EleventyI18nPlugin);
+      if (m && typeof m.EleventyServerlessBundlerPlugin === "function") eleventyExports.serverless.add(m.EleventyServerlessBundlerPlugin);
     } catch {}
   }
   return eleventyExports;
@@ -370,6 +371,12 @@ function nativePlugin(fn) {
   if (fn.name === "eleventyI18nPlugin" && fn.eleventyPackage === "@11ty/eleventy/i18n-plugin" && src.includes("__locale_page_resolved")) return "i18n";
   return null;
 }
+
+// The handlers of 11ty 1.x and 2.x's `EleventyServerlessBundlerPlugin` that only write into its
+// `functionsDir`, and redirects into `netlify.toml`, never into the output folder. Brrrty doesn't
+// run them (its `before`, `after` and `directories` handlers run as any others do, and its `env`
+// one, which makes the folder that the `directories` one writes into, is run for it alone).
+const SERVERLESS_SKIPPED = new Set(["eleventy.globalDataFiles", "eleventy.dataFiles", "eleventy.serverlessUrlMap"]);
 
 // eleventy-plugin-og-image 4, told by its body: its `eleventy.before` handler makes the folder its
 // shortcode writes images to (earlier versions make it in the shortcode).
@@ -1555,16 +1562,29 @@ function configRecorder() {
       return false;
     }
   };
+  // The options of the serverless plugin while it runs, else null.
+  let serverless = null;
   const runPluginCode = (fn, options) => {
     const was = surveySafe;
+    const wasServerless = serverless;
     surveySafe = onlyLoads(fn);
+    serverless = eleventyPackageExports().serverless.has(fn) ? { ...options } : null;
     try {
       // Its `on` calls are all made before it returns.
       const result = runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+      if (serverless && process.env.ELEVENTY_SOURCE === "cli" && !REPLAY_ROLE) {
+        // The default is to write them; `redirects` set to nothing writes none. A function of the site's
+        // own takes the plugin's URL map, which Brrrty doesn't make.
+        const own = serverless.copyEnabled !== false && typeof serverless.redirects === "function";
+        const toml = serverless.copyEnabled !== false && !own && (!("redirects" in serverless) || serverless.redirects);
+        const redirects = own ? " and doesn't run your `redirects` function, so what that writes is missing" : toml ? " or its redirects in `netlify.toml`" : "";
+        process.stderr.write(`warning: 11ty's serverless plugin (\`${serverless.name}\`): Brrrty builds the pages but doesn't write all of the function bundle${redirects}. Build with 11ty to deploy the function.\n`);
+      }
       linkerRan(fn, options, values.globalData);
       return result;
     } finally {
       surveySafe = was;
+      serverless = wasServerless;
     }
   };
   methods.addPlugin = (plugin, options = {}) => {
@@ -3055,6 +3075,9 @@ function configRecorder() {
   const handlers = new Map();
   // 11ty 3.1.8 `Eleventy.init()` emits these once, in this order, after the config loaded.
   const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
+  // 1.x and 2.x also emit `eleventy.env`, after the first. Only the serverless plugin's handlers of
+  // it run: a site's own are refused by name.
+  const EMITTED_AT_INIT = ["eleventy.config", "eleventy.env", "eleventy.extensionmap", "eleventy.directories"];
   // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
   // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
   // Handlers keep these objects and read them later, while pages render. A member Brrrty
@@ -3093,7 +3116,7 @@ function configRecorder() {
   });
   // What the handlers called that 11ty doesn't read, to say so once.
   const ignoredLate = new Set();
-  const runInitEvents = async (returned) => {
+  const runInitEvents = async (returned, file) => {
     built = { pathPrefix: target.pathPrefix, dir: target.dir, directories: target.directories };
     merged = true;
     let templateConfig = modelled("eleventy.config event argument", {
@@ -3154,8 +3177,9 @@ function configRecorder() {
       }
     }
     makeDoctorFolders();
-    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
-    for (const event of INIT_EVENTS) {
+    const env = { source: process.env.ELEVENTY_SOURCE, runMode: process.env.ELEVENTY_RUN_MODE, config: file, root: path.dirname(file), isServerless: false };
+    const args = { "eleventy.config": templateConfig, "eleventy.env": env, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
+    for (const event of EMITTED_AT_INIT) {
       // 11ty emits the last one without awaiting it.
       const step = event === "eleventy.directories" ? writeWrapper.unawaited : writeWrapper.awaited;
       eventNow = event;
@@ -3172,7 +3196,7 @@ function configRecorder() {
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
-    if (INIT_EVENTS.includes(event)) {
+    if (INIT_EVENTS.includes(event) || (serverless && event === "eleventy.env")) {
       // Emitted once by `runInitEvents`, right after the config loads.
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
@@ -3192,7 +3216,7 @@ function configRecorder() {
       // Brrrty makes the maps only for a config that has a handler, which it is told with the rest.
       if (sent) throw new Error("an `eleventy.contentMap` handler added after the config has loaded is not supported by Brrrty yet: add it in the config function or a plugin");
       contentMapHandlers.push(fn);
-    } else if (!NEVER_IN_A_BUILD.has(event)) {
+    } else if (!NEVER_IN_A_BUILD.has(event) && !(serverless && SERVERLESS_SKIPPED.has(event))) {
       notedAt(`on(${String(event)})`);
     }
     return proxy;
@@ -3726,7 +3750,7 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
-  await rec.runInitEvents(returned);
+  await rec.runInitEvents(returned, file);
   const reply = await rec.done(returned);
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
   return reply;
