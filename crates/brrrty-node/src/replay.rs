@@ -2322,6 +2322,7 @@ fn result(body: &str) -> Json {
         // Told once each, by the build's worker alone.
         o.remove("held");
         o.remove("itemWrites");
+        o.remove("pageWrites");
         o.remove("noted");
         o.remove("unsettled");
         // Follows the order of the calls; the HTML they give is compared.

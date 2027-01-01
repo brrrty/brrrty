@@ -415,6 +415,22 @@ fn items_in(v: &Value) -> Vec<&Value> {
     out
 }
 
+/// The collections with an item of the page whose `page` is `page`. The item may have another
+/// object there than the page's own data, where 11ty has one.
+fn with_page(collections: Option<&Arc<Data>>, page: &Value) -> Vec<String> {
+    let same = |item: &Value| {
+        let of = item.get("page");
+        ["inputPath", "url"]
+            .iter()
+            .all(|k| of.get(k) == page.get(k))
+    };
+    let has = |list: &Value| matches!(list, Value::Array(l) if l.iter().any(same));
+    (collections.into_iter().flat_map(|c| c.iter()))
+        .filter(|(_, list)| has(list))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 fn is_item(v: &Value) -> bool {
     matches!(v, Value::Object(o) if ["inputPath", "url", "page"].iter().all(|k| o.contains_key(*k)))
 }
@@ -601,6 +617,11 @@ pub(crate) fn changes(
             let of_item =
                 |v: &Value| is_item(v) || matches!(v, Value::Object(o) if traps::is_item_data(o));
             if w.by == Writer::Data && of_item(v) {
+                continue;
+            }
+            // A page's `page`, which the collections show on its item.
+            if matches!(v, Value::Object(o) if traps::is_page(o)) {
+                change.names.extend(with_page(shared.collections, v));
                 continue;
             }
             let names = names_of(v);
