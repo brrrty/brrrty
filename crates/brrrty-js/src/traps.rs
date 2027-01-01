@@ -511,6 +511,8 @@ struct ItemLooks {
     written: BTreeSet<String>,
     /// The same of the pages' `page` objects, where what a call sets stays for the page's other calls.
     pages: PageLooks,
+    /// What was looked for in items' `data` that isn't there (see [`item_data_missed`]).
+    data: Reads,
 }
 
 #[derive(Default)]
@@ -549,6 +551,10 @@ fn note_item_miss(o: &IndexMap<String, Value>, key: &str) {
         }
         return;
     }
+    if is_item_data(o) {
+        note_data_missed(Some(key));
+        return;
+    }
     if !is_item(o) {
         return;
     }
@@ -568,12 +574,44 @@ fn note_item_listed(o: &IndexMap<String, Value>) {
     {
         l.pages.listed = true;
     }
+    if is_item_data(o) {
+        note_data_missed(None);
+    }
     if is_item(o)
         && !ITEM_LOOKS.read().is_ok_and(|l| l.listed)
         && let Ok(mut l) = ITEM_LOOKS.write()
     {
         l.listed = true;
     }
+}
+
+/// Note that an item's `data` was asked for `key`, which it lacks, or for everything in it (`None`).
+fn note_data_missed(key: Option<&str>) {
+    let known = |l: &ItemLooks| match key {
+        Some(k) => l.data.reads(k),
+        None => l.data.all,
+    };
+    if !ITEM_LOOKS.read().is_ok_and(|l| known(&l))
+        && let Ok(mut l) = ITEM_LOOKS.write()
+    {
+        match key {
+            Some(k) => {
+                l.data.names.insert(k.to_string());
+            }
+            None => l.data.all = true,
+        }
+    }
+}
+
+/// Note that the site's code is handed an item's `data`: what it looks for there isn't seen here.
+pub fn note_item_data_handed() {
+    note_data_missed(None);
+}
+
+/// Whether anything in this build looked for `key` in the `data` of an item without one, or may
+/// have.
+pub fn item_data_missed(key: &str) -> bool {
+    ITEM_LOOKS.read().map_or(true, |l| l.data.reads(key))
 }
 
 /// Note that a call set the property `key` on a collection item. Later pages see it in 11ty, and
