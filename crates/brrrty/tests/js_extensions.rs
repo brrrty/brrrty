@@ -1345,6 +1345,116 @@ fn add_template_builds_a_virtual_template() {
     );
 }
 
+/// A virtual template of an `addExtension` extension is compiled by it, as a file is (11ty 3.1.8,
+/// brrrty/corpus `probes/1343-custom`): front matter in its content is data, the virtual data
+/// wins over that and over `getData`, and a `templateEngineOverride` skips `compile`.
+#[test]
+fn a_virtual_template_is_compiled_by_its_extension() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("txt,gd");
+  c.addExtension("txt", {
+    compile: (s, inputPath) => function (d) { return "RAW[" + s + "]|" + inputPath + "|" + d.a + "|" + d.b + "|" + d.page.templateSyntax; },
+  });
+  c.addExtension("gd", {
+    outputFileExtension: "css",
+    getData: function (inputPath) { return { a: "getData", g: inputPath }; },
+    compile: (s) => (d) => s + "|" + d.a + "|" + d.g + "|" + d.b,
+  });
+  c.addTemplate("c.txt", "{{ page.url }}", {});
+  c.addTemplate("fm.txt", "---\na: front\nb: front\nlayout: l.njk\n---\nbody {{ a }}", { b: "virtual" });
+  c.addTemplate("perm.txt", "p", { permalink: "/x/{{ a }}.html", a: "A" });
+  c.addTemplate("over.txt", "{{ a }}", { templateEngineOverride: "njk", a: "over" });
+  c.addTemplate("g.gd", "---\na: front\n---\ng", { a: "virtual", b: "vb" });
+  c.addTemplate("empty.txt", "", {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.md", "md\n"),
+        ("src/_includes/l.njk", "<l>{{ content | safe }}</l>\n"),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    for (path, expected) in [
+        (
+            "c/index.html",
+            "RAW[{{ page.url }}]|./src/c.txt|undefined|undefined|txt",
+        ),
+        (
+            "fm/index.html",
+            "<l>RAW[body {{ a }}]|./src/fm.txt|front|virtual|txt</l>\n",
+        ),
+        ("x/{{ a }}.html", "RAW[p]|./src/perm.txt|A|undefined|txt"),
+        ("over/index.html", "over"),
+        ("g.css", "g|virtual|./src/g.gd|vb"),
+        (
+            "empty/index.html",
+            "RAW[]|./src/empty.txt|undefined|undefined|txt",
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(out.join(path)).unwrap(),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// A virtual `.md` or `.html` goes through a custom `markdownTemplateEngine` or
+/// `htmlTemplateEngine` first, as a file does (`probes/1343-md`).
+#[test]
+fn a_virtual_page_goes_through_a_custom_template_engine() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addExtension("pre", { compile: (s, inputPath) => function (d) { return "*pre* " + s + " " + d.page.url + " " + inputPath; } });
+  c.addTemplateFormats("pre");
+  c.addTemplate("v.md", "---\ntitle: t\n---\nvirtual {{ title }}", {});
+  c.addTemplate("h.html", "virtual {{ title }}", {});
+  return { templateFormats: ["md", "html"], markdownTemplateEngine: "pre", htmlTemplateEngine: "pre", dir: { input: "src" } };
+};
+"##;
+    let t = site(&[("eleventy.config.js", config), ("src/a.md", "disk\n")]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    assert_eq!(
+        fs::read_to_string(out.join("v/index.html")).unwrap(),
+        "<p><em>pre</em> virtual {{ title }} /v/ ./src/v.md</p>\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("h/index.html")).unwrap(),
+        "*pre* virtual {{ title }} /h/ ./src/h.html"
+    );
+}
+
+/// 11ty writes the content of a virtual template of a `11ty.js` alias as it is
+/// (`probes/1343-alias`). Brrrty refuses one whose text it would render.
+#[test]
+fn a_virtual_template_of_a_javascript_alias_is_not_rendered_as_liquid() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("x");
+  c.addExtension("x", { key: "11ty.js" });
+  c.addTemplate("v.x", "module.exports = () => '{{ page.url }}';", {});
+  return { templateFormats: ["md"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[("eleventy.config.js", config), ("src/a.md", "md\n")]);
+    let o = build(t.path());
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("v.x"), "{}", text(&o));
+    assert!(!t.path().join("_site/v/index.html").exists());
+}
+
 /// 11ty takes an extension off a name only when its case matches the format's, so a virtual
 /// `UP.MD` is Markdown written to `/UP.MD/`.
 #[test]

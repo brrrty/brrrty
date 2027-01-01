@@ -408,6 +408,14 @@ pub fn liquidjs_exp_truthiness(root: &std::path::Path) -> ExpTruthiness {
     }
 }
 
+/// Whether the `liquidjs` a build of `root` renders with gives nothing for `first` and `last`
+/// of anything but an array. 8.5.0 to 10.19.0 do; older ones, and 10.20.0 on, also read a
+/// string, or an object with a `length`, like an array. Probed on 6.4.3, 8.4.0, 8.5.0, 9.43.0,
+/// 10.19.0 and 10.20.0. Found as [`nunjucks_escapes_backslash`] finds `nunjucks`.
+pub fn liquidjs_first_last_need_an_array(root: &std::path::Path) -> bool {
+    installed_for_eleventy(root, "liquidjs").is_some_and(|v| ([8, 5, 0]..[10, 20, 0]).contains(&v))
+}
+
 /// The version of `package` that 11ty's own `require` finds, without any prerelease part.
 fn installed_for_eleventy(root: &std::path::Path, package: &str) -> Option<[u64; 3]> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
