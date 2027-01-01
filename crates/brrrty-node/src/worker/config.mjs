@@ -374,8 +374,9 @@ function nativePlugin(fn) {
 
 // The handlers of 11ty 1.x and 2.x's `EleventyServerlessBundlerPlugin` that only write into its
 // `functionsDir`, and redirects into `netlify.toml`, never into the output folder. Brrrty doesn't
-// run them (its `before`, `after` and `directories` handlers run as any others do).
-const SERVERLESS_SKIPPED = new Set(["eleventy.env", "eleventy.globalDataFiles", "eleventy.dataFiles", "eleventy.serverlessUrlMap"]);
+// run them (its `before`, `after` and `directories` handlers run as any others do, and its `env`
+// one, which makes the folder that the `directories` one writes into, is run for it alone).
+const SERVERLESS_SKIPPED = new Set(["eleventy.globalDataFiles", "eleventy.dataFiles", "eleventy.serverlessUrlMap"]);
 
 // eleventy-plugin-og-image 4, told by its body: its `eleventy.before` handler makes the folder its
 // shortcode writes images to (earlier versions make it in the shortcode).
@@ -1561,17 +1562,17 @@ function configRecorder() {
     const wasServerless = serverless;
     surveySafe = onlyLoads(fn);
     serverless = eleventyPackageExports().serverless.has(fn) ? { ...options } : null;
-    if (serverless && process.env.ELEVENTY_SOURCE === "cli" && !REPLAY_ROLE) {
-      // The default is to write them; `redirects` set to nothing writes none. A function of the site's
-      // own takes the plugin's URL map, which Brrrty doesn't make.
-      const own = serverless.copyEnabled !== false && typeof serverless.redirects === "function";
-      const toml = serverless.copyEnabled !== false && !own && (!("redirects" in serverless) || serverless.redirects);
-      const redirects = own ? " and doesn't run your `redirects` function, so what that writes is missing" : toml ? " or its redirects in `netlify.toml`" : "";
-      process.stderr.write(`warning: 11ty's serverless plugin (\`${serverless.name}\`): Brrrty builds the pages but doesn't write all of the function bundle${redirects}. Build with 11ty to deploy the function.\n`);
-    }
     try {
       // Its `on` calls are all made before it returns.
       const result = runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
+      if (serverless && process.env.ELEVENTY_SOURCE === "cli" && !REPLAY_ROLE) {
+        // The default is to write them; `redirects` set to nothing writes none. A function of the site's
+        // own takes the plugin's URL map, which Brrrty doesn't make.
+        const own = serverless.copyEnabled !== false && typeof serverless.redirects === "function";
+        const toml = serverless.copyEnabled !== false && !own && (!("redirects" in serverless) || serverless.redirects);
+        const redirects = own ? " and doesn't run your `redirects` function, so what that writes is missing" : toml ? " or its redirects in `netlify.toml`" : "";
+        process.stderr.write(`warning: 11ty's serverless plugin (\`${serverless.name}\`): Brrrty builds the pages but doesn't write all of the function bundle${redirects}. Build with 11ty to deploy the function.\n`);
+      }
       linkerRan(fn, options, values.globalData);
       return result;
     } finally {
@@ -3067,6 +3068,9 @@ function configRecorder() {
   const handlers = new Map();
   // 11ty 3.1.8 `Eleventy.init()` emits these once, in this order, after the config loaded.
   const INIT_EVENTS = ["eleventy.config", "eleventy.extensionmap", "eleventy.directories"];
+  // 1.x and 2.x also emit `eleventy.env`, after the first. Only the serverless plugin's handlers of
+  // it run: a site's own are refused by name.
+  const EMITTED_AT_INIT = ["eleventy.config", "eleventy.env", "eleventy.extensionmap", "eleventy.directories"];
   // What each init handler is given: 11ty's TemplateConfig (`userConfig` is the config
   // function's `eleventyConfig`), its EleventyExtensionMap, and the userspace `directories`.
   // Handlers keep these objects and read them later, while pages render. A member Brrrty
@@ -3105,7 +3109,7 @@ function configRecorder() {
   });
   // What the handlers called that 11ty doesn't read, to say so once.
   const ignoredLate = new Set();
-  const runInitEvents = async (returned) => {
+  const runInitEvents = async (returned, file) => {
     built = { pathPrefix: target.pathPrefix, dir: target.dir, directories: target.directories };
     merged = true;
     let templateConfig = modelled("eleventy.config event argument", {
@@ -3166,8 +3170,9 @@ function configRecorder() {
       }
     }
     makeDoctorFolders();
-    const args = { "eleventy.config": templateConfig, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
-    for (const event of INIT_EVENTS) {
+    const env = { source: process.env.ELEVENTY_SOURCE, runMode: process.env.ELEVENTY_RUN_MODE, config: file, root: path.dirname(file), isServerless: false };
+    const args = { "eleventy.config": templateConfig, "eleventy.env": env, "eleventy.extensionmap": extensionMap, "eleventy.directories": modelled("eleventy.directories event argument", directories) };
+    for (const event of EMITTED_AT_INIT) {
       // 11ty emits the last one without awaiting it.
       const step = event === "eleventy.directories" ? writeWrapper.unawaited : writeWrapper.awaited;
       eventNow = event;
@@ -3184,7 +3189,7 @@ function configRecorder() {
   const NEVER_IN_A_BUILD = new Set(["beforeWatch", "eleventy.beforeWatch", "eleventy.reset", "eleventy.afterwatch", "eleventy#templateModified"]);
   const onEvent = (event, fn) => {
     if (typeof fn !== "function") return notedAt("on");
-    if (INIT_EVENTS.includes(event)) {
+    if (INIT_EVENTS.includes(event) || (serverless && event === "eleventy.env")) {
       // Emitted once by `runInitEvents`, right after the config loads.
       if (!handlers.has(event)) handlers.set(event, []);
       handlers.get(event).push(fn);
@@ -3738,7 +3743,7 @@ async function loadConfig(file, cli) {
   rec.proxy.dir = { input: ".", includes: "_includes", data: "_data", output: "_site", ...merged };
   rec.setDirSources(plainDir(exported), merged);
   await rec.runPlugins(path.dirname(file));
-  await rec.runInitEvents(returned);
+  await rec.runInitEvents(returned, file);
   const reply = await rec.done(returned);
   if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: the config and its plugins ran in ${Math.round(rawNow() - ran)} ms\n`);
   return reply;
