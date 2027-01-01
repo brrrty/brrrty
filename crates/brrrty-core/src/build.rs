@@ -722,6 +722,8 @@ fn liquid_host(
         .into_iter()
         .map(|(n, _)| n.to_string())
         .chain(["inputPathToUrl".to_string(), "renderTransforms".to_string()])
+        // Refused when it is called, by name.
+        .chain(config.render_plugin.then(|| "renderContent".to_string()))
         .chain(
             crate::plugins::collection_item::filters()
                 .into_iter()
@@ -744,21 +746,13 @@ fn liquid_host(
     } else {
         &[]
     };
-    // Its filter is refused when it is called, by name.
-    let render_filter = config
-        .render_plugin
-        .then(|| "renderContent".to_string())
-        .into_iter();
     let list = |names: Vec<String>| {
         Value::Array(Arc::new(
             names.into_iter().map(|n| Value::String(n.into())).collect(),
         ))
     };
     let host: IndexMap<String, Value> = [
-        (
-            "filters",
-            list(elevens.chain(later).chain(render_filter).collect()),
-        ),
+        ("filters", list(elevens.chain(later).collect())),
         ("i18n", Value::Bool(config.i18n.is_some())),
         (
             "bundles",
@@ -4900,6 +4894,13 @@ fn build_once(
     for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
         engine.register_args_filter(&name, f);
     }
+    // 11ty's `RenderPlugin`, for Liquid here and Nunjucks below. Its tags reach the engines
+    // through `render_hook`, opened once the pipeline exists. Before the config's filters: one
+    // of them is here only when it was added after the plugin's of the same name, and replaces it.
+    let render_hook = crate::plugins::render::Hook::default();
+    if opts.config.render_plugin {
+        crate::plugins::render::register_liquid(&mut engine, &render_hook);
+    }
     for f in &opts.config.js_filters {
         if f.engine != crate::options::FilterEngine::Nunjucks {
             engine.register_args_filter(&f.name, f.run.clone());
@@ -4997,11 +4998,8 @@ fn build_once(
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
     nunjucks.set_waits_everywhere(brrrty_js::eleventy_version(&root).nunjucks_waits_everywhere());
-    // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
-    // once the pipeline exists.
-    let render_hook = crate::plugins::render::Hook::default();
     if opts.config.render_plugin {
-        crate::plugins::render::register(&mut engine, &mut nunjucks, &render_hook);
+        crate::plugins::render::register_nunjucks(&mut nunjucks, &render_hook);
     }
     // Registered first: a later filter of the same name replaces it, as in 11ty.
     nunjucks.register_filter(
