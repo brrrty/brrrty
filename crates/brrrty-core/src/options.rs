@@ -1070,7 +1070,8 @@ pub struct JsEvents {
     pub run: EventsFn,
 }
 
-/// `(events, results, started) -> warning`, if there is one. With `started` (before the data runtime takes the
+/// `(events, results, started) -> warning`, if there is one; for `beforeSurvey`, the names of the
+/// events whose handlers it didn't run, if any. With `started` (before the data runtime takes the
 /// config's Node over) the handlers run in that runtime; without it, through the installed one.
 pub type EventsFn = std::sync::Arc<
     dyn Fn(

@@ -3325,6 +3325,11 @@ function configRecorder() {
         beforeEvent = null;
       }
     }
+    if (names.includes("beforeSurvey")) {
+      // The handlers a build runs first and this survey didn't, for doctor to name.
+      const ran = new Set(handlers.get("beforeSurvey"));
+      return { unrun: ["beforeBuild", "eleventy.before"].filter((event) => (handlers.get(event) || []).some((fn) => !ran.has(fn))) };
+    }
     return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
   };
   for (const [method, key] of Object.entries(CONFIG_DIRS)) {
