@@ -319,7 +319,7 @@ function eleventyLoaded() {
 // The render plugin function(s) the installed `@11ty/eleventy` exports, if it can be loaded. The
 // site can only hold one of them once it has loaded the package itself, so until then there are
 // none, and the worker doesn't load it: 11ty loads `node:vm`, which would have the values walked.
-const NO_EXPORTS = { render: new Set(), i18n: new Set() };
+const NO_EXPORTS = { render: new Set(), i18n: new Set(), serverless: new Set() };
 let eleventyExports;
 function eleventyPackageExports() {
   if (!eleventyExports) {
