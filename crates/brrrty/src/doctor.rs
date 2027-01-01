@@ -76,7 +76,8 @@ fn group_text(out: &mut String, n: usize, g: &Group) {
         );
     }
     if let Some(help) = &g.help {
-        let _ = writeln!(out, "   Fix: {help}");
+        let label = if g.may_build { "May build" } else { "Fix" };
+        let _ = writeln!(out, "   {label}: {help}");
     }
     out.push('\n');
 }
@@ -149,6 +150,7 @@ pub fn json(d: &Diagnosis, verify: Option<Value>, js: Value, js_config: Value) -
             json!({
                 "cause": cause_json(&g.cause),
                 "blocker": g.is_blocker(),
+                "mayBuild": g.may_build,
                 "title": g.title,
                 "help": g.help,
                 "pages": g.pages,
@@ -174,7 +176,7 @@ pub fn json(d: &Diagnosis, verify: Option<Value>, js: Value, js_config: Value) -
         "brrrty": env!("CARGO_PKG_VERSION"),
         "verdict": d.verdict(),
         "builds": d.builds(),
-        "pages": { "total": d.pages, "building": d.building, "exact": d.pages_exact },
+        "pages": { "total": d.pages, "building": d.building, "mayBuild": d.may_build, "exact": d.pages_exact },
         "blockers": d.blockers(),
         "groups": groups,
         "notes": d.notes.iter().map(problem_json).collect::<Vec<_>>(),
@@ -194,6 +196,7 @@ pub fn config_failed_json(problems: &[Problem], js_config_on: bool) -> Value {
             json!({
                 "cause": cause_json(&Cause::Other { code: p.code, message: p.message.clone() }),
                 "blocker": true,
+                "mayBuild": false,
                 "title": p.message,
                 "help": p.help,
                 "pages": 0,
@@ -215,7 +218,7 @@ pub fn config_failed_json(problems: &[Problem], js_config_on: bool) -> Value {
         "brrrty": env!("CARGO_PKG_VERSION"),
         "verdict": "blocked",
         "builds": false,
-        "pages": { "total": 0, "building": 0, "exact": false },
+        "pages": { "total": 0, "building": 0, "mayBuild": 0, "exact": false },
         "blockers": groups.len(),
         "groups": groups,
         "notes": problems.iter().filter(|p| p.severity != Severity::Error).map(problem_json).collect::<Vec<_>>(),

@@ -2370,6 +2370,26 @@ function configRecorder() {
         return true;
       });
     });
+  // `api.getAll().reduce((map, page) => { map[page.url] = page; return map; })`: with no initial
+  // value the first page is the map, with the others set on it by url. Which page is first Brrrty
+  // may not know, and it can't follow a page set on a page, so this callback isn't run: Brrrty
+  // makes the map itself (see `map_by_url`).
+  const REDUCES_BY_URL = (() => {
+    const name = String.raw`([A-Za-z_$][\w$]*)`;
+    const reducer = String.raw`(?:function\s*)?\(\s*${name}\s*,\s*(?!\3\b)${name}\s*,?\s*\)\s*(?:=>\s*)?\{\s*\3\s*\[\s*\4\s*\.\s*url\s*\]\s*=\s*\4\s*;?\s*return\s+\3\s*;?\s*\}`;
+    const call = String.raw`\s*\.\s*getAll\s*\(\s*\)\s*\.\s*reduce\s*\(\s*`;
+    const end = String.raw`\s*,?\s*\)`;
+    const body = (api) => String.raw`${api}${call}${reducer}${end}`;
+    // The reducer's names are groups 3 and 4 in both.
+    return [
+      new RegExp(String.raw`^(?:\(\s*${name}\s*\)|${name})\s*=>\s*(?:\{\s*return\s+)?${body(String.raw`(?:\1|\2)`)}\s*;?\s*\}?$`),
+      new RegExp(String.raw`^function(?:\s+${name})?\s*\(\s*${name}\s*\)\s*\{\s*return\s+${body(String.raw`\2`)}\s*;?\s*\}$`),
+    ];
+  })();
+  const reducesByUrl = (fn) => {
+    const source = String(fn).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ").trim();
+    return REDUCES_BY_URL.some((shape) => shape.test(source));
+  };
   // More lists than this from one callback, and the pages that read it would be tried too often.
   const MAX_LISTS = 128;
   // 11ty's `getCollections()` returns the object of collections added so far, keyed by name.
@@ -2396,12 +2416,14 @@ function configRecorder() {
       if ((given.entries += list.length) <= MAX_GIVEN) given.lists.push(list);
       return list;
     };
+    const byUrl = reducesByUrl(fn);
     const once = function (items, sorted, tags, unordered, byDate, tiedDates, trial, undatedPaths = [], undatedTags = [], [lostDates, datesWhy] = [[], ""], [lostTags, tagsWhy] = [[], ""]) {
       // A call made only for what it writes, in a build that is thrown away (see `StoppedCallbacks`
       // in Brrrty): the callback was stopped where it asked for a list Brrrty can't give, and 11ty
       // runs all of it. It is given the list as it stands, so that what it writes is known (see
       // `noteLost`), and fails at its end, so nothing of it is taken.
       const forWrites = trial === "writes";
+      if (byUrl && items.length > 0 && !isPatched("reduce")) return { "brrrty:by-url": true };
       // The refusal of a call whose answer Brrrty can't give: it is the callback's result even when
       // the callback catches it, or throws another error for it.
       let orderAsked = null;
@@ -3343,6 +3365,11 @@ function configRecorder() {
       } finally {
         beforeEvent = null;
       }
+    }
+    if (names.includes("beforeSurvey")) {
+      // The handlers a build runs first and this survey didn't, for doctor to name.
+      const ran = new Set(handlers.get("beforeSurvey"));
+      return { unrun: ["beforeBuild", "eleventy.before"].filter((event) => (handlers.get(event) || []).some((fn) => !ran.has(fn))) };
     }
     return names.includes("eleventy.after") ? { unsure: unsureText() } : {};
   };

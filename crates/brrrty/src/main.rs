@@ -588,7 +588,7 @@ fn run_doctor(args: DoctorArgs) -> ExitCode {
     if let Some(Err(why)) = &verified {
         brrrty::say_err!("{why}");
     }
-    let ok = diagnosis.builds()
+    let ok = diagnosis.passes()
         && verified
             .as_ref()
             .is_none_or(|v| v.as_ref().is_ok_and(verify::Verified::passes));

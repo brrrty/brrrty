@@ -36,6 +36,8 @@ Unknown tags (a shortcode, say) are syntax errors to Liquid and Nunjucks: only t
 
 Each group lists the refused pages of the templates it affects, every file and line where it shows up, and how to fix it. A page can be refused for several causes, so groups can share pages. The blockers that affect the most pages come first.
 
+Doctor writes nothing, so it doesn't run your `eleventy.before` (or `beforeBuild`) handlers. When a function fails because a file isn't there and the config has such a handler, the group says "May build" and isn't counted as a blocker, and the verdict says how many pages may build. Doctor can't tell which files a handler makes, so check that the path in the message is one of them.
+
 Pages that only wait on other pages aren't blockers of their own. A page that shows another page's content (a home page listing posts with their `templateContent`) is listed under the blockers of the pages it reads, as "also blocks N pages that use its content". A page that needs every page in `collections` (a sitemap) comes last, under "Waiting on the blockers above".
 
 ```text
@@ -115,7 +117,7 @@ The last line is meant for pasting into an issue or a post. When files differ, t
 
 | Code | Meaning |
 |---|---|
-| 0 | Every page builds and, with `--verify`, every file is byte-identical. |
+| 0 | Every page builds, or may build (a missing file that an `eleventy.before` handler may make), and, with `--verify`, every file is byte-identical. |
 | 1 | Something is refused, or with `--verify` some file differs, or 11ty's build failed (the report is still printed). |
 | 2 | A usage error: a bad flag, `--verify` off a terminal without `--yes`, or Node or 11ty not installed. |
 
@@ -124,8 +126,8 @@ The last line is meant for pasting into an issue or a post. When files differ, t
 `--json` prints one object with the same findings:
 
 - `schema` (1, raised when a field changes meaning), `brrrty` (the version), `verdict`, `builds`, `blockers`;
-- `pages`: `total`, `building`, and `exact`, false when the total is a lower bound;
-- `groups`, each with its `cause` (`kind`: `filter`, `js-data`, `template-language`, `problem` or `follows`; an unported config is a `problem` with `code` `config-todo`), `blocker`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks` (`pages`, `pages_exact`, `templates`) and every `location` (`path`, `line`, `column`, `message`);
+- `pages`: `total`, `building`, `mayBuild` (refused pages that a build may write), and `exact`, false when the total is a lower bound;
+- `groups`, each with its `cause` (`kind`: `filter`, `js-data`, `template-language`, `problem` or `follows`; an unported config is a `problem` with `code` `config-todo`), `blocker`, `mayBuild` (true for a group that a build may not meet), `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks` (`pages`, `pages_exact`, `templates`) and every `location` (`path`, `line`, `column`, `message`);
 - `notes`: warnings and notes;
 - `jsData`: `mode` (`node` or `off`), `source` (`config`, `flag` or `default`), `node` (`path`, `version`, `tz`, or `null`), and `files`, each with its `path` and `state` (`node`, `error`, `ported`, `ported-identical`, `ported-differs` with `differsAt`, `translatable` or `blocked`);
 - `verify`: `null` without `--verify`; `{ "error": ... }` when 11ty's build failed; otherwise the counts, `eleventy_seconds` and `brrrty_seconds`, `byte_compatible`, `verdict`, and every file that differs, with its diff.

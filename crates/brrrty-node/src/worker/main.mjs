@@ -4118,6 +4118,10 @@ function deleteWritten(t, k, r) {
   return Reflect.deleteProperty(own.copies.get(t), k);
 }
 
+// The items whose names Brrrty doesn't know, each with why: a callback set other pages on one of
+// several (`$n` in the wire form).
+const unlistedItems = new WeakMap();
+
 // `membrane` for a collection item, whose every look that could tell of a property is noted (see
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
@@ -4131,6 +4135,7 @@ const itemMembrane = {
     return Reflect.has(t, k);
   },
   ownKeys(t) {
+    if (unlistedItems.has(t)) throw refuse(unlistedItems.get(t));
     noteItemListed();
     return Reflect.ownKeys(t);
   },
@@ -4927,7 +4932,7 @@ function sealStandIn(p) {
 // The frozen stand-in for the list or collection item `v`, or null where a Proxy must do.
 function plainOf(v) {
   if (!Array.isArray(v)) {
-    const p = isItem(v) ? plainObject(v, membrane) : null;
+    const p = isItem(v) && !unlistedItems.has(v) ? plainObject(v, membrane) : null;
     if (p !== null) membraneOf.set(v, p);
     return p;
   }
@@ -8392,6 +8397,7 @@ function fromMarker(w, tag, def) {
         if ((x === null || typeof x !== "object") && !(k in o)) o[k] = x;
         else place(o, k, decodeWire(x, def));
       }
+      if (w.$n) unlistedItems.set(o, w.$n);
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -8409,6 +8415,7 @@ function changeKept(w, def) {
   if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
   objects[nextObject++] = o;
+  if (w.v.$n) unlistedItems.set(o, w.v.$n);
   const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
   for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
@@ -10371,6 +10378,18 @@ function refuserNamed({ name, fn }) {
 // What a Liquid filter's promise gives in LiquidJS 9.42.0 to 10.9.0: its `toPromise` takes the
 // reason of a rejection on a generator's last step as the value. (An async function returns it, so
 // a reason that is itself a promise is awaited, and fails if it rejects.)
+// Whether `String(value)` is `[object Promise]` and all there is to it: a promise of Node's own
+// class with nothing added that says how it reads.
+function printsAsPromise(value) {
+  return (
+    utilTypes.isPromise(value) &&
+    Object.getPrototypeOf(value) === NativePromise.prototype &&
+    Object.keys(value).length === 0 &&
+    [value, NativePromise.prototype].every((o) => !Object.hasOwn(o, "toString") && !Object.hasOwn(o, "valueOf") && !Object.hasOwn(o, Symbol.toPrimitive)) &&
+    Object.prototype.toString.call(value) === "[object Promise]"
+  );
+}
+
 async function orReason(promise) {
   try {
     return await promise;
@@ -10411,6 +10430,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
   const chained = () => (lists === null ? {} : { ...took, ...lists.report(), ...(copyIsOld ? { outdated: true } : {}) });
   const before = S().liveRoot;
+  // The result is a promise a template may only print.
+  let printed = false;
   const threw = (e) => {
     setLiveRoot(before);
     S().liveOwn = null;
@@ -10461,6 +10482,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
         if (moved !== null) movedLists = [...reordered.keys()];
       }
     }
+    // Waited for, so that one that rejects fails here, as it ends 11ty's build.
+    printed = settle === "printed" && printsAsPromise(value);
+    if (printed) return waitFor(value);
     if (settle === "await" || settle === "awaitOrReason") {
       if (isObject(value)) return waitFor(value);
     } else if (value && typeof value.then === "function" && typeof value.catch === "function") {
@@ -10533,8 +10557,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
       const sent = safe === undefined ? undefined : encodeValue(safe, register);
       const encoded = () => JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none", fn?.brrrtySending !== undefined));
-      text =
-        typeof sent === "string"
+      text = printed
+        ? '{"$promise":1}'
+        : typeof sent === "string"
           ? safeString === "keep"
             ? JSON.stringify({ $s: sent })
             : JSON.stringify(sent)
@@ -11311,7 +11336,7 @@ function callFunction(req) {
     mapsSealed = true;
   }
   const run = sealed !== null ? (...a) => sealedCall.run(sealed, runOnce, ...a) : runOnce;
-  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
+  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await === "printed" ? "printed" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   // What it kept from a file may not be what it would have kept in another order of the calls.
   const unsettled = keepsFiles(fn) && (keptUnsure(fn) || args.some(isObject));

@@ -18,7 +18,7 @@ use serde_json::Value as Json;
 use brrrty_js::clock::StopGuard;
 
 use crate::any_order::{self, Attempt, Names, Places};
-use crate::collections::{self, Entry, ExcludeRule, Membership, Page};
+use crate::collections::{self, Entry, ExcludeRule, Membership, Page, SETS_PAGES};
 use crate::content::{self, ContentPage};
 use crate::data::{
     Added, AfterCollections, Applied, BUILD_KEYS, ComputedPlan, DirDataIndex, GlobalData, JsCalls,
@@ -1431,6 +1431,9 @@ impl Withheld {
                 brrrty_js::runtime::path_text(at)
             ),
             Withheld::Failed => format!("reads `{key}`, whose data file failed to load"),
+            Withheld::Callback(why) if why.contains(SETS_PAGES) => {
+                format!("reads `{key}`, which a collection callback wrote: {why}")
+            }
             Withheld::Callback(why) => {
                 format!("reads `{key}`, which a collection callback wrote before it failed: {why}")
             }
@@ -3623,6 +3626,7 @@ fn remake_collections(
                 output_path: None,
                 own: IndexMap::new(),
                 lost_data: Vec::new(),
+                unlisted: None,
                 lost_own: changes.lost_own.remove(&i).unwrap_or_default(),
                 lacks: changed.then(|| {
                     let lacking = changes.lacking.get(&i).into_iter().flatten();
@@ -3722,6 +3726,18 @@ struct CollectionsState<'a> {
     items_withheld: Option<&'a BTreeMap<String, Withheld>>,
 }
 
+/// A page that shows an order Brrrty doesn't know. `why`: as [`brrrty_js::traps::unordered`] has it.
+fn order_problem(why: &str) -> Problem {
+    let what = if why.starts_with("reads ") {
+        format!("this page {why}")
+    } else {
+        format!("this page lists the names in `collections`, {why}")
+    };
+    Problem::error(codes::DATA_UNSUPPORTED, what).with_help(
+        "11ty's output here changes with the order its files load; Brrrty refuses the page rather than guess it. Read one collection by name (`collections.post`), which is sorted by date and the same every time.",
+    )
+}
+
 /// The problem for a read of a config collection that failed.
 fn broken_problem(what: String, problem: &Problem) -> Problem {
     Problem::error(
@@ -3794,16 +3810,7 @@ fn collections_problem(
         .iter()
         .find_map(|n| n.strip_prefix(brrrty_js::traps::ORDER_PREFIX))
     {
-        let what = if why.starts_with("reads ") {
-            format!("this page {why}")
-        } else {
-            format!("this page lists the names in `collections`, {why}")
-        };
-        return Some(
-            Problem::error(codes::DATA_UNSUPPORTED, what).with_help(
-                "11ty's output here changes with the order its files load; Brrrty refuses the page rather than guess it. Read one collection by name (`collections.post`), which is sorted by date and the same every time.",
-            ),
-        );
+        return Some(order_problem(why));
     }
     let empty = BTreeMap::new();
     let poisoned = state.poisoned.unwrap_or(&empty);
@@ -4080,6 +4087,13 @@ fn unread_data_problem(
     {
         // A key read through an item is named "`k` of another page's `data`" above.
         let key = key.split('`').next().unwrap_or(key);
+        if why.contains(SETS_PAGES) {
+            let what = format!("this page reads `{key}`, which a collection callback wrote: {why}");
+            return Some(
+                Problem::error(codes::DATA_UNSUPPORTED, what)
+                    .with_help("Read the other page from the collection itself."),
+            );
+        }
         return Some(
             Problem::error(
                 codes::DATA_UNSUPPORTED,
@@ -4815,13 +4829,18 @@ fn build_once(
     } else {
         &["beforeSurvey"]
     };
-    if let Some((e, started)) = events
-        && let Err(why) = (e.run)(before, None, Some(started))
-    {
-        report
-            .problems
-            .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
-        return finish(report, strict, start);
+    // The events with handlers that a survey didn't run, for doctor to name.
+    let mut unrun_handlers = None;
+    if let Some((e, started)) = events {
+        match (e.run)(before, None, Some(started)) {
+            Ok(unrun) => unrun_handlers = unrun.filter(|_| !writes),
+            Err(why) => {
+                report.problems.push(
+                    Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."),
+                );
+                return finish(report, strict, start);
+            }
+        }
     }
     let events = events.filter(|_| writes).map(|(e, _)| e);
 
@@ -6106,8 +6125,9 @@ fn build_once(
         }
         // What the config's collections wrote onto their items is on the pages too, and every
         // holder of an item has it as it is now.
+        // It also holds what is registered of a collection that is an object.
+        remade = built.remade;
         if !built.written.is_empty() {
-            remade = built.remade;
             for w in built.written.values() {
                 item_keys.extend(w.own.keys().chain(w.data.keys()).cloned());
                 item_keys.extend(w.output_path.iter().map(|_| "outputPath".to_string()));
@@ -6186,9 +6206,10 @@ fn build_once(
                     let what = format!("this page paginates `collections.{name}`");
                     (name, what)
                 };
-                let problem = match built.broken.get(&name) {
-                    Some(p) => broken_problem(what, p),
-                    None => {
+                let problem = match (built.broken.get(&name), built.unlisted.get(&name)) {
+                    (Some(p), _) => broken_problem(what, p),
+                    (None, Some(why)) => order_problem(why),
+                    (None, None) => {
                         let by = built.poisoned.get(&name).map_or("", |s| s.as_str());
                         poisoned_problem(what, by)
                     }
@@ -8603,7 +8624,11 @@ fn build_once(
         }
         crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys, &fm_delimiters)
             .add_findings(&mut templates);
-        report.survey = Some(crate::survey::Survey { templates, js_keys });
+        report.survey = Some(crate::survey::Survey {
+            templates,
+            js_keys,
+            unrun_handlers,
+        });
     }
     report
 }
