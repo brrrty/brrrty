@@ -311,7 +311,8 @@ impl OrderTemplate {
     }
 
     /// The order templates pass the barrier of the global data in, when none has a JavaScript data
-    /// file.
+    /// file: fewer data files first, then the files in the glob's order, then the virtual
+    /// templates in the order they were added.
     pub(crate) fn barrier_key(&self) -> (usize, Option<usize>, (usize, &Path)) {
         (self.data_files, self.added_last, walk_key(&self.rel))
     }
