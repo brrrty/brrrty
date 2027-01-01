@@ -164,3 +164,79 @@ fn many_pages_wait_for_their_transforms_together() {
 fn planned_transforms_wait_together() {
     transforms_wait_together(120, true);
 }
+
+const IMAGES_CONFIG: &str = r#"const fs = require("fs");
+module.exports = function (c) {
+  // Keeps Node to itself, as making an image of each page's title does.
+  c.addShortcode("busy", () => {
+    const end = Date.now() + 10;
+    while (Date.now() < end);
+    return "";
+  });
+  c.htmlTransformer.addPosthtmlPlugin("html", () => async (tree) => {
+    fs.appendFileSync("passes.log", `${/page (\d+)/.exec(tree[0])[1]}\n`);
+    return tree;
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// An image is encoded while Node is busy with other pages, when its page comes first: else the
+/// build may end with nothing to do but wait for it (#1073).
+#[test]
+fn pages_with_images_come_before_the_others() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "package.json", r#"{"type":"commonjs"}"#);
+    write(
+        root,
+        "node_modules/posthtml/package.json",
+        r#"{"main":"lib/index.js"}"#,
+    );
+    write(root, "node_modules/posthtml/lib/index.js", POSTHTML);
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(root, "eleventy.config.js", IMAGES_CONFIG);
+    write(
+        root,
+        "src/_includes/base.njk",
+        "{% busy %}{% busy %}{% busy %}{{ content | safe }}",
+    );
+    let body = |i: usize| match i {
+        43 | 46 | 47 => format!("<p>page {i}</p><img src=\"a.png\" alt=\"\">"),
+        _ => format!("<p>page {i}</p>"),
+    };
+    for i in 0..48 {
+        write(
+            root,
+            &format!("src/p{i:02}.njk"),
+            &format!("---\nlayout: base.njk\n---\n{}", body(i)),
+        );
+    }
+    let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+        .current_dir(root)
+        .args(["build", "--no-order-check"])
+        .env("RAYON_NUM_THREADS", "2")
+        .env_remove("BRRRTY_NODE")
+        .output()
+        .expect("run brrrty");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    for i in 0..48 {
+        let page = fs::read_to_string(root.join(format!("_site/p{i:02}/index.html"))).unwrap();
+        assert_eq!(page, body(i));
+    }
+    let log = fs::read_to_string(root.join("passes.log")).unwrap();
+    let passes: Vec<usize> = log.lines().filter_map(|l| l.parse().ok()).collect();
+    assert_eq!(passes.len(), 48);
+    // Each of a page's calls waits behind those of the others, so starting first isn't enough.
+    let mut first = passes[..3].to_vec();
+    first.sort_unstable();
+    assert_eq!(first, [43, 46, 47], "the order of the passes: {passes:?}");
+}
