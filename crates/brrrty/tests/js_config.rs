@@ -19275,6 +19275,8 @@ module.exports = function load(names) {
       if (Prism.languages.markdown) load(["markdown"]);
     } else if (name === "markdown") {
       Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+      // Like Prism's, each load adds its hooks.
+      (Prism.hooks.all["after-tokenize"] ??= []).push(() => "code-block");
     }
   }
 };
@@ -19309,7 +19311,11 @@ module.exports = (c) => {
     if (!Prism.languages[name]) load([name]);
     if (name !== "markdown") return `<pre>${name}</pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
-    return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
+    // A code block in a language, in Markdown: each of its hooks adds the class.
+    const classes = Prism.hooks.all["after-tokenize"].map(() => " language-sh").join("");
+    const block = code.includes("```sh") ? `<span class="token code-block${classes}">x</span>` : "";
+    const front = code.startsWith("---") ? `<span class="token front-matter">${yaml ? "yaml" : "text"}</span>` : "";
+    return `<pre>${front}${block}</pre>`;
   });
 };
 "#;
@@ -19327,7 +19333,7 @@ module.exports = function (c) {
   const md = {
     set(options) { this.highlight = options.highlight; },
     render(source) {
-      return source.replace(/^```(\w+)\n([\s\S]*?)^```$/gm, (_, language, code) => this.highlight(code, language));
+      return source.replace(/^(`{3,})([\w-]+)\n([\s\S]*?)^\1$/gm, (_, _fence, language, code) => this.highlight(code, language));
     },
   };
   c.setLibrary("md", md);
@@ -19338,7 +19344,10 @@ module.exports = function (c) {
     let config = config
         .replace("CONFIG_FILE", extra.config_file)
         .replace("CONFIG_FUNCTION", extra.config_function);
-    let prism = format!("exports.languages = {{}};\n{}", extra.prism);
+    let prism = format!(
+        "exports.languages = {{}};\nexports.hooks = {{ all: {{}} }};\n{}",
+        extra.prism
+    );
     let mut files = vec![
         ("eleventy.config.js", config.as_str()),
         (
@@ -19401,6 +19410,74 @@ exports.first = () => { languages.yaml ??= {}; };"#;
         assert_eq!(fronts(&t, "a"), ["text"]);
         assert_eq!(fronts(&t, "c"), ["yaml"]);
     }
+}
+
+/// Markdown with front matter and a code block in a language.
+const FRONT_AND_CODE: &str = "````markdown\n---\na: 1\n---\n```sh\nls\n```\n````\n";
+const CODE: &str = "````markdown\n```sh\nls\n```\n````\n";
+
+/// How often each code block in Markdown in the page `page` has its language class.
+fn classes(t: &tempfile::TempDir, page: &str) -> Vec<usize> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("token code-block")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().matches("language-").count())
+        .collect()
+}
+
+/// Prism loads Markdown again once a page loads YAML, and then writes the class of a code block
+/// in Markdown twice. Pages before that one have it once, though Node renders those with front
+/// matter again after it, and the pages that show them (#1779, anistark/blog).
+#[test]
+fn a_code_block_before_yaml_keeps_one_class_when_its_page_is_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let reader = format!(
+        "---\ntags: reader\n---\n{{% for p in collections.post %}}{{{{ p.content }}}}{{% endfor %}}\n\n{CODE}"
+    );
+    let post = format!("---\ntags: post\n---\n{FRONT_AND_CODE}");
+    let pages = [
+        ("src/a.md", post.as_str()),
+        ("src/b.md", reader.as_str()),
+        ("src/c.md", YAML),
+    ];
+    // Markdown that the config loaded is loaded again whichever page Node renders first.
+    let loaded = Extra {
+        config_function: r#"load(["markdown"]);"#,
+        ..Extra::default()
+    };
+    for extra in [loaded, Extra::default()] {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_front_matter(extra, &pages, args);
+            assert!(o.status.success(), "{}", text(&o));
+            assert_eq!(fronts(&t, "a"), ["text"]);
+            assert_eq!(classes(&t, "a"), [1], "{args:?}");
+            assert_eq!(classes(&t, "b"), [1, 1], "{args:?}");
+        }
+    }
+    // After the page's own YAML it is there twice, as in 11ty.
+    let own = format!("{FRONT_AND_CODE}\n{YAML}\n{FRONT_AND_CODE}");
+    let (t, o) = build_front_matter(Extra::default(), &[("src/a.md", &own)], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
+    assert_eq!(classes(&t, "a"), [1, 2]);
+}
+
+/// YAML that a filter loads in Prism itself makes it load Markdown again too.
+#[test]
+fn a_code_block_before_yaml_from_a_filter_keeps_one_class_when_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let pages = [
+        ("src/a.md", FRONT_AND_CODE),
+        ("src/b.md", "{{ 'a: 1' | hl }}\n"),
+    ];
+    let (t, o) = build_front_matter(Extra::default(), &pages, &["--no-order-check"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+    assert_eq!(classes(&t, "a"), [1]);
 }
 
 /// YAML between two Markdown fences of a page is there for the second one only.
