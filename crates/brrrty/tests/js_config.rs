@@ -19273,3 +19273,94 @@ exports.before = () => { languages.yaml ??= {}; };"#,
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("uses Prism's YAML"), "{}", text(&o));
 }
+
+/// `this.page` of a filter or shortcode is the page's own `page` in 11ty, so what one writes to it
+/// shows on that page and in the collections. Brrrty can't carry that, so it refuses (#1633).
+#[test]
+fn a_write_to_this_page_is_refused_not_lost() {
+    let config = r#"
+module.exports = (c) => {
+  c.addShortcode("mark", function () { this.page.extra = "E"; return "m"; });
+  c.addPairedShortcode("pair", function (s) { this.page.extra = "E"; return s; });
+  c.addFilter("fm", function () { this.page.extra = "E"; return "m"; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let later = "---\ndate: 2021-03-05\n---\n{% for p in collections.all %}{{ p.page.extra }};{% endfor %}\n";
+    let computed = |call: &str| {
+        format!(
+            "---\ndate: 2021-03-04\neleventyComputed:\n  x: \"{call}\"\n---\n{{{{ x }}}}{{{{ page.extra }}}}\n"
+        )
+    };
+    for ext in ["njk", "liquid"] {
+        let pages = [
+            "---\ndate: 2021-03-04\n---\n{% mark %}{{ page.extra }}\n".to_string(),
+            "---\ndate: 2021-03-04\n---\n{% pair %}y{% endpair %}{{ page.extra }}\n".to_string(),
+            "---\ndate: 2021-03-04\n---\n{{ 1 | fm }}{{ page.extra }}\n".to_string(),
+            computed("{% mark %}"),
+            computed("{{ 1 | fm }}"),
+            "---\ndate: 2021-03-04\npermalink: \"/p/{% mark %}/\"\n---\n{{ page.extra }}\n"
+                .to_string(),
+        ];
+        for page in pages {
+            let (t, o) = build_with(
+                &[
+                    (
+                        "brrrty.config.rhai",
+                        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+                    ),
+                    ("eleventy.config.js", config),
+                    (&format!("src/a.{ext}"), &page),
+                    ("src/b.njk", later),
+                ],
+                &[],
+            );
+            assert!(!o.status.success(), "{ext} {page}: {}", text(&o));
+            assert!(
+                text(&o).contains("changes the data it is given"),
+                "{ext} {page}: {}",
+                text(&o)
+            );
+            assert!(
+                !t.path().join("_site/a/index.html").exists(),
+                "{ext} {page}"
+            );
+            assert!(
+                !t.path().join("_site/p/m/index.html").exists(),
+                "{ext} {page}"
+            );
+        }
+    }
+}
+
+/// `this.page` is the same object as the template's `page` and a collection item's (#1117).
+#[test]
+fn this_page_is_the_same_object_as_page() {
+    let config = r#"
+module.exports = (c) => {
+  c.addFilter("f", function (page) { return [page === this.page, page.url === this.page.url].join(); });
+  c.addFilter("at", function (items) { return items.findIndex((i) => i.page === this.page); });
+  c.addShortcode("s", function (page) { return [page === this.page, page.url === this.page.url].join(); });
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "{{ page | f }} {{ collections.t | at }} {% s page %}\n";
+    let n = format!("---\ndate: 2021-03-04\npermalink: /n.txt\ntags: t\n---\n{body}");
+    let l = format!("---\ndate: 2021-03-05\npermalink: /l.txt\ntags: t\n---\n{body}");
+    let (t, o) = build_with(
+        &[
+            (
+                "brrrty.config.rhai",
+                "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/n.njk", &n),
+            ("src/l.liquid", &l),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("n.txt").trim_end(), "true,true 0 true,true");
+    assert_eq!(read("l.txt").trim_end(), "true,true 1 true,true");
+}
