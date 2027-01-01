@@ -1105,6 +1105,57 @@ fn a_liquid_filter_sees_counters_in_the_order_they_were_made() {
     );
 }
 
+/// 11ty runs a collection's function before any page renders, so what it reads of a page's data has
+/// no count in it. A function that a page calls later may see one.
+#[test]
+fn a_collection_that_copies_or_sorts_by_data_a_page_counts_in_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("copies", (api) => api.getFilteredByTag("m").map((i) => ({ url: i.url, data: { ...i.data } })));
+  c.addCollection("sorted", (api) => api.getFilteredByTag("m").sort((a, b) => b.data.n - a.data.n));
+  c.addFilter("title", (i) => i.data.title);
+  c.addFilter("count", (i) => i.data.extra);
+};
+"#;
+    let files = [
+        ("eleventy.config.js", config),
+        (
+            "one.liquid",
+            "---\ntags: m\ntitle: One\nn: 1\n---\n{% increment n %}{% increment extra %}",
+        ),
+        (
+            "two.liquid",
+            "---\ntags: m\ntitle: Two\nn: 2\n---\n{% increment n %}",
+        ),
+        (
+            "copies.liquid",
+            "{% for i in collections.copies %}[{{ i.url }} {{ i.data.title }} {{ i.data.n }}]{% endfor %}",
+        ),
+        (
+            "sorted.liquid",
+            "{% for i in collections.sorted %}[{{ i.url }} {{ i | title }}]{% endfor %}",
+        ),
+    ];
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("copies/index.html"), "[/one/ One 1][/two/ Two 2]");
+    assert_eq!(read("sorted/index.html"), "[/two/ Two][/one/ One]");
+    assert_eq!(read("one/index.html"), "10");
+
+    let reader = (
+        "reader.liquid",
+        "{% for i in collections.m %}[{{ i | count }}]{% endfor %}",
+    );
+    let (_t, o) = build_with(&[&files[..], &[reader]].concat(), &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let said = text(&o);
+    assert!(said.contains("reader.liquid"), "{said}");
+    assert!(said.contains("`{% increment extra %}`"), "{said}");
+}
+
 /// Where Brrrty has no `environments` for a filter, one that only has the word `context` in its
 /// source still runs, before and after the same filter ran where there are some. The output is
 /// 11ty 3.1.8's.

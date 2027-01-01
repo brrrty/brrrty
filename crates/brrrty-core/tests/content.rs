@@ -755,3 +755,50 @@ fn reading_a_counter_in_an_items_data_is_refused() {
     assert_eq!(read(root, "other/index.html"), "[Z]");
     assert_eq!(read(root, "shown/index.html"), "[7]");
 }
+
+/// Only what a page counted in its render, and a read of that, matter: an include named by a
+/// variable or a template counts like any other, and the page that reads is the one refused.
+#[test]
+fn a_page_that_counts_in_an_include_named_by_a_variable_builds() {
+    let t = site(&[
+        (
+            "_includes/blocks/text.liquid",
+            "<p id=\"b{% increment block %}\">{{ b.t }}</p>",
+        ),
+        ("_includes/icons/star.liquid", "{% increment icons %}"),
+        (
+            "loop.liquid",
+            "---\nblocks:\n  - {type: text, t: one}\n  - {type: text, t: two}\n---\n{% for b in blocks %}{% assign f = \"blocks/\" | append: b.type %}{% include f %}{% endfor %}",
+        ),
+        (
+            "named.liquid",
+            "---\nicon: star\ntags: named\n---\n{% include \"icons/{{ icon }}\" %}",
+        ),
+        (
+            "other.liquid",
+            "{% for i in collections.named %}[{{ i.data.icon }}]{% endfor %}",
+        ),
+    ]);
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 0, "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "loop/index.html"),
+        "<p id=\"b0\">one</p><p id=\"b1\">two</p>"
+    );
+    assert_eq!(read(t.path(), "named/index.html"), "0");
+    assert_eq!(read(t.path(), "other/index.html"), "[star]");
+
+    fs::write(
+        t.path().join("src/reads.liquid"),
+        "{% for i in collections.named %}[{{ i.data.icons }}]{% endfor %}",
+    )
+    .unwrap();
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 1, "{:#?}", r.problems);
+    let p = error_for(&r, "src/reads.liquid");
+    assert!(
+        p.message.contains("`{% increment icons %}`"),
+        "{}",
+        p.message
+    );
+}
