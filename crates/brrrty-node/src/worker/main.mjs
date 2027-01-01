@@ -11243,6 +11243,16 @@ const sealedProperties = (() => {
   return all;
 })();
 
+// `this.page` of a filter or shortcode is the page's own `page` in 11ty: the object the page's
+// templates and the collections show. So it is handed out like any other `page`, which refuses a
+// write to it and is the same object as the `page` an argument gives.
+function pageOfThis(target) {
+  const d = isObject(target) ? ownDescriptor(target, "page") : undefined;
+  if (d === undefined || !("value" in d) || !isObject(d.value)) return target;
+  target.page = pageObject(d.value);
+  return target;
+}
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -11255,16 +11265,17 @@ function callFunction(req) {
   // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
   const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
   if (njk !== undefined && njk.lazy && readsCtx(fn, njk.kind === "liquid")) return { refused: NEEDS_CTX };
+  const own_this = () => pageOfThis(fromWire(req.this));
   const thisArg =
     req.javascriptFunctions !== undefined
       ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(fromWire(req.this), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
+        ? nunjucksThis(own_this(), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
         : req.guard !== undefined
-        ? guardedThis(fromWire(req.this), set)
-        : fromWire(req.this);
+        ? guardedThis(own_this(), set)
+        : own_this();
   const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
   if (Array.isArray(req.safe) && req.safe.length > 0) {
     const SafeString = siteSafeString();
