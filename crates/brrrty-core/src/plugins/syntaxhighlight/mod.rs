@@ -1172,8 +1172,8 @@ impl YamlLoads {
 /// Where a fence or tag needs YAML, and its language (`None`: a tag).
 pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 
-/// Records what highlighting needs and loads on this thread until
-/// [`Recording::finish`].
+/// Records what highlighting needs and loads, here and in the calls this thread makes into Node,
+/// until it is finished ([`Recording::finish`]).
 pub(crate) struct Recording {
     previous: Option<Record>,
     _following: HighlightedGuard,
