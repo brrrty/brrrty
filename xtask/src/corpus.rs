@@ -2879,9 +2879,8 @@ esac
                 eleventy.to_string_lossy()
             ),
             &format!(
-                r#"printf a > "$2/a.txt"; [ -e "$XDG_CACHE_HOME/seen" ] && was=later || was=first
-    mkdir -p "$XDG_CACHE_HOME"; : > "$XDG_CACHE_HOME/seen"
-    echo "$was $(grep -c more posts/a.md) ${{npm_lifecycle_event:-direct}}${{BRRRTY_LAUNCHER_PID:+ launcher}}" >> {}"#,
+                r#"printf a > "$2/a.txt"; mkdir -p "$XDG_CACHE_HOME"; echo x >> "$XDG_CACHE_HOME/seen"
+    echo "$(grep -c x "$XDG_CACHE_HOME/seen") $(grep -c more posts/a.md) ${{npm_lifecycle_event:-direct}}${{BRRRTY_LAUNCHER_PID:+ launcher}}" >> {}"#,
                 sh_quote(&log.to_string_lossy())
             ),
             &[
@@ -2892,15 +2891,18 @@ esac
             ],
         );
         let builds = fs::read_to_string(log).unwrap();
-        // The compared build, one timed pair, the direct call and the traced pair.
+        // The compared build, a timed first one, the two after an edit, and those three traced.
+        // The number is how many builds the cache folder has seen: the direct call finds what the
+        // first build left, as the npm one did, and nothing that one found out.
         assert_eq!(
             builds,
-            "first 0 direct\n\
-             first 0 brrrty launcher\n\
-             later 1 brrrty launcher\n\
-             later 1 direct\n\
-             first 0 brrrty launcher\n\
-             later 1 brrrty launcher\n"
+            "1 0 direct\n\
+             1 0 brrrty launcher\n\
+             2 1 brrrty launcher\n\
+             2 1 direct\n\
+             1 0 brrrty launcher\n\
+             2 1 brrrty launcher\n\
+             2 1 direct\n"
         );
         // 11ty's compared build, and its timed one from an npm script too.
         assert_eq!(fs::read_to_string(eleventy).unwrap(), "direct\neleventy\n");
