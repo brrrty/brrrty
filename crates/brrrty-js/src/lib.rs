@@ -416,6 +416,33 @@ pub fn liquidjs_first_last_need_an_array(root: &std::path::Path) -> bool {
     installed_for_eleventy(root, "liquidjs").is_some_and(|v| ([8, 5, 0]..[10, 20, 0]).contains(&v))
 }
 
+/// How LiquidJS's `truncate` and `truncatewords` cut text, which changed three times
+/// (`src/filters/string.ts` at each tag).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Truncation {
+    /// Before 10.30.0: `truncate` counts and cuts UTF-16 units, and `truncatewords` splits on
+    /// whitespace, so leading whitespace gives an empty first word.
+    Units,
+    /// 10.30.0: `truncatewords` trims the start first.
+    TrimmedUnits,
+    /// From 10.30.1: `truncate` counts code points.
+    #[default]
+    CodePoints,
+    /// From 10.31.0: `truncatewords` also keeps an input with no more words than the limit.
+    KeepsShort,
+}
+
+/// The [`Truncation`] of the `liquidjs` a build of `root` renders with, found as
+/// [`nunjucks_escapes_backslash`] finds `nunjucks`, and taken as current likewise.
+pub fn liquidjs_truncation(root: &std::path::Path) -> Truncation {
+    match installed_for_eleventy(root, "liquidjs") {
+        Some(v) if v < [10, 30, 0] => Truncation::Units,
+        Some(v) if v < [10, 30, 1] => Truncation::TrimmedUnits,
+        Some(v) if v < [10, 31, 0] => Truncation::CodePoints,
+        _ => Truncation::KeepsShort,
+    }
+}
+
 /// The version of `package` that 11ty's own `require` finds, without any prerelease part.
 fn installed_for_eleventy(root: &std::path::Path, package: &str) -> Option<[u64; 3]> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());

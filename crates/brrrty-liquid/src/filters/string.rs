@@ -1,6 +1,6 @@
 //! String filters.
 
-use brrrty_js::{Value, is_js_whitespace};
+use brrrty_js::{Truncation, Value, is_js_whitespace};
 
 use super::{
     Args, Out, array, is_nil, js_string, string, stringify, text, throw, to_array, utf16_len,
@@ -288,6 +288,20 @@ pub(super) fn truncate(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let l = a.or(0, Value::Number(50.0));
     let o = stringify(r, &a.or(1, string("...")));
     let ln = l.to_js_number();
+    if r.engine.truncation < Truncation::CodePoints {
+        let len = utf16_len(&s);
+        if len as f64 <= ln {
+            return Ok(input);
+        }
+        // `s.substring(0, l - o.length) + o`, by UTF-16 units. Half a pair is written as
+        // U+FFFD.
+        let end = ln - utf16_len(&o) as f64;
+        let (_, end) = ops::slice_bounds(len, 0.0, Some(end.max(0.0)));
+        let units: Vec<u16> = s.encode_utf16().take(end).collect();
+        let mut out = String::from_utf16_lossy(&units);
+        out.push_str(&o);
+        return Ok(string(out));
+    }
     let cp_len = s.chars().count();
     if utf16_len(&s) as f64 <= ln || advance(ln, cp_len) >= cp_len {
         return Ok(input);
@@ -311,16 +325,48 @@ pub(super) fn truncatewords(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let s = stringify(r, &v.to_value());
     let mut words = a.or(0, Value::Number(15.0)).to_js_number();
     let o = stringify(r, &a.or(1, string("...")));
-    let parts = split_whitespace_runs(s.trim_start_matches(is_js_whitespace));
     if words <= 0.0 {
         words = 1.0;
     }
+    let rule = r.engine.truncation;
+    if rule == Truncation::KeepsShort {
+        return Ok(string(keep_words(s, words.floor(), &o)));
+    }
+    let parts = split_whitespace_runs(if rule == Truncation::Units {
+        &s
+    } else {
+        s.trim_start_matches(is_js_whitespace)
+    });
     let (from, to) = ops::slice_bounds(parts.len(), 0.0, Some(words));
     let mut ret = parts[from..to].join(" ");
     if parts.len() as f64 >= words {
         ret.push_str(&o);
     }
     Ok(string(ret))
+}
+
+/// `truncatewords` from LiquidJS 10.31.0: the first `limit` words, or `s` as it is when
+/// nothing follows them. A `limit` of NaN takes no words.
+fn keep_words(s: String, limit: f64, o: &str) -> String {
+    let mut kept = Vec::new();
+    let mut end = 0;
+    let mut rest = s.as_str();
+    while (kept.len() as f64) < limit {
+        let from = rest.trim_start_matches(is_js_whitespace);
+        if from.is_empty() {
+            break;
+        }
+        let (word, after) = from.split_at(from.find(is_js_whitespace).unwrap_or(from.len()));
+        kept.push(word);
+        end = s.len() - after.len();
+        rest = after;
+    }
+    if (kept.len() as f64) < limit || end >= s.len() {
+        return s;
+    }
+    let mut out = kept.join(" ");
+    out.push_str(o);
+    out
 }
 
 // ---- counting ---------------------------------------------------------------------------------
