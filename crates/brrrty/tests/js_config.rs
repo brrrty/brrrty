@@ -17430,6 +17430,43 @@ fn a_virtual_template_in_an_unlisted_format_is_skipped_with_a_warning() {
     }
 }
 
+/// 11ty 3.1.8 (brrrty/corpus `probes/review-1224b-copyfmt`): a format `templateFormats` lists
+/// but no engine builds is copied, and a virtual template at the path of such a file stops the
+/// build. Without the file it isn't built.
+#[test]
+fn a_virtual_template_at_the_path_of_a_copied_format_file_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  c.addTemplate("x.css", "virtual{}", {});
+  c.addTemplate("y.css", "virtual{}", {});
+  return { templateFormats: ["md", "css"], dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+        ("src/y.css", "disk{}\n"),
+    ];
+    let (t, o) = build_with(&files, &[]);
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("has the same path as a file"), "{out}");
+    assert!(out.contains("src/y.css"), "{out}");
+    assert!(!t.path().join("_site").exists(), "{out}");
+
+    let (t, o) = build_with(&files[..2], &[]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(t.path().join("_site/a/index.html").exists(), "{out}");
+    assert!(!t.path().join("_site/x.css").exists(), "{out}");
+    assert!(out.contains("no engine builds"), "{out}");
+    assert!(!out.contains("isn't one of the project's"), "{out}");
+}
+
 /// 11ty 3.1.8 (brrrty/corpus `probes/virtual-1196-dup`): two virtual templates with one path stop
 /// the build, whether or not their format is listed.
 #[test]
