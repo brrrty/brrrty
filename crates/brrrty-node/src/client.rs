@@ -5771,7 +5771,8 @@ impl Large {
         }
     }
 
-    /// Each page has its own value in 11ty, so each reply has its own lists and objects.
+    /// What it gave, with lists and objects of its own, as each page has its own value in 11ty. The
+    /// copy for the next page is then started.
     fn copy(&mut self) -> Option<(Json, Decoded)> {
         let (head, original, of) = self.read.as_ref()?;
         // Not waited for longer than making one here takes. Where its thread failed, one is.
