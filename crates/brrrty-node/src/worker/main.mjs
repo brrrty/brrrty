@@ -8981,12 +8981,6 @@ function aliasMade(file) {
   return p;
 }
 
-function customExtensionOf(file) {
-  const name = path.basename(String(file)).toLowerCase();
-  for (const ext of customExtensions.keys()) if (name.length > ext.length + 1 && name.endsWith(`.${ext}`)) return ext;
-  return undefined;
-}
-
 // An entry whose `key` aliases the JavaScript template format: 11ty's `Custom` engine gives it
 // that engine as its default, whose render runs the file as a `11ty.js` template.
 function isJsAlias(entry) {
@@ -12584,10 +12578,10 @@ async function handle(req) {
         const feed = feedOf(Array.isArray(item.feed) ? item.feed : []);
         S().clockFeed = feed;
         try {
-          if (item.kind === "template" && customExtensionOf(item.path)) {
+          if (item.kind === "template" && item.custom !== undefined) {
             // A custom template's file is not a module: its load makes it, unless it aliases
             // `11ty.js`: then the file is a module, run now like any template's.
-            if (isJsAlias(customExtensions.get(customExtensionOf(item.path)))) {
+            if (isJsAlias(customExtensions.get(item.custom))) {
               const p = makeTemplate(item.path);
               p.catch(() => {});
               aliasMades.set(item.path, p);

@@ -258,6 +258,9 @@ pub(crate) struct LoadRecord {
     /// or neither.
     pub kind: LoadKind,
     pub path: String,
+    /// The extension of the `addExtension` entry that takes the file, for a
+    /// template of one.
+    pub custom: Option<Box<str>>,
     pub body: Arc<str>,
     pub clock: Option<Box<str>>,
 }
@@ -675,6 +678,8 @@ struct Sent {
     handle: Option<u32>,
     text: String,
     path: Option<String>,
+    /// See [`LoadRecord::custom`].
+    custom: Option<Box<str>>,
     one_way: bool,
     /// From [`Added`]: the request holds a function a call made, and the
     /// dynamic definitions it needs.
@@ -975,6 +980,8 @@ struct Request<'a> {
     handle: Option<u32>,
     /// The file it loads.
     path: Option<&'a Path>,
+    /// The custom extension it loads that file with (see [`LoadRecord::custom`]).
+    custom: Option<&'a str>,
     /// Nothing comes back from it (`pageClose`).
     one_way: bool,
     /// The collections whose lists a call was handed.
@@ -1271,6 +1278,7 @@ impl<'a> Request<'a> {
             added: Added::default(),
             handle: None,
             path: None,
+            custom: None,
             one_way: false,
             on_collection: Vec::new(),
             lists: Vec::new(),
@@ -1981,6 +1989,7 @@ impl Worker {
                     op: req.op,
                     handle: req.handle,
                     path: req.path.map(|p| p.to_string_lossy().into_owned()),
+                    custom: req.custom.map(Box::from),
                     one_way: req.one_way,
                     made: req.added.made,
                     dynamic: req.added.dynamic,
@@ -2221,6 +2230,7 @@ impl Worker {
                         _ => LoadKind::Other,
                     },
                     path: req.path.unwrap_or_default(),
+                    custom: req.custom,
                     body,
                     clock,
                 });
@@ -4382,6 +4392,7 @@ impl Worker {
         let r = self.request(
             Request {
                 path: Some(file),
+                custom: custom.map(|(ext, _)| ext),
                 ..Request::new("templateLoad", text)
             },
             &what,
