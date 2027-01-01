@@ -123,23 +123,105 @@ fn markdown_front_matter_needs_yaml_loaded() {
     assert!(preloaded.page().markdown(code, "md").is_ok());
 }
 
-/// Markdown that a tag or filter loads counts for the site's markdown-it too: YAML loaded after it
-/// adds its hooks again.
+/// What a tag or filter loads counts for the site's markdown-it too, in order.
 #[test]
-fn markdown_loaded_before_a_page_s_yaml_is_recorded() {
+fn what_a_tag_loads_is_recorded_in_order() {
     let p = plugin();
-    let first = |languages: &[&str]| {
+    let steps = |languages: &[&str]| -> Vec<String> {
         let recording = Recording::start(YamlBefore::Yes);
-        let mut page = p.page();
         for language in languages {
-            page.markdown("a\n", language).unwrap();
+            p.liquid_tag(language, "a").unwrap();
         }
-        recording.finish().blocks.markdown
+        let steps = recording.finish().steps.into_iter();
+        let ids = steps.filter_map(|s| match s {
+            PrismStep::Load(id, PrismLoad::Once) => Some(id),
+            _ => None,
+        });
+        ids.filter(|id| id == "markdown" || id == "yaml").collect()
     };
-    assert!(first(&["md"]));
-    assert!(first(&["markdown", "yaml"]));
-    assert!(!first(&["yaml", "md"]));
-    assert!(!first(&["js"]));
+    assert_eq!(steps(&["md"]), ["markdown"]);
+    assert_eq!(steps(&["markdown", "yaml"]), ["markdown", "yaml"]);
+    assert_eq!(steps(&["yaml", "md"]), ["yaml", "markdown"]);
+    assert!(steps(&["js"]).is_empty());
+}
+
+/// Which pages' code blocks may have their class twice, by what was loaded before them.
+#[test]
+fn a_code_block_has_its_class_twice_after_markdown_is_loaded_again() {
+    use PrismLoad::{Always, Maybe, Once};
+    let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let reloads = |first: &[&str]| MarkdownReloads {
+        after: [
+            ("markdown", list(&[])),
+            ("yaml", list(&["markdown"])),
+            ("js-extras", list(&["markdown"])),
+            ("java", list(&["javadoc"])),
+            ("javadoc", list(&["markdown"])),
+        ]
+        .map(|(id, after)| (id.to_string(), after))
+        .into(),
+        first: list(first),
+        times: 1,
+    };
+    let load = |id: &str, how| PrismStep::Load(id.to_string(), how);
+    let md = || vec![load("markdown", Once), PrismStep::Block];
+    let twice = |first: &[&str], pages: &[(Vec<PrismStep>, bool)], apart: Apart| {
+        let pages: Vec<_> = pages.iter().map(|(s, late)| (&**s, *late)).collect();
+        class_twice(&pages, &apart, &reloads(first))
+    };
+    let none = Apart::default;
+    let between = |id, how| [(md(), false), (vec![load(id, how)], false), (md(), false)];
+    for (id, how, found) in [
+        ("yaml", Once, vec![2]),
+        ("yaml", Maybe, vec![2]),
+        ("markdown", Always, vec![2]),
+        ("markdown", Once, vec![]),
+        // Only loads Markdown again when `javadoc` is there.
+        ("java", Once, vec![]),
+        ("bash", Once, vec![]),
+    ] {
+        assert_eq!(twice(&[], &between(id, how), none()), found, "{id} {how:?}");
+    }
+    assert_eq!(twice(&["javadoc"], &between("java", Once), none()), [2]);
+    // There before Markdown.
+    for (id, how, found) in [
+        ("yaml", Once, vec![]),
+        ("yaml", Maybe, vec![3]),
+        ("js-extras", Always, vec![3]),
+    ] {
+        let first = (vec![load(id, how)], false);
+        let pages = [&[first][..], &between(id, how)].concat();
+        assert_eq!(twice(&[], &pages, none()), found, "{id} {how:?}");
+    }
+    assert!(twice(&["yaml"], &between("yaml", Once), none()).is_empty());
+    // A JavaScript template may come anywhere.
+    let js = [(md(), false), (vec![load("yaml", Once)], true)];
+    assert_eq!(twice(&[], &js, none()), [0]);
+    let js = [(md(), true), (vec![load("yaml", Once)], false)];
+    assert_eq!(twice(&[], &js, none()), [0]);
+    // Outside the pages' content.
+    let yaml = vec![load("yaml", Once)];
+    let (before, during) = (yaml.clone(), vec![]);
+    assert!(twice(&[], &[(md(), false)], Apart { before, during }).is_empty());
+    let (before, during) = (vec![], yaml);
+    assert_eq!(twice(&[], &[(md(), false)], Apart { before, during }), [0]);
+    let before = vec![load("yaml", Once), load("markdown", Once)];
+    let apart = Apart {
+        before,
+        during: vec![],
+    };
+    assert_eq!(twice(&[], &[(md(), false)], apart), [0]);
+}
+
+#[test]
+fn a_code_block_s_class_is_kept_as_often_as_before_any_page() {
+    let html = |n: usize| {
+        let class = " language-js".repeat(n);
+        format!("<p class=\"a a\"><span class=\"token code-block{class}\">x</span>")
+    };
+    assert_eq!(class_times(&html(3), 1), html(1));
+    assert_eq!(class_times(&html(3), 2), html(2));
+    assert_eq!(class_times(&html(1), 2), html(1));
 }
 
 /// Every YAML load is recorded: in the page whose content loads it, else with the stage.

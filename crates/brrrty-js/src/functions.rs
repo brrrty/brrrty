@@ -9,7 +9,7 @@
 //! 11ty's output there would be JavaScript's own text for the function.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -375,14 +375,63 @@ pub struct Highlighted {
     /// The language of the first code with Markdown's front matter that came before any YAML of the
     /// call's own, and whether Prism had YAML for it.
     pub front_matter: Option<(String, bool)>,
-    /// It loaded Markdown in Prism before any YAML of the call's own, and whether that was there
-    /// before any page.
-    pub markdown: bool,
-    pub markdown_first: bool,
-    /// It highlighted a code block in a language, in Markdown: before, and after, any YAML of the
-    /// call's own.
-    pub block: bool,
-    pub block_late: bool,
+    /// What it loaded in Prism, and the code blocks it highlighted in Markdown, in order.
+    pub steps: Vec<PrismStep>,
+    /// Given with a code block in Markdown.
+    pub reloads: Option<Arc<MarkdownReloads>>,
+    /// Such a code block was written with its class more often than before any page.
+    pub more: bool,
+}
+
+/// A step that settles how often a code block in Markdown has its language class: each time Prism
+/// loads Markdown, it is written once more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrismStep {
+    /// A code block in a language, in Markdown.
+    Block,
+    /// A language is loaded.
+    Load(String, PrismLoad),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrismLoad {
+    /// Unless it is there, which it is from then on.
+    Once,
+    /// Even if it is there.
+    Always,
+    /// Perhaps, and it may not be there after it either.
+    Maybe,
+}
+
+/// When the installed Prism loads Markdown again.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MarkdownReloads {
+    /// What is loaded again after each language, if it is there: only what can lead to Markdown.
+    pub after: HashMap<String, Vec<String>>,
+    /// The languages there before any page.
+    pub first: Vec<String>,
+    /// How often a code block has its class before Markdown is loaded again.
+    pub times: usize,
+}
+
+impl MarkdownReloads {
+    /// Whether loading `id` loads Markdown again when the languages `loaded` are there.
+    pub fn again(&self, id: &str, loaded: &HashSet<&str>) -> bool {
+        let mut seen = HashSet::from([id]);
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            for after in self.after.get(id).into_iter().flatten() {
+                if loaded.contains(after.as_str()) && seen.insert(after) {
+                    if after == "markdown" {
+                        return true;
+                    }
+                    next.push(after);
+                }
+            }
+        }
+        // Markdown itself, when it is there.
+        id == "markdown" && loaded.contains(id)
+    }
 }
 
 thread_local! {
@@ -392,18 +441,33 @@ thread_local! {
 /// A call that no [`HighlightedGuard`] follows loaded YAML, or found it and may have.
 static YAML_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// What such calls loaded in Prism.
+static STEPS_APART: Mutex<Vec<PrismStep>> = Mutex::new(Vec::new());
+
 /// Note what the call that just returned highlighted.
 pub fn note_highlighted(h: Highlighted) {
     HIGHLIGHTED.with(|n| match n.borrow_mut().as_mut() {
         Some(list) => list.push(h),
-        None if h.loaded_yaml || h.asked_yaml => YAML_APART.store(true, Ordering::Relaxed),
-        None => {}
+        None => {
+            if h.loaded_yaml || h.asked_yaml {
+                YAML_APART.store(true, Ordering::Relaxed);
+            }
+            if !h.steps.is_empty() {
+                let mut apart = STEPS_APART.lock().unwrap_or_else(|e| e.into_inner());
+                apart.extend(h.steps);
+            }
+        }
     });
 }
 
 /// Whether a call outside every [`HighlightedGuard`] loaded YAML, or may have, since this was last asked.
 pub fn take_yaml_apart() -> bool {
     YAML_APART.swap(false, Ordering::Relaxed)
+}
+
+/// What calls outside every [`HighlightedGuard`] loaded in Prism since this was last asked.
+pub fn take_steps_apart() -> Vec<PrismStep> {
+    std::mem::take(&mut STEPS_APART.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// Keeps what this thread's calls highlight, for [`take_highlighted`], until it is dropped.

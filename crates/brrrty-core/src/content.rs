@@ -29,6 +29,7 @@ use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
 use crate::plugins::syntaxhighlight::{
     CLASS_TWICE, Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
+    class_twice,
 };
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
@@ -571,7 +572,7 @@ pub(crate) fn render_all(
             if let Some(plugin) = highlight {
                 contents.refuse_changed_grammars(with, plugin, &order, pages);
                 contents.refuse_front_matter_apart(elsewhere.as_ref(), pages);
-                contents.refuse_classes_twice(&order, elsewhere.as_ref(), pages);
+                contents.refuse_classes_twice(&order, plugin, pages);
             }
             contents.refuse_second_renders(pages);
             contents.refuse_second_counts(pages, with.surely_before);
@@ -1232,68 +1233,45 @@ impl Contents {
         self.refuse_readers(gone);
     }
 
-    /// Refuses the pages with a code block in Markdown that 11ty may write the class of twice: YAML
-    /// was loaded before it, and Markdown before that YAML. `order` is the pages in 11ty's order,
-    /// where a JavaScript template may come anywhere.
+    /// Refuses the pages with a code block in Markdown that 11ty may write the class of twice: see
+    /// [`class_twice`]. `order` is the pages in 11ty's order, where a JavaScript template may come
+    /// anywhere.
     fn refuse_classes_twice(
         &mut self,
         order: &[usize],
-        elsewhere: Option<&YamlBefore>,
+        plugin: &SyntaxHighlight,
         pages: &[ContentPage<'_>],
     ) {
-        // Loaded before any page's content, so before Markdown.
-        if elsewhere == Some(&YamlBefore::Yes) {
+        let record = |i: usize| match &self.states[i] {
+            State::Done { highlight, .. } => Some(highlight),
+            _ => None,
+        };
+        let Some(reloads) = (order.iter()).find_map(|&i| record(i)?.reloads.clone()) else {
             return;
-        }
+        };
+        let steps: Vec<(usize, &Record)> = (order.iter())
+            .filter_map(|&i| record(i).filter(|r| !r.steps.is_empty()).map(|r| (i, r)))
+            .collect();
+        // One template's own pages are in order.
+        let alone = (steps.iter()).all(|(i, _)| pages[*i].template == pages[steps[0].0].template);
         let js = |i: usize| {
             matches!(
                 pages[i].job.engines,
                 Engines::Js(_) | Engines::JsMarkdown(_)
             )
         };
-        let mut place = vec![usize::MAX; pages.len()];
-        for (at, &i) in order.iter().enumerate() {
-            place[i] = at;
-        }
-        let may_before = |a: usize, b: usize| {
-            place[a] < place[b] || (pages[a].template != pages[b].template && (js(a) || js(b)))
-        };
-        let surely_before = |a: usize, b: usize| {
-            place[a] < place[b] && (pages[a].template == pages[b].template || (!js(a) && !js(b)))
-        };
-        let record = |i: usize| match &self.states[i] {
-            State::Done { highlight, .. } => Some(highlight),
-            _ => None,
-        };
-        let yaml: Vec<usize> = (order.iter().copied())
-            .filter(|&i| record(i).is_some_and(|r| r.loaded_yaml || r.maybe_yaml))
+        let by_page: Vec<_> = (steps.iter())
+            .map(|(i, r)| (&*r.steps, !alone && js(*i)))
             .collect();
-        // The pages that may load Markdown before any YAML is there.
-        let markdown: Vec<usize> = (order.iter().copied())
-            .filter(|&m| record(m).is_some_and(|r| r.blocks.markdown))
-            .filter(|&m| !yaml.iter().any(|&y| y != m && surely_before(y, m)))
+        let apart = plugin.yaml_loads().steps_apart();
+        let mut gone: Vec<usize> = class_twice(&by_page, &apart, &reloads)
+            .into_iter()
+            .map(|at| steps[at].0)
             .collect();
-        // Whether YAML that page `y` loads may follow Markdown.
-        let after_markdown = |y: usize| markdown.iter().any(|&m| m == y || may_before(m, y));
-        let mut gone = Vec::new();
-        for &i in order {
-            let Some(blocks) = record(i).map(|r| &r.blocks) else {
-                continue;
-            };
-            if !blocks.early && !blocks.late {
-                continue;
-            }
-            let twice = yaml.iter().any(|&y| {
-                let before = if y == i {
-                    blocks.late
-                } else {
-                    may_before(y, i)
-                };
-                before && (blocks.markdown_first || after_markdown(y))
-            }) || (matches!(elsewhere, Some(YamlBefore::Unknown(_)))
-                && (blocks.markdown_first || !markdown.is_empty()));
-            if twice {
-                gone.push(i);
+        // Written in a filter, as often as Node's order of the pages had it.
+        for (i, r) in &steps {
+            if r.more_apart && !gone.contains(i) {
+                gone.push(*i);
             }
         }
         for &i in &gone {

@@ -1157,11 +1157,11 @@ impl Pipeline<'_> {
             })?;
             if let Some(plugin) = self.highlight {
                 // Node wrote the class as often as its own order of the pages had it.
-                if plugin
+                if let Some(times) = plugin
                     .library_rendered(&highlighted, file)
                     .map_err(problem)?
                 {
-                    return Ok(crate::plugins::syntaxhighlight::class_once(&html));
+                    return Ok(crate::plugins::syntaxhighlight::class_times(&html, times));
                 }
             }
             return Ok(html);

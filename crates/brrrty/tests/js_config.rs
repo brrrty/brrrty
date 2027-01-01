@@ -19328,7 +19328,7 @@ module.exports = function (c) {
   const md = {
     set(options) { this.highlight = options.highlight; },
     render(source) {
-      return source.replace(/^(`{3,})(\w+)\n([\s\S]*?)^\1$/gm, (_, _fence, language, code) => this.highlight(code, language));
+      return source.replace(/^(`{3,})([\w-]+)\n([\s\S]*?)^\1$/gm, (_, _fence, language, code) => this.highlight(code, language));
     },
   };
   c.setLibrary("md", md);
