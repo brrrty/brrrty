@@ -4830,9 +4830,9 @@ fn config_after_sloppy_file(code: &str) -> tempfile::TempDir {
     ])
 }
 
-/// Loading `node:vm` runs nothing, so it doesn't make the config load a second time.
+/// Loading `node:vm` runs nothing, so the data is still frozen (#996).
 #[test]
-fn loading_vm_without_using_it_doesnt_load_the_config_again() {
+fn loading_vm_without_using_it_leaves_the_data_frozen() {
     if !has_node() || !node_freezes() {
         return;
     }
@@ -4851,8 +4851,50 @@ fn loading_vm_without_using_it_doesnt_load_the_config_again() {
             "{code}: {out}"
         );
         assert!(!out.contains("sent back"), "{code}: {out}");
-        assert!(!out.contains(FROZEN), "{code}: {out}");
+        assert!(
+            out.contains(FROZEN) && !out.contains(WALKED),
+            "{code}: {out}"
+        );
     }
+}
+
+/// 11ty's core loads `node:vm`, so a config that imports it for a plugin had every value walked
+/// after every call (#996).
+#[test]
+fn a_config_that_imports_11ty_is_frozen() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        ("package.json", r#"{"type":"module"}"#),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"3.1.8","type":"module","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy/index.js",
+            "import vm from \"node:vm\";\nexport function HtmlBasePlugin() {}\n",
+        ),
+        (
+            "eleventy.config.js",
+            "import * as eleventy from \"@11ty/eleventy\";\nexport default function (c) {\n  c.addCollection('toots', (a) => a.getFilteredByGlob('src/toots/*.md'));\n  c.addFilter('sameDay', (toots, d) => toots.filter((t) => t.date.getTime() === d.getTime()).length);\n  return { dir: { input: 'src', output: '_site' } };\n}\n",
+        ),
+        ("src/toots/a.md", "---\ndate: 2020-01-01\n---\na\n"),
+        ("src/toots/b.md", "---\ndate: 2020-01-02\n---\nb\n"),
+        (
+            "src/post.njk",
+            "---\ndate: 2020-01-01\n---\n{{ collections.toots | sameDay(page.date) }}",
+        ),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(
+        written(&t, "post/index.html").as_deref(),
+        Some("1"),
+        "{out}"
+    );
+    assert!(out.contains(FROZEN) && !out.contains(WALKED), "{out}");
 }
 
 /// lightningcss's addon (a Sass or CSS plugin loads it with the config) only computes on what
@@ -5307,7 +5349,7 @@ fn a_directive_without_a_semicolon_is_known_without_parsing_the_file() {
         .collect();
     files.push((
         "node_modules/strict/index.js".into(),
-        format!("'use strict'\n{loads}const vm = require('vm')\nexports.mark = function (v) {{ return m0.f0(v) + 1 }}\n"),
+        format!("'use strict'\n{loads}require('node:inspector/promises')\nexports.mark = function (v) {{ return m0.f0(v) + 1 }}\n"),
     ));
     files.push((
         ".eleventy.js".into(),
@@ -5324,7 +5366,10 @@ fn a_directive_without_a_semicolon_is_known_without_parsing_the_file() {
     let out = text(&o);
     assert!(o.status.success(), "{out}");
     assert_eq!(written(&t, "index.html").as_deref(), Some("2"), "{out}");
-    assert!(out.contains("the site's code loads node:vm"), "{out}");
+    assert!(
+        out.contains("the site's code loads node:inspector/promises"),
+        "{out}"
+    );
     let parses = parses(&out);
     assert!(parses <= 5, "{parses} parses: {out}");
 }
@@ -5598,7 +5643,7 @@ fn a_walking_builds_replay_check_does_not_watch_the_config_load() {
     let t = site(&[
         (
             ".eleventy.js",
-            "require('node:vm');\nconst made = {};\nfor (let i = 0; i < 300; i++) { try { throw new Error('caught'); } catch {} }\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', (s) => made[s] || (made[s] = '<' + s + '>'));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            "require('node:inspector/promises');\nconst made = {};\nfor (let i = 0; i < 300; i++) { try { throw new Error('caught'); } catch {} }\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', (s) => made[s] || (made[s] = '<' + s + '>'));\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
         ),
         ("src/a.njk", "{{ 'a' | tag | safe }}"),
         ("src/b.njk", "{{ 'b' | tag | safe }}"),

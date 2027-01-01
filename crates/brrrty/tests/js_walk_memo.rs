@@ -21,8 +21,8 @@ fn has_node() -> bool {
     has
 }
 
-/// `node:vm` rules out freezing.
-const CONFIG: &str = r#"const vm = require("node:vm");
+/// `node:inspector/promises` rules out freezing.
+const CONFIG: &str = r#"const inspector = require("node:inspector/promises");
 module.exports = (c) => {
   c.addFilter("shout", (s) => s.toUpperCase());
 };
