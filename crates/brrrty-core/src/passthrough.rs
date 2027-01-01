@@ -309,6 +309,22 @@ pub(crate) fn copy_passthrough_avoiding(
             );
             continue;
         }
+        if source.is_dir() && output != source && output.starts_with(&source) {
+            c.problems.push(
+                Problem::warning(
+                    codes::PASSTHROUGH_HOLDS_OUTPUT,
+                    format!(
+                        "passthrough path {} holds the output folder {}, which is left out of the copy",
+                        entry.display(),
+                        root_relative(&root, &output).display()
+                    ),
+                )
+                .with_path(config_path(opts, &entry))
+                .with_help(
+                    "11ty also copies the pages it has written there so far. Pass through the folders you need, one entry each.",
+                ),
+            );
+        }
         collect_entry(&source, &dest, Path::new(""), filter.as_ref(), &mut c);
     }
     for rel in copies {

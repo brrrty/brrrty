@@ -1531,7 +1531,11 @@ fn passthrough_of_a_folder_holding_the_output_folder_says_it_is_left_out() {
     write(root, "a.txt", "a");
     write(root, "public/b.txt", "b");
     let absolute = root.to_str().unwrap();
-    for (from, to) in [(".", Some("all")), (absolute, Some("all")), (absolute, None)] {
+    for (from, to) in [
+        (".", Some("all")),
+        (absolute, Some("all")),
+        (absolute, None),
+    ] {
         let mut o = opts(root);
         o.config.passthrough = vec![
             brrrty_core::PassthroughEntry {
