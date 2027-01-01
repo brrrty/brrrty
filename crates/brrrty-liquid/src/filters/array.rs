@@ -159,12 +159,20 @@ fn element(v: &Value, last: bool) -> Value {
     }
 }
 
-pub(super) fn first(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
-    Ok(element(&v.to_value(), false))
+fn end_element(r: &Renderer<'_>, v: &Val, last: bool) -> Value {
+    match v.to_value() {
+        v @ Value::Array(_) => element(&v, last),
+        _ if r.engine.first_last_need_an_array => string(""),
+        v => element(&v, last),
+    }
 }
 
-pub(super) fn last(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
-    Ok(element(&v.to_value(), true))
+pub(super) fn first(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
+    Ok(end_element(r, v, false))
+}
+
+pub(super) fn last(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
+    Ok(end_element(r, v, true))
 }
 
 pub(super) fn reverse(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
