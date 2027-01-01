@@ -57,6 +57,9 @@ pub struct Group {
     /// It stops a template's pagination before it makes its pages: fixing it
     /// reveals pages no one can count yet. Such groups come first.
     pub hides_pages: bool,
+    /// A function reads a file that isn't there, and a handler that doctor didn't run may
+    /// make it before a build: not counted as a blocker.
+    pub may_build: bool,
     /// The templates of those pages, relative to the project root.
     pub templates: Vec<PathBuf>,
     /// Pages of other templates that are refused only because they read the
@@ -69,9 +72,10 @@ pub struct Group {
 }
 
 impl Group {
-    /// Whether it is a blocker of its own, not one that follows from others.
+    /// Whether it is a blocker of its own: not one that follows from others, and not one a
+    /// build may not meet.
     pub fn is_blocker(&self) -> bool {
-        self.cause != Cause::Follows
+        self.cause != Cause::Follows && !self.may_build
     }
 }
 
@@ -85,6 +89,8 @@ pub struct Diagnosis {
     pub pages: usize,
     /// False when some template couldn't be expanded into its pages.
     pub pages_exact: bool,
+    /// Refused pages that a build may write: all that refused them is in `may_build` groups.
+    pub may_build: usize,
     /// Blockers first, by pages affected; then what follows from them.
     pub groups: Vec<Group>,
     /// Warnings and notes, which stop nothing.
@@ -102,6 +108,14 @@ impl Diagnosis {
     /// Whether everything builds: `brrrty build` would report no error.
     pub fn builds(&self) -> bool {
         !self.report.has_errors()
+    }
+
+    /// Whether nothing is known to stand in any page's way: every page builds or may build.
+    pub fn passes(&self) -> bool {
+        self.builds()
+            || (self.may_build > 0
+                && self.blockers() == 0
+                && self.building + self.may_build == self.pages)
     }
 
     /// `N of M pages will build; K blockers, grouped below.`
@@ -122,6 +136,17 @@ impl Diagnosis {
             };
         }
         let k = self.blockers();
+        if self.may_build > 0 {
+            return format!(
+                "{} of {} will build, {} more may; {} {}{}.",
+                thousands(self.building),
+                pages(self.pages),
+                thousands(self.may_build),
+                thousands(k),
+                if k == 1 { "blocker" } else { "blockers" },
+                if k == 0 { "" } else { ", grouped below" }
+            );
+        }
         format!(
             "{} of {} will build; {} {}, grouped below.",
             thousands(self.building),
@@ -311,6 +336,11 @@ fn root_causes(
     out
 }
 
+/// Whether `cause` is a function's read of a file that isn't there, as Node words it.
+fn reads_a_missing_file(cause: &Cause) -> bool {
+    matches!(cause, Cause::Other { message, .. } if message.contains("ENOENT: no such file or directory"))
+}
+
 /// Group what a survey build found by cause.
 pub fn diagnose(report: BuildReport) -> Diagnosis {
     let empty = crate::survey::Survey::default();
@@ -336,6 +366,10 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
     };
     let mut refused_pages = 0;
     let mut pages_exact = true;
+    // A handler that wasn't run may make the file that a function found missing.
+    let unrun = survey.unrun_handlers.as_deref();
+    let may = |c: &Cause| unrun.is_some() && reads_a_missing_file(c);
+    let mut may_build = 0;
     for (shown, t) in survey.refused() {
         refused_pages += t.refused;
         let known = t.pages_known();
@@ -370,6 +404,10 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
                 .flat_map(|p| causes(p, &js_files))
                 .collect()
         };
+        let mut causes_of_it = own.iter().map(|(c, _)| c).chain(&also).peekable();
+        if causes_of_it.peek().is_some() && causes_of_it.all(may) {
+            may_build += t.refused;
+        }
         for (c, p) in own {
             let hides = stoppers.contains(&c);
             let g = groups.entry(c).or_default();
@@ -430,8 +468,21 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
         .filter(|(_, b)| b.first.is_some())
         .map(|(cause, b)| {
             let first = b.first.expect("filtered");
-            let (title, help) = title_and_help(&cause, &first);
+            let (title, mut help) = title_and_help(&cause, &first);
+            // One that stops a whole build, or a pagination, has no count of pages to move.
+            let may_build = may(&cause) && !b.templates.is_empty() && !b.hides;
+            if may_build && let Some(events) = unrun {
+                let handlers = if events.contains(" and ") {
+                    "handlers"
+                } else {
+                    "handler"
+                };
+                help = Some(format!(
+                    "Doctor doesn't run the config's {events} {handlers}, as it writes nothing. If the missing file is made there, `brrrty build` has it, so this isn't counted as a blocker."
+                ));
+            }
             Group {
+                may_build,
                 title,
                 help,
                 pages: b.pages,
@@ -469,6 +520,7 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
         building: report.written,
         pages: report.written + refused_pages,
         pages_exact,
+        may_build,
         groups,
         notes,
         report,

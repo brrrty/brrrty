@@ -276,6 +276,13 @@ fn is_page_data(o: &indexmap::IndexMap<String, Value>) -> bool {
         && matches!(o.get("page"), Some(Value::Object(p)) if p.contains_key("inputPath"))
 }
 
+/// Whether `o` is a collection item, as the worker's `isItem` has it.
+fn is_item(o: &indexmap::IndexMap<String, Value>) -> bool {
+    ["inputPath", "url", "page"]
+        .iter()
+        .all(|k| o.contains_key(*k))
+}
+
 /// The keys of a page's data the worker itself reads.
 const READ_OFTEN: [&str; 4] = ["page", "pagination", "collections", "eleventyComputed"];
 
@@ -618,6 +625,10 @@ fn trap_after_collections(out: &mut String, why: &str, at_start: bool) {
 
 /// Why reading a [`Value::Refused`] refuses.
 pub(crate) fn refused_reason(what: &str) -> String {
+    // One that follows the order 11ty adds pages in says all there is to say.
+    if what.starts_with("reads ") {
+        return what.to_string();
+    }
     format!("reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly")
 }
 
@@ -658,6 +669,7 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
         string(&mut c, OPEN_MISSING);
     }
     let list = match (&unordered, open) {
+        (Some(why), _) if why.starts_with("reads ") => Some(why.to_string()),
         (Some(why), _) => Some(format!("lists the names in `collections`, {why}")),
         (None, true) => Some(OPEN_LIST.to_string()),
         (None, false) => None,
@@ -1144,7 +1156,15 @@ impl Writer<'_> {
             let id = (self.table.flags.len() - 1) as u32;
             self.table.linked.push((id, links.clone()));
         }
-        let guard = guard_of(o);
+        // A page is still passed by itself, and by all that holds it: only its names can't be given.
+        let unlisted = is_item(o)
+            .then(|| brrrty_js::traps::unordered_reason(o))
+            .flatten();
+        let guard = if unlisted.is_some() {
+            None
+        } else {
+            guard_of(o)
+        };
         if guard.is_some() && !self.guard {
             return Err(WHOLE_COLLECTIONS.to_string());
         }
@@ -1152,7 +1172,7 @@ impl Writer<'_> {
         if brrrty_js::traps::is_watched(o) {
             flags |= WATCHED;
         }
-        let escaped = guard.is_some() || o.keys().any(|k| k.starts_with('$'));
+        let escaped = guard.is_some() || unlisted.is_some() || o.keys().any(|k| k.starts_with('$'));
         out.push_str(if escaped { "{\"$o\":[" } else { "{" });
         let holds = place == Place::Definition && is_page_data(o);
         let mut first = true;
@@ -1230,6 +1250,11 @@ impl Writer<'_> {
             Some(c) => {
                 out.push_str("],\"$c\":");
                 out.push_str(&c);
+                out.push('}');
+            }
+            None if unlisted.is_some() => {
+                out.push_str("],\"$n\":");
+                string(out, unlisted.as_deref().unwrap_or_default());
                 out.push('}');
             }
             None => out.push_str(if escaped { "]}" } else { "}" }),

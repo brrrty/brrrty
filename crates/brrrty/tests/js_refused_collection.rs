@@ -2164,7 +2164,7 @@ fn a_result_is_tried_without_pages_that_a_later_callback_linked_to() {
     // With one that writes onto the first page there is, and is refused for it, and one whose result
     // Brrrty can't take, the values sent before may be old from then on. The tries of the others don't
     // read those: Brrrty does, to see whether what was written has changed.
-    let first = "c.addCollection('first', (api) => api.getAll().reduce((all, p) => { all[p.url] = p; return all; }));\n  c.addCollection('odd', (api) => Object.assign(api.getFilteredByGlob('src/a.md'), { more: [] }));";
+    let first = "c.addCollection('first', (api) => { const pages = api.getAll(); return pages.reduce((all, p) => { all[p.url] = p; return all; }); });\n  c.addCollection('odd', (api) => Object.assign(api.getFilteredByGlob('src/a.md'), { more: [] }));";
     for (more, passes) in [("", true), (first, false)] {
         let t = beside_javascript(
             &format!("{more}\n  {config}"),
@@ -2189,7 +2189,7 @@ fn links_written_before_a_refused_callback_are_not_a_change_of_a_later_one() {
         return;
     }
     let config = format!(
-        "{TOPICS_AND_SORTED}\n  c.addCollection('linked', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = api.getFilteredByGlob('src/c.md'); p.data.used = new Date(p.date.getTime()); }}); return list; }});\n  c.addCollection('first', (api) => api.getAll().reduce((all, p) => {{ all[p.url] = p; return all; }}));\n  c.addCollection('later', (api) => api.getFilteredByGlob('src/*.md').map((p) => p.data.title));"
+        "{TOPICS_AND_SORTED}\n  c.addCollection('linked', (api) => {{ const list = api.getFilteredByGlob('src/a.md'); list.forEach((p) => {{ p.data.others = api.getFilteredByGlob('src/c.md'); p.data.used = new Date(p.date.getTime()); }}); return list; }});\n  c.addCollection('first', (api) => {{ const pages = api.getAll(); return pages.reduce((all, p) => {{ all[p.url] = p; return all; }}); }});\n  c.addCollection('later', (api) => api.getFilteredByGlob('src/*.md').map((p) => p.data.title));"
     );
     let topics = paginator("topics", "x", "");
     let sorted = paginator("sorted", "x.data.title", "");

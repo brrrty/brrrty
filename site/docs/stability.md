@@ -111,8 +111,8 @@ The functions, methods and token fields Brrrty adds to Rhai, described in [Confi
 The fields of `brrrty doctor --json`, held by `crates/brrrty/tests/stability.rs::doctor_json_has_the_listed_fields`. `schema` is 1, and is raised when a field changes meaning.
 
 - `report`: `schema`, `brrrty`, `verdict`, `builds`, `blockers`, `pages`, `groups`, `notes`, `jsData`, `jsConfig`, `verify`
-- `pages`: `total`, `building`, `exact`
-- `group`: `cause`, `blocker`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks`, `locations`
+- `pages`: `total`, `building`, `mayBuild`, `exact`
+- `group`: `cause`, `blocker`, `mayBuild`, `title`, `help`, `pages`, `pages_exact`, `hides_pages`, `templates`, `also_blocks`, `locations`
 - `location`: `path`, `line`, `column`, `message`
 - `jsData`: `mode`, `source`, `node`, `files`
 - `node`: `path`, `version`, `tz`

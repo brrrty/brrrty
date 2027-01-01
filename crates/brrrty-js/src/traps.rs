@@ -69,6 +69,9 @@ pub const FRONT_MATTER: &str = "$frontMatter";
 pub fn visible_len(o: &IndexMap<String, Value>) -> usize {
     note_item_listed(o);
     list_withheld(o);
+    if UNCOUNTED.get(object_id(o), |_| ()).is_some() {
+        list_unordered(o);
+    }
     o.len()
         - [UNPREPROCESSED, FRONT_MATTER]
             .iter()
@@ -166,6 +169,9 @@ static OPEN: Notes<()> = Notes::new();
 /// Objects whose names' order isn't known (the `collections` of a site
 /// where 11ty orders templates by file-read timing), with why.
 static UNORDERED: Notes<(Arc<str>, bool)> = Notes::new();
+
+/// Of those in [`UNORDERED`], the ones whose names can't be counted either.
+static UNCOUNTED: Notes<()> = Notes::new();
 
 /// Prefix of a trap recorded for a listing of an object whose order isn't
 /// known; the rest is why.
@@ -1048,7 +1054,14 @@ pub fn partial(id: usize, why: impl Into<Arc<str>>) {
     UNORDERED.note(id, (why.into(), true), |_| ());
 }
 
+/// An [`unordered`] or [`partial`] object that doesn't have the names it stands for, so counting
+/// them is a trap too. [`ordered`] undoes it.
+pub fn uncounted(id: usize) {
+    UNCOUNTED.note(id, (), |_| ());
+}
+
 pub fn ordered(id: usize) {
+    UNCOUNTED.drop_unless(id, |_| false);
     UNORDERED.drop_unless(id, |_| false);
 }
 

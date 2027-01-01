@@ -4118,6 +4118,10 @@ function deleteWritten(t, k, r) {
   return Reflect.deleteProperty(own.copies.get(t), k);
 }
 
+// The items whose names Brrrty doesn't know, each with why: a callback set other pages on one of
+// several (`$n` in the wire form).
+const unlistedItems = new WeakMap();
+
 // `membrane` for a collection item, whose every look that could tell of a property is noted (see
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
@@ -4131,6 +4135,7 @@ const itemMembrane = {
     return Reflect.has(t, k);
   },
   ownKeys(t) {
+    if (unlistedItems.has(t)) throw refuse(unlistedItems.get(t));
     noteItemListed();
     return Reflect.ownKeys(t);
   },
@@ -4927,7 +4932,7 @@ function sealStandIn(p) {
 // The frozen stand-in for the list or collection item `v`, or null where a Proxy must do.
 function plainOf(v) {
   if (!Array.isArray(v)) {
-    const p = isItem(v) ? plainObject(v, membrane) : null;
+    const p = isItem(v) && !unlistedItems.has(v) ? plainObject(v, membrane) : null;
     if (p !== null) membraneOf.set(v, p);
     return p;
   }
@@ -8393,6 +8398,7 @@ function fromMarker(w, tag, def) {
         if ((x === null || typeof x !== "object") && !(k in o)) o[k] = x;
         else place(o, k, decodeWire(x, def));
       }
+      if (w.$n) unlistedItems.set(o, w.$n);
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
       return made;
@@ -8410,6 +8416,7 @@ function changeKept(w, def) {
   if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
   objects[nextObject++] = o;
+  if (w.v.$n) unlistedItems.set(o, w.v.$n);
   const entries = (w.v.$o ?? Object.entries(w.v)).map(([k, x]) => [k, decodeWire(x, def)]);
   const keys = entries.map(([k]) => k);
   for (const p of [membraneOf.get(o), rootOfData.get(o)]) {
