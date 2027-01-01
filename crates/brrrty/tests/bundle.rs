@@ -411,17 +411,19 @@ fn get_bundle_from_javascript_returns_11tys_text() {
     if !has_node() {
         return;
     }
-    let add = r#"eleventyConfig.addBundle("css"); eleventyConfig.addTransform("0", (h) => h + "|" + h.replace(/\//g, "\\"));"#;
+    let add = r#"const c = eleventyConfig; c.addBundle("css");
+  c.addShortcode("viajs", () => { const s = c.getShortcodes(); return s.getBundle("css") + s.getBundleFileUrl("css", "b") + s.getBundle("css", ""); });
+  c.addShortcode("seen", () => c.getShortcodes().getBundle("css").replace(/\//g, "\\"));"#;
     let t = bundle_site(&[
         ("eleventy.config.js", &config(add)),
         (
-            "index.11ty.js",
-            "module.exports = { render() { return this.getBundle(\"css\") + \",\" + this.getBundleFileUrl(\"css\", \"b\") + \",\" + this.getBundle(\"css\", \"\"); } };\n",
+            "index.njk",
+            "{% css %}a{}{% endcss %}<i>{% viajs %}</i><b>{% seen %}</b>",
         ),
     ]);
     assert_eq!(
         built(&t),
-        r",,|\*__EleventyBundle:get:css:default:EleventyBundle__*\,\*__EleventyBundle:file:css:b:EleventyBundle__*\,\*__EleventyBundle:get:css:default:EleventyBundle__*\"
+        r"<i>a{}a{}</i><b>\*__EleventyBundle:get:css:default:EleventyBundle__*\</b>"
     );
 }
 
