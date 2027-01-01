@@ -2402,6 +2402,29 @@ fn a_reorder_is_followed_where_webcs_cache_holds_a_list_as_a_prop() {
     assert_eq!(page("z").as_deref(), Some("two,three,one "), "{out}");
 }
 
+/// So is an object of a data file that has a list in it.
+#[test]
+fn a_reorder_is_followed_where_webcs_cache_holds_an_object_with_a_list() {
+    if !has_node() {
+        return;
+    }
+    let config = WEBC_LIKE.replace(
+        "links: data.links }",
+        "links: data.resume.jobs, resume: data.resume }",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/resume.json", "{\"jobs\":[\"x\"]}"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one x"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x"), "{out}");
+}
+
 /// What the site's own code keeps of that data is still found.
 #[test]
 fn a_list_the_site_keeps_from_webcs_data_is_not_followed() {
@@ -2420,4 +2443,27 @@ fn a_list_the_site_keeps_from_webcs_data_is_not_followed() {
     );
     assert_eq!(page("b"), None, "{out}");
     assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+/// What was read through the data a render kept is Brrrty's to let go of, an object with a list
+/// in it included (brrrty#1679).
+#[test]
+fn an_object_read_through_kept_data_does_not_stop_a_reorder() {
+    if !has_node() {
+        return;
+    }
+    let config = KEEPS.replace(
+        "last = data;",
+        "last = data; if (data.resume.jobs.length !== 1) return 'no';",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            ("_data/resume.json", "{\"jobs\":[\"x\"]}"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one"), "{out}");
 }
