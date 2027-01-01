@@ -299,6 +299,7 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
     let items = match v {
         Value::Array(a) => Some(a),
         Value::Refused(r) => r.list(),
+        // value-wildcard-ok: only a list is read by a number index.
         _ => None,
     };
     if let (Some(a), Value::Number(n)) = (items, key) {
