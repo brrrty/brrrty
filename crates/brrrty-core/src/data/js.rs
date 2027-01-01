@@ -2840,6 +2840,43 @@ pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
     Some(value)
 }
 
+/// One `addGlobalData` value of a JavaScript config, with its refused parts (by their paths
+/// inside it) as opaque [`Value::Refused`], as in a global data file: a page that never touches
+/// one builds, and one that does is refused by name. The part and what it is when every page
+/// has to be refused instead, as `name` or the part is a key that changes how pages are built.
+pub fn config_global_value(
+    name: &str,
+    value: &Value,
+    refused: Vec<(Vec<PathPart>, String)>,
+    file: &Path,
+) -> Result<Value, (String, String)> {
+    let keys: Vec<String> = name.split('.').map(str::to_string).collect();
+    // Rooted at the name's keys, so a refusal's path is where a page reads it.
+    let root: Vec<PathPart> = keys.iter().cloned().map(PathPart::Key).collect();
+    let mut nested = value.clone();
+    for key in keys.iter().rev() {
+        nested = Value::Object(Arc::new([(key.clone(), nested)].into_iter().collect()));
+    }
+    let decoded = Decoded {
+        value: nested,
+        functions: Vec::new(),
+        refused: refused
+            .into_iter()
+            .map(|(p, what)| ([root.as_slice(), &p].concat(), what))
+            .collect(),
+        safe: false,
+        buffer: false,
+        kept: false,
+    };
+    let lazy = match first_unusable_in(&decoded, &keys, true) {
+        Some(unusable) => Err(unusable),
+        None => lazy_value(&decoded, file)
+            .and_then(|mut v| part_mut(&mut v, &root).map(|v| std::mem::replace(v, Value::Null)))
+            .ok_or_else(|| decoded.refused[0].clone()),
+    };
+    lazy.map_err(|(at, what)| (path_text(&at), what))
+}
+
 /// Whether a function at `path` of a data file's value is one a build can
 /// call: not at the root, and not inside a key that changes how a page is
 /// built, except a `permalink` function and the functions of

@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use brrrty_config::DirOptions;
 use brrrty_core::{ConfigOptions, PassthroughEntry, Problem, TransformPage, TransformStage, codes};
 use brrrty_js::Value;
-use brrrty_js::runtime::{JsResult, JsRuntime};
+use brrrty_js::runtime::{Decoded, JsResult, JsRuntime, PathPart};
 
 /// 11ty 3.1.8's config file lookup order (`src/TemplateConfig.js`): `.eleventy.js` first.
 pub(crate) const CONFIG_FILES: &[&str] = &[
@@ -25,6 +25,21 @@ fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
         Value::Object(o) => o.get(key),
         _ => None,
     }
+}
+
+/// The refused parts of what the config recorded under `at`, by their paths inside it.
+fn refused_in(d: &Decoded, at: &[&str]) -> Vec<(Vec<PathPart>, String)> {
+    d.refused
+        .iter()
+        .filter_map(|(path, what)| {
+            let rest = path.get(at.len()..)?;
+            let under = at
+                .iter()
+                .zip(path)
+                .all(|(a, p)| matches!(p, PathPart::Key(k) if k == a));
+            under.then(|| (rest.to_vec(), what.clone()))
+        })
+        .collect()
 }
 
 fn strings(v: Option<&Value>) -> Vec<String> {
@@ -587,10 +602,31 @@ pub fn apply(
 
     if let Some(Value::Object(o)) = val("globalData") {
         for (k, x) in o.iter() {
-            config
-                .global_data
-                .entry(k.clone())
-                .or_insert_with(|| x.clone());
+            if config.global_data.contains_key(k) {
+                continue;
+            }
+            match brrrty_core::config_global_value(
+                k,
+                x,
+                refused_in(&loaded, &["values", "globalData", k]),
+                &shown,
+            ) {
+                Ok(x) => {
+                    config.global_data.insert(k.clone(), x);
+                }
+                Err((at, what)) => {
+                    config.unported.get_or_insert_with(|| {
+                        Problem::error(
+                            codes::CONFIG_UNSUPPORTED,
+                            format!(
+                                "addGlobalData gives `{k}`, which changes how every page is built, and its `{at}` is {what}, which can't cross from JavaScript to Brrrty exactly"
+                            ),
+                        )
+                        .with_path(shown.clone())
+                        .with_help("give plain values there: objects, arrays, strings, numbers, booleans, null or Dates")
+                    });
+                }
+            }
         }
     }
 
