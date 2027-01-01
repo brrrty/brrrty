@@ -632,6 +632,20 @@ pub(crate) fn refused_reason(what: &str) -> String {
     format!("reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly")
 }
 
+/// A [`Value::Refused`] the worker has nothing of, with what it is (`x`), for when it comes back.
+/// One that is an object in 11ty too refuses on use (`u`), not when its key is read; `a`: an array.
+pub(crate) fn refused(out: &mut String, what: &brrrty_js::Refused) {
+    out.push_str("{\"$t\":");
+    string(out, &refused_reason(what));
+    out.push_str(",\"x\":");
+    string(out, what);
+    out.push_str(match what.stands_for {
+        None => "}",
+        Some(brrrty_js::StandsFor::Object) => ",\"u\":1}",
+        Some(brrrty_js::StandsFor::Array) => ",\"u\":1,\"a\":1}",
+    });
+}
+
 /// The `$c` of an object that traps a read or a listing, as JSON text.
 fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
     let open = brrrty_js::traps::is_open_object(o);
@@ -770,7 +784,7 @@ impl Writer<'_> {
             match what.kept {
                 // The object stayed in the worker, which hands the function that.
                 Some(h) => scalar(out, &Value::Function(h)),
-                None => trap(out, &refused_reason(what)),
+                None => refused(out, what),
             }
             return Ok(0);
         }

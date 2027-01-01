@@ -2236,3 +2236,91 @@ fn a_length_a_call_changed_before_its_refused_read_of_collections_is_refused() {
         assert!(!out.contains("may have changed"), "{change}: {out}");
     }
 }
+
+/// A collection function that filters and sorts what it asks for gives a new list, which the
+/// config can't hold, so a page that reverses it is followed as in 11ty (brrrty#1679: a WebC
+/// page's `webc:for="p of $data.collections.posts.reverse()"`). Checked with 11ty 3.1.8.
+#[test]
+fn a_reorder_of_a_collection_that_is_filtered_and_sorted_is_followed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"c.addCollection("posts", (api) => {
+    const posts = api
+      .getFilteredByTag("post")
+      .filter((p) => !p.data.draft)
+      .sort((a, b) => a.data.rank - b.data.rank);
+    return posts;
+  });
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text) => (data) => {
+      const posts = text.startsWith("reverse") ? data.collections.posts.reverse() : data.collections.posts;
+      return posts.map((p) => p.data.title).join();
+    },
+  });"#;
+    let (page, out) = built(config, &[("a.rev", "reverse"), ("z.rev", "read")]);
+    assert_eq!(page("a").as_deref(), Some("two,one,three"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,one,three"), "{out}");
+}
+
+/// A function in such a chain that can reach the list by its name may keep it for later, so the
+/// reorder is refused as before.
+#[test]
+fn a_chain_whose_function_names_the_list_may_keep_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let keep;
+  c.addCollection("posts", (api) => {
+    var posts = api.getFilteredByTag("post").filter(() => (keep = () => posts));
+    return posts;
+  });
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: () => (data) => data.collections.posts.reverse().length + "",
+  });"#;
+    let (page, out) = built(config, &[("a.rev", "x")]);
+    assert_eq!(page("a"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+const KEEPS: &str = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  let last;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text) => (data) => {
+      const held = last;
+      last = data;
+      const posts = text.startsWith("peek") ? held.collections.posts : data.collections.posts;
+      if (text.startsWith("reverse")) posts.reverse();
+      return posts.map((p) => p.data.title).join();
+    },
+  });"#;
+
+/// eleventy-plugin-webc keeps each render's data in the helpers it sets, until the next render.
+/// 11ty makes that object new for every page, so keeping it changes nothing while nothing is
+/// read through it (brrrty#1679).
+#[test]
+fn a_render_that_only_keeps_its_data_may_reorder_a_list() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(KEEPS, &[("a.rev", "reverse"), ("z.rev", "read")]);
+    assert_eq!(page("a").as_deref(), Some("two,three,one"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one"), "{out}");
+}
+
+/// A list read through the data an earlier render kept is still caught.
+#[test]
+fn a_list_read_through_kept_data_is_not_followed() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(KEEPS, &[("a.rev", "reverse"), ("z.rev", "peek")]);
+    assert_eq!(page("a"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}

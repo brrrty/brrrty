@@ -2368,6 +2368,15 @@ fn load_page_inner(
             // A skipped page is dropped, so what else changed doesn't matter.
             let mut after = out.data;
             if !skipped {
+                let changed = after
+                    .iter()
+                    .filter(|(k, v)| *k != "page" && data.get(*k) != Some(*v));
+                if let Some((at, what)) = crate::data::shaping_withheld(changed) {
+                    return Err(refuse(format!(
+                        "the preprocessor {names} sets {} to {what}, which can't cross from JavaScript to Brrrty exactly",
+                        brrrty_js::runtime::path_text(&at)
+                    )));
+                }
                 // The layout and engine are chosen before the preprocessors run here.
                 for key in ["layout", "templateEngineOverride"] {
                     if after.get(key) != data.get(key) {

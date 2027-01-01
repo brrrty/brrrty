@@ -127,7 +127,7 @@ pub enum TagKind {
     Layout(Layout),
     Block {
         name: String,
-        body: Vec<Node>,
+        body: std::sync::Arc<Vec<Node>>,
     },
     /// `{% raw %}`: the body text exactly as written.
     Raw {
