@@ -3301,6 +3301,7 @@ impl Worker {
                     page: usize::try_from(page.as_u64()?).ok()?,
                     in_data: in_data.as_bool()?,
                     key: key.as_str()?.to_string(),
+                    unsure: false,
                 })
             });
             let lost: Vec<_> = lost.collect();

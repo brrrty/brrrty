@@ -1515,6 +1515,7 @@ impl StoppedCallbacks {
                 in_data: *in_data,
                 key: (*key).clone(),
                 inside: names.clone().map_or(Inside::Whole, Inside::Anywhere),
+                unsure: false,
             })
         };
         (0..pages).flat_map(on).collect()
@@ -1573,9 +1574,23 @@ pub struct CollectionOutput {
     /// What it wrote onto the pages it was given. 11ty hands it the live
     /// pages, so the page is written with these.
     pub writes: Vec<ItemWrite>,
+    /// What it also wrote there, or may have: Brrrty refuses what reads it.
+    pub lost: Vec<brrrty_js::functions::LostWrite>,
     /// The callback asked for an order that isn't known, and this is its result in all of
     /// [`CollectionInput::other_orders`] or [`CollectionInput::orders_of_some`].
     pub tried: bool,
+    /// The value is an object that stands for one whose names can't all be given: listing it is
+    /// refused with this.
+    pub unlisted: Option<Unlisted>,
+}
+
+/// See [`CollectionOutput::unlisted`].
+#[derive(Debug, Clone)]
+pub struct Unlisted {
+    /// `reads ...`, as [`brrrty_js::traps::unordered`] takes it.
+    pub why: String,
+    /// A name it doesn't have is refused too ([`brrrty_js::traps::partial`]).
+    pub partial: bool,
 }
 
 /// A key a config collection's function set on one of its items.
@@ -1596,7 +1611,9 @@ impl From<brrrty_js::Value> for CollectionOutput {
             value,
             sorted: Vec::new(),
             writes: Vec::new(),
+            lost: Vec::new(),
             tried: false,
+            unlisted: None,
         }
     }
 }
@@ -1671,6 +1688,12 @@ impl CollectionInput {
         let tried = self.tries_some && !self.follows_order;
         let orders = self.orders.as_ref().filter(|_| tried)?;
         orders.of_pages(true).or_else(|| orders.of_present())
+    }
+
+    /// The pages that may be the first 11ty adds, of those there are, where the order isn't known.
+    /// `None` when that can't be told.
+    pub fn first_pages(&self) -> Option<std::collections::BTreeSet<usize>> {
+        self.orders.as_ref()?.first_pages()
     }
 
     /// The orders for that second time: the callback is only to be tried in these.

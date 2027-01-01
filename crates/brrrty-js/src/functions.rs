@@ -255,6 +255,9 @@ pub struct LostWrite {
     pub in_data: bool,
     pub key: String,
     pub inside: Inside,
+    /// Only one of several pages has it, and it isn't known whether this one does: then its names
+    /// aren't known either.
+    pub unsure: bool,
 }
 
 /// What a [`LostWrite`] leaves unknown of the key's value.
@@ -1150,6 +1153,11 @@ pub fn used_printable(how: &str) {
 /// Record that a page used a part of JavaScript data that can't cross ([`Value::Refused`]):
 /// `what` says where it is and what it is, `how` says how ("prints").
 pub fn used_refused(what: &str, how: &str) {
+    // A value that follows the order 11ty adds pages in says all there is to say.
+    if what.starts_with("reads ") {
+        crate::traps::record(format!("{}{what}", crate::traps::ORDER_PREFIX));
+        return;
+    }
     crate::traps::record(format!(
         "{REFUSED_PREFIX}this page {how} a value from JavaScript data whose {what}, which can't cross from JavaScript to Brrrty exactly"
     ));

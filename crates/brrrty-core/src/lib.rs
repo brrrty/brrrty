@@ -71,7 +71,7 @@ pub use options::{
     LateEventsFn, LateProblems, LiquidFn, ListInOrders, LostOrder, MarkdownFn, MarkdownRules,
     NjkFn, NodeMajor, PassthroughEntry, PosthtmlFn, PreprocessFn, Preprocessed, ReplacedFilters,
     RunMode, SERVE_STAGING_DIR, StartedJs, StoppedCallbacks, TemplateEngines, TemplateLanguage,
-    TransformPage, TransformStage, UndatedPage, UrlTransformFn, VirtualTemplate,
+    TransformPage, TransformStage, UndatedPage, Unlisted, UrlTransformFn, VirtualTemplate,
 };
 pub use page::{Page, file_path_stem, file_slug, resolve_date};
 pub use permalink::{Permalink, resolve_permalink};
