@@ -2221,6 +2221,7 @@ fn load_page_inner(
     };
     // What 11ty's `getKey` gives for the file, without an override: an extension's own name.
     let custom_syntax = || custom.map(|c| c.name.clone());
+    let own_name = || custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone());
     let mut js_text = None;
     let (mut engines, syntax, js_data_engine) = match (js, over) {
         (Some(t), Some(over)) => {
@@ -2238,11 +2239,7 @@ fn load_page_inner(
         (None, over) => match (pre, over) {
             (Some((id, Pre::Markdown)), None) => (Engines::MarkdownJs(id), "md".to_string(), None),
             (Some((id, Pre::Html)), None) => (Engines::HtmlJs(id), "html".to_string(), None),
-            (_, None) if as_written => (
-                Engines::Raw,
-                custom_of(shared, rel).map_or_else(String::new, |c| c.name.clone()),
-                Some(DataEngine::raw()),
-            ),
+            (_, None) if as_written => (Engines::Raw, own_name(), Some(DataEngine::raw())),
             // An override renders the whole text. Computed strings come first, so which
             // engine they get depends on what 11ty rendered before them.
             (_, Some(over)) if as_written => {
@@ -2259,7 +2256,9 @@ fn load_page_inner(
                     .with_help("Remove `templateEngineOverride` from this template's data."));
                 }
                 let (engines, syntax) = override_engines(over).map_err(over_problem)?;
-                (engines, syntax.unwrap_or_default(), Some(DataEngine::raw()))
+                let data_engine = DataEngine::js_overridden(over, shared.template_engines)
+                    .map_err(over_problem)?;
+                (engines, syntax.unwrap_or_else(own_name), Some(data_engine))
             }
             (_, Some(over)) if custom.is_some() => {
                 let (engines, syntax) = override_engines(over).map_err(over_problem)?;
