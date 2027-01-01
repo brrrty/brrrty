@@ -1105,6 +1105,60 @@ fn a_liquid_filter_sees_counters_in_the_order_they_were_made() {
     );
 }
 
+/// 11ty runs a collection's function before any page renders, so what it reads of a page's data has
+/// no count in it. A function that a page calls later may see one.
+#[test]
+fn a_collection_that_copies_or_sorts_by_data_a_page_counts_in_builds() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  c.addCollection("copies", (api) => api.getFilteredByTag("m").map((i) => ({ url: i.url, data: { ...i.data } })));
+  c.addCollection("sorted", (api) => api.getFilteredByTag("m").sort((a, b) => b.data.n - a.data.n));
+  c.addFilter("title", (i) => i.data.title);
+  c.addFilter("count", (i) => i.data.extra);
+};
+"#;
+    let files = [
+        ("eleventy.config.js", config),
+        (
+            "one.liquid",
+            "---\ntags: m\ntitle: One\nn: 1\n---\n{% increment n %}{% increment extra %}",
+        ),
+        (
+            "two.liquid",
+            "---\ntags: m\ntitle: Two\nn: 2\n---\n{% increment n %}",
+        ),
+        (
+            "copies.liquid",
+            "{% for i in collections.copies %}[{{ i.url }} {{ i.data.title }} {{ i.data.n }}]{% endfor %}",
+        ),
+        (
+            "sorted.liquid",
+            "{% for i in collections.sorted %}[{{ i.url }} {{ i | title }}]{% endfor %}",
+        ),
+    ];
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("copies/index.html"), "[/one/ One 1][/two/ Two 2]");
+    assert_eq!(read("sorted/index.html"), "[/two/ Two][/one/ One]");
+    assert_eq!(read("one/index.html"), "10");
+
+    let reader = (
+        "reader.liquid",
+        "{% for i in collections.m %}[{{ i | count }}]{% endfor %}",
+    );
+    let (_t, o) = build_with(&[&files[..], &[reader]].concat(), &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    let said = text(&o);
+    assert!(said.contains("reader.liquid"), "{said}");
+    assert!(
+        said.contains("reads `extra` of another page's `data`"),
+        "{said}"
+    );
+}
+
 /// Where Brrrty has no `environments` for a filter, one that only has the word `context` in its
 /// source still runs, before and after the same filter ran where there are some. The output is
 /// 11ty 3.1.8's.
@@ -19774,6 +19828,156 @@ fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
             "{name} {reader}"
         );
     }
+}
+
+/// 11ty takes the last `setTemplateFormats` call, so a literal one `brrrty init` could port must
+/// not win over a later one that Node runs (the `null` case: brrrty/corpus
+/// `probes/formats-1708-null-after`).
+#[test]
+fn a_set_call_left_for_node_beats_an_earlier_literal_one() {
+    if !has_node() {
+        return;
+    }
+    // The later calls, and the page 11ty then builds.
+    for (later, built) in [
+        (
+            r#"c.setTemplateFormats(["htm"].concat("l").join(""));"#,
+            "c",
+        ),
+        (
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); } c.setTemplateFormats(["html"].join());"#,
+            "c",
+        ),
+        (
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); }"#,
+            "c",
+        ),
+        (r#"c.setTemplateFormats(null);"#, "b"),
+    ] {
+        let config = format!(
+            "module.exports = function (c) {{\n  c.setTemplateFormats([\"md\"]);\n  {later}\n  return {{ templateFormats: [\"njk\"], dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            (".eleventy.js", config.as_str()),
+            ("src/a.md", "a"),
+            ("src/b.njk", "b"),
+            ("src/c.html", "c"),
+        ]);
+        let o = run(t.path(), "init", &["-y"]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        for page in ["a", "b", "c"] {
+            assert_eq!(
+                t.path().join(format!("_site/{page}/index.html")).exists(),
+                page == built,
+                "{later}: {page}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+/// An empty list is a list: 11ty then writes no pages. Which values mean no call depends on the
+/// 11ty version (brrrty/corpus `probes/formats-1708-*`). Each config is built as written and
+/// after `brrrty init`.
+#[test]
+fn an_empty_template_formats_list_builds_no_pages() {
+    if !has_node() {
+        return;
+    }
+    const RETURNED: &str = r#"templateFormats: ["md", "njk"], "#;
+    const ALL: &[&str] = &["a", "b", "c"];
+    const LIST: &[&str] = &["a", "b"];
+    // The calls, the returned list, and the pages 11ty 3, 2 and 1 build.
+    type Pages = &'static [&'static str];
+    let cases: &[(&str, &str, [Pages; 3])] = &[
+        ("c.setTemplateFormats([]);", RETURNED, [&[], &[], &[]]),
+        ("c.setTemplateFormats([]);", "", [&[], &[], &[]]),
+        ("c.setTemplateFormats([].concat([]));", "", [&[], &[], &[]]),
+        // 1.x builds its defaults, not the returned list.
+        ("c.setTemplateFormats(null);", RETURNED, [LIST, LIST, ALL]),
+        ("c.setTemplateFormats(false);", RETURNED, [LIST, &[], ALL]),
+        ("c.setTemplateFormats(0);", RETURNED, [LIST, &[], ALL]),
+        (
+            "c.setTemplateFormats(undefined);",
+            RETURNED,
+            [LIST, LIST, LIST],
+        ),
+        (r#"c.setTemplateFormats("");"#, RETURNED, [LIST, &[], &[]]),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats(null);"#,
+            RETURNED,
+            [LIST, LIST, ALL],
+        ),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats();"#,
+            RETURNED,
+            [LIST, LIST, LIST],
+        ),
+        ("c.setTemplateFormats(null);", "", [ALL, ALL, ALL]),
+        (
+            r#"c.setTemplateFormats(["html"]); c.addPlugin((p) => p.setTemplateFormats(null));"#,
+            RETURNED,
+            [&["c"], LIST, ALL],
+        ),
+        ("", "templateFormats: [], ", [&[], &[], &[]]),
+        // Brrrty refuses a name with a dot, but not in a list that a call replaces.
+        (
+            r#"c.setTemplateFormats(["html"]);"#,
+            r#"templateFormats: [".jpg"], "#,
+            [&["c"], &["c"], &["c"]],
+        ),
+    ];
+    let check = |column: usize, version: &str, init: bool| {
+        for (calls, returned, built) in cases {
+            let built = built[column];
+            // The filter keeps the config on Node after `init`.
+            let config = format!(
+                "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+            );
+            let eleventy = format!(r#"{{ "name": "@11ty/eleventy", "version": "{version}" }}"#);
+            let package =
+                format!(r#"{{ "devDependencies": {{ "@11ty/eleventy": "{version}" }} }}"#);
+            let files = [
+                (".eleventy.js", config.as_str()),
+                ("package.json", package.as_str()),
+                ("node_modules/@11ty/eleventy/index.js", ""),
+                (
+                    "node_modules/@11ty/eleventy/package.json",
+                    eleventy.as_str(),
+                ),
+                ("src/a.md", "a"),
+                ("src/b.njk", "b"),
+                ("src/c.html", "c"),
+            ];
+            let case = format!("{version}, init {init}: {calls} {returned}");
+            let (t, o) = if init {
+                let t = site(&files);
+                let o = run(t.path(), "init", &["-y"]);
+                assert!(o.status.success(), "{case}: {}", text(&o));
+                let o = run(t.path(), "build", &[]);
+                (t, o)
+            } else {
+                build_with(&files, &[])
+            };
+            assert!(o.status.success(), "{case}: {}", text(&o));
+            let pages: Vec<&str> = ALL
+                .iter()
+                .copied()
+                .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
+                .collect();
+            assert_eq!(pages, built, "{case}: {}", text(&o));
+        }
+    };
+    std::thread::scope(|s| {
+        for (column, version) in ["3.1.8", "2.0.1", "1.0.2"].into_iter().enumerate() {
+            for init in [false, true] {
+                let check = &check;
+                s.spawn(move || check(column, version, init));
+            }
+        }
+    });
 }
 
 /// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross

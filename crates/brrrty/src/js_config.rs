@@ -44,6 +44,44 @@ fn refused_in(d: &Decoded, at: &[&str]) -> Vec<(Vec<PathPart>, String)> {
         .collect()
 }
 
+/// What the last `setTemplateFormats` call in the JS config got.
+enum SetFormats {
+    /// No call, or one with `undefined`: no version can tell them apart.
+    Undefined,
+    Null,
+    /// `false`, `0` or `NaN`.
+    Falsy,
+    EmptyString,
+    /// A list, or a string split into one. Anything else truthy is an empty one.
+    List(Vec<String>),
+}
+
+/// The template formats before `addTemplateFormats` adds to them, from the last
+/// `setTemplateFormats` call and the returned list; `None` is 11ty's defaults. This is the only
+/// place that says what an empty or falsy value means (`TemplateConfig.mergeConfig` and
+/// `UserConfig.setTemplateFormats` of 1.0.2, 2.0.1 and 3.1.8).
+///
+/// `returned` only runs when its list counts: one that a call replaces may hold a bad name.
+fn base_formats<E>(
+    major: u64,
+    call: SetFormats,
+    returned: impl FnOnce() -> Result<Option<Vec<String>>, E>,
+) -> Result<Option<Vec<String>>, E> {
+    Ok(match (call, major) {
+        (SetFormats::List(list), _) => Some(list),
+        (SetFormats::Undefined, _) => returned()?,
+        // 1.x merges the value over the returned list, then falls back to the defaults.
+        (SetFormats::Null | SetFormats::Falsy, 0 | 1) => None,
+        // 2.x takes `null` for no call, and anything else that is no list for an empty one.
+        (SetFormats::Null, 2) => returned()?,
+        (SetFormats::Falsy, 2) => Some(Vec::new()),
+        // Before 3, a string is split first: `""` is a list with one empty name.
+        (SetFormats::EmptyString, 0..=2) => Some(Vec::new()),
+        // 3 takes every falsy value for no call.
+        (SetFormats::Null | SetFormats::Falsy | SetFormats::EmptyString, _) => returned()?,
+    })
+}
+
 fn strings(v: Option<&Value>) -> Vec<String> {
     match v {
         Some(Value::Array(a)) => a
@@ -734,14 +772,31 @@ pub fn apply(
         config.template_formats.take()
     } else {
         added.extend(config.added_template_formats.iter().cloned());
-        match val("templateFormats") {
-            Some(f) => Some(normalize("`setTemplateFormats`", f)?),
-            None if from == FormatsFrom::Returned => config.template_formats.take(),
-            None => match js_returned.and_then(|r| get(r, "templateFormats")) {
-                Some(f) => Some(normalize("`templateFormats`", f)?),
-                None => None,
+        let ported = config.template_formats.take();
+        let returned = || match js_returned.and_then(|r| get(r, "templateFormats")) {
+            _ if from == FormatsFrom::Returned => Ok(ported),
+            Some(f @ Value::Array(_)) => normalize("`templateFormats`", f).map(Some),
+            // 11ty takes a falsy returned value for none.
+            Some(f @ Value::String(s)) if !s.is_empty() => {
+                normalize("`templateFormats`", f).map(Some)
+            }
+            Some(_) | None => Ok(None),
+        };
+        let call = match val("templateFormats") {
+            None => SetFormats::Undefined,
+            Some(c) => match text(get(c, "got")).as_deref() {
+                Some("undefined") => SetFormats::Undefined,
+                Some("null") => SetFormats::Null,
+                Some("falsy") => SetFormats::Falsy,
+                Some("list") => match get(c, "list") {
+                    Some(Value::String(s)) if s.is_empty() => SetFormats::EmptyString,
+                    Some(f) => SetFormats::List(normalize("`setTemplateFormats`", f)?),
+                    None => SetFormats::List(Vec::new()),
+                },
+                _ => SetFormats::List(Vec::new()),
             },
-        }
+        };
+        base_formats(brrrty_js::eleventy_version(root).major(), call, returned)?
     };
     let formats = match base {
         Some(f) => Some(f),
@@ -760,9 +815,8 @@ pub fn apply(
         }
         f
     });
-    // An empty list the Rhai config set stays what it set.
-    let set = from != FormatsFrom::Unset;
-    config.template_formats = formats.filter(|f| set || !f.is_empty());
+    // An empty list stays one: 11ty then builds no templates.
+    config.template_formats = formats;
 
     // Template engines from the returned object, unless the Rhai config changed them.
     if config.template_engines == brrrty_core::TemplateEngines::default() {
