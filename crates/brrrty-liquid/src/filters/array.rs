@@ -160,11 +160,11 @@ fn element(v: &Value, last: bool) -> Value {
 }
 
 fn end_element(r: &Renderer<'_>, v: &Val, last: bool) -> Value {
-    match v.to_value() {
-        v @ Value::Array(_) => element(&v, last),
-        _ if r.engine.first_last_need_an_array => string(""),
-        v => element(&v, last),
+    let v = v.to_value();
+    if r.engine.first_last_need_an_array && !matches!(v, Value::Array(_)) {
+        return string("");
     }
+    element(&v, last)
 }
 
 pub(super) fn first(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
