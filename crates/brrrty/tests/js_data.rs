@@ -4926,6 +4926,78 @@ fn files_after_one_that_cant_be_strict_load_as_written() {
     );
 }
 
+/// Reading through the config's files is half of a small site's config load: each sloppy file is
+/// parsed once for it, not once more to check the strict text V8 compiles anyway (#1086).
+#[test]
+fn each_file_looked_at_ahead_of_the_config_is_parsed_once() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    let t = site(&[
+        (
+            "helper.js",
+            "module.exports = function (s) { return '<' + s + '>'; };\n",
+        ),
+        (
+            "other.js",
+            "module.exports = function () { return this && this.x; };\n",
+        ),
+        (
+            ".eleventy.js",
+            "const tag = require('./helper.js');\nrequire('./other.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+        ),
+        ("src/index.njk", "{{ 'a' | tag | safe }}"),
+    ]);
+    let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_eq!(written(&t, "index.html").as_deref(), Some("<a>"), "{out}");
+    assert!(out.contains("3 files run as strict (worker)"), "{out}");
+    let looked = out
+        .lines()
+        .find(|l| l.contains("looked ahead of the config"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(looked.ends_with(" 3 parses"), "{looked}\n{out}");
+}
+
+/// Code strict mode refuses to compile stays as written: V8 alone says so (#1086).
+#[test]
+fn a_file_strict_mode_cant_compile_loads_as_written() {
+    if !has_node() || !node_freezes() {
+        return;
+    }
+    for code in [
+        "var n = 010;",
+        "var s = '\\07';",
+        "function f(a, a) {}",
+        "var x = 1; delete x;",
+        "var interface = 1;",
+    ] {
+        let helper =
+            format!("{code}\nmodule.exports = function (s) {{ return '<' + s + '>'; }};\n");
+        let t = site(&[
+            ("helper.js", &helper),
+            (
+                ".eleventy.js",
+                "'use strict';\nconst tag = require('./helper.js');\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            ),
+            ("src/index.njk", "{{ 'a' | tag | safe }}"),
+        ]);
+        let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
+        let out = text(&o);
+        assert!(o.status.success(), "{code}: {out}");
+        assert_eq!(
+            written(&t, "index.html").as_deref(),
+            Some("<a>"),
+            "{code}: {out}"
+        );
+        assert!(
+            out.contains("helper.js is not in strict mode"),
+            "{code}: {out}"
+        );
+    }
+}
+
 /// The files of #1097: `lib/sloppy.js` runs as strict, and its `probe` throws an error only
 /// there; `lib/legacy.js` can't run as strict, so the build walks.
 const SLOPPY_THEN_LEGACY: &[(&str, &str)] = &[
