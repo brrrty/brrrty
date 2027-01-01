@@ -29,8 +29,8 @@ pub(crate) enum Val {
     /// `forloop` or `tablerowloop`. Shared, so a copy made by `assign`
     /// sees the loop advance.
     Loop(Rc<LoopDrop>),
-    /// `block` inside `{% block %}`.
-    Block,
+    /// `block` inside `{% block %}`, and what its `super` renders.
+    Block(crate::tags::layout::Parent),
 }
 
 impl Val {
@@ -58,7 +58,7 @@ impl Val {
             Val::Empty | Val::Blank => Value::String("".into()),
             Val::Loop(d) => Value::String(d.json().into()),
             // BlockDrop's valueOf is Object.prototype.valueOf: the drop itself.
-            Val::Block => Value::Object(Default::default()),
+            Val::Block(_) => Value::Object(Default::default()),
         }
     }
 
@@ -87,7 +87,7 @@ impl Val {
             Val::V(v) => json(v),
             Val::Loop(d) => Some(d.json()),
             // Drops have no own enumerable properties worth printing.
-            Val::Nil | Val::Empty | Val::Blank | Val::Block => Some("{}".into()),
+            Val::Nil | Val::Empty | Val::Blank | Val::Block(_) => Some("{}".into()),
         }
     }
 }
@@ -264,6 +264,12 @@ pub(crate) struct Context<'a> {
     /// `cycle` positions by fingerprint.
     pub cycles: HashMap<String, usize>,
     /// `offset: continue` positions by `continue-variable-collection`.
+    /// LiquidJS's `blocks` register: what `layout` and `block` keep.
+    pub blocks: HashMap<String, std::rc::Rc<crate::tags::layout::Stored>>,
+    /// Its `blockMode` register: whether a `block` is stored or printed.
+    pub store_blocks: bool,
+    /// Its `blockStack` register: the block bodies being rendered.
+    pub open_blocks: Vec<crate::tags::layout::Body>,
     pub continues: HashMap<String, Value>,
     /// Where `data` and `env` are LiquidJS's `environments`, the keys `data` lacks. `None` in a
     /// `{% render %}` partial, whose parameters Brrrty keeps with its `assign`s, and in an
@@ -286,6 +292,9 @@ impl<'a> Context<'a> {
             data,
             env: IndexMap::new(),
             cycles: HashMap::new(),
+            blocks: HashMap::new(),
+            store_blocks: false,
+            open_blocks: Vec::new(),
             continues: HashMap::new(),
             environments_lack: None,
             environments: Default::default(),

@@ -552,7 +552,7 @@ fn copy_tree(from: &Path, root: &Path, rel: &str) {
 }
 
 /// `{% layout "file" %}` and `{% block %}`, against what 11ty 3.1.8 wrote for
-/// the same files (brrrty/corpus run 53120805769).
+/// the same files (brrrty/corpus runs 53120805769 and 53121200175).
 #[test]
 fn liquid_layout_and_block_tags_match_11ty() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/liquid-layout");
@@ -566,7 +566,7 @@ fn liquid_layout_and_block_tags_match_11ty() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     pages.sort();
-    assert_eq!(pages.len(), 30);
+    assert_eq!(pages.len(), 31);
     for page in pages {
         let rel = format!("pages/{page}/index.html");
         let want = fs::read_to_string(fixture.join("expected").join(&rel)).unwrap();
@@ -577,9 +577,16 @@ fn liquid_layout_and_block_tags_match_11ty() {
 #[test]
 fn liquid_layout_mistakes_are_page_errors() {
     for (page, message) in [
-        ("{% layout \"gone\" %}", "layout file not found: \"gone.liquid\""),
+        (
+            "{% layout \"gone\" %}",
+            "layout file not found: \"gone.liquid\"",
+        ),
         ("{% layout \"self\" %}", "layout cycle: self -> self"),
-        ("{% layout \"again\" %}", "block tag cannot be nested"),
+        // The same tag again, as its own `block.super`.
+        (
+            "{% layout \"one\" %}{% for i in (1..2) %}{% block b %}{{ block.super }}{% endblock %}{% endfor %}",
+            "block tag cannot be nested",
+        ),
         // LiquidJS keeps blocks in a plain object, where this name is taken.
         (
             "{% block constructor %}x{% endblock %}",
@@ -591,14 +598,15 @@ fn liquid_layout_mistakes_are_page_errors() {
         write(root, "src/_includes/self.liquid", "{% layout \"self\" %}");
         write(
             root,
-            "src/_includes/again.liquid",
-            "{% block a %}{% block a %}{% endblock %}{% endblock %}",
+            "src/_includes/one.liquid",
+            "<{% block b %}{% endblock %}>",
         );
         write(root, "src/p.liquid", page);
         let r = run(root);
         let p = only_error(&r);
         assert_eq!(p.code, codes::LIQUID_RENDER, "{page}");
-        assert_eq!(p.message, message);
+        // An error inside a layout also names the page.
+        assert!(p.message.starts_with(message), "{}", p.message);
     }
 }
 

@@ -141,7 +141,7 @@ pub(crate) fn to_primitive(v: &Val, tz: Tz) -> Value {
         Val::V(v @ (Value::Array(_) | Value::Object(_) | Value::Date(_))) => {
             Value::String(to_js_string(v, tz).into())
         }
-        Val::Block => Value::String("[object Object]".into()),
+        Val::Block(_) => Value::String("[object Object]".into()),
         other => other.to_value(),
     }
 }
@@ -283,14 +283,8 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
     let v = match obj {
         Val::V(v) => v,
         Val::Loop(d) => return d.get(&key.to_js_string()),
-        Val::Block => {
-            return if key.to_js_string() == "super" {
-                // The block's parent content. Without a layout there is none.
-                Val::string("")
-            } else {
-                Val::undefined()
-            };
-        }
+        // `super` renders, so the renderer reads it itself.
+        Val::Block(_) => return Val::undefined(),
         Val::Nil | Val::Empty | Val::Blank => return Val::undefined(),
     };
     if matches!(v, Value::Null | Value::Undefined) {

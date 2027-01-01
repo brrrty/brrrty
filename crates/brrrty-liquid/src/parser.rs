@@ -604,7 +604,10 @@ impl<'f> Parser<'f> {
             .unwrap_or("")
             .to_string();
         let body = self.body_until(src, t, "endblock", stream)?;
-        Ok(TagKind::Block { name, body })
+        Ok(TagKind::Block {
+            name,
+            body: std::sync::Arc::new(body),
+        })
     }
 
     fn layout(&mut self, src: &Source<'_>, mut c: Cursor<'_>, stream: &mut Stream) -> Res<TagKind> {
