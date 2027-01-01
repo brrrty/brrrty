@@ -1002,6 +1002,46 @@ fn what_is_made_in_the_configs_own_output_folder_ends_nothing() {
     }
 }
 
+/// The same where the config's output folder is in the input folder, as it is for every site whose
+/// input is `.`: a service worker made for the pages there is no source (#1766). Code, data and
+/// templates there still count.
+#[test]
+fn what_is_made_in_an_output_folder_in_the_input_ends_nothing() {
+    if !has_node() {
+        return;
+    }
+    let args = &["--output", "../out"];
+    let s = Site::new(&[
+        SITE[0],
+        ("proj/index.njk", "{{ 'home' | shout }}\n"),
+        ("proj/dist/sw.js", "// 0\n"),
+        ("proj/dist/feed.json", "{}\n"),
+        ("proj/dist/_data/a.json", "{}\n"),
+    ]);
+    let make = |file: &str| {
+        writes_in_dist(
+            ".",
+            &format!("fs.writeFileSync('dist/{file}', `// ${{Math.random()}}`);"),
+        )
+    };
+    s.write("proj/eleventy.config.js", &make("sw.js"));
+    assert!(!s.skips(args), "the first build checks");
+    settle();
+    assert!(s.skips(args));
+    settle();
+    s.write("proj/index.njk", "---\nt: 1\n---\n{{ 'home' | shout }}\n");
+    assert!(!s.skips(args), "a template changed");
+    settle();
+    s.write("proj/post.md", "{{ 'post' | shout }}\n");
+    assert!(s.skips(args), "a page is content");
+    s.write("proj/dist/old.11ty.js", "module.exports = () => 'old';\n");
+    assert!(!s.skips(args), "a template there was added");
+    s.write("proj/dist/old.11tydata.js", "module.exports = {};\n");
+    assert!(!s.skips(args), "a data file there was added");
+    s.write("proj/dist/package.json", "{}\n");
+    assert!(!s.skips(args), "a package.json there was added");
+}
+
 /// A file in the project's `.cache` that the site's code makes in each build, and a filter reads:
 /// one that holds the same when the build ends as when it began is no change, on the first build
 /// too.
