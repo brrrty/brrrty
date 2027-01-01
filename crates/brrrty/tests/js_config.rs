@@ -18858,6 +18858,109 @@ fn an_uppercase_add_extension_key_before_its_lowercase_twin_is_refused() {
     assert!(!t.path().join("_site/a/index.html").exists());
 }
 
+/// A site whose `addExtension` calls are `calls`, returning `returned` beside its formats, with
+/// 11ty `version` installed.
+fn key_option_site(calls: &str, returned: &str, version: &str) -> tempfile::TempDir {
+    let cfg = format!(
+        "module.exports = function (c) {{\n  const compile = (s) => () => \"custom \" + s;\n  c.addTemplateFormats(\"txt\");\n  {calls}\n  return {{ {returned} templateFormats: [\"md\"] }};\n}};\n"
+    );
+    let package = format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\"}}");
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (".eleventy.js", cfg.as_str()),
+        (ELEVENTY_PACKAGE, package.as_str()),
+        ("z.md", "md\n"),
+        ("a.TXT", "upper\n"),
+        ("b.txt", "lower\n"),
+    ])
+}
+
+/// An uppercase extension with a `key` of its own still does something in 11ty: 2.0.1 renders
+/// every `.md` page with the first one's `compile`, and 3.1.8 fails on the second.
+#[test]
+fn an_uppercase_extension_with_another_key_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (calls, version) in [
+        (
+            "c.addExtension(\"FOO\", { key: \"md\", compile });",
+            "2.0.1",
+        ),
+        (
+            "c.addExtension(\"TXT\", { key: \"txt\", compile });",
+            "3.1.8",
+        ),
+        (
+            "c.addExtension(\"FOO\", { key: \"11ty.js\", compile });",
+            "3.1.8",
+        ),
+    ] {
+        let t = key_option_site(calls, "", version);
+        let o = run(t.path(), "build", &[]);
+        assert!(!o.status.success(), "{calls}: {}", text(&o));
+        assert!(
+            text(&o).contains("addExtension (an alias, option `key`)"),
+            "{calls}: {}",
+            text(&o)
+        );
+        assert!(!t.path().join("_site/z/index.html").exists(), "{calls}");
+    }
+    // Nothing is compiled through it here, so 11ty builds the site as if it weren't there.
+    let t = key_option_site(
+        "c.addExtension(\"FOO\", { key: \"11ty.js\" });",
+        "",
+        "3.1.8",
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// 11ty 2.x looks `markdownTemplateEngine` up as written, so an uppercase key's `compile` runs.
+/// 3.x lowercases it, finds no engine and crashes: the refusal says the letters are why.
+#[test]
+fn an_uppercase_key_as_the_markdown_engine_runs_only_before_11ty_3() {
+    if !has_node() {
+        return;
+    }
+    let calls = "c.addExtension(\"TXT\", { compile });";
+    let t = key_option_site(calls, "markdownTemplateEngine: \"TXT\",", "2.0.1");
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/z/index.html")).unwrap(),
+        "<p>custom md</p>\n"
+    );
+    let t = key_option_site(calls, "markdownTemplateEngine: \"TXT\",", "3.1.8");
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("uppercase letters"), "{}", text(&o));
+}
+
+/// Keys from one call share their options, so there is nothing for 11ty to mix.
+#[test]
+fn keys_that_differ_only_in_case_in_one_call_build() {
+    if !has_node() {
+        return;
+    }
+    let t = key_option_site(
+        "c.addExtension([\"TXT\", \"txt\"], { compile });",
+        "",
+        "3.1.8",
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, body) in [("a", "upper"), ("b", "lower")] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+            format!("custom {body}\n")
+        );
+    }
+}
+
 /// Stands in for Prism's loader: YAML loads lazily and stays loaded, and Markdown's front matter
 /// keeps the YAML grammar there was when Markdown was loaded.
 const PRISM_LOADER: &str = r#"const Prism = require("../prism.js");
