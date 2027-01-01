@@ -1263,13 +1263,45 @@ fn a_stopped_session_leaves_no_node_behind() {
         assert_eq!(live.page(), "<main><p>1</p>\n</main>");
     });
     let pid = fs::read_to_string(root.join("pid")).unwrap();
-    let alive = Command::new("kill")
-        .args(["-0", &pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success();
-    assert!(!alive, "Node {pid} outlived the session");
+    assert!(gone(&pid, ENDS_WITHIN), "Node {pid} outlived the session");
+}
+
+/// How long a killed process is given to be gone.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether there is no process `pid`, or none any more within `within`.
+fn gone(pid: &str, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    loop {
+        let there = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !there || Instant::now() >= until {
+            return !there;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A Node that is done is killed, and a thread waits for its end: it may still be there when the
+/// session has stopped. One that runs on is there however long it is given.
+#[cfg(unix)]
+#[test]
+fn a_killed_process_is_waited_for_and_a_running_one_is_found() {
+    let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = child.id().to_string();
+    assert!(!gone(&pid, Duration::from_millis(200)), "it runs on");
+    child.kill().unwrap();
+    // As `Worker::leave` has it: the process is there until someone waits for it.
+    let waits = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        child.wait().unwrap();
+    });
+    assert!(gone(&pid, ENDS_WITHIN), "it was killed");
+    waits.join().unwrap();
 }
 
 /// `dir.data` and `dir.includes` outside the input folder are watched like the ones inside.
