@@ -586,6 +586,8 @@ struct Virtual {
     data: Data,
     /// A feed's own template, which Brrrty renders itself.
     feed: Option<Arc<FeedTemplate>>,
+    /// Its place among the virtual templates, in the order they were added.
+    added: usize,
 }
 
 /// What every page shares while loading.
@@ -2680,7 +2682,7 @@ fn load_page_inner(
                 &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
             )
         },
-        added_last: virt.is_some(),
+        added_last: virt.map(|v| v.added),
         unplaced,
         engine,
     };
@@ -5541,7 +5543,7 @@ fn build_once(
         true
     };
     let mut added: HashSet<PathBuf> = HashSet::new();
-    for t in &opts.config.virtual_templates {
+    for (added_at, t) in opts.config.virtual_templates.iter().enumerate() {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5587,10 +5589,12 @@ fn build_once(
                 content: t.content.clone(),
                 data: t.data.clone(),
                 feed: None,
+                added: added_at,
             },
         );
     }
-    for feed in &opts.config.feeds {
+    let feeds_at = opts.config.virtual_templates.len();
+    for (n, feed) in opts.config.feeds.iter().enumerate() {
         let rel = PathBuf::from(&feed.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5618,6 +5622,7 @@ fn build_once(
                 // With a filter of the site's own in it, Nunjucks renders the plugin's template.
                 feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
                     .then(|| feed.template.clone()),
+                added: feeds_at + n,
             },
         );
     }

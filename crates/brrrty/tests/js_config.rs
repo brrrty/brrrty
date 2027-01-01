@@ -20889,3 +20889,57 @@ fn a_data_function_that_returns_what_cannot_cross_for_a_build_key_is_refused() {
         assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
     }
 }
+
+/// 11ty adds virtual templates after the files, in the order `addTemplate` was called, so that
+/// is the order they render in, not their path order.
+#[test]
+fn virtual_templates_render_in_the_order_they_were_added() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let r = 0;
+  c.addShortcode("n", () => String(++r));
+  c.addTemplate("m.md", "m {% n %}", {});
+  c.addTemplate("c.md", "c {% n %}", {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (".eleventy.js", config),
+        ("src/a.md", "md\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(page("m/index.html"), "<p>m 1</p>\n");
+    assert_eq!(page("c/index.html"), "<p>c 2</p>\n");
+}
+
+/// The same for virtual templates an `addExtension` extension compiles.
+#[test]
+fn virtual_templates_of_an_extension_render_in_the_order_they_were_added() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (c) {
+  let r = 0;
+  c.addTemplateFormats("x");
+  c.addExtension("x", { compile: (content) => () => content + " " + ++r });
+  c.addTemplate("m.x", "m", {});
+  c.addTemplate("c.x", "c", {});
+  return { templateFormats: ["md"], dir: { input: "src" } };
+};
+"#;
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (".eleventy.js", config),
+        ("src/a.md", "md\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(page("m/index.html"), "m 1");
+    assert_eq!(page("c/index.html"), "c 2");
+}
