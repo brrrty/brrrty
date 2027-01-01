@@ -2324,3 +2324,77 @@ fn a_list_read_through_kept_data_is_not_followed() {
     assert_eq!(page("a"), None, "{out}");
     assert!(out.contains("changes the data it is given"), "{out}");
 }
+
+/// A stand-in for `@11ty/webc` 0.11's cache of script contexts: each template file keeps the
+/// data its last expression ran with, until it renders again.
+const WEBC_CACHE: &str = r#"class FasterVmContext {
+  constructor() { this.cache = {}; }
+  getContextInstance(key) { return (this.cache[key] ??= { data: {} }); }
+  executeScriptWithData(script, data, key) {
+    const instance = this.getContextInstance(key);
+    instance.data = data;
+    return script(instance);
+  }
+}
+module.exports = { FasterVmContext };
+"#;
+
+/// An extension that evaluates over a copy of its data, as WebC does, through that cache.
+const WEBC_LIKE: &str = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  const { FasterVmContext } = require("./node_modules/@11ty/webc/src/fasterVmContext.cjs");
+  const contexts = new FasterVmContext();
+  let last;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text, inputPath) => (data) => contexts.executeScriptWithData((instance) => {
+      const { collections, links } = instance.data;
+      const held = last;
+      if (text.startsWith("keep")) last = collections;
+      if (text.startsWith("peek")) return held.posts.map((p) => p.data.title).join();
+      if (text.startsWith("reverse")) collections.posts.reverse();
+      return collections.posts.map((p) => p.data.title).join() + " " + links.join();
+    }, { collections: data.collections, links: data.links }, inputPath),
+  });"#;
+
+const CACHE_PATH: &str = "../node_modules/@11ty/webc/src/fasterVmContext.cjs";
+
+/// WebC's cache holds a render's `collections` and data file lists, which it replaces before it
+/// reads them again, so a page may still reverse a collection (brrrty#1679).
+#[test]
+fn a_reorder_is_followed_where_only_webcs_cache_holds_the_lists() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        WEBC_LIKE,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[\"x\",\"y\"]"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one x,y"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x,y"), "{out}");
+}
+
+/// What the site's own code keeps of that data is still found.
+#[test]
+fn a_list_the_site_keeps_from_webcs_data_is_not_followed() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        WEBC_LIKE,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[]"),
+            ("a.rev", "keep"),
+            ("b.rev", "reverse"),
+            ("z.rev", "peek"),
+        ],
+    );
+    assert_eq!(page("b"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
