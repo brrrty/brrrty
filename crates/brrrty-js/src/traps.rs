@@ -509,6 +509,15 @@ struct ItemLooks {
     listed: bool,
     /// The names of the properties that calls set on items, for the call alone.
     written: BTreeSet<String>,
+    /// The same of the pages' `page` objects, where what a call sets stays for the page's other calls.
+    pages: PageLooks,
+}
+
+#[derive(Default)]
+struct PageLooks {
+    missed: HashSet<String>,
+    listed: bool,
+    written: BTreeSet<String>,
 }
 
 static ITEM_LOOKS: LazyLock<RwLock<ItemLooks>> = LazyLock::new(Default::default);
@@ -520,8 +529,26 @@ fn is_item(o: &IndexMap<String, Value>) -> bool {
         .all(|k| o.contains_key(*k))
 }
 
+/// Whether `o` is a page's `page`, as the worker tells one (`isPageObject`).
+pub fn is_page(o: &IndexMap<String, Value>) -> bool {
+    ["inputPath", "fileSlug", "filePathStem"]
+        .iter()
+        .all(|k| o.contains_key(*k))
+        && !o.contains_key("page")
+}
+
 /// Note that a template looked for `key` on `o`, which has no such property.
 fn note_item_miss(o: &IndexMap<String, Value>, key: &str) {
+    if is_page(o) {
+        if !ITEM_LOOKS
+            .read()
+            .is_ok_and(|l| l.pages.missed.contains(key))
+            && let Ok(mut l) = ITEM_LOOKS.write()
+        {
+            l.pages.missed.insert(key.to_string());
+        }
+        return;
+    }
     if !is_item(o) {
         return;
     }
@@ -535,6 +562,12 @@ fn note_item_miss(o: &IndexMap<String, Value>, key: &str) {
 
 /// Note that a template listed or counted the properties of `o`.
 fn note_item_listed(o: &IndexMap<String, Value>) {
+    if is_page(o)
+        && !ITEM_LOOKS.read().is_ok_and(|l| l.pages.listed)
+        && let Ok(mut l) = ITEM_LOOKS.write()
+    {
+        l.pages.listed = true;
+    }
     if is_item(o)
         && !ITEM_LOOKS.read().is_ok_and(|l| l.listed)
         && let Ok(mut l) = ITEM_LOOKS.write()
@@ -551,10 +584,25 @@ pub fn note_item_write(key: &str) {
     }
 }
 
-/// How a template of this build looked at a property that a call set on a collection item, if one
-/// did: before the call or after it, on that item or another.
+/// Note that a call set the property `key` on `this.page`. 11ty's templates see it, and Brrrty's
+/// don't (see [`item_write_seen`]).
+pub fn note_page_write(key: &str) {
+    if let Ok(mut l) = ITEM_LOOKS.write() {
+        l.pages.written.insert(key.to_string());
+    }
+}
+
+/// How a template of this build looked at a property that a call set on a collection item or on a
+/// page's `page`, if one did: before the call or after it, on that one or another.
 pub fn item_write_seen() -> Option<String> {
     let l = ITEM_LOOKS.read().ok()?;
+    let pages = &l.pages;
+    if let Some(key) = pages.written.iter().find(|k| pages.missed.contains(*k)) {
+        return Some(format!("a template reads `page.{key}`"));
+    }
+    if pages.listed && !pages.written.is_empty() {
+        return Some("a template lists the properties of a `page`".to_string());
+    }
     if let Some(key) = l.written.iter().find(|k| l.missed.contains(*k)) {
         return Some(format!("a template reads `{key}`"));
     }
