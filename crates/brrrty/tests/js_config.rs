@@ -11407,6 +11407,36 @@ fn early_get_filter_returns_functions_for_the_3x_built_ins() {
     );
 }
 
+/// What an early `getFilter` returns for a collection item filter, and what a Liquid template
+/// calls by that name, find the neighbour.
+#[test]
+fn early_and_liquid_collection_item_filters_find_the_neighbour() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const next = c.getFilter(\"getNextCollectionItem\");\n  c.addFilter(\"nextUrl\", function (list) { return next.call(this, list)?.url; });\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            (
+                "src/a.njk",
+                "---\ntags: p\n---\n{{ collections.p | nextUrl }}",
+            ),
+            (
+                "src/b.liquid",
+                "---\ntags: p\n---\n{% assign prev = collections.p | getPreviousCollectionItem %}{{ prev.url }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "/b/");
+    assert_eq!(read("b/index.html"), "/a/");
+}
+
 #[test]
 fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
     if !has_node() {
@@ -16515,6 +16545,46 @@ fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
     }
 }
 
+/// A `getCollectionItem` filter that is locale aware asks Brrrty for the page's
+/// translations: called from a timer the render didn't wait for, the build ends
+/// naming it, as for other filters, and not with a `TypeError` from the worker.
+#[test]
+fn the_i18n_collection_item_filters_called_after_the_render_are_named() {
+    if !has_node() {
+        return;
+    }
+    for name in [
+        "getCollectionItem",
+        "getPreviousCollectionItem",
+        "getNextCollectionItem",
+    ] {
+        let late = format!(
+            "exports.render = function (d) {{ setTimeout(() => {{ this.{name}(d.collections.all); }}, 5); return \"x\"; }};\n"
+        );
+        // Pages that wait keep the build running until the timer fires.
+        let wait = "exports.render = async function () { await new Promise((r) => setTimeout(r, 20)); return \"w\"; };\n";
+        let t = plugin_filters_site(
+            r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.page.url.split("/")[1]);"#,
+            &[
+                ("src/en/late.11ty.js", &late),
+                ("src/en/wait1.11ty.js", wait),
+                ("src/en/wait2.11ty.js", wait),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains(&format!(
+                "`this.{name}` is called in src/en/late.11ty.js after its render ended"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("TypeError"), "{out}");
+    }
+}
+
 /// Called on nothing, a filter that reads `this.page` throws in 11ty (same probe): the page is
 /// refused by the filter's name. One that never reaches `this` runs.
 #[test]
@@ -19703,5 +19773,606 @@ fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
             !t.path().join("_site/z/index.html").exists(),
             "{name} {reader}"
         );
+    }
+}
+
+/// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross
+/// to Brrrty, so a page that reads one is refused by name, not written with empty text (#1578).
+#[test]
+fn global_data_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  class Store { constructor() { this.u = 1; } }
+  c.addGlobalData("store", () => new Store());
+  c.addGlobalData("bag", new Set([1]));
+  c.addGlobalData("nest.deep", () => ({ plain: "p", held: new Store() }));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.njk", "[{{ store.u }}|{{ store }}]"),
+        ("src/b.liquid", "[{{ store.u }}]"),
+        ("src/c.njk", "[{{ bag.size }}]"),
+        (
+            "src/d.11ty.js",
+            "module.exports = class { render(data) { return `[${data.store.u}]`; } };",
+        ),
+        ("src/e.njk", "[{{ nest.deep.held.u }}]"),
+        ("src/ok.njk", "[{{ nest.deep.plain }}]"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    let out = t.path().join("_site");
+    for page in ["a", "b", "c", "d", "e"] {
+        assert!(
+            !out.join(page).join("index.html").exists(),
+            "{page} was written\n{said}"
+        );
+    }
+    for name in ["store", "bag", "nest.deep.held"] {
+        assert!(said.contains(&format!("{name} (from ")), "{name}\n{said}");
+    }
+    assert_eq!(
+        fs::read_to_string(out.join("ok/index.html")).unwrap(),
+        "[p]",
+        "{said}"
+    );
+}
+
+/// A key that changes how pages are built can't be left to the pages that read it.
+#[test]
+fn global_data_that_cannot_cross_under_a_build_key_refuses_every_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addGlobalData("tags", () => new Set(["x"]));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.njk", "plain"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("`tags`"), "{said}");
+    assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+}
+
+/// A site whose config gives `globals` and then runs `more`, with a template `src/a.njk` of
+/// `{{ z }}` and the other `files`.
+fn site_with_globals(globals: &str, more: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let config = format!(
+        "class Store {{ constructor() {{ this.u = 1; }} }}\nmodule.exports = function (c) {{\n  {globals}\n  {more}\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config.as_str()),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// Values of `addGlobalData` that can't cross, at the top and inside a plain object.
+const CANNOT_CROSS: &[&str] = &[
+    r#"c.addGlobalData("store", () => new Store());"#,
+    r#"c.addGlobalData("store", new Set(["x"]));"#,
+    r#"c.addGlobalData("store", process.env);"#,
+    r#"c.addGlobalData("store", () => new (class List extends Array {})());"#,
+    r#"c.addGlobalData("store", { u: new Set(["x"]), list: [new Store()] });"#,
+    r#"c.addGlobalData("store", new Map([["a", new Set([1, 2])]]));"#,
+    r#"c.addGlobalData("store", 10n);"#,
+];
+
+/// Expected from 11ty 3.1.8: handing a `_data` function the config's global data reads none of it
+/// (#1578).
+#[test]
+fn a_data_function_that_does_not_read_what_cannot_cross_loads() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        for z in [
+            "() => 'z'",
+            "async (c) => 'z'",
+            "({ store, ...rest }) => 'z'",
+        ] {
+            // Taking a BigInt out by name is a read of it: nothing can stand for one.
+            if globals.contains("10n") && z.contains("store") {
+                continue;
+            }
+            let t = site_with_globals(
+                globals,
+                "",
+                &[
+                    ("src/_data/z.js", &format!("module.exports = {z};")),
+                    ("src/a.njk", "[{{ z }}]"),
+                ],
+            );
+            let o = run(t.path(), "build", &[]);
+            assert!(o.status.success(), "{globals} {z}\n{}", text(&o));
+            let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+            assert_eq!(page, "[z]", "{globals} {z}");
+        }
+    }
+}
+
+#[test]
+fn a_data_function_that_reads_what_cannot_cross_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (globals, z) in [
+        (CANNOT_CROSS[0], "(c) => c.store.u"),
+        (CANNOT_CROSS[0], "(c) => `${c.store}`"),
+        (CANNOT_CROSS[0], "(c) => Object.keys(c.store).length"),
+        (CANNOT_CROSS[0], "(c) => c.store instanceof Set"),
+        (CANNOT_CROSS[1], "(c) => c.store.size"),
+        (CANNOT_CROSS[4], "(c) => c.store.u.size"),
+        (CANNOT_CROSS[5], "(c) => c.store.size"),
+        // The value itself handed on: the page that reads it is refused.
+        (CANNOT_CROSS[0], "(c) => c.store"),
+        (CANNOT_CROSS[0], "(c) => ({ held: c.store })"),
+    ] {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[
+                ("src/_data/z.js", &format!("module.exports = {z};")),
+                ("src/a.njk", "[{{ z }}{{ z.held }}]"),
+                ("src/ok.njk", "ok"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{globals} {z}\n{said}");
+        assert!(said.contains("data.store"), "{globals} {z}\n{said}");
+        let out = t.path().join("_site");
+        assert!(!out.join("a/index.html").exists(), "{globals} {z}\n{said}");
+        assert!(out.join("ok/index.html").exists(), "{globals} {z}\n{said}");
+    }
+}
+
+/// Expected from 11ty 3.1.8: a preprocessor that only reads `data.draft` runs on every page,
+/// whatever else the page's data holds; the page after it still can't read that (#1578).
+#[test]
+fn a_preprocessor_that_does_not_read_what_cannot_cross_runs() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        let t = site_with_globals(
+            globals,
+            r#"c.addPreprocessor("drafts", "*", (data) => { data.seen = "s"; if (data.draft) return false; });"#,
+            &[
+                ("src/a.njk", "[{{ seen }}]"),
+                ("src/b.md", "# hi"),
+                ("src/draft.njk", "---\ndraft: true\n---\nno"),
+                ("src/j.11ty.js", "module.exports = (d) => `<${d.seen}>`;"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{globals}\n{}", text(&o));
+        let out = t.path().join("_site");
+        let read = |p: &str| fs::read_to_string(out.join(p)).unwrap();
+        assert_eq!(read("a/index.html"), "[s]", "{globals}");
+        assert_eq!(read("b/index.html"), "<h1>hi</h1>\n", "{globals}");
+        assert_eq!(read("j/index.html"), "<s>", "{globals}");
+        assert!(!out.join("draft").exists(), "{globals}");
+    }
+}
+
+#[test]
+fn what_cannot_cross_is_refused_by_name_in_and_after_a_preprocessor() {
+    if !has_node() {
+        return;
+    }
+    for (preprocessor, page) in [
+        ("(data) => { data.n = data.store.u; }", "[{{ n }}]"),
+        ("(data) => {}", "[{{ store.u }}]"),
+        ("(data) => { data.other = data.store; }", "[{{ other.u }}]"),
+    ] {
+        let t = site_with_globals(
+            CANNOT_CROSS[0],
+            &format!("c.addPreprocessor(\"p\", \"*\", {preprocessor});"),
+            &[("src/a.njk", page)],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{preprocessor}\n{said}");
+        assert!(said.contains("store"), "{preprocessor}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+    }
+    // One that replaces it gives the page a value it can read.
+    let t = site_with_globals(
+        CANNOT_CROSS[0],
+        r#"c.addPreprocessor("p", "*", (data) => { data.store = { u: 2 }; });"#,
+        &[("src/a.njk", "[{{ store.u }}]")],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(page, "[2]");
+}
+
+/// Expected from 11ty 3.1.8: `...rest` copies each value and looks in none (#1578).
+#[test]
+fn a_copy_of_a_pages_data_does_not_read_what_cannot_cross() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS.iter().filter(|g| !g.contains("10n")) {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[
+                (
+                    "src/a.11ty.js",
+                    "module.exports = ({ title, ...rest }) => `x${rest.page.url}${typeof rest.store}${rest.store ? 1 : 0}${Array.isArray(rest.store)}`;",
+                ),
+                (
+                    "src/c.njk",
+                    "---js\n{ eleventyComputed: { t: (d) => { const { store } = d; return d.page.url + (store ? 1 : 0); } } }\n---\n{{ t }}",
+                ),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{globals}\n{}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        let list = globals.contains("Array");
+        assert_eq!(
+            read("a/index.html"),
+            format!("x/a/object1{list}"),
+            "{globals}"
+        );
+        assert_eq!(read("c/index.html"), "/c/1", "{globals}");
+    }
+}
+
+#[test]
+fn a_copy_of_what_cannot_cross_is_refused_by_name_when_it_is_read() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[(
+                "src/a.11ty.js",
+                "module.exports = ({ title, ...rest }) => `${Object.keys(rest.store.u ?? rest.store)}`;",
+            )],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{globals}\n{said}");
+        assert!(said.contains("data.store"), "{globals}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+    }
+}
+
+/// A Map with a part that can't cross stops only the pages that read the Map (#1578).
+#[test]
+fn a_map_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with_globals(
+        r#"c.addGlobalData("byTag", () => new Map([["a", new Set([1, 2])]]));"#,
+        "",
+        &[
+            ("src/plain.njk", "plain"),
+            ("src/b.md", "# hi"),
+            ("src/a.njk", "[{{ byTag.size }}]"),
+            ("src/c.liquid", "[{{ byTag.size }}]"),
+            (
+                "src/d.11ty.js",
+                "module.exports = (d) => `${d.byTag.size}`;",
+            ),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    let out = t.path().join("_site");
+    assert!(!o.status.success(), "{said}");
+    for page in ["plain", "b"] {
+        assert!(out.join(page).join("index.html").exists(), "{page}\n{said}");
+    }
+    for page in ["a", "c", "d"] {
+        assert!(
+            !out.join(page).join("index.html").exists(),
+            "{page}\n{said}"
+        );
+    }
+    assert!(said.contains("byTag.get(\"a\")"), "{said}");
+    assert!(!said.contains("every page"), "{said}");
+}
+
+/// Expected from 11ty 3.1.8: a collection, a filter, computed data, a data function and a
+/// preprocessor can each return a copy of data that holds what can't cross (#1578). A page that
+/// doesn't read it is 11ty's; one that does is refused by name.
+#[test]
+fn a_returned_copy_of_what_cannot_cross_is_refused_only_when_it_is_read() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"
+  c.addCollection("m", (api) => api.getFilteredByTag("post").map(i => ({ ...i.data, url: i.url })));
+  c.addFilter("cards", (l) => l.map(i => ({ ...i.data, url: i.url })));
+  c.addPreprocessor("p", "*", (data) => { data.other = data.store; data.in = { held: data.store }; });"#;
+    // A page's extension, its text with `READ` where it may read the value, how it reads it, and
+    // 11ty's text when it doesn't.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "njk",
+            "{% for i in collections.m %}{{ i.title }}{{ i.url }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A/p1/;B/p2/;",
+        ),
+        (
+            "liquid",
+            "{% for i in collections.m %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            "11ty.js",
+            "module.exports = (d) => d.collections.m.map((i) => `${i.title};READ`).join('');",
+            "${i.store.u}",
+            "A;B;",
+        ),
+        (
+            "njk",
+            "---\npagination:\n  data: collections.m\n  size: 2\n  alias: l\n---\n{% for i in l %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            "njk",
+            "{% for i in collections.post | cards %}{{ i.title }}{{ i.url }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A/p1/;B/p2/;",
+        ),
+        (
+            "liquid",
+            "{% assign l = collections.post | cards %}{% for i in l %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            "njk",
+            "---js\n{ title: 'T', eleventyComputed: { meta: (d) => ({ ...d, page: undefined, collections: undefined }) } }\n---\n{{ title }}{{ meta.title }}READ",
+            "{{ meta.store.u }}",
+            "TT",
+        ),
+        ("njk", "{{ z.mine }}READ", "{{ z.store.u }}", "1"),
+        ("njk", "{{ copied.mine }}READ", "{{ copied.store.u }}", "2"),
+        (
+            "njk",
+            "---\ntitle: T\n---\n{{ title }}READ",
+            "{{ other.u }}",
+            "T",
+        ),
+        (
+            "njk",
+            "---\ntitle: T\n---\n{{ title }}READ",
+            "{{ in.held.u }}",
+            "T",
+        ),
+    ];
+    // Each case as two pages of one site: `plain-N` doesn't read the value, `reads-N` does.
+    let pages: Vec<(String, String)> = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(n, (ext, page, read, _))| {
+            [("plain", ""), ("reads", *read)]
+                .map(|(name, read)| (format!("src/{name}-{n}.{ext}"), page.replace("READ", read)))
+        })
+        .collect();
+    let mut files = vec![
+        (
+            "src/p1.md",
+            "---\ntitle: A\ntags: post\ndate: 2020-01-01\n---\nx",
+        ),
+        (
+            "src/p2.md",
+            "---\ntitle: B\ntags: post\ndate: 2020-01-02\n---\nx",
+        ),
+        (
+            "src/_data/z.js",
+            "module.exports = (c) => ({ ...c, mine: 1 });",
+        ),
+        (
+            "src/src.11tydata.js",
+            "module.exports = (c) => ({ copied: { ...c, mine: 2 } });",
+        ),
+    ];
+    files.extend(pages.iter().map(|(f, p)| (f.as_str(), p.as_str())));
+    let files = &files;
+    std::thread::scope(|s| {
+        for globals in CANNOT_CROSS.iter().filter(|g| !g.contains("10n")) {
+            s.spawn(move || {
+                let t = site_with_globals(globals, config, files);
+                let o = run(t.path(), "build", &[]);
+                let said = text(&o);
+                assert!(!o.status.success(), "{globals}\n{said}");
+                let written = |page: String| {
+                    fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
+                };
+                // What a page that is refused is told, whatever the line breaks.
+                let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+                for (n, (ext, page, _, expected)) in cases.iter().enumerate() {
+                    let at = format!("{globals}\n{n} {page}\n{said}");
+                    assert_eq!(
+                        written(format!("plain-{n}")).as_deref(),
+                        Some(*expected),
+                        "{at}"
+                    );
+                    assert_eq!(written(format!("reads-{n}")), None, "{at}");
+                    let own = flat
+                        .split("× ")
+                        .find(|p| p.contains(&format!("src/reads-{n}.{ext}")));
+                    assert!(own.is_some_and(|p| p.contains("data.store")), "{at}");
+                }
+            });
+        }
+    });
+}
+
+/// What is used straight away is refused by name: a printed result, a permalink, a key that
+/// changes how a page is built.
+#[test]
+fn a_returned_value_that_cannot_cross_is_refused_where_it_is_used_at_once() {
+    if !has_node() {
+        return;
+    }
+    let same = r#"c.addFilter("same", (v, d) => d ?? v);"#;
+    let cases: &[(&str, &str, &str)] = &[
+        (same, "src/a.njk", "{{ store | same }}"),
+        (same, "src/a.liquid", "{{ store | same }}"),
+        (
+            r#"c.addShortcode("give", function () { return this.ctx.store; });"#,
+            "src/a.njk",
+            "{% give %}",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ permalink: (d) => d.store }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { permalink: (d) => d.store } }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { tags: (d) => d.store } }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { eleventyExcludeFromCollections: (d) => d.store } }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { tags: (d) => [d.store] } }\n---\nx",
+        ),
+        (
+            r#"c.addCollection("m", (api) => api.getAll()[0].data.store);"#,
+            "src/a.njk",
+            "{% for i in collections.m %}x{% endfor %}",
+        ),
+        (
+            r#"c.addCollection("m", (api) => api.getAll()[0].data.store);"#,
+            "src/a.njk",
+            "---\npagination:\n  data: collections.m\n  size: 1\npermalink: a/index.html\n---\nx",
+        ),
+        (
+            "",
+            "src/a.11ty.js",
+            "module.exports = function (d) { return this.slug(d.store); };",
+        ),
+        (
+            r#"c.addFilter("bag", (v) => new Map([["k", v]]));"#,
+            "src/a.njk",
+            "{{ (store | bag).get('k') }}",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.tags = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.layout = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.tags = [data.store]; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.permalink = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.date = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => data.store);"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addTransform("t", function (content) { return content; }); c.addCollection("m", () => [1]);"#,
+            "src/a.11ty.js",
+            "module.exports = { data: {}, render: (d) => d.store };",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for globals in [CANNOT_CROSS[0], CANNOT_CROSS[1], CANNOT_CROSS[5]] {
+            s.spawn(move || {
+                for (config, file, page) in cases {
+                    let t = site_with_globals(globals, config, &[(file, page), ("src/p.md", "p")]);
+                    let o = run(t.path(), "build", &[]);
+                    let said = text(&o);
+                    let at = format!("{globals}\n{config}\n{file} {page}\n{said}");
+                    assert!(!o.status.success(), "{at}");
+                    assert!(said.contains("data.store"), "{at}");
+                    assert!(!t.path().join("_site/a/index.html").exists(), "{at}");
+                }
+            });
+        }
+    });
+}
+
+/// A `_data` file that gives a build key what can't cross stops every page, by name.
+#[test]
+fn a_data_function_that_returns_what_cannot_cross_for_a_build_key_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (file, z) in [
+        ("src/_data/tags.js", "(c) => c.store"),
+        ("src/_data/layout.js", "(c) => c.store"),
+        (
+            "src/_data/eleventyComputed.js",
+            "(c) => ({ tags: c.store })",
+        ),
+        ("src/src.11tydata.js", "(c) => ({ tags: c.store })"),
+        ("src/src.11tydata.js", "(c) => ({ layout: c.store })"),
+    ] {
+        let t = site_with_globals(
+            CANNOT_CROSS[0],
+            "",
+            &[
+                (file, &format!("module.exports = {z};")),
+                ("src/a.njk", "x"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{file} {z}\n{said}");
+        assert!(said.contains("data.store"), "{file} {z}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
     }
 }

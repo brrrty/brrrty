@@ -1247,7 +1247,14 @@ async function runPreprocessors(entries, given, content, inputPath, template) {
   if (instance !== undefined) content = instance;
   // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
   // inside a value shared with other pages is still caught (11ty would keep it for them).
-  const data = { ...given };
+  // Copying reads each value, which a part that can't cross may refuse: such a key refuses in the
+  // copy too.
+  const data = {};
+  for (const key of Object.keys(given)) {
+    const get = Object.getOwnPropertyDescriptor(given, key)?.get;
+    if (get !== undefined && withheldParts.has(get)) trapKey(data, key, trapWhys.get(get), false, false, withheldParts.get(get).$x);
+    else Object.defineProperty(data, key, { value: given[key], writable: true, enumerable: true, configurable: true });
+  }
   let skipped = false;
   for (const { name, fn } of entries) {
     let ret;

@@ -237,7 +237,7 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
     const twin = twins.get(name);
     if (twin !== undefined) return twin;
     const modifier = i18n ? undefined : COLLECTION_ITEM_FILTERS[name];
-    if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
+    if (modifier !== undefined) return collectionItemFilter(name, AS_CALLED);
     if (name === "renderTransforms") {
       return function (...args) {
         return askRenderTransforms(this, args, AS_CALLED);

@@ -205,7 +205,7 @@ pub(crate) fn load_global(
                         let mut value = d.value.clone();
                         let mut unusable = first_unusable_in(&d, &path, true);
                         if unusable.is_none() && !d.refused.is_empty() {
-                            match lazy_value(&d, &shown) {
+                            match lazy_value(&d, &shown, false) {
                                 Some(v) => value = v,
                                 None => unusable = first_unusable_in(&d, &path, false),
                             }
@@ -313,7 +313,7 @@ pub(crate) fn load_global(
         let mut value = d.value.clone();
         let mut unusable = first_unusable_in(&d, path, true);
         if unusable.is_none() && !d.refused.is_empty() {
-            match lazy_value(&d, shown) {
+            match lazy_value(&d, shown, false) {
                 Some(v) => value = v,
                 None => unusable = first_unusable_in(&d, path, false),
             }
