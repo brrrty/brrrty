@@ -406,3 +406,17 @@ fn a_data_file_that_does_not_wait_keeps_its_place() {
         );
     }
 }
+
+#[test]
+fn a_data_file_that_waits_is_built_where_nothing_shows_the_order() {
+    if !has_node() {
+        return;
+    }
+    let top = format!("{TIMER}export default {{ k: 7 }};\n");
+    let list = "---\ndate: 2020-01-01\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\n{{ collections.all.size }}";
+    let config = ("../eleventy.config.js", "module.exports = () => {};\n");
+    assert_eq!(
+        added_with_data(&[(DATA, top.as_str()), ("../list.liquid", list), config]).as_deref(),
+        Ok("3")
+    );
+}

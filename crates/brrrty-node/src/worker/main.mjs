@@ -8596,6 +8596,12 @@ async function waits(promise) {
   return !settled;
 }
 
+// What an `addDataExtension` parser gave, noting whether it waited.
+async function parsed(value, state) {
+  if (typeof value?.then === "function") state.waited = await waits(value);
+  return value;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
@@ -8639,21 +8645,24 @@ async function getDataValue(absolutePath, call, state) {
   if (custom) {
     // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
     // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
-    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
+    if (!custom.read) return await parsed(custom.parser(absolutePath, absolutePath), state);
     let contents = fs.readFileSync(absolutePath, custom.encoding);
     if (typeof contents === "string") {
       contents = contents.trim();
       if (!contents) return {};
     }
-    return await custom.parser(contents, absolutePath);
+    return await parsed(custom.parser(contents, absolutePath), state);
   }
-  let value = await dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
+  // A top-level `await` of a timer, the disk or the network, in the file or in one it imports.
+  const imported = dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
+  if (await waits(imported)) state.waited = true;
+  let value = await imported;
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
     value = value(argument || {});
     if (value !== null && typeof value === "object" && typeof value.then === "function") {
-      state.waited = await waits(value);
+      state.waited ||= await waits(value);
     }
     value = await value;
     state.changed = argumentPrint() !== argumentText;

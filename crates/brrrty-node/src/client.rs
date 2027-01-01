@@ -817,7 +817,7 @@ pub struct Worker {
     last_fixed: bool,
     /// The key of the text the worker has kept of what the last load gave.
     last_own: Option<u32>,
-    /// The data files with a function that waited (see [`JsRuntime::waited`]).
+    /// The data files that waited (see [`JsRuntime::waited`]).
     waited: HashSet<PathBuf>,
     /// See [`JsRuntime::made_anew`].
     made_anew: HashSet<PathBuf>,

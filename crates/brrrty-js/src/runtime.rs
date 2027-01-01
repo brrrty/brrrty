@@ -410,8 +410,9 @@ pub trait JsRuntime: Send {
     /// Import `file` (absolute) as 11ty does; when `call` and the export is
     /// a function, call it with the argument and await it.
     fn load(&mut self, file: &Path, call: bool) -> JsResult<Decoded>;
-    /// Whether a call of the function `file` exports gave a promise that waited for more than other
-    /// promises (a timer, the disk), in any [`JsRuntime::load`] so far.
+    /// Whether importing `file`, or a call of the function it exports (or of its parser), gave a
+    /// promise that waited for more than other promises (a timer, the disk), in any
+    /// [`JsRuntime::load`] so far.
     fn waited(&self, _file: &Path) -> bool {
         false
     }

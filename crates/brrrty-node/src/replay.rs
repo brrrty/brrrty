@@ -2313,6 +2313,8 @@ fn result(body: &str) -> Json {
         // What a call kept from an earlier one may spare it the wait; what it gives is compared.
         o.remove("waits");
         o.remove("readLate");
+        // Nor does a data file that was imported ahead of its load wait again.
+        o.remove("waited");
         // Which list of the site's own a filter gave, and what the next did with it.
         o.remove("lent");
         o.remove("took");

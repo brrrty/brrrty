@@ -454,7 +454,12 @@ struct OrderUnknown {
 }
 
 impl OrderUnknown {
-    fn of(templates: &[Templ]) -> OrderUnknown {
+    fn of(templates: &[Templ], data: &DirDataIndex) -> OrderUnknown {
+        let waiting = templates
+            .iter()
+            .flat_map(|t| &t.js_data)
+            .find(|f| data.waits(f))
+            .map(|f| slash_path(f));
         let clash = js_data_clash(templates);
         let why = |unplaced: Vec<&str>| {
             // Name what the site has: a `.11ty.js` template, or else the extension whose pages
@@ -463,6 +468,11 @@ impl OrderUnknown {
             if let Some(what) = js.or(unplaced.first()) {
                 return Some(format!(
                     "whose order 11ty decides by file-read timing on this site: it adds {what} to its template map when the file has loaded"
+                ));
+            }
+            if let Some(file) = &waiting {
+                return Some(format!(
+                    "whose order 11ty decides by file-read timing on this site: it adds the templates of a JavaScript data file that waits for something ({file}, as it loads or in its function) when that is done, after pages that wait for less. Take the wait out, or sort the names in the filter"
                 ));
             }
             clash.as_ref().map(|(a, b)| format!(
@@ -5799,6 +5809,7 @@ fn build_once(
     let node_major = || opts.node_major.as_ref().and_then(|n| (n.0)());
     unplace_js_layouts(
         &mut templates,
+        &dir_data,
         &order_layouts,
         &slash_path(&input_rel),
         eleventy_major,
@@ -5811,7 +5822,7 @@ fn build_once(
     // place in the template map, and so whatever follows that order, is
     // file-read timing. Brrrty builds the collections, whose contents
     // don't depend on it, and refuses the reads that do.
-    let mut order_unknown = OrderUnknown::of(&templates);
+    let mut order_unknown = OrderUnknown::of(&templates, &dir_data);
     // Why a collection read while 11ty places the pages is a trap. That goes by the order of the
     // pages too, so it stays where only the names turn out to be known.
     let partly_filled = order_unknown.names.clone();
@@ -8939,6 +8950,7 @@ const JS_LAYOUT_TWICE: &str =
 /// ([`crate::order::unsteady_layouts`]), where another way would change the order.
 fn unplace_js_layouts(
     templates: &mut [Templ],
+    data: &DirDataIndex,
     layouts: &HashMap<String, OrderLayout>,
     input_dir: &str,
     eleventy_major: u64,
@@ -8949,7 +8961,7 @@ fn unplace_js_layouts(
         return;
     }
     // Beside pages whose own place isn't known there is no one order to compare with.
-    if OrderUnknown::of(templates).pages.is_none() {
+    if OrderUnknown::of(templates, data).pages.is_none() {
         let inputs: Vec<OrderTemplate> = templates.iter().map(|t| t.order.clone()).collect();
         let timing = Timing::on_node(eleventy_major, node_major);
         // A JavaScript data file may wait for something outside too, and so may the layout: which

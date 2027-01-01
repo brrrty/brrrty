@@ -209,8 +209,8 @@ impl DirDataIndex {
         matches!(self.files.get(file), Some(LocalFile::JsRan(..)))
     }
 
-    /// Whether `file` exports a function that waits for something (a timer, the disk): 11ty calls it
-    /// for each template, so each is then added when its own call is done.
+    /// Whether `file` waits for something (a timer, the disk) as it loads, or exports a function
+    /// that does: 11ty adds its templates when that is done, after those that wait for less.
     pub fn waits(&self, file: &Path) -> bool {
         self.waiting.contains(file)
     }
