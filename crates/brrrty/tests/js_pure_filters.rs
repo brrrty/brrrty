@@ -786,11 +786,9 @@ fn a_filter_that_replaces_safestring_stops_a_build_that_remembers_one() {
         return;
     }
     let more = "eleventyConfig.addFilter(\"swap\", (s) => { runtime.SafeString = class extends runtime.SafeString {}; return s; });";
-    let mut pages = many_pages(
-        40,
-        "{% for n in range(0, 20) %}{{ \"a<b\" | esc }}{% endfor %}",
-    );
-    pages.push(("src/z.njk".to_string(), "{{ \"x\" | swap }}".to_string()));
+    // (On one page, so that the filter is proven by then.)
+    let body = "{% for n in range(0, 40) %}{{ \"a<b\" | esc }}{% endfor %}{{ \"x\" | swap }}";
+    let pages = many_pages(1, body);
     let t = escapes(more, &pages);
     let o = build(t.path());
     let out = text(&o);

@@ -634,8 +634,17 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
     v
 }
 
-/// A call of a pure function as a key: the function, what becomes of its promise, its arguments.
-type PureCall = (FnHandle, Settle, Vec<PlainArg>);
+/// A call of a pure function as a key: the function, what becomes of its promise and of a
+/// `SafeString` it gives ([`This::safe_string`]), its arguments.
+type PureCall = (FnHandle, Settle, &'static str, Vec<PlainArg>);
+
+/// What a call gave before, for the template that makes it again.
+fn given_again(d: &Decoded) -> Value {
+    if d.safe {
+        brrrty_js::functions::mark_safe_result();
+    }
+    d.value.clone()
+}
 
 /// The calls so far of a function that is [`Purity::Unproven`].
 #[derive(Default)]
@@ -1013,10 +1022,10 @@ fn looked_up(this: This<'_>, args: &[Value]) -> Option<Value> {
     )
 }
 
-/// Whether a result is plain data (text, numbers, booleans, null, and arrays and objects of those):
+/// Whether a result is plain data (text, a `SafeString`'s too, numbers, booleans, null, and arrays and objects of those):
 /// `looks` keeps what its large parts hold.
 fn plain_result(d: &Decoded, looks: &mut ByAddress<Look>) -> bool {
-    if !d.is_exact() || d.safe || d.buffer || matches!(d.value, Value::Undefined) {
+    if !d.is_exact() || d.buffer || matches!(d.value, Value::Undefined) {
         return false;
     }
     let found = look(&d.value, looks);
@@ -1907,7 +1916,7 @@ impl Caller for JsCalls {
         {
             // As the call does when it takes its request.
             drop(brrrty_js::functions::take_context());
-            return Ok(d.value.clone());
+            return Ok(given_again(d));
         }
         // The answer follows these arguments alone, and is remembered. In a chain that shows only
         // once the call is made: until then it is one like any other.
@@ -2003,7 +2012,7 @@ impl Caller for JsCalls {
             // (Another may have had its answer just before this one asked.)
             if let Some(d) = lock(&self.pure).results.get(key) {
                 drop(brrrty_js::functions::take_context());
-                return Ok(d.value.clone());
+                return Ok(given_again(d));
             }
         }
         let sent = Instant::now();
@@ -2401,7 +2410,7 @@ impl JsCalls {
         let key = (found.plain && dates_ok)
             .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
-            .map(|args| (f, settle, args));
+            .map(|args| (f, settle, this.safe_string(), args));
         (key, found.dates)
     }
 

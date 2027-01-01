@@ -1459,6 +1459,7 @@ function pathHash(file) {
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+nunjucksSafeString = siteSafeString;
 outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
 outputFolder = () => resolvedConfig("directories").output;
 
@@ -7466,6 +7467,12 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// The same where a proven function makes a Nunjucks `SafeString` and the class is no longer that one.
+function checkSafeString(labelOf) {
+  if (safeStringsAt.length === 0 || exportChange !== null || !safeStringReplaced()) return;
+  exportChange = `${labelOf()} replaces Nunjucks's \`SafeString\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
 // Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
 // its function.
 function walkIsDue(since, early) {
@@ -7479,6 +7486,7 @@ function walkIsDue(since, early) {
 // first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
+  checkSafeString(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -13227,7 +13235,18 @@ function provenCall(req) {
   noteCallWith(req.handle, fn, args, !shared);
   let text;
   try {
-    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+    const given = fn.apply(undefined, args);
+    const keep = (req.safeString ?? "keep") === "keep";
+    // (As `runOnce` has it cross.)
+    const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
+    // (`new SafeString(1)` is one without a text.)
+    if (safe === undefined && given instanceof String) return false;
+    if (safe === undefined) text = JSON.stringify(encodeValue(given, refuseFunctions, false, keep));
+    else {
+      const sent = encodeValue(safe, refuseFunctions);
+      if (typeof sent !== "string") return false;
+      text = JSON.stringify(keep ? { $s: sent } : sent);
+    }
   } catch {
     return false;
   }

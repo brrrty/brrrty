@@ -6,6 +6,7 @@ use std::process::Command;
 /// What the two files use of the rest of the worker.
 const START: &str = r#"
 import inspector from "node:inspector";
+import { types as utilTypes } from "node:util";
 const InspectorSession = inspector.Session;
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression"]);
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
