@@ -418,6 +418,38 @@ function isLuxon(value, uses, declared) {
   });
 }
 
+// Luxon reads the clock for every text it is given: for what the text leaves out, and for the offset the
+// zone has now, its first guess at the one of that date. A text with the whole date leaves nothing out.
+const WHOLE_DATE = /^\d{4}-\d\d-\d\d/;
+const FROM_TEXT = ["fromISO", "fromSQL"];
+
+// Runs `run`, a call of a proven function that may use Luxon, with that guess made for the same time in
+// every call: only what follows the time now counts as a read of the clock.
+function withWholeDates(run) {
+  const were = [];
+  for (const [DateTime, luxon] of luxons) {
+    if (luxon === null) continue;
+    luxon.fromText ??= FROM_TEXT.filter((key) => Object.getOwnPropertyDescriptor(DateTime, key)?.writable).map((key) => {
+      const real = DateTime[key];
+      const standIn = function (...args) {
+        const read = () => Reflect.apply(real, this, args);
+        return typeof args[0] === "string" && WHOLE_DATE.test(args[0]) ? atFixedTime(read) : read();
+      };
+      return { key, real, standIn };
+    });
+    for (const { key, real, standIn } of luxon.fromText) {
+      if (DateTime[key] !== real) continue;
+      DateTime[key] = standIn;
+      were.push([DateTime, key, real]);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    for (const [DateTime, key, real] of were) DateTime[key] = real;
+  }
+}
+
 // What of a Luxon a proof relies on isn't as it was, if anything. `all`: its classes' members too, which
 // takes too long after every call.
 function luxonChanged(all) {

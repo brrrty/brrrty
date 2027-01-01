@@ -13358,7 +13358,7 @@ function provenCall(req) {
   let clock = null;
   if (timed) baseState.callClock = [];
   try {
-    const given = fn.apply(undefined, args);
+    const given = timed ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
     const keep = (req.safeString ?? "keep") === "keep";
     // (As `runOnce` has it cross.)
     const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
