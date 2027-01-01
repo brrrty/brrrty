@@ -10,6 +10,15 @@ use ignore::gitignore::GitignoreBuilder;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+/// The matcher of one ignore line. 11ty globs with `caseSensitiveMatch: false`, so
+/// `README.md` ignores `readme.md`.
+fn line_glob(anchored: &str) -> Result<globset::Glob, globset::Error> {
+    GlobBuilder::new(anchored)
+        .literal_separator(true)
+        .case_insensitive(true)
+        .build()
+}
+
 #[derive(Debug)]
 struct Rule {
     /// Ignore file, relative to the root.
@@ -89,7 +98,7 @@ impl IgnoreRules {
                 if root.join(&anchored).is_dir() {
                     anchored.push_str("/**");
                 }
-                let glob = match GlobBuilder::new(&anchored).literal_separator(true).build() {
+                let glob = match line_glob(&anchored) {
                     Ok(g) => g,
                     Err(e) => {
                         warnings.push(
@@ -148,7 +157,7 @@ impl IgnoreRules {
             if anchored.is_empty() || anchored.starts_with("..") {
                 continue;
             }
-            match GlobBuilder::new(&anchored).literal_separator(true).build() {
+            match line_glob(&anchored) {
                 Ok(glob) => self.rules.push(Rule {
                     file: file.to_path_buf(),
                     dir: PathBuf::new(),
