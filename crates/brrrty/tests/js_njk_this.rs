@@ -411,3 +411,158 @@ fn a_page_with_many_includes_keeps_its_this() {
         &[("a", "12"), ("b", "1")],
     );
 }
+
+const KEEPS: &str = r#"module.exports = function (c) {
+  class Helper { constructor(t) { this.t = t; } who() { return this.t.ctx.who + this.t.getVariables().who; } }
+  const json = (v) => JSON.stringify(v);
+  const fns = {
+    ctx() { this.v = this.v || this.ctx; return String(this.v.who); },
+    variables() { this.v ??= this.getVariables(); return this.v.who; },
+    copy() { this.v = this.v || { ...this }; return this.v.ctx.who; },
+    closure() { this.get = this.get || ((k) => this.ctx[k]); return this.get("who"); },
+    helper() { this.h = this.h || new Helper(this); return this.h.who(); },
+    same() { const r = this.c === this.ctx; this.c = this.ctx; return String(r) + (this.ctx === this.getVariables()); },
+    init() { this.v = this.ctx; this.h = new Helper(this); return ""; },
+    reads() { return this.v.who + Object.keys(this.v).includes("zed") + ("zed" in this.v); },
+    asks() { return this.h.who(); },
+    first(v) { this.first = this.first || v; return json(this.first); },
+    second(v, w) { this.w = this.w || w; return json(this.w); },
+    inside(v) { this.it = this.it || { list: v }; return this.it.list.map((x) => x * 2).join("+"); },
+    isLast(v) { const r = this.last === v; this.last = v; return String(r); },
+    fromCtx() { this.l = this.l || this.ctx.a; return json(this.l); },
+    size() { return this.l.length; },
+    both(v) { this.l = this.l || v; return [this.ctx.a === v, this.l === this.ctx.a, this.l.length].join(); },
+    gives(v) { this.l = this.l || v; return this.l; },
+    counts(v) { this.n = (this.n || 0) + 1; return this.n + ":" + v.length; },
+  };
+  for (const [n, f] of Object.entries(fns)) c.addFilter(n, f);
+  c.addNunjucksAsyncFilter("later", function (v, cb) {
+    this.l = this.l || v;
+    this.c = this.c || this.ctx;
+    setTimeout(() => cb(null, this.l.length + this.c.who), 2);
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// Build each template with [`KEEPS`] as a page of one site, and check what it is.
+fn keeps(pages: &[(&str, &str)]) {
+    if !has_node() {
+        return;
+    }
+    let files: Vec<(String, &str)> = (pages.iter().enumerate())
+        .map(|(i, (template, _))| (format!("src/p{i}.njk"), *template))
+        .collect();
+    let mut all = vec![(".eleventy.js", KEEPS)];
+    all.extend(files.iter().map(|(name, body)| (name.as_str(), *body)));
+    let (t, ok, said) = build("3.1.8", &all);
+    assert!(ok, "{said}");
+    let wrote: Vec<String> = (0..pages.len())
+        .map(|i| std::fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap())
+        .collect();
+    for (wrote, (template, text)) in wrote.iter().zip(pages) {
+        assert_eq!(wrote.trim(), *text, "{template}\n{said}");
+    }
+}
+
+/// `this.ctx` is one object for each `Context`, so what a filter keeps of it, by any way, has the
+/// variables as they are when it is read.
+#[test]
+fn a_kept_ctx_follows_the_variables() {
+    let twice = |f: &str| {
+        format!("{{% set who = 'a' %}}{{{{ 1 | {f} }}}} {{% set who = 'b' %}}{{{{ 1 | {f} }}}}")
+    };
+    let of = ["ctx", "variables", "copy", "closure"].map(twice);
+    let mut pages: Vec<(&str, &str)> = of.iter().map(|t| (t.as_str(), "a b")).collect();
+    let helper = twice("helper");
+    pages.push((&helper, "aa bb"));
+    pages.push((
+        "{{ 1 | ctx }} {% set who = 'b' %}{{ 1 | ctx }}",
+        "undefined b",
+    ));
+    pages.push((
+        "{{ 1 | same }} {% set a = 1 %}{{ 1 | same }}",
+        "falsetrue truetrue",
+    ));
+    keeps(&pages);
+}
+
+/// A filter that reads a kept `ctx` says nothing of it in its own source.
+#[test]
+fn a_kept_ctx_has_the_variables_in_a_filter_that_does_not_name_it() {
+    keeps(&[
+        (
+            "{% set who = 'a' %}{{ 1 | init }}{{ 1 | reads }} {% set who = 'b' %}{% set zed = 1 %}{{ 1 | reads }}",
+            "afalsefalse btruetrue",
+        ),
+        (
+            "{% set who = 'a' %}{{ 1 | init }}{{ 1 | asks }} {% set who = 'b' %}{{ 1 | asks }}",
+            "aa bb",
+        ),
+    ]);
+}
+
+/// A list the template made and changes later changes where a filter keeps it, too.
+#[test]
+fn a_kept_list_follows_what_the_template_does_to_it() {
+    keeps(&[
+        (
+            "{% set a = [1] %}{{ a | first }} {% set x = a.push(2) %}{{ a | first }}",
+            "[1] [1,2]",
+        ),
+        (
+            "{% set a = [1] %}{{ 1 | second(a) }} {% set x = a.push(2) %}{{ 1 | second }} {% set x = a.reverse() %}{{ 1 | second }} {% set x = a.shift() %}{{ 1 | second }} {% set x = a.unshift(8, 9) %}{{ 1 | second }} {% set x = a.pop() %}{{ 1 | second }}",
+            "[1] [1,2] [2,1] [1] [8,9,1] [8,9]",
+        ),
+        (
+            "{% set o = { l: [1], m: { n: [5] } } %}{{ o | first | safe }} {% set x = o.l.push(2) %}{% set y = o.m.n.push(6) %}{{ 1 | first | safe }}",
+            r#"{"l":[1],"m":{"n":[5]}} {"l":[1,2],"m":{"n":[5,6]}}"#,
+        ),
+        (
+            "{% set a = [1] %}{% set o = [a, a] %}{{ o | first }} {% set x = a.push(2) %}{{ o | first }} {% set y = o.push(a) %}{% set x = a.push(3) %}{{ 1 | first }}",
+            "[[1],[1]] [[1,2],[1,2]] [[1,2,3],[1,2,3],[1,2,3]]",
+        ),
+        // A list put into a kept one is followed from then on.
+        (
+            "{% set a = [] %}{% set b = [7] %}{{ a | first }} {% set x = a.push(b) %}{{ 1 | first }} {% set y = b.push(8) %}{{ 1 | first }}",
+            "[] [[7]] [[7,8]]",
+        ),
+        (
+            "{% set a = [1] %}{{ a | inside }} {% set x = a.push(3) %}{{ a | inside }}",
+            "2 2+6",
+        ),
+        (
+            "{% set a = [1] %}{{ 1 | fromCtx }} {% set x = a.push(2) %}{{ 1 | fromCtx }} {% set x = a.push(3) %}{{ 1 | size }}",
+            "[1] [1,2] 3",
+        ),
+        (
+            "{% set a = [1] %}{{ a | both }} {% set x = a.push(2) %}{{ a | both }}",
+            "true,true,1 true,true,2",
+        ),
+        (
+            "{% set a = [1] %}{{ a | isLast }} {{ a | isLast }} {% set x = a.push(2) %}{{ a | isLast }} {{ [1] | isLast }}",
+            "false true true false",
+        ),
+        (
+            "{% set a = [1] %}{{ a | gives }} {% set x = a.push(3) %}{{ a | gives }} {{ 1 | gives | join('-') }}",
+            "1 1,3 1-3",
+        ),
+        (
+            "{% macro m(l) %}{{ l | first }}{% endmacro %}{% set a = [1] %}{{ m(a) }} {% set x = a.push(2) %}{{ m([3]) }}",
+            "[1] [1,2]",
+        ),
+        (
+            "{% set a = [1] %}{% set who = 'a' %}{{ a | later }} {% set who = 'b' %}{% set x = a.push(2) %}{{ a | later }}",
+            "1a 2b",
+        ),
+        // Another list under the same name, and a list that isn't kept.
+        (
+            "{% set a = [1] %}{{ a | first }} {% set a = [1, 2] %}{{ a | first }}",
+            "[1] [1]",
+        ),
+        (
+            "{% set a = [1] %}{{ a | counts }} {% set x = a.push(2) %}{{ a | counts }}",
+            "1:1 2:2",
+        ),
+    ]);
+}
