@@ -255,6 +255,9 @@ pub struct LostWrite {
     pub in_data: bool,
     pub key: String,
     pub inside: Inside,
+    /// Only one of several pages has it, and it isn't known whether this one does: then its names
+    /// aren't known either.
+    pub unsure: bool,
 }
 
 /// What a [`LostWrite`] leaves unknown of the key's value.

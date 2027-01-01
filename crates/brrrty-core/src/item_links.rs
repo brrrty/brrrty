@@ -134,6 +134,9 @@ pub(crate) struct OldItem {
     /// Keys its data lacks besides, and keys the item itself lacks: what a failed callback wrote.
     pub lost_data: Vec<String>,
     pub lost_own: Vec<String>,
+    /// Why the item can't be listed from now on ([`traps::unordered`]). One that couldn't be before
+    /// still can't.
+    pub unlisted: Option<String>,
 }
 
 /// `keys` and `lost`, or `None` when there are none.
@@ -408,6 +411,10 @@ impl Remade {
         if let Some(keys) = lacks {
             traps::withhold(traps::object_id(&item), keys);
             self.lacking.0.push(item.clone());
+        }
+        match &old.unlisted {
+            Some(why) => self.seen.unlisted.add(&item, why, false),
+            None => self.seen.unlisted.carry(now, &item),
         }
         let item = Value::Object(item);
         self.replace(&old.versions, &item, &data);

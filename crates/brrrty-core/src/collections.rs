@@ -755,7 +755,7 @@ impl UnlistedObjects {
     }
 
     /// `new`, made from `old`, can't be listed where `old` can't.
-    fn carry(&mut self, old: &IndexMap<String, Value>, new: &Arc<IndexMap<String, Value>>) {
+    pub fn carry(&mut self, old: &IndexMap<String, Value>, new: &Arc<IndexMap<String, Value>>) {
         if let Some(why) = brrrty_js::traps::unordered_reason(old) {
             let partial = brrrty_js::traps::partial_reason(old).is_some();
             self.add(new, &why, partial);
@@ -1442,12 +1442,17 @@ pub(crate) struct Written {
     /// failed: they are left out, so that what reads one is refused.
     pub lost_own: BTreeMap<String, String>,
     pub lost_data: BTreeMap<String, String>,
+    /// Why the names the item has aren't known ([`brrrty_js::functions::LostWrite::unsure`]).
+    pub unlisted: Option<String>,
 }
 
 /// Whether Brrrty reads inside the value of `key` itself, so that it can't lack a part of it.
 fn reads_inside(key: &str) -> bool {
     key == "pagination" || key.starts_with("eleventy")
 }
+
+/// In why a key is lost, when its callback didn't fail.
+pub(crate) const SETS_PAGES: &str = "sets other pages on the first page 11ty adds";
 
 /// Whether a lost write to `key`, of an item or (`in_data`) of its data, leaves it as it was.
 pub(crate) fn keeps_lost(in_data: bool, key: &str) -> bool {
@@ -1543,6 +1548,11 @@ impl ItemWrites {
             }
             note(&w.key, why);
             let written = self.pages.entry(w.page).or_default();
+            if w.unsure && !w.in_data {
+                written.unlisted.get_or_insert_with(|| {
+                    format!("reads the names of a page's own properties, and {why}")
+                });
+            }
             if w.in_data {
                 written.data.shift_remove(&w.key);
                 written.lost_data.insert(w.key, why.to_string());
@@ -1626,6 +1636,7 @@ impl ItemWrites {
                 output_path: written.and_then(|w| w.output_path.clone()),
                 own: written.map(|w| w.own.clone()).unwrap_or_default(),
                 lacks: None,
+                unlisted: written.and_then(|w| w.unlisted.clone()),
                 lost_data: written
                     .map(|w| w.lost_data.keys().cloned().collect())
                     .unwrap_or_default(),
@@ -1774,6 +1785,9 @@ pub(crate) struct Built {
     /// Those of `broken` whose callback did nothing but fail to give its list
     /// ([`CollectionFailure::OnlyTheList`]).
     pub only_the_list: BTreeSet<String>,
+    /// The collections that can't be listed ([`crate::options::Unlisted`]), and so not paginated, each
+    /// with why.
+    pub unlisted: BTreeMap<String, String>,
     /// The lists of those of `only_the_list` whose lists are known.
     pub in_orders: BTreeMap<String, crate::any_order::Lists>,
     /// The collections whose result was taken, and follows the order after all: that shows only here,
@@ -2027,6 +2041,7 @@ pub(crate) fn build(
     let mut poisoned: BTreeMap<String, String> = BTreeMap::new();
     let mut refused: Vec<(usize, String)> = Vec::new();
     let mut broken: BTreeMap<String, Problem> = BTreeMap::new();
+    let mut unlisted: BTreeMap<String, String> = BTreeMap::new();
     let mut only_the_list: BTreeSet<String> = BTreeSet::new();
     let mut in_orders: BTreeMap<String, ListInOrders> = BTreeMap::new();
     // The pages 11ty has added that Brrrty can't date.
@@ -2081,6 +2096,7 @@ pub(crate) fn build(
             // the replay check.
             let _calls = brrrty_js::functions::UnitGuard::resume(&calls);
             only_the_list.remove(&key);
+            unlisted.remove(&key);
             in_orders.remove(&key);
             match (name.run)(&input) {
                 Ok(out) => {
@@ -2107,6 +2123,7 @@ pub(crate) fn build(
                             in_data: w.in_data,
                             key: w.key.clone(),
                             inside: Inside::Whole,
+                            unsure: false,
                         })
                         .collect();
                     if let Err((k, page)) = writes.apply(&added, out.writes) {
@@ -2122,8 +2139,16 @@ pub(crate) fn build(
                         continue;
                     }
                     broken.remove(&key);
-                    if let Some(unlisted) = out.unlisted {
-                        writes.remade.unlisted(&out.value, unlisted);
+                    if let Some(u) = out.unlisted {
+                        unlisted.insert(key.clone(), u.why.clone());
+                        writes.remade.unlisted(&out.value, u);
+                    }
+                    if !out.lost.is_empty() {
+                        let why = format!(
+                            "collection `{key}` {SETS_PAGES}, and Brrrty doesn't follow a page set on a page"
+                        );
+                        writes.lose(&added, out.lost, &why, &mut note_lost);
+                        writes.resend(&mut added);
                     }
                     data.insert(key, out.value);
                 }
@@ -2221,7 +2246,9 @@ pub(crate) fn build(
                     if n == "[keys]" {
                         !poisoned.is_empty() || !broken.is_empty()
                     } else {
-                        poisoned.contains_key(n) || broken.contains_key(n)
+                        poisoned.contains_key(n)
+                            || broken.contains_key(n)
+                            || unlisted.contains_key(n)
                     }
                 };
                 blocked_by(&t, blocked, &config_set)
@@ -2384,6 +2411,7 @@ pub(crate) fn build(
         refused,
         broken,
         only_the_list,
+        unlisted,
         in_orders,
         follow_order,
     }

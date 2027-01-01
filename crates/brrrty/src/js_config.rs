@@ -1954,6 +1954,8 @@ fn js_collection(
             && get(&out.value, "brrrty:by-url").is_some()
         {
             result = map_by_url(&of, input).ok_or_else(|| {
+                let every: Vec<usize> = (0..input.pages.len()).collect();
+                note_lost_writes(set_by_url(input, &every));
                 CollectionFailure::Failed(Problem::error(
                     codes::CONFIG_ERROR,
                     format!(
@@ -2058,6 +2060,7 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
             })
             .collect(),
         tried: false,
+        lost: Vec::new(),
         writes: writes
             .iter()
             .filter_map(|w| {
@@ -2081,6 +2084,38 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
             .collect(),
         unlisted: None,
     }
+}
+
+/// The name `map[page.url]` sets.
+fn url_key(page: &brrrty_core::CollectionPage) -> String {
+    match get(&page.item, "url") {
+        Some(url) => url.to_js_string(),
+        None => "undefined".to_string(),
+    }
+}
+
+/// What [`map_by_url`]'s callback writes: every other page's url, on each of `firsts`, as any of them
+/// may be the first page. Kept with what every other callback writes, so that no reader of those
+/// pages misses it.
+fn set_by_url(
+    input: &brrrty_core::CollectionInput,
+    firsts: &[usize],
+) -> Vec<brrrty_js::functions::LostWrite> {
+    let mut pages: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, page) in input.pages.iter().enumerate() {
+        pages.entry(url_key(page)).or_default().push(i);
+    }
+    let on = |&page: &usize| {
+        let others = pages.iter().filter(move |(_, of)| **of != [page]);
+        others.map(move |(url, _)| brrrty_js::functions::LostWrite {
+            page,
+            in_data: false,
+            key: url.clone(),
+            inside: brrrty_js::functions::Inside::Whole,
+            unsure: firsts.len() > 1,
+        })
+    };
+    firsts.iter().flat_map(on).collect()
 }
 
 /// The map `api.getAll().reduce((map, page) => { map[page.url] = page; return map; })` makes:
@@ -2112,14 +2147,10 @@ fn map_by_url(
             "reads {what} of `collections.{name}`, which is the first page 11ty adds with the others set on it by url: that follows which page is first"
         )
     };
-    let url_of = |i: usize| match get(&input.pages[i].item, "url") {
-        Some(url) => url.to_js_string(),
-        None => "undefined".to_string(),
-    };
     let mut map = indexmap::IndexMap::new();
     let mut urls: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for &i in &every {
-        urls.entry(url_of(i)).or_default().push(i);
+        urls.entry(url_key(&input.pages[i])).or_default().push(i);
     }
     for (url, pages) in urls {
         // The first page isn't set on itself, and of pages with one url the last is kept.
@@ -2150,6 +2181,7 @@ fn map_by_url(
         value: Value::Object(Arc::new(map)),
         sorted: Vec::new(),
         writes: Vec::new(),
+        lost: set_by_url(input, &firsts.iter().copied().collect::<Vec<_>>()),
         tried: false,
         unlisted: Some(brrrty_core::Unlisted {
             why: follows("the names"),

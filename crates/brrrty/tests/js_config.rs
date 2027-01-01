@@ -14102,7 +14102,14 @@ fn js_collection_map_of_pages_by_url_is_on_the_first_page() {
         (config(""), paged(""), None),
         (config(""), paged("  resolve: values\n"), None),
         (counts("getAll()"), out("", later), Some("3,0,0,0")),
-        (counts("getAllSorted()"), out("", later), None),
+        (counts("getAllSorted()"), out("", later), Some("0,3,0,0")),
+        (
+            config(
+                "  c.addFilter('names', (l) => l.map((p) => Object.keys(p).filter((k) => k[0] === '/').length).join());",
+            ),
+            out("", "{{ collections.all | names }}"),
+            Some("0,3,0,0"),
+        ),
         (config(""), out("", through), None),
     ];
     for (config, page, expected) in &cases {
@@ -14123,10 +14130,6 @@ fn js_collection_map_of_pages_by_url_is_on_the_first_page() {
             let (t, o) = build_with(&files, &[]);
             let said = text(&o);
             let site = t.path().join("_site");
-            println!(
-                "{js} {page}\n=> {:?}\n{said}",
-                fs::read_to_string(site.join("o.txt"))
-            );
             if let (Some(expected), false) = (expected, js) {
                 assert!(o.status.success(), "{page}: {said}");
                 let got = fs::read_to_string(site.join("o.txt")).unwrap();
@@ -14134,7 +14137,8 @@ fn js_collection_map_of_pages_by_url_is_on_the_first_page() {
                 continue;
             }
             assert!(!o.status.success(), "{js} {page}: {said}");
-            assert!(said.contains("byUrl"), "{js} {page}: {said}");
+            let named = said.contains("byUrl") || said.contains("collections.later");
+            assert!(named, "{js} {page}: {said}");
             for name in ["o.txt", "o0.txt", "o1.txt"] {
                 assert!(!site.join(name).exists(), "{js} {page}: {said}");
             }

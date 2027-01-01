@@ -1515,6 +1515,7 @@ impl StoppedCallbacks {
                 in_data: *in_data,
                 key: (*key).clone(),
                 inside: names.clone().map_or(Inside::Whole, Inside::Anywhere),
+                unsure: false,
             })
         };
         (0..pages).flat_map(on).collect()
@@ -1573,6 +1574,8 @@ pub struct CollectionOutput {
     /// What it wrote onto the pages it was given. 11ty hands it the live
     /// pages, so the page is written with these.
     pub writes: Vec<ItemWrite>,
+    /// What it also wrote there, or may have: Brrrty refuses what reads it.
+    pub lost: Vec<brrrty_js::functions::LostWrite>,
     /// The callback asked for an order that isn't known, and this is its result in all of
     /// [`CollectionInput::other_orders`] or [`CollectionInput::orders_of_some`].
     pub tried: bool,
@@ -1608,6 +1611,7 @@ impl From<brrrty_js::Value> for CollectionOutput {
             value,
             sorted: Vec::new(),
             writes: Vec::new(),
+            lost: Vec::new(),
             tried: false,
             unlisted: None,
         }
