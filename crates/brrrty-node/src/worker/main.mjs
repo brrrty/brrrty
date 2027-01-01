@@ -7419,6 +7419,11 @@ const WALK_SHARE = 0.2;
 const WALK_BUDGET = 500;
 const LONG_WALK_SHARE = 0.02;
 const FIRST_CALLS = 10;
+// The same where the build leaves the order check out (`configChecked`): the last build that ran it
+// walked after more of these functions' calls, and passed. One that finds a change runs again with
+// the check, and walks as often as ever.
+const CHECKED_WALK_BUDGET = 100;
+const CHECKED_FIRST_CALLS = 1;
 // How many calls each function has had, up to `FIRST_CALLS`, by the function itself, the template, or
 // the custom extension's name.
 const callsOf = new Map();
@@ -7477,7 +7482,8 @@ function checkSafeString(labelOf) {
 // its function.
 function walkIsDue(since, early) {
   if (walkMs > WALK_SHARE * since) return false;
-  return early || walkMs <= Math.max(WALK_BUDGET, LONG_WALK_SHARE * since);
+  const budget = configChecked === null ? WALK_BUDGET : CHECKED_WALK_BUDGET;
+  return early || walkMs <= Math.max(budget, LONG_WALK_SHARE * since);
 }
 
 // After a call from a page: whether it changed what the data files gave.
@@ -7515,7 +7521,8 @@ function checkAfterCall(labelOf, key) {
   }
   const had = key === undefined ? 0 : (callsOf.get(key) ?? 0);
   if (key !== undefined && had < FIRST_CALLS) callsOf.set(key, had + 1);
-  if (!complete && !walkIsDue(now - callsSince, had < FIRST_CALLS)) return;
+  const first = configChecked === null ? FIRST_CALLS : CHECKED_FIRST_CALLS;
+  if (!complete && !walkIsDue(now - callsSince, had < first)) return;
   walkData(complete);
 }
 

@@ -2408,7 +2408,8 @@ fn a_build_after_an_edit_finds_a_change_that_is_taken_back() {
         "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}\n",
     );
     let (ok, edit) = walked_build(&s);
-    assert!(!ok, "{edit}");
+    // It ran again with the check.
+    assert!(!ok && !edit.contains(SKIPPED), "{edit}");
     assert!(
         edit.contains("changes the data src/_data/d.js gives"),
         "{edit}"
@@ -2436,7 +2437,8 @@ fn a_build_after_an_edit_finds_a_change_that_stays() {
         "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.f(1000) }}\n",
     );
     let (ok, edit) = walked_build(&s);
-    assert!(!ok, "{edit}");
+    // It ran again with the check.
+    assert!(!ok && !edit.contains(SKIPPED), "{edit}");
     assert!(
         edit.contains("changes the data src/_data/d.js gives"),
         "{edit}"
