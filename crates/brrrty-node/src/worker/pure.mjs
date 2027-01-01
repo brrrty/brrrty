@@ -9,6 +9,8 @@
 // - a table: an object of plain values from around it that nothing changes, only to read a member;
 // - a regex from around it that keeps nothing between two uses, only for `R.test(...)`;
 // - Nunjucks's `SafeString`, by whatever name it has around it, only for `new`;
+// - Luxon's `DateTime`, only to call its methods and read its formats. One that gives the time now shows
+//   at the call (see `mayReadClock`);
 // - its own name, only to call itself;
 // - a built-in below, only in the forms listed there.
 // A table, a helper, its own name and a built-in are the same object in every call, so any other use of them (a member of its own
@@ -51,6 +53,9 @@ const DATE_MEMBERS = ["UTC", "parse"];
 // Without a date these give the time it is now.
 const FORMATS_A_DATE = new Set(["format", "formatToParts"]);
 
+// Luxon's own, which give a new object. A `Date` has no such method (`isPatched` sees one it was given).
+const LUXON_SETS = new Set(["setZone", "setLocale"]);
+
 // Functions Brrrty itself put in a built-in's place, which do what the built-in does.
 const ownBuiltIns = new WeakSet();
 const isBuiltIn = (f) => ownBuiltIns.has(f) || isNative(f);
@@ -61,6 +66,8 @@ const isBuiltIn = (f) => ownBuiltIns.has(f) || isNative(f);
 // Then a change of the zone stops the build (see `checkTimeZone` in main.mjs).
 let startTimeZone = process.env.TZ;
 let timeZoneCounts = false;
+// The same for Luxon's settings and classes (see `checkLuxon`).
+let luxonCounts = false;
 
 // The methods a built-in may be handed to by name: `list.map(String)`, `list.filter(Boolean)`.
 const CALLBACK_METHODS = new Set(["map", "filter", "some", "every", "find", "findIndex", "flatMap"]);
@@ -517,7 +524,10 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
   let bodyStart;
   const first = tokens[0];
-  if (first.t === "id" && first.v === "function") {
+  // `name(text) { ... }`, as an object's function is often written: a function without a name of its
+  // own inside. (A getter's text has another word before the name, and an async one's too.)
+  const isMethod = member === undefined && !group.callback && first.t === "id" && first.v !== "function" && tokens[1]?.t === "p" && tokens[1].v === "(" && tokens[pureClose(tokens, 1) + 1]?.v === "{";
+  if (first.t === "id" && (first.v === "function" || isMethod)) {
     let k = 1;
     if (tokens[k] && tokens[k].v === "*") return false;
     const nameAt = tokens[k] && tokens[k].t === "id" ? k++ : -1;
@@ -544,7 +554,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     for (const nm of names) declare(nm, 0, end);
     bodyStart = close + 2;
   } else {
-    // A method, a class, `async`: not followed.
+    // A class, a getter, `async`: not followed.
     return false;
   }
   // Declarations in the body: arrow parameters, inner functions, `const`/`let`/`var`, `catch`.
@@ -678,7 +688,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   group.argumentAt = (name) => {
     if (decls.filter((d) => d.name === name).length !== 1 || unplaced.has(name) || reassigned.has(name)) return -1;
     let open = 0;
-    if (first.v === "function") while (tokens[open].v !== "(") open++;
+    if (first.v === "function" || isMethod) while (tokens[open].v !== "(") open++;
     else if (first.v !== "(") return first.v === name ? 0 : -1;
     const close = pureClose(tokens, open);
     for (let k = open + 1, at = 0, depth = 0; k < close; k++) {
@@ -881,7 +891,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     namesDate: decls.some((d) => d.name === "Date"),
     // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
     formatsAnything: members.some((k) => FORMATS_A_DATE.has(tokens[k].v) && !givenDate(k)),
-    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v)),
+    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v) && !LUXON_SETS.has(tokens[k].v)),
     changesAnything: outer !== undefined && members.some((k) => !harmlessMember(tokens, k, isMade)),
   };
   for (const [what, does] of Object.entries(here)) group[what] ||= does;
@@ -943,6 +953,9 @@ const dateSafe = new WeakSet();
 // The functions of `pureCache` that change nothing in a list or an object they are given either. The
 // proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
 const readsOnly = new WeakSet();
+
+// The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
+const mayReadClock = new WeakSet();
 
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
@@ -1015,9 +1028,22 @@ function isPureFunction(fn, prove = false) {
           known = false;
           break;
         }
+        if (helpers.usesLuxon === true) {
+          // What it makes of a date is in the process's time zone.
+          if (process.env.TZ !== startTimeZone) {
+            known = false;
+            break;
+          }
+          group.usesZone = true;
+          group.usesLuxon = true;
+        }
         for (const helper of helpers) all.add(helper);
       }
       if (known && prove) provenLate.add(fn);
+      if (known && group.usesLuxon) {
+        mayReadClock.add(fn);
+        luxonCounts = true;
+      }
       if (known && keeps.length > 0) {
         // The proof is for plain arguments alone, and those of its own calls: no `Date`, no list.
         watchesKept(fn, keeps);
@@ -1034,6 +1060,35 @@ function isPureFunction(fn, prove = false) {
     pureCache.set(fn, known);
   }
   return known;
+}
+
+// `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.
+const ONLY_JSON = /^(?:(?:function (?:[\w$]+ )?\( ([\w$]+) \)|(?:\( ([\w$]+) \)|([\w$]+)) =>) \{ return JSON \. stringify \( ([\w$]+) \) (?:; )?\}|(?:\( ([\w$]+) \)|([\w$]+)) => JSON \. stringify \( ([\w$]+) \)) $/;
+
+// Whether Brrrty answers calls of such a function itself, so that `JSON.stringify` has to stay what it is.
+let jsonCounts = false;
+// (Looked up so that no getter of the site's runs.)
+const jsonReplaced = () => reflectOwnDescriptor(globalThis, "JSON")?.value !== globalJson || reflectOwnDescriptor(globalJson, "stringify")?.value !== JSON.stringify;
+
+// Whether a name a function uses is the global object's (`meansGlobal` of outer.mjs, which main.mjs puts
+// here).
+let isGlobalTo = (_fn, _name) => false;
+
+// Whether all `fn` does is give `JSON.stringify` of its first argument, JavaScript's own. Found out
+// without calling it: where `JSON` is one of the site's, a call more than 11ty makes may change what the
+// next ones give.
+function onlyGivesJson(fn) {
+  if (isPureFunction(fn) !== true || jsonReplaced()) return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null || tokens.some((t) => t.t === "x")) return false;
+  // (A `return` with nothing after it on its line gives `undefined`.)
+  if (tokens.some((t, k) => t.nl && tokens[k - 1]?.v === "return")) return false;
+  const m = ONLY_JSON.exec(tokens.map((t) => `${t.v} `).join(""));
+  if (m === null) return false;
+  const param = m[1] ?? m[2] ?? m[3] ?? m[5] ?? m[6];
+  if (param !== (m[4] ?? m[7]) || param === "JSON" || !isGlobalTo(fn, "JSON")) return false;
+  jsonCounts = true;
+  return true;
 }
 
 // Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.

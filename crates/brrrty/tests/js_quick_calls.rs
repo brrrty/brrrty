@@ -939,3 +939,260 @@ fn a_transform_that_gives_half_a_character_is_answered_as_before() {
     });
     assert_eq!(said[0], said[1]);
 }
+
+/// How many calls of functions went to Node, all functions together.
+fn calls_made(all: &str) -> u64 {
+    all.lines()
+        .filter_map(|l| l.split_once("function #")?.1.split_once(": "))
+        .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<u64>().ok())
+        .sum()
+}
+
+/// Brrrty writes what such a filter gives of a text or a number by itself, so a new value takes no
+/// trip to Node (#1787).
+#[test]
+fn a_filter_that_only_gives_json_stringify_doesnt_go_to_node_for_each_text() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("json", (v) => {
+    return JSON.stringify(v);
+  });
+  return { dir: { input: "src" }, markdownTemplateEngine: "njk" };
+};
+"#;
+    let pages: Vec<(String, String)> = (1..=1500)
+        .map(|n| {
+            (
+                format!("src/p{n}.md"),
+                format!("---\ntitle: \"Page {n}\"\nn: {n}\n---\n{{{{ title | json | safe }}}} {{{{ page.url | json | safe }}}} {{{{ page.inputPath | json | safe }}}} {{{{ n | json | safe }}}}\n"),
+            )
+        })
+        .collect();
+    let pages: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(config, &pages);
+    for args in [&["build"][..], &["build", "--no-order-check"]] {
+        let (o, all) = run(t.path(), args);
+        assert!(o.status.success(), "{all}");
+        let made = calls_made(&all);
+        assert!(made < 10, "{made} calls went to Node:\n{all}");
+        for n in [1, 2, 1500] {
+            assert_eq!(
+                page(t.path(), &format!("p{n}")),
+                format!(
+                    "<p>&quot;Page {n}&quot; &quot;/p{n}/&quot; &quot;./src/p{n}.md&quot; {n}</p>\n"
+                )
+            );
+        }
+    }
+}
+
+/// Values a page can hold, as JavaScript: all that `JSON.stringify` writes in a way of its own.
+const JSON_VALUES: &str = r#"[
+  "", "plain", "a \"quoted\" \\ back/slash </script> & <b>", "\b\f\n\r\t\v\0\u0001\u001f\u007f\u0080", "\u2028\u2029\ufeff\uffff",
+  "h\u00e9 \u{1f600} e\u0301", "__proto__", "1", 0, -0, 1, -1.5, 0.1, 1e21, 1e-7, 123456789012345680000, 5e-324, 1.7976931348623157e308,
+  9007199254740993, NaN, Infinity, -Infinity, true, false, null, undefined, [], [1, "a", null], {}, { a: 1, b: [NaN] }, new Date(0),
+]"#;
+
+/// A page that puts each value through the filters `a` and `b`, which are to give the same.
+const BOTH: &str = "{% for v in values %}{{ v | a | safe }}\n{% endfor %}=\n{% for v in values %}{{ v | b | safe }}\n{% endfor %}=\n{{ missing | a | safe }}=\n{{ missing | b | safe }}";
+
+/// `b` counts its calls, so it isn't proven and each goes to Node.
+fn both(before: &str, a: &str) -> tempfile::TempDir {
+    let config = format!(
+        "{before}\nlet calls = 0;\nmodule.exports = (c) => {{\n  c.addGlobalData(\"values\", () => ({JSON_VALUES}));\n  c.addFilter(\"a\", {a});\n  c.addFilter(\"b\", (v) => {{ calls++; return JSON.stringify(v); }});\n}};\n"
+    );
+    site(&config, &[("x.njk", BOTH)])
+}
+
+fn halves(dir: &Path) -> [String; 4] {
+    let text = page(dir, "x");
+    let parts: Vec<String> = text.split("=\n").map(str::to_string).collect();
+    parts.try_into().unwrap_or_else(|p| panic!("{p:?}"))
+}
+
+#[test]
+fn what_brrrty_writes_for_a_json_filter_is_what_node_writes() {
+    if !has_node() {
+        return;
+    }
+    // `JSON.stringify` asks only objects for a `toJSON`, not a text or a number.
+    let to_json = "for (const C of [String, Number, Boolean]) Object.defineProperty(C.prototype, \"toJSON\", { value: () => \"mine\", configurable: true });";
+    for before in ["", to_json] {
+        for a in [
+            "(v) => { return JSON.stringify(v); }",
+            "v => JSON.stringify(v)",
+            "function json(v) { return JSON.stringify(v) }",
+        ] {
+            let t = both(before, a);
+            let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+            assert!(o.status.success(), "{before} {a}\n{all}");
+            let [a1, b1, a2, b2] = halves(t.path());
+            assert_eq!(a1, b1, "{before} {a}");
+            assert_eq!(a2, b2, "{before} {a}");
+            assert!(a1.contains("\n\"plain\"\n"), "{a1}");
+        }
+    }
+}
+
+/// Filters whose text looks like it, but that don't give JavaScript's own `JSON.stringify`.
+#[test]
+fn a_json_stringify_of_the_sites_own_is_still_called() {
+    if !has_node() {
+        return;
+    }
+    let replaced =
+        "const own = JSON.stringify; JSON.stringify = (v) => \"mine\" + own.call(JSON, v);";
+    let native = "JSON.stringify = String;";
+    let shadowed = "const own = globalThis.JSON; const JSON = { stringify: (v) => \"mine\" + own.stringify(v) };";
+    for (before, plain) in [
+        (replaced, "mine\"plain\""),
+        (native, "plain"),
+        (shadowed, "mine\"plain\""),
+    ] {
+        let t = both(before, "(v) => { return JSON.stringify(v); }");
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{before}\n{all}");
+        let [a1, b1, a2, b2] = halves(t.path());
+        assert_eq!(a1, b1, "{before}");
+        assert_eq!(a2, b2, "{before}");
+        assert!(a1.contains(&format!("\n{plain}\n")), "{before}\n{a1}");
+    }
+}
+
+/// Brrrty must find out which `JSON` a filter means without running the site's code: one of its own
+/// that counts its calls would then be a call ahead of 11ty's.
+#[test]
+fn a_json_of_the_sites_own_is_called_once_for_each_use() {
+    if !has_node() {
+        return;
+    }
+    let counts = "{ stringify: (v) => v + \":\" + n++ }";
+    let (common, module) = ("module.exports = (c) => {", "export default (c) => {");
+    let filter = "c.addFilter(\"json\", (v) => JSON.stringify(v));";
+    let commonjs = [
+        // Around the whole file, in the function around the filter, and in a block of it.
+        format!("let n = 0;\nconst JSON = {counts};\n{common} {filter} }};"),
+        format!("let n = 0;\n{common} const JSON = {counts}; {filter} }};"),
+        format!("let n = 0;\n{common} {{ let JSON = {counts}; {filter} }} }};"),
+        // As a parameter, and as a member of an object that `with` looks names up in.
+        format!("let n = 0;\n{common} ((JSON) => {{ {filter} }})({counts}); }};"),
+        format!(
+            "let n = 0;\n{common} with (Object.create({{ JSON: {counts} }})) {{ {filter} }} }};"
+        ),
+        // Given its value only after the filter is made, and declared by an `eval`.
+        format!("let n = 0;\n{common} {filter} var JSON = {counts}; }};"),
+        format!(
+            "let n = 0;\nmodule.exports = function (c) {{ eval('var JSON = {counts}'); {filter} }};"
+        ),
+        // In place of JavaScript's own.
+        format!("let n = 0;\nglobalThis.JSON = {{ ...JSON, ...{counts} }};\n{common} {filter} }};"),
+        // That of another global object.
+        format!(
+            "let n = 0;\nconst other = require(\"node:vm\").createContext({{}});\nother.JSON = {counts};\n{common} c.addFilter(\"json\", require(\"node:vm\").runInContext(\"(v) => JSON.stringify(v)\", other)); }};"
+        ),
+    ];
+    let modules = [
+        format!("let n = 0;\nconst JSON = {counts};\n{module} {filter} }};"),
+        format!("import {{ JSON }} from \"./own.js\";\n{module} {filter} }};"),
+    ];
+    let own = format!("let n = 0;\nexport const JSON = {counts};\n");
+    let x = ("src/x.njk", "{{ 'a' | json }} {{ 'b' | json }}");
+    let input = "{ dir: { input: \"src\" } }";
+    for (config, kind) in
+        (commonjs.iter().map(|c| (c, "commonjs"))).chain(modules.iter().map(|c| (c, "module")))
+    {
+        let config = config
+            .strip_suffix(" };")
+            .map(|c| format!("{c} return {input}; }};\n"))
+            .unwrap();
+        let package = format!("{{ \"type\": \"{kind}\" }}");
+        let mut files = vec![x, ("package.json", package.as_str())];
+        if kind == "module" {
+            files.push(("own.js", &own));
+        }
+        let t = site(&config, &files);
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{config}\n{all}");
+        assert_eq!(page(t.path(), "x"), "a:0 b:1", "{config}");
+    }
+}
+
+/// The names a file has around such a filter don't make it one to call, as long as none is `JSON`.
+#[test]
+fn a_json_filter_with_other_names_around_it_doesnt_go_to_node() {
+    if !has_node() {
+        return;
+    }
+    let body = "{ const mine = c; const other = () => [n, mine]; c.addGlobalData(\"other\", () => other().length); c.addFilter(\"json\", (v) => JSON.stringify(v)); }";
+    for (config, kind) in [
+        (
+            format!("let n = 0;\nmodule.exports = (c) => {body};\n"),
+            "commonjs",
+        ),
+        (
+            format!(
+                "import {{ sep }} from \"node:path\";\nexport let n = sep;\nexport default function (c) {body}\n"
+            ),
+            "module",
+        ),
+    ] {
+        let package = format!("{{ \"type\": \"{kind}\" }}");
+        let x = "{% for i in range(50) %}{{ i | json }}{% endfor %}";
+        let t = site(&config, &[("package.json", &package), ("x.njk", x)]);
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{config}\n{all}");
+        let made = calls_made(&all);
+        assert!(made < 10, "{config}\n{made} calls went to Node:\n{all}");
+        let wrote: String = (0..50).map(|n| n.to_string()).collect();
+        assert_eq!(page(t.path(), "x"), wrote);
+    }
+}
+
+/// Two whose text has the same words as one that gives the JSON of its argument.
+#[test]
+fn a_filter_that_only_looks_like_json_stringify_is_still_called() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("nothing", (v) => { return
+    JSON.stringify(v); });
+  c.addFilter("its_own", (JSON) => JSON.stringify(JSON));
+};
+"#;
+    let t = site(config, &[("x.njk", "[{{ 'a' | nothing }}]")]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(page(t.path(), "x"), "[]");
+    let t = site(config, &[("x.njk", "[{{ 'a' | its_own }}]")]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("JSON.stringify is not a function"), "{all}");
+}
+
+#[test]
+fn a_call_that_replaces_json_stringify_stops_a_build_that_relies_on_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("json", (v) => JSON.stringify(v));
+  c.addFilter("replace_it", (v) => { const own = JSON.stringify; JSON.stringify = (x) => "mine" + own.call(JSON, x); return v; });
+};
+"#;
+    let t = site(
+        config,
+        &[(
+            "x.njk",
+            "{{ 'a' | json | safe }}{{ 'b' | replace_it }}{{ 'c' | json | safe }}",
+        )],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("replaces `JSON.stringify`"), "{all}");
+}

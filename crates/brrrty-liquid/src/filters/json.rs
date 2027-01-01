@@ -1,6 +1,6 @@
 //! `JSON.stringify(value, replacer, space)`.
 
-use brrrty_js::{Value, js_number_to_string};
+use brrrty_js::{Value, js_number_to_string, json_quote};
 
 use crate::lexer::grow;
 
@@ -43,24 +43,6 @@ pub(super) fn stringify(value: &Value, indent: &str, limit: usize) -> Result<Opt
     };
     let wrote = w.write(value, 0)?;
     Ok(wrote.then_some(out))
-}
-
-pub(crate) fn quote(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 fn newline(indent: &str, depth: usize, out: &mut String) {
@@ -127,8 +109,8 @@ impl Writer<'_> {
             Value::Bool(b) => self.out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) if n.is_finite() => self.out.push_str(&js_number_to_string(*n)),
             Value::Number(_) => self.out.push_str("null"),
-            Value::String(s) => quote(s, self.out),
-            Value::Date(d) => quote(&iso(d.time().expect("a valid Date")), self.out),
+            Value::String(s) => json_quote(s, self.out),
+            Value::Date(d) => json_quote(&iso(d.time().expect("a valid Date")), self.out),
             Value::Array(items) => {
                 if items.is_empty() {
                     self.out.push_str("[]");
@@ -160,7 +142,7 @@ impl Writer<'_> {
                         self.out.push(',');
                     }
                     newline(indent, depth + 1, self.out);
-                    quote(k, self.out);
+                    json_quote(k, self.out);
                     self.out.push(':');
                     if !indent.is_empty() {
                         self.out.push(' ');

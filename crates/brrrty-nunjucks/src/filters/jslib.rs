@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use brrrty_js::{Value, js_number_to_string};
+use brrrty_js::{Value, js_number_to_string, json_quote};
 
 use crate::jsops::{self, BinOp, Ops, Prop};
 use crate::render::{R, grow, too_many};
@@ -317,24 +317,6 @@ pub(super) fn json_stringify(v: &Val, space: &Val, ops: Ops) -> R<Option<String>
     } else {
         Ok(None)
     }
-}
-
-pub(super) fn json_quote(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Writes `v` if it has a JSON form. Returns whether it did.

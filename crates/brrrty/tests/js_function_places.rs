@@ -139,3 +139,54 @@ fn a_draft_that_writes_names_the_functions_place() {
     );
     assert!(!out.contains('\u{1}'), "{out}");
 }
+
+/// Two folders' data files, so the order of the names in `collections` changes from build to build
+/// in 11ty, and a filter that lists them.
+const NAMES: [(&str, &str); 5] = [
+    (
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    ),
+    ("src/x/x.11tydata.js", "module.exports = { tags: ['x'] };"),
+    ("src/x/a.md", "x"),
+    ("src/y/y.11tydata.js", "module.exports = { tags: ['y'] };"),
+    ("src/y/b.md", "y"),
+];
+
+const LISTS: &str = "  c.addFilter(\"keys\", (o) => Object.keys(o));";
+
+/// A function that lists the names is refused, and the page renders again in every order. Where
+/// that shows nothing, no one sees the refusal, so no place is looked up (brrrty#1028).
+#[test]
+fn a_names_listing_that_every_order_agrees_on_looks_no_function_up() {
+    if !has_node() {
+        return;
+    }
+    let mut files = NAMES.to_vec();
+    files.push((
+        "src/a.njk",
+        "{% set k = collections | keys %}{{ k | length }}",
+    ));
+    let (built, out, page) = build(LISTS, &files);
+    assert!(built, "{out}");
+    assert_eq!(page, "4");
+    assert!(!out.contains(LOOKED_UP), "{out}");
+}
+
+/// Where the orders differ the page is refused, and the message still says where the function is.
+#[test]
+fn a_names_listing_that_shows_the_order_names_the_functions_place() {
+    if !has_node() {
+        return;
+    }
+    let mut files = NAMES.to_vec();
+    files.push(("src/a.njk", "{{ collections | keys | join(' ') }}"));
+    let (built, out, _) = build(LISTS, &files);
+    assert!(!built, "{out}");
+    assert!(
+        words(&out).contains("the function (eleventy.config.js:2:")
+            || words(&out).contains("(eleventy.config.js:2:"),
+        "{out}"
+    );
+    assert!(!out.contains('\u{1}'), "{out}");
+}

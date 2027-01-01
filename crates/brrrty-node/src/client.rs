@@ -131,6 +131,8 @@ fn base_source() -> &'static str {
 /// Where a refusal's message lacks the place of the function it is about (see `refuserNamed` in the
 /// worker).
 const PLACE_MARK: &str = "\u{1}place\u{1}";
+/// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in the worker).
+const LISTS_NAMES: &str = "lists the names in `collections`";
 
 /// The stack of the thread that parses replies.
 pub(crate) const REPLY_STACK: usize = 32 * 1024 * 1024;
@@ -1512,6 +1514,19 @@ impl Worker {
                     .ok();
             }
         }
+        // What parsing the config's files found, for the next build. The build's own worker
+        // writes it, so it alone is told where.
+        cmd.env_remove("BRRRTY_PARSE_MEMO");
+        if replay.is_none()
+            && let Some(file) =
+                walk_memo::file_of(walk_memo::cache_folder(root, "parse-memo").as_deref(), root)
+        {
+            cmd.env("BRRRTY_PARSE_MEMO", file);
+            cmd.env(
+                "BRRRTY_PARSE_MEMO_STAMP",
+                walk_memo::stamp(node).to_string(),
+            );
+        }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
         live(pid, true);
@@ -2146,6 +2161,7 @@ impl Worker {
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            let timed = clock.is_some();
             if let (Some(nth), Some(drew)) = (req.nth, &clock) {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
@@ -2337,7 +2353,8 @@ impl Worker {
                     frame.head.get("moves").cloned(),
                 )
             });
-            if frame.head.get("unsettled").is_some() {
+            // (A proven function that uses Luxon may give the time now.)
+            if timed || frame.head.get("unsettled").is_some() {
                 brrrty_js::functions::note_unsettled();
             }
             if let Some(h) = frame.head.get("highlighted") {
@@ -3451,9 +3468,12 @@ impl Worker {
             return JsResult::Refused(Refusal {
                 why: match reply.get("refuser").and_then(Json::as_u64) {
                     Some(refuser) => {
-                        // A draft is thrown away, message and all, but not what it wrote.
+                        // A draft is thrown away, message and all, but not what it wrote. So is
+                        // the refusal of a first try that only says to try every order.
                         let wrote = reply.get("wrote").is_some_and(wrote_any);
-                        let shown = wrote || !brrrty_js::traps::is_draft();
+                        let unseen = brrrty_js::traps::is_draft()
+                            || (brrrty_js::traps::is_order_probe() && why.contains(LISTS_NAMES));
+                        let shown = wrote || !unseen;
                         let place = shown.then(|| self.place_of(refuser));
                         why.replace(PLACE_MARK, &place.unwrap_or_default())
                     }
@@ -4723,6 +4743,10 @@ impl JsRuntime for Worker {
             return None;
         };
         matches!(d.value, Value::Array(_)).then_some(d.value)
+    }
+
+    fn only_gives_json(&mut self, f: FnHandle) -> bool {
+        matches!(self.what_read(f, "onlyJson"), Some(Value::Bool(true)))
     }
 
     fn proof_takes_safe_strings(&mut self) -> bool {

@@ -43,6 +43,13 @@ if (process.env.BRRRTY_COMPILE_CACHE) {
   delete process.env.BRRRTY_COMPILE_CACHE;
 }
 
+// Where what parsing the config's files found is kept for the next build, and the Brrrty and Node
+// it is of (see `found`). Out of the environment before any of the site's code runs.
+const memoFile = process.env.BRRRTY_PARSE_MEMO;
+const memoStamp = process.env.BRRRTY_PARSE_MEMO_STAMP;
+delete process.env.BRRRTY_PARSE_MEMO;
+delete process.env.BRRRTY_PARSE_MEMO_STAMP;
+
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
 // serves every request that runs alone, and the worker's own code outside any.
@@ -1474,25 +1481,98 @@ function pathHash(file) {
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+isGlobalTo = meansGlobal;
 nunjucksSafeString = siteSafeString;
 outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
 outputFolder = () => resolvedConfig("directories").output;
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
-// Sloppy CommonJS source as strict, from its syntax tree: the text and what was
-// put in, or null when it must stay as written.
-function strictText(source, ast) {
+// --- What parsing a file found, kept from one build to the next. ---
+//
+// Parsing the config's files is a good part of loading a config with plugins, and they seldom
+// change. Each entry is by the hash of the file's whole text, and has what has been asked of it:
+// - `e`: `strictEdits`, and `c`: whether V8 then compiles it;
+// - `r`: `sureLoads`, and `f`: `sureFunction`.
+const memoFs = {
+  read: fs.readFileSync,
+  write: fs.writeFileSync,
+  rename: fs.renameSync,
+  mkdir: fs.mkdirSync,
+};
+let keptFound = null;
+const usedFound = new Map();
+let foundNew = false;
+
+// The entry of a file with this text, parsed as a module or a script.
+function found(source, module = false) {
+  const key = (module ? "m" : "s") + nodeCrypto.createHash("sha1").update(source).digest("base64");
+  let entry = usedFound.get(key);
+  if (entry !== undefined) return entry;
+  if (keptFound === null) {
+    keptFound = {};
+    try {
+      const kept = JSON.parse(memoFs.read(memoFile, "utf8"));
+      if (kept?.stamp === memoStamp && isObject(kept.files)) keptFound = kept.files;
+    } catch {
+      // None yet, or not one that can be read.
+    }
+  }
+  entry = Object.hasOwn(keptFound, key) && fits(keptFound[key], source) ? keptFound[key] : {};
+  usedFound.set(key, entry);
+  return entry;
+}
+
+// Whether a kept entry can be of `source`: every place it says has a `this` is one.
+function fits(entry, source) {
+  if (!isObject(entry)) return false;
+  const { e, r } = entry;
+  if (r !== undefined && !(Array.isArray(r) && r.every((name) => typeof name === "string"))) return false;
+  return e === undefined || e === null || (Array.isArray(e) && e.every((at) => Number.isInteger(at) && source.startsWith("this", at)));
+}
+
+// Keep the entries of the files this build looked at, if one has something new.
+function keepFound() {
+  if (!foundNew || memoFile === undefined) return;
+  foundNew = false;
   try {
-    const edits = strictEdits(ast);
-    if (edits === null) return null;
+    memoFs.mkdir(path.dirname(memoFile), { recursive: true });
+    const partial = `${memoFile}.${process.pid}`;
+    memoFs.write(partial, JSON.stringify({ stamp: memoStamp, files: Object.fromEntries(usedFound) }));
+    memoFs.rename(partial, memoFile);
+  } catch {
+    // The next build parses again.
+  }
+}
+
+// `entry[field]`, made the first time.
+function keptOr(entry, field, make) {
+  if (entry[field] === undefined) {
+    entry[field] = make();
+    foundNew = true;
+  }
+  return entry[field];
+}
+
+// Sloppy CommonJS source as strict, from its syntax tree (`parse` gives it): the text and what was
+// put in, or null when it must stay as written. Throws when it doesn't parse.
+function strictText(source, parse) {
+  const entry = found(source);
+  if (entry.c === false) return null;
+  const edits = keptOr(entry, "e", () => strictEdits(parse()));
+  if (edits === null) return null;
+  try {
     const strict = withUseStrict(source, edits);
     // It must still be a program to V8, as Node wraps it. Acorn isn't asked too: that parses
     // the whole file again.
-    const at = strict.indexOf('"use strict";');
-    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    keptOr(entry, "c", () => {
+      const at = strict.indexOf('"use strict";');
+      new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+      return true;
+    });
     return { strict, edits };
   } catch {
+    keptOr(entry, "c", () => false);
     return null;
   }
 }
@@ -1510,7 +1590,7 @@ function asStrict(source, file) {
   try {
     const known = lookedAt.get(file);
     lookedAt.delete(file);
-    const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
+    const made = known !== undefined && known.source === source ? known.made : strictText(source, () => acorn.parse(source, SCRIPT));
     if (made === null) return null;
     const { strict, edits } = made;
     if (typeof file === "string") {
@@ -1640,8 +1720,8 @@ function isSure(step) {
     const { source, module, parsed } = s.from;
     if (parsed) continue;
     try {
-      const tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT);
-      if (!sureLoads(tree).includes(s.name)) return false;
+      const loads = keptOr(found(source, module), "r", () => sureLoads(acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT)));
+      if (!loads.includes(s.name)) return false;
     } catch {
       return false;
     }
@@ -1723,21 +1803,22 @@ function lookAhead(config) {
   const noteMaker = (step, source) => {
     if (MAKES_FUNCTION.test(source) && !(source.length > LARGE && PACKAGE_FILE.test(step.file))) makers.push(step);
   };
+  const loadsOf = (file, source) => keptOr(found(source), "r", () => sureLoads(treeOf(file, source)));
   followLoads(config, textOf, (step, source) => {
     const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
     if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
-    const ast = treeOf(step.file, source);
-    if (strictEdits(ast) === null) return rulesOut(step);
+    if (keptOr(found(source), "e", () => strictEdits(treeOf(step.file, source))) === null) return rulesOut(step);
     step.parsed = true;
-    return sureLoads(ast);
+    return loadsOf(step.file, source);
   }, noteMaker);
   // A file that makes a function from text makes the build walk too, and only one whose text has
   // `Function(` can: those are parsed before the rest.
   for (const step of makers) {
     if (unprovable !== null) break;
     try {
-      if (sureFunction(treeOf(step.file, step.source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+      const makes = keptOr(found(step.source, step.module), "f", () => sureFunction(treeOf(step.file, step.source, step.module)));
+      if (makes && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
     } catch {
       // It doesn't parse.
     }
@@ -1745,12 +1826,11 @@ function lookAhead(config) {
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
       if (tooLarge(source, step.file)) return [];
-      const ast = treeOf(step.file, source);
-      const made = strictText(source, ast);
+      const made = strictText(source, () => treeOf(step.file, source));
       if (made === null) return rulesOut(step);
       lookedAt.set(step.file, { source, made });
       step.parsed = true;
-      return sureLoads(ast);
+      return loadsOf(step.file, source);
     });
   }
   if (unprovable === null) return;
@@ -7492,10 +7572,23 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// The same where Brrrty gives the `JSON.stringify` of a text itself (`onlyGivesJson`).
+function checkJson(labelOf) {
+  if (!jsonCounts || exportChange !== null || !jsonReplaced()) return;
+  exportChange = `${labelOf()} replaces \`JSON.stringify\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
 // The same where a proven function makes a Nunjucks `SafeString` and the class is no longer that one.
 function checkSafeString(labelOf) {
   if (safeStringsAt.length === 0 || exportChange !== null || !safeStringReplaced()) return;
   exportChange = `${labelOf()} replaces Nunjucks's \`SafeString\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
+// The same where a proven function uses Luxon.
+function checkLuxon(labelOf, all = false) {
+  if (!luxonCounts || exportChange !== null) return;
+  const what = luxonChanged(all);
+  if (what !== null) exportChange = `${labelOf()} changes Luxon's ${what} while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Change them at the top of the config instead`;
 }
 
 // Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
@@ -7512,7 +7605,9 @@ function walkIsDue(since, early) {
 // first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
+  checkJson(labelOf);
   checkSafeString(labelOf);
+  checkLuxon(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -10762,12 +10857,17 @@ const PLACE_MARK = "\u0001place\u0001";
 const refusers = [];
 const refuserIds = new WeakMap();
 
+// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in client.rs).
+const LISTS_NAMES = "lists the names in `collections`";
+
 // `placed`, for the function of the call that was just refused. Where the call read content that
 // isn't there yet, the page is most likely a draft: it renders again, and no one sees the message.
+// Nor does anyone where the call listed the names and every order of them then gives one output.
 // Finding a place takes tens of milliseconds where much code is loaded, so Brrrty then asks for it
 // if it shows the message after all.
 function refuserNamed({ name, fn }) {
-  if (S().itemTrapIds.size === 0 || typeof fn !== "function") return placed({ name, fn });
+  const maybeUnseen = S().itemTrapIds.size !== 0 || S().refusedInCall?.startsWith(LISTS_NAMES);
+  if (!maybeUnseen || typeof fn !== "function") return placed({ name, fn });
   let id = refuserIds.get(fn);
   if (id === undefined) refuserIds.set(fn, (id = refusers.push(fn) - 1));
   S().refuser = id;
@@ -12659,6 +12759,7 @@ async function handle(req) {
       keepsState = req.keepsState === true;
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
+      keepFound();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
       // must not send the build back (see `hasBeforeWork`).
       if (beforeWork && strictified.size === 0) {
@@ -12895,6 +12996,8 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      checkJson(() => "the site's code");
+      checkLuxon(() => "the site's code", true);
       if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
@@ -12928,6 +13031,7 @@ async function handle(req) {
         return { ok: null };
       }
       if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
@@ -13302,6 +13406,10 @@ function quickly(run) {
   }
 }
 
+// By function that may read the clock, how many more of its calls through `provenCall` did than didn't.
+const clockReads = new WeakMap();
+const MOST_CLOCK_READS = 8;
+
 // How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
 let provenCalls = 0;
 // Thrown where a proven function gives a function.
@@ -13344,10 +13452,14 @@ function provenCall(req) {
     args[i] = new (siteSafeString())(args[i]);
     shared = true;
   }
+  const timed = mayReadClock.has(fn);
+  // (The reads of a load are noted elsewhere.)
+  if (timed && (clockPhase !== "calls" || req.feed !== undefined || req.now !== undefined || clockReads.get(fn) > MOST_CLOCK_READS)) return false;
   noteCallWith(req.handle, fn, args, !shared);
   let text;
+  if (timed) baseState.callClock = [];
   try {
-    const given = fn.apply(undefined, args);
+    const given = timed ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
     const keep = (req.safeString ?? "keep") === "keep";
     // (As `runOnce` has it cross.)
     const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
@@ -13361,6 +13473,15 @@ function provenCall(req) {
     }
   } catch {
     return false;
+  } finally {
+    if (timed) {
+      const reads = baseState.callClock.length;
+      baseState.callClock = [];
+      clockReads.set(fn, Math.max(0, (clockReads.get(fn) ?? 0) + (reads > 0 ? 1 : -1)));
+      // It gives the time now. The order check makes such a call again with every time it read, and
+      // `withWholeDates` left some out: made the ordinary way, it reads them all.
+      if (reads > 0) return false;
+    }
   }
   provenCalls++;
   frame(shared ? "r" : "s", req.id, { okText: text }, null);

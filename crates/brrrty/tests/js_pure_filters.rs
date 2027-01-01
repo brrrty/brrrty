@@ -110,6 +110,67 @@ export default function (eleventyConfig) {
 }
 "#;
 
+/// The functions of a data file are often methods of the object it gives. One that only uses its
+/// arguments is called once for each text; one that reads something else isn't taken for one.
+#[test]
+fn a_pure_method_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("lnk", { lnk(u) { return "/" + u; } }.lnk);
+  return { dir: { input: "src" } };
+}
+"#;
+    let helpers = r#"let n = 0;
+export default {
+  made: 0,
+  words(text, least = 1) {
+    const words = text.split(/\s/g).filter((w) => w.length >= least);
+    return Math.ceil(words.length / 2);
+  },
+  delete({ length }) { return "-" + length; },
+  made_by(text) { return text + this.made; },
+  count(text) { return text + ++n; },
+};
+"#;
+    let body = "{{ \"a\" | lnk }} {{ helpers.words(\"one two three\") }} {{ helpers.words(\"one two three\", 4) }} {{ helpers.delete(\"four\") }}";
+    let mut pages = many_pages(120, body);
+    pages.push(("src/_data/helpers.js".into(), helpers.into()));
+    let t = site(config, &pages);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for i in 0..120 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page.trim(), "/a 2 1 -4", "p{i}");
+    }
+    let most = out
+        .lines()
+        .filter_map(|l| l.split_once("function #")?.1.split_once(": "))
+        .filter_map(|(f, rest)| Some((f, rest.split_once(" calls")?.0.parse::<u64>().ok()?)))
+        .max_by_key(|(_, calls)| *calls);
+    assert!(most.is_some_and(|(_, calls)| calls < 60), "{most:?}\n{out}");
+
+    let body = "{% for n in range(0, 20) %}{{ helpers.made_by(\"a\") }}{{ helpers.count(\"b\") }};{% endfor %}";
+    let t = site(
+        config,
+        &[
+            ("src/p.njk".into(), body.into()),
+            ("src/_data/helpers.js".into(), helpers.into()),
+        ],
+    );
+    let o = command(t.path())
+        .env("BRRRTY_JS_PROOF_MS", "0")
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    let all: String = (1..=20).map(|n| format!("a0b{n};")).collect();
+    assert_eq!(html, all);
+}
+
 #[test]
 fn a_filter_that_keeps_state_runs_once_per_call() {
     if !has_node() {
@@ -680,6 +741,206 @@ fn a_filter_called_a_few_times_is_not_proven_without_the_order_check() {
     assert!(o.status.success(), "{out}");
     let times = out.matches("note: the debugger was turned on").count();
     assert_eq!(times, 0, "{out}");
+}
+
+/// The parts of Luxon that a date filter uses, in the shape of its own `build/node/luxon.js`. Like it,
+/// it reads the clock for any text, whether it says the whole date or only the time of day.
+const LUXON: &str = r#"let now = () => Date.now(), defaultZone = "system", defaultLocale = null;
+class Settings {
+  static get now() { return now; }
+  static set now(n) { now = n; }
+  static get defaultZone() { return defaultZone; }
+  static set defaultZone(z) { defaultZone = z; }
+  static get defaultLocale() { return defaultLocale; }
+  static set defaultLocale(l) { defaultLocale = l; }
+}
+class DateTime {
+  constructor(ts, zone) { this.ts = ts; this.zone = zone ?? Settings.defaultZone; }
+  static now() { return new DateTime(Settings.now()); }
+  static fromISO(text, { zone } = {}) { Settings.now(); return new DateTime(Date.parse(text), zone); }
+  static fromJSDate(date, { zone } = {}) { return new DateTime(date.valueOf(), zone); }
+  setZone(zone) { return new DateTime(this.ts, zone); }
+  get isValid() { return !Number.isNaN(this.ts); }
+  toFormat(format) { return `${format}:${new Date(this.ts).toISOString().slice(0, 10)}:${this.zone}:${Settings.defaultLocale}`; }
+}
+exports.DateTime = DateTime;
+exports.Settings = Settings;
+"#;
+
+/// `day` gives a date it is handed, or the time now where there is none; `ago` reads the clock too.
+/// `more` is put in the config's function, and `first` before it.
+fn luxon_site(first: &str, more: &str, pages: &[(String, String)]) -> tempfile::TempDir {
+    let config = r#"const { DateTime } = require("luxon");
+FIRST
+module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("day", (date, format = "dd LLL yyyy") => {
+    if (!date || date === "now") return DateTime.now().setZone("Asia/Kolkata").toFormat(format).slice(0, 2) + "?";
+    const dt = typeof date === "string" ? DateTime.fromISO(date, { zone: "Asia/Kolkata" }) : DateTime.fromJSDate(date, { zone: "Asia/Kolkata" });
+    return (dt.isValid ? dt : DateTime.now().setZone("Asia/Kolkata")).toFormat(format);
+  });
+  eleventyConfig.addFilter("plain", (date) => DateTime.fromISO(date).toFormat("y"));
+  MORE
+  return { dir: { input: "src" } };
+};
+"#
+    .replace("FIRST", first)
+    .replace("MORE", more);
+    let mut files = vec![
+        (
+            "package.json".to_string(),
+            r#"{"type":"commonjs"}"#.to_string(),
+        ),
+        (
+            "node_modules/luxon/package.json".to_string(),
+            r#"{"name":"luxon","version":"3.7.2","main":"build/node/luxon.js"}"#.to_string(),
+        ),
+        (
+            "node_modules/luxon/build/node/luxon.js".to_string(),
+            LUXON.to_string(),
+        ),
+    ];
+    files.extend_from_slice(pages);
+    site(&config, &files)
+}
+
+const KOLKATA: &str = "dd LLL yyyy:2024-05-06:Asia/Kolkata:null";
+
+/// Luxon gives the same for the same date, so a filter that only uses its `DateTime` is called once
+/// for each. A call that reads the clock is made every time.
+#[test]
+fn a_luxon_date_filter_is_called_once_per_distinct_date() {
+    if !has_node() {
+        return;
+    }
+    let body = "---\ndate: 2024-05-06\n---\n{{ page.date | day }} {{ \"2024-05-06\" | day }} {{ \"2024-05-06\" | plain }} p{i}";
+    let t = luxon_site("", "", &many_pages(120, body));
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for i in 0..120 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        let want = format!("{KOLKATA} {KOLKATA} y:2024-05-06:system:null p{i}");
+        assert_eq!(page.trim(), want, "p{i}");
+    }
+    for f in [0, 1] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 60, "{calls} calls of #{f}\n{out}");
+    }
+}
+
+/// What a proven filter gives for the time now isn't remembered, whichever way the call goes.
+#[test]
+fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"eleventyConfig.addFilter("ms", (date) => {
+    for (let i = 0; i < 30000; i++) String(i);
+    return (date === "now" ? DateTime.now() : DateTime.fromISO(date)).ts;
+  });
+  eleventyConfig.addFilter("valid", (time) => DateTime.fromISO(time).isValid);"#;
+    let body = "{% for n in range(0, 60) %}{{ \"now\" | ms }},{{ \"1970-01-01T00:00:01Z\" | ms }};{% endfor %}{% for n in range(0, 60) %}{% set t = \"T10:00\" | valid %}{% endfor %}";
+    let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
+    for check in [true, false] {
+        let mut c = command(t.path());
+        c.env("BRRRTY_JS_PROOF_MS", "0");
+        if !check {
+            c.arg("--no-order-check");
+        }
+        let o = c.output().expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+        let times: Vec<u64> = page
+            .split_terminator(';')
+            .map(|both| {
+                let (now, then) = both.split_once(',').unwrap();
+                assert_eq!(then, "1000");
+                now.parse().unwrap()
+            })
+            .collect();
+        assert_eq!(times.len(), 60);
+        assert!(times.is_sorted(), "{times:?}");
+        assert!(times[59] - times[0] >= 30, "{times:?}");
+        // (A time of day is one of today: that text is read anew too.)
+        for (f, most) in [(2, 90), (3, 61)] {
+            let calls = calls_of(&out, f);
+            assert!((60..most).contains(&calls), "{calls} calls of #{f}\n{out}");
+        }
+    }
+}
+
+/// Luxon's settings are no argument. Set before the pages they are the same for every call; where
+/// the site's own code names them they may change, and nothing is remembered.
+#[test]
+fn a_luxon_date_filter_follows_luxons_settings() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 40) %}{{ \"2024-05-06\" | plain }} {% endfor %}{{ \"fr\" | speak }}{{ \"2024-05-06\" | plain }}";
+    let pages = [("src/p.njk".to_string(), body.to_string())];
+    let more =
+        "eleventyConfig.addFilter(\"speak\", (l) => { Settings.defaultLocale = l; return \"\"; });";
+    let t = luxon_site("const { Settings } = require(\"luxon\");", more, &pages);
+    let o = command(t.path())
+        .env("BRRRTY_JS_PROOF_MS", "0")
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    assert!(page.contains("y:2024-05-06:system:null "), "{page}");
+    assert!(page.trim().ends_with("y:2024-05-06:system:fr"), "{page}");
+
+    // Out of sight, in a package: found after the call.
+    let more = "eleventyConfig.addFilter(\"speak\", require(\"speaks\"));";
+    let mut pages = pages.to_vec();
+    pages.push((
+        "node_modules/speaks/index.js".to_string(),
+        "module.exports = (l) => { require(\"luxon\").Settings.defaultLocale = l; return \"\"; };"
+            .to_string(),
+    ));
+    let t = luxon_site("", more, &pages);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("changes Luxon's settings"), "{out}");
+}
+
+/// A method the site puts on Luxon's classes is its own code, and may keep count.
+#[test]
+fn a_luxon_date_filter_with_a_method_of_the_sites_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let more = "let n = 0;\n  DateTime.prototype.toCount = function () { return ++n; };\n  eleventyConfig.addFilter(\"nth\", (d) => DateTime.fromISO(d).toCount());";
+    let body = "{% for n in range(0, 30) %}{{ \"2024-05-06\" | nth }};{% endfor %}";
+    let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    let all: String = (1..=30).map(|n| format!("{n};")).collect();
+    assert_eq!(html, all);
+}
+
+/// A call that read the clock is made again by the order check, with the times it read then. Where it
+/// waits for another call of its page, that goes the ordinary way, and has to read as many.
+#[test]
+fn a_luxon_date_filter_that_reads_the_clock_passes_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"eleventyConfig.addFilter("since", (date) => `${DateTime.fromISO(date).ts} ${DateTime.now().ts}`);
+  eleventyConfig.addAsyncFilter("slow", async (s) => { await new Promise((r) => setTimeout(r, 2)); return s + "!"; });"#;
+    let body = "{{ \"x{i}\" | slow }} {{ \"1970-01-01T00:00:01Z\" | since }}";
+    let t = luxon_site("", more, &many_pages(300, body));
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // (It would build again, one page after another.)
+    assert!(!out.contains("the replay check found"), "{out}");
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert!(page.starts_with("x7! 1000 1"), "{page}");
 }
 
 /// Nunjucks's own `SafeString`, as `nunjucks/src/runtime.js` defines it.

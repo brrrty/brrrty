@@ -5512,10 +5512,13 @@ fn build_once(
     let on_disk: HashSet<PathBuf> = loadable
         .iter()
         .chain(&discovery.unsupported)
+        // A format `templateFormats` lists but no engine builds is a file 11ty's check sees too.
+        .chain(&discovery.copies)
         .cloned()
         .collect();
-    // 11ty warns about a virtual template in a format the project doesn't list and builds nothing
-    // for it. A file at that path isn't a template either: 11ty copies it as it is.
+    // 11ty warns about a virtual template in a format the project doesn't list, or that no engine
+    // builds, and builds nothing for it. A file at an unlisted path isn't a conflict: 11ty copies
+    // it as it is.
     let mut unlisted = |rel: &Path, report: &mut BuildReport| {
         let name = rel.file_name().unwrap_or_default().to_string_lossy();
         if crate::discover::template_kind(&opts.config, &name).is_some() {
@@ -5529,16 +5532,33 @@ fn build_once(
         if copied && !discovery.copies.iter().any(|c| c == rel) {
             discovery.copies.push(rel.to_path_buf());
         }
+        let (why, help) = if opts.config.is_copy_extension(&name) {
+            (
+                format!(
+                    "no engine builds its format, though the project's template formats ({formats}) list it"
+                ),
+                "add an engine for the format with `addExtension`, or give the template another path",
+            )
+        } else {
+            (
+                format!("its format isn't one of the project's template formats ({formats})"),
+                "add its format to `templateFormats`, or call `addTemplateFormats`",
+            )
+        };
         report.problems.push(
             Problem::warning(
                 codes::TEMPLATE_FORMAT_UNLISTED,
                 format!(
-                    "a virtual template (`addTemplate`) isn't built: its format isn't one of the project's template formats ({formats}){}",
-                    if copied { "; the file at the same path is copied as it is" } else { "" }
+                    "a virtual template (`addTemplate`) isn't built: {why}{}",
+                    if copied {
+                        "; the file at the same path is copied as it is"
+                    } else {
+                        ""
+                    }
                 ),
             )
             .with_path(input_rel.join(rel))
-            .with_help("add its format to `templateFormats`, or call `addTemplateFormats`"),
+            .with_help(help),
         );
         true
     };

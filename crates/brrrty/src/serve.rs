@@ -1599,6 +1599,7 @@ mod cache_tests {
             "walk-memo",
             "output-folders",
             "order-check",
+            "parse-memo",
         ] {
             let kept = Path::new("/content/.cache/brrrty").join(name).join("1bd5");
             assert!(in_brrrty_cache(&kept), "{name}");

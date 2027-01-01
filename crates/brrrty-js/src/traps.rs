@@ -1999,6 +1999,32 @@ pub fn is_draft() -> bool {
     })
 }
 
+thread_local! {
+    static PROBING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While one lives, what renders on this thread is a first try of a page that may depend on the
+/// order of the names in `collections`: its refusal for listing them is not what anyone sees, since
+/// the page renders again in every order, or once more without this if it is refused after all.
+pub struct OrderProbe(bool);
+
+impl OrderProbe {
+    pub fn enter() -> Self {
+        Self(PROBING.replace(true))
+    }
+}
+
+impl Drop for OrderProbe {
+    fn drop(&mut self) {
+        PROBING.set(self.0);
+    }
+}
+
+/// Whether an [`OrderProbe`] lives on this thread.
+pub fn is_order_probe() -> bool {
+    PROBING.get()
+}
+
 /// Whether a content source is installed on this thread.
 pub fn has_source() -> bool {
     SOURCE.with(|s| s.borrow().is_some())
