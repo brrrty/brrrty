@@ -2,7 +2,7 @@
 
 ## 0.2.218 - 2027-01-01
 
-- `{% layout "file" %}` and `{% block %}` in Liquid now work as in 11ty, where pages that used them were refused (#1697, #1757).
+- Changes output: `{% layout "file" %}` and `{% block %}` in Liquid now work as in 11ty, where pages that used them were refused (#1697, #1757).
 - Changes output: a WebC page may now reverse or sort a list that other pages share, as in 11ty, where it was refused. Some pages that now build still differ from 11ty with no error: a WebC component used in a layout is written as an empty tag, without its CSS and JavaScript (#1679, #1762, #1763).
 - Changes output: with a custom template engine, a page may now reorder a collection that the config filtered and sorted, where it was refused (#1679, #1752).
 - Changes output: after `brrrty init`, the last `setTemplateFormats` call now wins, where a later computed one could be lost with no error. An empty list builds no pages, and `null`, `false` and `0` mean what your 11ty version says (#1706, #1716, #1759).
