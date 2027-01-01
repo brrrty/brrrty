@@ -2777,7 +2777,6 @@ pub(crate) fn first_unusable_in(
         .find(|(p, _)| {
             !lazy
                 || file_builds
-                || p.iter().any(|x| matches!(x, PathPart::Entry(_)))
                 || match p.first() {
                     None => true,
                     Some(PathPart::Key(k)) => super::BUILD_KEYS
@@ -2785,7 +2784,8 @@ pub(crate) fn first_unusable_in(
                     Some(_) => false,
                 }
         })
-        .cloned();
+        .cloned()
+        .or_else(|| handed_back(d, file_builds));
     let function = d
         .functions
         .iter()
@@ -2794,6 +2794,75 @@ pub(crate) fn first_unusable_in(
     match (refused, function) {
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),
         (r, f) => r.or(f),
+    }
+}
+
+/// The first part of other data that can't cross ([`brrrty_js::StandsFor`]) which a data file gives
+/// under a key that changes how pages are built, or anywhere if its own key is one
+/// (`file_builds`), and what it is. Anywhere else, the page that reads it is refused.
+pub(crate) fn handed_back(d: &Decoded, file_builds: bool) -> Option<(Vec<PathPart>, String)> {
+    match &d.value {
+        v if file_builds => {
+            let mut path = Vec::new();
+            withheld_in(v, &mut path).map(|what| (path, what))
+        }
+        Value::Object(o) => shaping_withheld(o.iter()),
+        // value-wildcard-ok: only an object has keys that change how pages are built
+        _ => None,
+    }
+}
+
+/// The first part that can't cross of the `entries` whose keys change how a page is built, and what
+/// it is.
+pub(crate) fn shaping_withheld<'v>(
+    entries: impl Iterator<Item = (&'v String, &'v Value)>,
+) -> Option<(Vec<PathPart>, String)> {
+    entries
+        .filter(|(k, _)| {
+            super::BUILD_KEYS.contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k))
+        })
+        .find_map(|(k, v)| {
+            let mut path = vec![PathPart::Key(k.clone())];
+            withheld_in(v, &mut path).map(|what| (path, what))
+        })
+}
+
+/// What the first part of `v` that can't cross is; `path` then leads to it.
+fn withheld_in(v: &Value, path: &mut Vec<PathPart>) -> Option<String> {
+    let mut inside = |part: PathPart, v: &Value| {
+        path.push(part);
+        let found = withheld_in(v, path);
+        if found.is_none() {
+            path.pop();
+        }
+        found
+    };
+    match v {
+        // One with a handle is among [`Decoded::refused`].
+        Value::Refused(r) => r
+            .kept
+            .is_none()
+            .then(|| format!("a value whose {}", r.what)),
+        Value::Object(o) => o
+            .iter()
+            .find_map(|(k, v)| inside(PathPart::Key(k.clone()), v)),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| inside(PathPart::Index(i), v)),
+        Value::Map(m) => m
+            .iter()
+            .enumerate()
+            .find_map(|(i, (_, v))| inside(PathPart::Entry(format!(".get(<key {i}>)")), v)),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_) => None,
     }
 }
 
@@ -2839,13 +2908,65 @@ fn part_mut<'v>(v: &'v mut Value, path: &[PathPart]) -> Option<&'v mut Value> {
 /// A global data file's value with each refused part (which [`first_unusable_in`] let through,
 /// with `lazy`) as an opaque [`Value::Refused`]: a page that never touches it builds, and one that
 /// does is refused. `None` when a path can't be followed, so the caller refuses as before.
-pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
+///
+/// `stand_ins`: whether JavaScript can be handed something to copy for it
+/// ([`brrrty_js::StandsFor`]). Not for a data file, which often holds one instance in several places:
+/// each would get its own, and comparing them would be wrong with no error.
+pub(crate) fn lazy_value(d: &Decoded, file: &Path, stand_ins: bool) -> Option<Value> {
     let mut value = d.value.clone();
     for (path, what) in &d.refused {
-        let text = refused_text(path, file, what);
-        *part_mut(&mut value, path)? = Value::Refused(text.into());
+        let mut refused = brrrty_js::Refused::from(refused_text(path, file, what));
+        // A Map holds no refused part: all of it is refused, naming the part.
+        let map = path.iter().position(|p| matches!(p, PathPart::Entry(_)));
+        refused.stands_for = match map {
+            _ if !stand_ins => None,
+            Some(_) => Some(brrrty_js::StandsFor::Object),
+            None => brrrty_js::StandsFor::of(what),
+        };
+        let at = part_mut(&mut value, &path[..map.unwrap_or(path.len())])?;
+        // Another part of the same Map may have been refused already.
+        if map.is_none() || !matches!(at, Value::Refused(_)) {
+            *at = Value::Refused(refused);
+        }
     }
     Some(value)
+}
+
+/// One `addGlobalData` value of a JavaScript config, with its refused parts (by their paths
+/// inside it) as opaque [`Value::Refused`], as in a global data file: a page that never touches
+/// one builds, and one that does is refused by name. The part and what it is when every page
+/// has to be refused instead, as `name` or the part is a key that changes how pages are built.
+pub fn config_global_value(
+    name: &str,
+    value: &Value,
+    refused: Vec<(Vec<PathPart>, String)>,
+    file: &Path,
+) -> Result<Value, (String, String)> {
+    let keys: Vec<String> = name.split('.').map(str::to_string).collect();
+    // Rooted at the name's keys, so a refusal's path is where a page reads it.
+    let root: Vec<PathPart> = keys.iter().cloned().map(PathPart::Key).collect();
+    let mut nested = value.clone();
+    for key in keys.iter().rev() {
+        nested = Value::Object(Arc::new([(key.clone(), nested)].into_iter().collect()));
+    }
+    let decoded = Decoded {
+        value: nested,
+        functions: Vec::new(),
+        refused: refused
+            .into_iter()
+            .map(|(p, what)| ([root.as_slice(), &p].concat(), what))
+            .collect(),
+        safe: false,
+        buffer: false,
+        kept: false,
+    };
+    let lazy = match first_unusable_in(&decoded, &keys, true) {
+        Some(unusable) => Err(unusable),
+        None => lazy_value(&decoded, file, true)
+            .and_then(|mut v| part_mut(&mut v, &root).map(|v| std::mem::replace(v, Value::Null)))
+            .ok_or_else(|| decoded.refused[0].clone()),
+    };
+    lazy.map_err(|(at, what)| (path_text(&at), what))
 }
 
 /// Whether a function at `path` of a data file's value is one a build can

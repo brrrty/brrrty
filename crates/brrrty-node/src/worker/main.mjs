@@ -83,6 +83,10 @@ function freshState() {
     liveOwn: null,
     // What the running call sets on collection items (see `itemDrops`).
     drops: null,
+    // The `page` object behind the running call's `this.page`, and which page's it is (see
+    // `keptOnPages`).
+    thisPage: null,
+    thisPageName: "",
     // For a computed function that reads the collections, whether it waited.
     computed: null,
     // The keys of the data that are the running computed function's page's alone (see `followOwn`).
@@ -2824,10 +2828,10 @@ let newlyDropped = [];
 const missedKeys = new Set();
 let itemsListed = false;
 
-function dropSeen(what) {
+function dropSeen(what, on = "a collection item") {
   againNoDrops = true;
-  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: a function sets a property on a collection item, and ${what}\n`);
-  redo(`a function sets a property on a collection item, and ${what}`);
+  if (process.env.BRRRTY_JS_TRACE) process.stderr.write(`note: a function sets a property on ${on}, and ${what}\n`);
+  redo(`a function sets a property on ${on}, and ${what}`);
 }
 
 // `k` was looked for on the item `t`, which may lack it. What a config collection callback looks
@@ -2839,6 +2843,8 @@ function noteItemMiss(t, k) {
 }
 
 function noteItemListed() {
+  // It may have been what prints an item, with its `page`.
+  notePagesListed();
   if (itemsListed || !followsDrops || itemWrites !== null) return;
   itemsListed = true;
   if (droppedKeys.size > 0) dropSeen("something lists the properties of an item");
@@ -2857,6 +2863,7 @@ function holdsItem(values) {
     seen.add(v);
     if (v === undefined || utilTypes.isProxy(v) || utilTypes.isPromise(v) || utilTypes.isMapIterator(v) || utilTypes.isSetIterator(v)) return true;
     if (isItem(v) || seen.size > 10000) return true;
+    if (isPageObject(v) && v !== S().thisPage) notePagesListed();
     if (ArrayBuffer.isView(v)) continue;
     if (utilTypes.isMap(v)) Map.prototype.forEach.call(v, (x, k) => left.push(...[k, x].filter(isObject)));
     else if (utilTypes.isSet(v)) Set.prototype.forEach.call(v, (x) => isObject(x) && left.push(x));
@@ -2894,6 +2901,150 @@ function itemDrops() {
       for (const [t, keys] of set) for (const k of keys) delete t[k];
     },
   };
+}
+
+// --- What functions keep on `this.page`. ---
+//
+// 11ty gives a page's filters and shortcodes its one `page` object, so they may keep something
+// there for each other: footnotes, a counter, a cache. Here it stays on the worker's object, where
+// the page's later calls find it. Brrrty's templates don't see it, and other pages render side by
+// side with this one, so it is right only where just the page's own calls look at such a property.
+// As with `itemDrops`, every other look that could tell is noted, here and in Brrrty's templates
+// (`traps::note_item_miss`), and where one meets the name of a property that was kept, the build
+// runs again and refuses the call.
+
+// What 11ty, a plugin of its own or Brrrty puts on a `page`, some of it only once its place is known.
+const PAGES_OWN = new Set([
+  "date", "fileSlug", "filePathStem", "inputPath", "lang", "outputFileExtension", "outputPath", "rawInput", "templateSyntax", "url",
+]);
+// What is kept, by page (see `pageName`): `{ of, keys, url }`, the object it is on now, the names,
+// and the `url` by which a transform finds it.
+const keptOnPages = new Map();
+const keptByUrl = new Map();
+// The names that were kept, on any page, and those looked for elsewhere on a page without them.
+const pageKeysKept = new Set();
+const pageKeysMissed = new Set();
+let newlyKeptOnPage = [];
+let pagesListed = false;
+const ON_PAGE = "its page's `page`";
+
+function isPageObject(v) {
+  return hasOwn.call(v, "inputPath") && hasOwn.call(v, "fileSlug") && hasOwn.call(v, "filePathStem") && !hasOwn.call(v, "page");
+}
+
+// `k` was looked for on the `page` object `t`.
+function notePageLook(t, k) {
+  if (hasOwn.call(t, k) ? !pageKeysKept.has(k) : pageKeysMissed.has(k) && !pageKeysKept.has(k)) return;
+  if (!followsDrops || itemWrites !== null || t === S().thisPage) return;
+  pageKeysMissed.add(k);
+  if (pageKeysKept.has(k)) dropSeen(`\`${String(k)}\` is read where that may not show`, ON_PAGE);
+}
+
+function notePagesListed() {
+  if (pagesListed || !followsDrops || itemWrites !== null) return;
+  pagesListed = true;
+  if (pageKeysKept.size > 0) dropSeen("something lists the properties of one", ON_PAGE);
+}
+
+// Whether the running call may keep `k` on `t`: its own page's `page`, and no property 11ty goes by.
+function mayKeep(t, k) {
+  const s = S();
+  if (!followsDrops || s.closed || t !== s.thisPage || PAGES_OWN.has(k) || k in Object.prototype) return false;
+  return !hasOwn.call(t, k) || keptOnPages.get(s.thisPageName)?.keys.has(k) === true;
+}
+
+function noteKeptOnPage(t, k) {
+  const name = S().thisPageName;
+  let kept = keptOnPages.get(name);
+  if (kept === undefined) keptOnPages.set(name, (kept = { of: t, keys: new Set() }));
+  const url = ownDescriptor(t, "url")?.value;
+  if (typeof url === "string") keptByUrl.set(`${t.inputPath}\0${url}`, kept);
+  kept.keys.add(k);
+  if (pageKeysKept.has(k)) return;
+  pageKeysKept.add(k);
+  // No template names a symbol.
+  if (typeof k === "string") newlyKeptOnPage.push(k);
+  if (pageKeysMissed.has(k)) dropSeen(`\`${String(k)}\` is read where that may not show`, ON_PAGE);
+  else if (pagesListed) dropSeen("something lists the properties of one", ON_PAGE);
+}
+
+// Puts what the page's calls kept on `t`, its `page` from now on: Brrrty makes another once it
+// knows the page's `url`, where 11ty has the same one all along.
+function bringKept(kept, t) {
+  if (kept === undefined || kept.of === t) return;
+  for (const k of kept.keys) {
+    const d = ownDescriptor(kept.of, k);
+    if (d === undefined) Reflect.deleteProperty(t, k);
+    else Object.defineProperty(t, k, d);
+  }
+  kept.of = t;
+}
+
+// `base`, one of the membranes, for a `page` object.
+const pageMembranes = new Map();
+function pageMembraneOf(base) {
+  let own = pageMembranes.get(base);
+  if (own !== undefined) return own;
+  const quick = base !== objectMembrane;
+  own = {
+    ...base,
+    get(t, k, r) {
+      // Most reads are of its `url` or the like, by functions that look a page up among all: for
+      // those, this is all `readThrough` does.
+      if (quick && !pageKeysKept.has(k)) {
+        const v = Reflect.get(t, k, r);
+        if (typeof v === "string") {
+          if (++readMeter.n > readMeter.max) throw readMeter.over();
+          return v;
+        }
+      }
+      notePageLook(t, k);
+      // What the site's code put there is its own, and no data Brrrty gave it.
+      if (pageKeysKept.has(k) && keptThere(t, k)) return Reflect.get(t, k, r);
+      return base.get(t, k, r);
+    },
+    getOwnPropertyDescriptor(t, k) {
+      notePageLook(t, k);
+      if (pageKeysKept.has(k) && keptThere(t, k)) return reflectOwnDescriptor(t, k);
+      return base.getOwnPropertyDescriptor(t, k);
+    },
+    has(t, k) {
+      notePageLook(t, k);
+      return Reflect.has(t, k);
+    },
+    ownKeys(t) {
+      if (!pagesListed && t !== S().thisPage) notePagesListed();
+      return Reflect.ownKeys(t);
+    },
+    set(t, k, v, r) {
+      if (!mayKeep(t, k)) return sameThere(t, k, v) || base.set(t, k, v, r);
+      if (!Reflect.set(t, k, v)) return false;
+      noteKeptOnPage(t, k);
+      return true;
+    },
+    defineProperty(t, k, d) {
+      if (!mayKeep(t, k)) return base.defineProperty(t, k, d);
+      if (!Reflect.defineProperty(t, k, d)) return false;
+      noteKeptOnPage(t, k);
+      return true;
+    },
+    deleteProperty(t, k) {
+      if (hasOwn.call(t, k) && !(mayKeep(t, k) && keptThere(t, k))) return base.deleteProperty(t, k);
+      return Reflect.deleteProperty(t, k);
+    },
+  };
+  pageMembranes.set(base, own);
+  return own;
+}
+
+// Whether `k` of the own page's `t` is `v` already, so that setting it changes nothing.
+function sameThere(t, k, v) {
+  const d = t === S().thisPage ? reflectOwnDescriptor(t, k) : undefined;
+  return d !== undefined && "value" in d && d.writable === true && Object.is(d.value, unwrapProxy(v));
+}
+
+function keptThere(t, k) {
+  return t === S().thisPage && keptOnPages.get(S().thisPageName)?.keys.has(k) === true;
 }
 
 // The keys of an item's `data` that 11ty reads again to build, place or collect the page: Brrrty
@@ -5099,6 +5250,10 @@ function handArgument(fn, v, i) {
   }
 }
 
+function membraneFor(v) {
+  return !writesFollowed ? membrane : !writesTracked ? untrackedMembrane : Array.isArray(v) ? listMembrane : objectMembrane;
+}
+
 function watch(v) {
   if (v === null || typeof v !== "object") return v;
   if (Array.isArray(v)) noteHeldList(v);
@@ -5113,7 +5268,7 @@ function watch(v) {
     const plain = plainOf(v);
     if (plain !== null) return plain;
   }
-  const p = wrapSent(v, isItem(v) ? itemMembrane : !writesFollowed ? membrane : !writesTracked ? untrackedMembrane : Array.isArray(v) ? listMembrane : objectMembrane);
+  const p = wrapSent(v, isItem(v) ? itemMembrane : isPageObject(v) ? pageMembraneOf(membraneFor(v)) : membraneFor(v));
   membraneOf.set(v, p);
   targetOf.set(p, v);
   return p;
@@ -5422,7 +5577,10 @@ function rootView(data, same, plain = false, item = false, scope = null) {
   handler.top = handler;
   const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
   if (writesTracked) viewHandlers.set(p, handler);
-  return scope === null ? p : scope.gave(p, data);
+  // Not among what the scope looks for after the render: 11ty makes this object new for every
+  // page, so code that only keeps it (the helpers eleventy-plugin-webc sets) can't tell. A list
+  // read through it later is caught then.
+  return p;
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
@@ -5960,6 +6118,23 @@ if (typeof nativeStructuredClone === "function") {
       throw e;
     }
   };
+}
+// So does `v8.serialize`.
+{
+  const original = v8.serialize;
+  setFn(v8, "serialize", disguise(new Proxy(original, {
+    apply(t, self, args) {
+      if (holdsItem(args)) noteItemListed();
+      refuseWritten(args, "serializes");
+      noteDataPassed(args);
+      try {
+        return Reflect.apply(t, self, args);
+      } catch (e) {
+        if (e && e.name === "Error" && args.length > 0) return Reflect.apply(t, self, [unwrapDeep(args[0], new Map())]);
+        throw e;
+      }
+    },
+  }), original));
 }
 Math.random = function random() {
   return ambient("random", () => (seeded === null ? originalRandom.call(Math) : seeded(random)()));
@@ -6884,7 +7059,8 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
     const x = stack.pop();
     const viaGetter = shapes.pop();
     const shared = shares.pop();
-    if (x === null || (typeof x !== "object" && typeof x !== "function")) {
+    // (Nothing can look inside a stand-in, or change it.)
+    if (x === null || (typeof x !== "object" && typeof x !== "function") || isStandIn(x)) {
       out[n++] = x;
       continue;
     }
@@ -7064,7 +7240,7 @@ function quickRecord(v, freezing = false) {
   const surface = surfaceRoots.has(v);
   while (stack.length) {
     const x = stack.pop();
-    if (x === null || typeof x !== "object" || seen.has(x)) continue;
+    if (x === null || typeof x !== "object" || seen.has(x) || isStandIn(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
     // An instance in a surface-recorded root: a page can't read inside it.
@@ -8005,9 +8181,12 @@ function register(fn) {
 }
 
 class Trap {
-  constructor(why, onUse = 0) {
+  // `what`: what it stands for, when that is a part of the data that can't cross; `list`: an array.
+  constructor(why, onUse = 0, what = undefined, list = false) {
     this.why = why;
     this.onUse = onUse;
+    this.what = what;
+    this.list = list;
   }
 }
 
@@ -8264,8 +8443,8 @@ function place(o, k, v) {
   if (v === HOLE) {
     delete o[k];
   } else if (v instanceof Trap) {
-    if (v.onUse === 1) trapOnUse(o, k, v.why);
-    else trapKey(o, k, v.why, v.onUse >= 2, v.onUse === 3);
+    if (v.onUse === 1) trapOnUse(o, k, v.why, v.what, v.list);
+    else trapKey(o, k, v.why, v.onUse >= 2, v.onUse === 3, v.what);
     if (Array.isArray(o)) trappedLists.add(o);
   } else if (v instanceof Held) {
     placeHeld(o, k, v);
@@ -8276,8 +8455,6 @@ function place(o, k, v) {
     defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
   }
 }
-// The lists with an element that is a trap.
-const trappedLists = new WeakSet();
 
 // A value from its wire form, in place where it can be, or a `Trap`: what `JSON.parse`
 // made is the value, with each marker in it replaced. With `def`, every
@@ -8344,7 +8521,8 @@ function fromMarker(w, tag, def) {
       // entry is read first: each takes its ids.
       const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
       const trap = entries.flat().find((x) => x instanceof Trap);
-      if (trap !== undefined) return trap;
+      // For a part of the data that can't cross, one that says it is an object, as the Map is.
+      if (trap !== undefined) return trap.what === undefined ? trap : new Trap(trap.why, 1, trap.what);
       const map = Object.defineProperties(new Map(entries), sealedProperties);
       sentMaps.add(map);
       return map;
@@ -8354,7 +8532,7 @@ function fromMarker(w, tag, def) {
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
-      return new Trap(w.$t, w.u === undefined ? 0 : w.u);
+      return new Trap(w.$t, w.u === undefined ? 0 : w.u, w.x, w.a === 1);
     case "$hole":
       return HOLE;
     case "$tpl": {
@@ -9339,15 +9517,16 @@ function callerPage(self, { inst }) {
 }
 
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
-// JavaScript, and wait for the result. `caller` is its `callerPage`.
-function askFilter(name, args, caller = {}) {
+// JavaScript, and wait for the result. `caller` is its `callerPage`. `called` is what the
+// site's code called, where that isn't `name`. A call left behind by its render gets nothing.
+function askFilter(name, args, caller = {}, called = name) {
   const ctx = requestContext.getStore();
   if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
     // end of the build instead, naming where it came from.
     if (strayFilter === null) {
       const where = ctx && typeof ctx.template === "number" && templates[ctx.template] ? ` in ${relFile(templates[ctx.template].file)}` : "";
-      strayFilter = `\`this.${name}\` is called${where} after its render ended (from a timer or a promise it didn't wait for), where Brrrty can't tell which page it belongs to`;
+      strayFilter = `\`this.${called}\` is called${where} after its render ended (from a timer or a promise it didn't wait for), where Brrrty can't tell which page it belongs to`;
     }
     return;
   }
@@ -9448,7 +9627,7 @@ function filterFunctions(who, brrrtys = false) {
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
       // same one each call returns, nothing sent to Brrrty and back).
-      out[name] = collectionItemFilter(modifier, who);
+      out[name] = collectionItemFilter(name, who);
       continue;
     }
     out[name] =
@@ -9528,13 +9707,14 @@ function withBundleShortcodes(fns) {
   return fns;
 }
 
-function collectionItemFilter(modifier, who) {
+function collectionItemFilter(name, who) {
   const { inst } = who;
+  const modifier = COLLECTION_ITEM_FILTERS[name];
   return function (collection, page, langCode) {
     const ctx = this || {};
     if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
     if (modifier === null) return collectionItemIndex(collection, page || ctx.page);
-    if (i18nAdded) return localeCollectionItem(ctx, who, collection, page, langCode, modifier);
+    if (i18nAdded) return localeCollectionItem(ctx, who, name, collection, page, langCode);
     return collectionItem(collection, page || ctx.page, modifier);
   };
 }
@@ -9551,15 +9731,18 @@ function collectionItem(collection, page, modifier) {
 // looked up in `collections.all` of the `this` it is called on, not in the collection given. A
 // JavaScript template's `this` has none, so 11ty finds nothing there. `locale_page` is Brrrty's,
 // which reads the content map.
-function localeCollectionItem(self, who, collection, pageOverride, langCode, modifier) {
+function localeCollectionItem(self, who, name, collection, pageOverride, langCode) {
+  const modifier = COLLECTION_ITEM_FILTERS[name];
   const lang = langCode || self.page.lang;
   if (!lang) return collectionItem(collection, pageOverride || self.page, modifier);
   const localePage = (page, to) => {
     const { url, inputPath, filePathStem } = page;
-    return askFilter("locale_page", [{ url, inputPath, filePathStem }, to], callerPage(self, who));
+    return askFilter("locale_page", [{ url, inputPath, filePathStem }, to], callerPage(self, who), name);
   };
   const own = pageOverride || self.page;
   const root = localePage(own);
+  // The render has ended: `askFilter` has noted it, and the build is about to stop.
+  if (root === undefined) return;
   // Unresolved is the page itself, whose `outputPath` also tells paginated pages apart.
   const item = collectionItem(collection, "__locale_page_resolved" in root ? root : own, modifier);
   if (!item) return;
@@ -9857,7 +10040,7 @@ const trapWhys = new WeakMap();
 //
 // With `emptyAtStart`, a computed function that reads the collections may find it `""` too, for as
 // long as `lateValue` says.
-function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
+function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, what = undefined) {
   const get = () => {
     if (emptyInCollections && itemWrites !== null) return "";
     if (emptyAtStart) {
@@ -9872,6 +10055,7 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   };
   trapGetters.add(get);
   trapWhys.set(get, why);
+  if (what !== undefined) withhold(get, what, 0);
   Object.defineProperty(o, k, {
     get,
     set(v) {
@@ -9947,11 +10131,29 @@ function startedAtOnce(pages) {
 // A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
 // a plain object with no `apply`/`construct` traps, so `typeof` and `Array.isArray` match the `{}`
 // 11ty hands a custom engine's permalink render by construction.
-function trapOnUse(o, k, why) {
+//
+// With `what`, it stands for a part of the data that can't cross (`list`: an array): one object for
+// each part, as in 11ty.
+const standIns = new Map();
+function trapOnUse(o, k, why, what = undefined, list = false) {
+  const key = `${list ? 2 : 1}${what}`;
+  let placeholder = what === undefined ? undefined : standIns.get(key);
+  if (placeholder === undefined) {
+    placeholder = refusingObject(why, list);
+    if (what !== undefined) {
+      standIns.set(key, placeholder);
+      withhold(placeholder, what, list ? 2 : 1);
+      anyStandIn = true;
+    }
+  }
+  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
+}
+
+function refusingObject(why, list) {
   const fail = () => {
     throw refuse(why);
   };
-  const placeholder = new Proxy({}, {
+  const placeholder = new Proxy(list ? [] : {}, {
     get: fail,
     set: fail,
     has: fail,
@@ -9962,7 +10164,7 @@ function trapOnUse(o, k, why) {
     getPrototypeOf: fail,
   });
   useTraps.add(placeholder);
-  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
+  return placeholder;
 }
 
 // `this` for a call where 11ty passes something Brrrty doesn't model.
@@ -10192,7 +10394,7 @@ function builtInFilter(name) {
   if (name === "slug") return twinSlug;
   if (name === "slugify") return twinSlugify;
   const modifier = COLLECTION_ITEM_FILTERS[name];
-  if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
+  if (modifier !== undefined) return collectionItemFilter(name, AS_CALLED);
   return function (...args) {
     if (name === "renderTransforms") return askRenderTransforms(this, args, AS_CALLED);
     return askFilter(name, args, callerPage(this, AS_CALLED));
@@ -11294,6 +11496,39 @@ const sealedProperties = (() => {
   return all;
 })();
 
+// `this.page` of a filter or shortcode is the page's own `page` in 11ty: the object the page's
+// templates and the collections show. So it is handed out like any other `page`, and is the same
+// object as the `page` an argument gives. What the function sets there is kept for the page's other
+// calls (see `keptOnPages`). `number`: which of a pagination's pages it is. A collection item has
+// another object there, so such a page has one of its own.
+function pageOfThis(target, number) {
+  const s = S();
+  s.thisPage = null;
+  const d = isObject(target) ? ownDescriptor(target, "page") : undefined;
+  if (d === undefined || !("value" in d) || !isObject(d.value)) return target;
+  target.page = number === undefined ? pageObject(d.value) : pagedObject(d.value);
+  const page = unwrapProxy(target.page);
+  if (!utilTypes.isProxy(page) && isPageObject(page)) {
+    s.thisPage = page;
+    s.thisPageName = `${page.inputPath}\0${number ?? ""}`;
+    bringKept(keptOnPages.get(s.thisPageName), page);
+  }
+  return target;
+}
+
+const pagedObjects = new WeakMap();
+function pagedObject(v) {
+  if (targetOf.has(v) || utilTypes.isProxy(v) || !isPageObject(v)) return pageObject(v);
+  handOut(v);
+  let p = pagedObjects.get(v);
+  if (p === undefined) {
+    p = wrapSent(v, pageMembraneOf(membraneFor(v)));
+    pagedObjects.set(v, p);
+    targetOf.set(p, v);
+  }
+  return p;
+}
+
 // One call of a function by its handle. A promise of the reply only where the function gives
 // something to wait for (see `runOnce`).
 function callFunction(req) {
@@ -11306,16 +11541,17 @@ function callFunction(req) {
   // A Nunjucks function that names `ctx` is asked for again with the variables, before it runs.
   const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
   if (njk !== undefined && njk.lazy && readsCtx(fn, njk.kind === "liquid")) return { refused: NEEDS_CTX };
+  const own_this = () => pageOfThis(fromWire(req.this), req.paged);
   const thisArg =
     req.javascriptFunctions !== undefined
       ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(fromWire(req.this), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
+        ? nunjucksThis(own_this(), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
         : req.guard !== undefined
-        ? guardedThis(fromWire(req.this), set)
-        : fromWire(req.this);
+        ? guardedThis(own_this(), set)
+        : own_this();
   const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
   if (Array.isArray(req.safe) && req.safe.length > 0) {
     const SafeString = siteSafeString();
@@ -12273,6 +12509,9 @@ async function handle(req) {
       // Decoded once, as that changes what it is given, and before the first runs: a value that
       // has to be sent again stops them all. Each gets a `this` of its own around the one page.
       const self = fromWire(req.this);
+      // Each has the page with what its filters and shortcodes kept there.
+      const shown = unwrapProxy(ownDescriptor(self, "page")?.value);
+      if (keptByUrl.size > 0 && isObject(shown)) bringKept(keptByUrl.get(`${shown.inputPath}\0${shown.url}`), shown);
       const given = (req.args || []).map((a) => fromWire(a));
       for (let at = 0; ; at++) {
         const fn = fns[at];
@@ -13199,6 +13438,10 @@ function finishRequest(req, run, reply) {
   if (newlyDropped.length) {
     if (!REPLAY_ROLE) reply.itemWrites = newlyDropped;
     newlyDropped = [];
+  }
+  if (newlyKeptOnPage.length) {
+    if (!REPLAY_ROLE) reply.pageWrites = newlyKeptOnPage;
+    newlyKeptOnPage = [];
   }
   // Only a plain result: what the proof says is about the function's own text, not a throw, a
   // refusal, or a clock, random value or item the call turned out to read.
