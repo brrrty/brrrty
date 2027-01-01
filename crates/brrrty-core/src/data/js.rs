@@ -219,7 +219,7 @@ impl<'a> JsSession<'a> {
         r
     }
 
-    /// See [`JsRuntime::waited`].
+    /// Where `full` waited as it was loaded ([`JsRuntime::waited`]).
     pub fn waited(&mut self, full: &Path) -> DataWait {
         let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
         self.runtime().map_or(DataWait::None, |rt| rt.waited(&full))
