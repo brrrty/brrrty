@@ -694,6 +694,7 @@ pub fn apply(
                     use_layouts: !matches!(get(e, "useLayouts"), Some(Value::Bool(false))),
                     plain_data: matches!(get(e, "plainData"), Some(Value::Bool(true))),
                     reads_text: matches!(get(e, "readsText"), Some(Value::Bool(true))),
+                    writes_virtual: matches!(get(e, "writesVirtual"), Some(Value::Bool(true))),
                 })
             })
             .collect(),

@@ -301,21 +301,10 @@ pub(crate) fn js_override(
             ));
         }
     };
-    let data_engine = if named == Some(Named::Js) && !markdown {
-        DataEngine::raw()
-    } else {
-        DataEngine {
-            // 11ty's JavaScript engine compiles every string, and orders computed values by
-            // running them.
-            check: None,
-            symbols: None,
-            ..DataEngine::new("", Some(over), config)?
-        }
-    };
     Ok(JsOverride {
         engines,
         syntax: override_syntax(over, named, markdown).unwrap_or_else(|| JS_ENGINE.to_string()),
-        data_engine,
+        data_engine: DataEngine::js_overridden(over, config)?,
         text,
     })
 }
@@ -394,6 +383,21 @@ impl DataEngine {
             symbols: None,
             imports_empty: false,
         }
+    }
+
+    /// The engine of a template 11ty's JavaScript engine has by its extension (an alias's too),
+    /// with the override `over`. That engine compiles every string, and orders computed values
+    /// by running them.
+    pub fn js_overridden(over: &Json, config: TemplateEngines) -> Result<DataEngine, Problem> {
+        let engine = DataEngine::new("", Some(over), config)?;
+        if engine.imports_empty {
+            return Ok(DataEngine::raw());
+        }
+        Ok(DataEngine {
+            check: None,
+            symbols: None,
+            ..engine
+        })
     }
 
     /// Whether a string would run through a custom `markdownTemplateEngine` or
