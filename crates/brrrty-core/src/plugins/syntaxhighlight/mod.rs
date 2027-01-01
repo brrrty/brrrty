@@ -168,15 +168,24 @@ const READ_BY_5: &[&str] = &[
     "languages",
 ];
 
+/// The Prism a version of the plugin can be installed with, for one that takes more than those
+/// Brrrty has the grammars of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrismNeed {
+    /// The range of `prismjs` in the plugin's package.json.
+    pub range: &'static str,
+    /// How the versions Brrrty has the grammars of start.
+    pub known: &'static [&'static str],
+}
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The options the version reads, by 11ty's names: any other a config gives does nothing.
     /// Set by the version, like [`Options::takes_prism`].
     pub reads: &'static [&'static str],
-    /// How the Prism versions the plugin can be installed with, and Brrrty has the grammars
-    /// of, start. Empty when the plugin needs one of them.
-    pub prisms: &'static [&'static str],
+    /// `None` when any Prism the plugin takes is one Brrrty has the grammars of.
+    pub prism: Option<PrismNeed>,
     /// When JavaScript templates get `this.highlight`. Set by the version.
     pub js_function: JsFunction,
     /// When Prism's diff plugin loads. Set by the version, like the next two.
@@ -222,7 +231,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             reads: READ_BY_5,
-            prisms: &[],
+            prism: None,
             js_function: JsFunction::Always,
             diff_plugin: DiffPlugin::Always,
             empty_diff_grammar: false,
@@ -255,7 +264,10 @@ impl Options {
         Some(match version {
             "2.0.3" => Self {
                 reads: &["templateFormats"],
-                prisms: &["1.23.0", "1.29.", "1.30."],
+                prism: Some(PrismNeed {
+                    range: "^1.15.0",
+                    known: &["1.23.0", "1.29.", "1.30."],
+                }),
                 diff_plugin: DiffPlugin::Never,
                 looks_up_written_name: true,
                 tag_without_language: true,
@@ -264,9 +276,11 @@ impl Options {
                 ..Self::for_version("3.2.2")?
             },
             "3.2.2" => Self {
-                // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's,
-                // which 1.29 shares.
-                prisms: &["1.29.", "1.30."],
+                // Brrrty's grammars are 1.30's, which 1.29 shares.
+                prism: Some(PrismNeed {
+                    range: "^1.26.0",
+                    known: &["1.29.", "1.30."],
+                }),
                 js_function: JsFunction::Never,
                 merges_class: false,
                 nunjucks_aliases: false,
@@ -313,7 +327,8 @@ impl Options {
 
     /// Whether the version gives 11ty's output with Prism `version` installed.
     pub fn takes_prism(&self, version: &str) -> bool {
-        self.prisms.is_empty() || self.prisms.iter().any(|p| version.starts_with(p))
+        self.prism
+            .is_none_or(|need| need.known.iter().any(|p| version.starts_with(p)))
     }
 
     /// [`Options::for_version`] for a plugin installed with `prism` and `eleventy`, as far

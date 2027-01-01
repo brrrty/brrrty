@@ -15,17 +15,37 @@ pub(crate) fn is_exact(spec: &str) -> bool {
 /// The newest of `published` that `range` takes. `None` when it takes none of them, or when
 /// `range` isn't one this reads (a tag other than `latest`, a URL, a pre-release).
 pub(crate) fn newest<'a>(range: &str, published: &[&'a str]) -> Option<&'a str> {
-    let range = range.trim();
-    let sets: Vec<Vec<Bound>> = match range {
-        "latest" => vec![Vec::new()],
-        _ => range.split("||").map(bounds).collect::<Option<_>>()?,
-    };
+    let sets = sets(range)?;
     published
         .iter()
         .filter_map(|&name| Some((partial(name)?.0, name)))
         .filter(|(v, _)| sets.iter().any(|set| set.iter().all(|b| b.takes(*v))))
         .max_by_key(|(v, _)| *v)
         .map(|(_, name)| name)
+}
+
+/// Whether `range` takes some version from `from` up to `below`, published or not.
+pub(crate) fn overlaps(range: &str, from: Version, below: Version) -> bool {
+    sets(range).is_some_and(|sets| {
+        sets.iter().any(|set| {
+            let (mut min, mut max) = (from, below);
+            for bound in set {
+                match *bound {
+                    Bound::AtLeast(v) => min = min.max(v),
+                    Bound::Below(v) => max = max.min(v),
+                }
+            }
+            min < max
+        })
+    })
+}
+
+/// The sides of each `||` in `range`, as [`bounds`] reads them.
+fn sets(range: &str) -> Option<Vec<Vec<Bound>>> {
+    match range.trim() {
+        "latest" => Some(vec![Vec::new()]),
+        range => range.split("||").map(bounds).collect(),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +175,17 @@ mod tests {
             (">=", None),
         ] {
             assert_eq!(newest(range, &PUBLISHED), expected, "{range}");
+        }
+    }
+
+    #[test]
+    fn a_range_may_take_a_version_not_published_yet() {
+        let takes_a_5 = |range| overlaps(range, [5, 0, 0], [6, 0, 0]);
+        for range in ["^5.1.0", "~5.3", ">=5.1 <6", "^4.9 || ^5.1", ">4.9", "5.x"] {
+            assert!(takes_a_5(range), "{range}");
+        }
+        for range in ["^6", "^4.9", "<5", ">=6 <5", "next", "file:../plugin"] {
+            assert!(!takes_a_5(range), "{range}");
         }
     }
 

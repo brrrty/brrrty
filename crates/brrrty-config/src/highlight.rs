@@ -8,6 +8,7 @@ use rhai::{Dynamic, FnPtr, Map};
 
 use crate::convert::to_value;
 use crate::object::JsObject;
+use crate::rss_version::{Highlighter, PluginPrism};
 
 /// The package.
 pub(crate) const PACKAGE: &str = "@11ty/eleventy-plugin-syntaxhighlight";
@@ -109,34 +110,45 @@ fn strings(name: &str, v: &Dynamic) -> Result<Vec<String>, String> {
 }
 
 /// Read one `add_plugin("syntaxhighlight", options)` call. `Err` is the
-/// message for the config problem.
-/// `version` is what the site installs, as far as its files say.
-/// `prism` and `eleventy` are the installed versions, as far as they are known.
-pub fn syntax_highlight(
+/// message for the config problem. `installed` is what the site installs, as far as its files
+/// say.
+pub(crate) fn syntax_highlight(
     options: Option<&Map>,
-    version: Option<&str>,
-    prism: Option<&str>,
-    eleventy: Option<&str>,
+    installed: &Highlighter,
 ) -> Result<SyntaxHighlight, String> {
-    let mut defaults = match version {
+    let mut defaults = match installed.version.as_deref() {
         Some(v) => defaults(v)?,
         None => Options::default(),
     };
-    // package.json alone says which range of Prism the site asks for.
-    let prism = prism.map(|spec| match crate::npm_range::is_exact(spec) {
-        true => spec,
-        false => crate::npm_range::newest(spec, &PRISM_PUBLISHED).unwrap_or(spec),
-    });
+    let prism = installed
+        .prism
+        .as_ref()
+        .and_then(|prism| loaded_prism(prism, &defaults));
     if let Some(p) = prism
-        && crate::npm_range::is_exact(p)
         && !defaults.takes_prism(p)
     {
         return Err(format!(
             "{CALL}: this site installs Prism {p} with an old version of {PACKAGE}, and Brrrty's grammars are those of Prism 1.30; update the plugin to 5.0.2, or build with 11ty"
         ));
     }
-    defaults.installed(prism, eleventy);
+    defaults.installed(prism, installed.eleventy.as_deref());
     read(options, defaults)
+}
+
+/// The version of Prism the plugin loads. `None` when npm gives the plugin the newest one.
+fn loaded_prism<'a>(prism: &'a PluginPrism, plugin: &Options) -> Option<&'a str> {
+    let spec = match prism {
+        PluginPrism::Loads(version) => return Some(version),
+        PluginPrism::SiteAsks(spec) => spec,
+    };
+    let version = crate::npm_range::newest(spec, &PRISM_PUBLISHED).or_else(|| {
+        crate::npm_range::is_exact(spec).then(|| spec.trim().trim_start_matches(['=', 'v']))
+    })?;
+    // npm installs one copy for both only when it suits the plugin too.
+    let shared = plugin
+        .prism
+        .is_none_or(|need| crate::npm_range::newest(need.range, &[version]).is_some());
+    shared.then_some(version)
 }
 
 /// The defaults of an installed or locked version, or of a range in package.json.
@@ -150,7 +162,11 @@ fn defaults(version: &str) -> Result<Options, String> {
             _ => Options::for_version(exact),
         }
     } else {
-        crate::npm_range::newest(v, &PUBLISHED).and_then(Options::for_version)
+        match crate::npm_range::newest(v, &PUBLISHED) {
+            Some(newest) => Options::for_version(newest),
+            // The same for a range that takes only such a 5.x.
+            None => crate::npm_range::overlaps(v, [5, 0, 0], [6, 0, 0]).then(Options::default),
+        }
     };
     found.ok_or_else(|| {
         format!(
