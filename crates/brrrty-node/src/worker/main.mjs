@@ -8000,9 +8000,12 @@ function register(fn) {
 }
 
 class Trap {
-  constructor(why, onUse = 0) {
+  // `what`: what it stands for, when that is a part of the data that can't cross; `list`: an array.
+  constructor(why, onUse = 0, what = undefined, list = false) {
     this.why = why;
     this.onUse = onUse;
+    this.what = what;
+    this.list = list;
   }
 }
 
@@ -8259,8 +8262,8 @@ function place(o, k, v) {
   if (v === HOLE) {
     delete o[k];
   } else if (v instanceof Trap) {
-    if (v.onUse === 1) trapOnUse(o, k, v.why);
-    else trapKey(o, k, v.why, v.onUse >= 2, v.onUse === 3);
+    if (v.onUse === 1) trapOnUse(o, k, v.why, v.what, v.list);
+    else trapKey(o, k, v.why, v.onUse >= 2, v.onUse === 3, v.what);
     if (Array.isArray(o)) trappedLists.add(o);
   } else if (v instanceof Held) {
     placeHeld(o, k, v);
@@ -8271,8 +8274,6 @@ function place(o, k, v) {
     defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
   }
 }
-// The lists with an element that is a trap.
-const trappedLists = new WeakSet();
 
 // A value from its wire form, in place where it can be, or a `Trap`: what `JSON.parse`
 // made is the value, with each marker in it replaced. With `def`, every
@@ -8349,7 +8350,7 @@ function fromMarker(w, tag, def) {
       if (typeof handles[w.$f] !== "function" && !(handles[w.$f] !== null && typeof handles[w.$f] === "object")) throw new Error(`no function ${w.$f}`);
       return handles[w.$f];
     case "$t":
-      return new Trap(w.$t, w.u === undefined ? 0 : w.u);
+      return new Trap(w.$t, w.u === undefined ? 0 : w.u, w.x, w.a === 1);
     case "$hole":
       return HOLE;
     case "$tpl": {
@@ -9824,7 +9825,7 @@ const trapWhys = new WeakMap();
 //
 // With `emptyAtStart`, a computed function that reads the collections may find it `""` too, for as
 // long as `lateValue` says.
-function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
+function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, what = undefined) {
   const get = () => {
     if (emptyInCollections && itemWrites !== null) return "";
     if (emptyAtStart) {
@@ -9839,6 +9840,7 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false) {
   };
   trapGetters.add(get);
   trapWhys.set(get, why);
+  if (what !== undefined) withheldParts.set(get, what);
   Object.defineProperty(o, k, {
     get,
     set(v) {
@@ -9914,11 +9916,28 @@ function startedAtOnce(pages) {
 // A key whose value refuses any use (a read, a listing) but not the read of the key. The target is
 // a plain object with no `apply`/`construct` traps, so `typeof` and `Array.isArray` match the `{}`
 // 11ty hands a custom engine's permalink render by construction.
-function trapOnUse(o, k, why) {
+//
+// With `what`, it stands for a part of the data that can't cross (`list`: an array): one object for
+// each part, as in 11ty.
+const standIns = new Map();
+function trapOnUse(o, k, why, what = undefined, list = false) {
+  let placeholder = what === undefined ? undefined : standIns.get(what);
+  if (placeholder === undefined) {
+    placeholder = refusingObject(why, list);
+    if (what !== undefined) {
+      standIns.set(what, placeholder);
+      withheldParts.set(placeholder, what);
+      anyStandIn = true;
+    }
+  }
+  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
+}
+
+function refusingObject(why, list) {
   const fail = () => {
     throw refuse(why);
   };
-  const placeholder = new Proxy({}, {
+  const placeholder = new Proxy(list ? [] : {}, {
     get: fail,
     set: fail,
     has: fail,
@@ -9929,7 +9948,7 @@ function trapOnUse(o, k, why) {
     getPrototypeOf: fail,
   });
   useTraps.add(placeholder);
-  Object.defineProperty(o, k, { value: placeholder, writable: true, enumerable: true, configurable: true });
+  return placeholder;
 }
 
 // `this` for a call where 11ty passes something Brrrty doesn't model.

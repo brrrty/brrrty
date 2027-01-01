@@ -2769,7 +2769,6 @@ pub(crate) fn first_unusable_in(
         .find(|(p, _)| {
             !lazy
                 || file_builds
-                || p.iter().any(|x| matches!(x, PathPart::Entry(_)))
                 || match p.first() {
                     None => true,
                     Some(PathPart::Key(k)) => super::BUILD_KEYS
@@ -2834,8 +2833,18 @@ fn part_mut<'v>(v: &'v mut Value, path: &[PathPart]) -> Option<&'v mut Value> {
 pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
     let mut value = d.value.clone();
     for (path, what) in &d.refused {
-        let text = refused_text(path, file, what);
-        *part_mut(&mut value, path)? = Value::Refused(text.into());
+        let mut refused = brrrty_js::Refused::from(refused_text(path, file, what));
+        // A Map holds no refused part: all of it is refused, naming the part.
+        let map = path.iter().position(|p| matches!(p, PathPart::Entry(_)));
+        refused.stands_for = match map {
+            Some(_) => Some(brrrty_js::StandsFor::Object),
+            None => brrrty_js::StandsFor::of(what),
+        };
+        let at = part_mut(&mut value, &path[..map.unwrap_or(path.len())])?;
+        // Another part of the same Map may have been refused already.
+        if map.is_none() || !matches!(at, Value::Refused(_)) {
+            *at = Value::Refused(refused);
+        }
     }
     Some(value)
 }

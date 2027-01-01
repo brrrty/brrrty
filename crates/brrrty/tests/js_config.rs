@@ -19518,38 +19518,46 @@ fn a_copy_of_a_pages_data_does_not_read_what_cannot_cross() {
             &[
                 (
                     "src/a.11ty.js",
-                    "module.exports = ({ title, ...rest }) => `x${rest.page.url}${typeof rest.store}${rest.store ? 1 : 0}`;",
-                ),
-                (
-                    "src/list.11ty.js",
-                    "module.exports = (d) => `${Array.isArray(d.store)}`;",
+                    "module.exports = ({ title, ...rest }) => `x${rest.page.url}${typeof rest.store}${rest.store ? 1 : 0}${Array.isArray(rest.store)}`;",
                 ),
                 (
                     "src/c.njk",
-                    "---js\n{ eleventyComputed: { t: (d) => { const { store, ...r } = d; return r.page.url; } } }\n---\n{{ t }}",
-                ),
-                (
-                    "src/read.11ty.js",
-                    "module.exports = ({ title, ...rest }) => `${Object.keys(rest.store.u ?? rest.store)}`;",
+                    "---js\n{ eleventyComputed: { t: (d) => { const { store } = d; return d.page.url + (store ? 1 : 0); } } }\n---\n{{ t }}",
                 ),
             ],
         );
         let o = run(t.path(), "build", &[]);
-        let said = text(&o);
-        let out = t.path().join("_site");
-        let read = |p: &str| {
-            fs::read_to_string(out.join(p)).unwrap_or_else(|e| panic!("{globals} {p} {e}\n{said}"))
-        };
-        assert_eq!(read("a/index.html"), "x/a/object1", "{globals}");
-        assert_eq!(read("c/index.html"), "/c/", "{globals}");
+        assert!(o.status.success(), "{globals}\n{}", text(&o));
+        let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+        let list = globals.contains("Array");
         assert_eq!(
-            read("list/index.html"),
-            globals.contains("Array").to_string(),
+            read("a/index.html"),
+            format!("x/a/object1{list}"),
             "{globals}"
         );
+        assert_eq!(read("c/index.html"), "/c/1", "{globals}");
+    }
+}
+
+#[test]
+fn a_copy_of_what_cannot_cross_is_refused_by_name_when_it_is_read() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[(
+                "src/a.11ty.js",
+                "module.exports = ({ title, ...rest }) => `${Object.keys(rest.store.u ?? rest.store)}`;",
+            )],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
         assert!(!o.status.success(), "{globals}\n{said}");
-        assert!(!out.join("read/index.html").exists(), "{globals}\n{said}");
         assert!(said.contains("data.store"), "{globals}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
     }
 }
 

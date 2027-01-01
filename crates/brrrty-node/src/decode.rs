@@ -419,6 +419,7 @@ fn value(
                 what: what.as_str().into(),
                 kept: Some(FnHandle(h, true)),
                 fields: None,
+                stands_for: None,
             };
             finish(Value::Refused(kept), start, d, seen)
         }
@@ -471,6 +472,7 @@ fn value(
                     inherited,
                     list,
                 })),
+                stands_for: None,
             };
             finish(Value::Refused(instance), start, d, seen)
         }

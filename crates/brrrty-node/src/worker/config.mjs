@@ -1240,7 +1240,31 @@ async function runPreprocessors(entries, given, content, inputPath, template) {
   if (instance !== undefined) content = instance;
   // The page's own copy of the top-level keys, so a preprocessor can set `data.title`; a write
   // inside a value shared with other pages is still caught (11ty would keep it for them).
-  const data = { ...given };
+  // Copying reads each value, which a part that can't cross may refuse: such a key refuses in the
+  // copy too, and the ones still there after are Brrrty's own to put back (`untouched`).
+  const data = {};
+  const withheld = new Map();
+  for (const key of Object.keys(given)) {
+    const get = Object.getOwnPropertyDescriptor(given, key)?.get;
+    if (get !== undefined && withheldParts.has(get)) {
+      trapKey(data, key, trapWhys.get(get), false, false, withheldParts.get(get));
+      withheld.set(key, Object.getOwnPropertyDescriptor(data, key).get);
+    } else {
+      const value = given[key];
+      Object.defineProperty(data, key, { value, writable: true, enumerable: true, configurable: true });
+      if (isStandIn(value)) withheld.set(key, value);
+    }
+  }
+  const untouched = () => {
+    const keys = [];
+    for (const [key, was] of withheld) {
+      const now = Object.getOwnPropertyDescriptor(data, key);
+      if (now === undefined || (now.get ?? now.value) !== was) continue;
+      Object.defineProperty(data, key, { value: undefined, writable: true, enumerable: true, configurable: true });
+      keys.push(key);
+    }
+    return keys;
+  };
   let skipped = false;
   for (const { name, fn } of entries) {
     let ret;
@@ -1253,12 +1277,12 @@ async function runPreprocessors(entries, given, content, inputPath, template) {
     else if (ret) content = ret;
   }
   if (instance !== undefined) {
-    if (content === instance) return { skipped, content: "", data };
-    if (typeof content === "string") return { skipped, content, replaced: true, data };
+    if (content === instance) return { skipped, content: "", data, untouched: untouched() };
+    if (typeof content === "string") return { skipped, content, replaced: true, data, untouched: untouched() };
     const other = Buffer.isBuffer(content) ? "a Buffer" : typeof content === "function" ? "a function" : typeof content === "object" ? "an object" : `a ${typeof content}`;
-    return { skipped, content: "", other, data };
+    return { skipped, content: "", other, data, untouched: untouched() };
   }
-  return { skipped, content, data };
+  return { skipped, content, data, untouched: untouched() };
 }
 
 // The `addExtension` entries by extension, as 11ty's `extensionMap` has them: keyed as written,

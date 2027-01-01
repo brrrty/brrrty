@@ -2725,11 +2725,18 @@ fn preprocess_run(
                 (Some(Value::Bool(true)), _) => brrrty_core::JsContent::Text(content.to_string()),
                 _ => brrrty_core::JsContent::Same,
             };
+            // What can't cross didn't come back: the page keeps what it had.
+            let mut after = (**d).clone();
+            for key in strings(get(&out, "untouched")) {
+                if let (Some(now), Some(was)) = (after.get_mut(&key), data.get(&key)) {
+                    *now = was.clone();
+                }
+            }
             Ok(brrrty_core::Preprocessed {
                 skipped: *skipped,
                 content: content.to_string(),
                 js_content,
-                data: (**d).clone(),
+                data: after,
             })
         },
     )

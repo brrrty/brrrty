@@ -54,6 +54,38 @@ pub struct Refused {
     pub what: Arc<str>,
     pub kept: Option<FnHandle>,
     pub fields: Option<Arc<Fields>>,
+    /// What JavaScript can be handed for it when it isn't kept.
+    pub stands_for: Option<StandsFor>,
+}
+
+/// What kind of object a [`Value::Refused`] is in 11ty, when that is certain: JavaScript is then
+/// handed one of that kind that refuses any look inside, so copying, testing or passing on the
+/// value works as in 11ty. Anything else (a BigInt, a Symbol) refuses as soon as it is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandsFor {
+    Object,
+    Array,
+}
+
+impl StandsFor {
+    /// The kind of a part the worker described as `what` (see `describeObject` in encode.mjs).
+    pub fn of(what: &str) -> Option<StandsFor> {
+        // One handed on by a function: the description of the part itself comes last.
+        let what = match what.strip_prefix("a value whose ") {
+            Some(rest) => rest.rsplit_once(" is ").map_or(rest, |(_, what)| what),
+            None => what,
+        };
+        if what.starts_with("an array ") {
+            Some(StandsFor::Array)
+        } else if what.ends_with(" object")
+            || what.starts_with("an object ")
+            || what.starts_with("a Date ")
+        {
+            Some(StandsFor::Object)
+        } else {
+            None
+        }
+    }
 }
 
 /// What a template can read of an instance of a site's class.
@@ -111,6 +143,7 @@ impl Refused {
                 inherited: fields.inherited.clone(),
                 list: Some(items.map_or_else(|| list.clone(), Arc::new)),
             })),
+            stands_for: self.stands_for,
         })
     }
 
@@ -159,6 +192,7 @@ impl<T: Into<Arc<str>>> From<T> for Refused {
             what: what.into(),
             kept: None,
             fields: None,
+            stands_for: None,
         }
     }
 }

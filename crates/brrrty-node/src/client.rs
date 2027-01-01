@@ -6108,7 +6108,11 @@ pub fn encode(v: &Value) -> Json {
         // The function that reads it is refused, as `wire::Writer` does.
         Value::Refused(what) => match what.kept {
             Some(h) => json!({"$f": h.0}),
-            None => json!({"$t": crate::wire::refused_reason(what)}),
+            None => {
+                let mut text = String::new();
+                crate::wire::refused(&mut text, what);
+                serde_json::from_str(&text).unwrap_or(Json::Null)
+            }
         },
         Value::Url(_) => json!({"$u": 1}),
     }
