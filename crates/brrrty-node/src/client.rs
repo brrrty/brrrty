@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars, VarsThis};
+use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
@@ -2555,14 +2555,7 @@ impl Worker {
                         Settle::Printed => "\"printed\"",
                     }
                 );
-                // What a SafeString the function returns becomes: Nunjucks keeps it safe,
-                // Liquid writes its text, any other caller refuses it.
-                let safe_string = match this {
-                    This::Nunjucks(n) if n.kind != VarsThis::LiquidFilter => "keep",
-                    This::Nunjucks(_) => "text",
-                    This::Guarded(..) => "text",
-                    This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
-                };
+                let safe_string = this.safe_string();
                 // Most calls are a Nunjucks template's: what is the same in all of them is left out,
                 // as reading a request is a good part of what a small call costs.
                 if safe_string != "keep" {
@@ -4730,6 +4723,12 @@ impl JsRuntime for Worker {
             return None;
         };
         matches!(d.value, Value::Array(_)).then_some(d.value)
+    }
+
+    fn proof_takes_safe_strings(&mut self) -> bool {
+        let text = op_text("isPure", |t| t.push_str(",\"safeStrings\":true"));
+        let reply = self.request(Request::new("isPure", text), "Nunjucks's `SafeString`");
+        matches!(reply, JsResult::Ok(d) if matches!(d.value, Value::Bool(true)))
     }
 
     fn purity(&mut self, f: FnHandle, prove: bool) -> Purity {

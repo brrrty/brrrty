@@ -7,7 +7,7 @@ use std::sync::Arc;
 use brrrty_js::{Value, array_index, is_js_whitespace, js_number_to_string};
 
 use crate::context::Val;
-use crate::engine::Tz;
+use crate::engine::{Sizing, Tz};
 
 /// LiquidJS's `equals`: a comparable drop on either side decides; arrays
 /// compare item by item; everything else is `===`.
@@ -278,8 +278,9 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
 }
 
 /// LiquidJS's `readProperty` with `ownPropertyOnly`: own properties only,
-/// negative array indexes, and `size`, `first` and `last`.
-pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
+/// negative array indexes, and `size` (by the installed LiquidJS's `sizing`), `first` and
+/// `last`.
+pub(crate) fn read_property(obj: &Val, key: &Value, sizing: Sizing) -> Val {
     let v = match obj {
         Val::V(v) => v,
         Val::Loop(d) => return d.get(&key.to_js_string()),
@@ -314,7 +315,7 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
     }
     let special = matches!(key, Value::String(_));
     Val::V(match name.as_str() {
-        "size" if special => own.unwrap_or_else(|| size_of(v)),
+        "size" if special => own.unwrap_or_else(|| size_of(v, sizing)),
         "first" if special => match v {
             Value::Array(a) => a.first().cloned().unwrap_or(Value::Undefined),
             Value::Refused(r) if r.list().is_some() => {
@@ -387,11 +388,16 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
     }
 }
 
-/// LiquidJS's `readSize` for a value with no own `size`.
-fn size_of(v: &Value) -> Value {
+/// LiquidJS's `readSize` for a value with no own `size`, which counts a string's code points
+/// or its UTF-16 units by `sizing`.
+pub(crate) fn size_of(v: &Value, sizing: Sizing) -> Value {
     match v {
         Value::Array(a) => Value::Number(a.len() as f64),
-        Value::String(s) => Value::Number(s.encode_utf16().count() as f64),
+        Value::String(s) => Value::Number(if sizing == Sizing::CodePoints {
+            s.chars().count()
+        } else {
+            s.encode_utf16().count()
+        } as f64),
         Value::Object(o) => Value::Number(brrrty_js::traps::visible_len(o) as f64),
         Value::Map(m) => Value::Number(m.len() as f64),
         Value::Refused(what) if what.list().is_some() => {
