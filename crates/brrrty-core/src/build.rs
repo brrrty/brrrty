@@ -9505,19 +9505,6 @@ fn first_transforms(
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
     for t in transforms_at(config, TransformStage::First) {
-        if bundles.is_some_and(|b| b.has_placeholder(&html)) {
-            let mut f = TransformFail::new(
-                codes::JS_DATA_FUNCTION,
-                format!(
-                    "the config transform `{}` runs before 11ty swaps in `getBundle` code and would see 11ty's `/*__EleventyBundle:get:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
-                    t.name
-                ),
-            );
-            f.help = Some(
-                "This happens for an integer-named transform (like `addTransform(\"0\", ...)`) on a page, or a layout, that calls `getBundle`. Rename the transform to a non-numeric name to run it after the bundles are in.",
-            );
-            return Err(f);
-        }
         html = run_js(t, &html)?;
     }
     let is_html = extension == "html";

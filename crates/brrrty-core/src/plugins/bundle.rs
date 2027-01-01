@@ -31,8 +31,11 @@ use crate::options::{BundleCode, BundleReads, BundleTransform, JsBundle};
 
 use super::rss::posthtml::{self, Element, Node, js_space};
 
-const OPEN: char = '\u{E000}';
-const CLOSE: char = '\u{E001}';
+/// 11ty's placeholder (`OutOfOrderRender.getAssetKey`), found in a page as its split regex does:
+/// `/*__EleventyBundle:[^:]*:[^:]*:[^:]*:EleventyBundle__*/`. Transforms and Markdown see this
+/// text, so it must be 11ty's.
+const OPEN: &str = "/*__EleventyBundle:";
+const CLOSE: &str = "EleventyBundle__*/";
 
 /// What a page collected, by bundle and bucket.
 type Entries = HashMap<(String, String), Bucket>;
@@ -214,6 +217,8 @@ struct Spec {
 /// A piece of a page being swapped: text kept as it is, or the code for one placeholder.
 enum Part<'h, 's> {
     Text(&'h str),
+    /// A placeholder that waits for a later stage, written again as 11ty does.
+    Key(String),
     Code {
         spec: &'s Spec,
         file: bool,
@@ -340,7 +345,7 @@ fn attr<'a>(e: &'a Element, name: &str) -> Option<&'a str> {
 enum PluckOf {
     /// `eleventy:ignore`: stays, minus the attribute, its content not looked at.
     Ignored,
-    /// Text only, with no `getBundle` placeholder: its text moves into the bundle and it goes.
+    /// Text only, with no start of a `getBundle` placeholder: its text moves into the bundle and it goes.
     Moves,
     /// Anything else (no content, an element inside, a placeholder): stays.
     Stays,
@@ -399,31 +404,55 @@ fn prune_nodes(nodes: &mut Vec<Node>) {
     });
 }
 
-/// A placeholder is `OPEN`, `g` (`getBundle`) or `f` (`getBundleFileUrl`), `:`, the bundle,
-/// `:`, the bucket argument, `CLOSE`. Its `(is_file, bundle, buckets)`.
-fn parse_placeholder(inner: &str) -> Option<(bool, &str, &str)> {
-    let (t, rest) = inner.split_once(':')?;
-    let (kind, buckets) = rest.split_once(':')?;
-    match t {
-        "g" => Some((false, kind, buckets)),
-        "f" => Some((true, kind, buckets)),
-        _ => None,
+/// The text `getBundle` (`file`: `getBundleFileUrl`) prints until the code goes in.
+fn asset_key(kind: &str, name: &str, buckets: &str) -> String {
+    // 11ty's `getAssetKey` writes `bucket || "default"`: an empty name reads `default`.
+    let buckets = if buckets.is_empty() {
+        "default"
+    } else {
+        buckets
+    };
+    format!("{OPEN}{kind}:{name}:{buckets}:{CLOSE}")
+}
+
+/// One placeholder found in a page.
+#[derive(Debug, Clone, Copy)]
+struct Placeholder<'h> {
+    /// `get` or `file`; 11ty prints nothing for any other.
+    kind: &'h str,
+    name: &'h str,
+    buckets: &'h str,
+}
+
+/// The first placeholder in `html`, with where it starts and ends.
+fn next_placeholder(html: &str) -> Option<(usize, usize, Placeholder<'_>)> {
+    let mut from = 0;
+    while let Some(start) = html[from..].find(OPEN).map(|i| from + i) {
+        let mut parts = html[start + OPEN.len()..].splitn(4, ':');
+        if let (Some(kind), Some(name), Some(buckets), Some(tail)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && tail.starts_with(CLOSE)
+        {
+            let end = html.len() - tail.len() + CLOSE.len();
+            let found = Placeholder {
+                kind,
+                name,
+                buckets,
+            };
+            return Some((start, end, found));
+        }
+        from = start + 1;
     }
+    None
 }
 
 /// Each placeholder in `html`, in order.
-fn placeholders(html: &str) -> Vec<(bool, &str, &str)> {
-    let mut found = Vec::new();
-    let mut rest = html;
-    while let Some(start) = rest.find(OPEN) {
-        let after = &rest[start + OPEN.len_utf8()..];
-        let Some(end) = after.find(CLOSE) else { break };
-        if let Some(p) = parse_placeholder(&after[..end]) {
-            found.push(p);
-        }
-        rest = &after[end + CLOSE.len_utf8()..];
-    }
-    found
+fn placeholders(mut html: &str) -> impl Iterator<Item = Placeholder<'_>> {
+    std::iter::from_fn(move || {
+        let (_, end, found) = next_placeholder(html)?;
+        html = &html[end..];
+        Some(found)
+    })
 }
 
 /// 11ty's `hoistBucket`: a non-default bucket printed 2+ times on a page (or once, and also
@@ -433,7 +462,11 @@ fn placeholders(html: &str) -> Vec<(bool, &str, &str)> {
 fn hoist(specs: &[Spec], entries: &mut Entries, html: &str) {
     type Count<'a> = ((&'a str, &'a str), (usize, usize));
     let mut counts: Vec<Count> = Vec::new();
-    for (file, kind, b) in placeholders(html) {
+    for p in placeholders(html) {
+        let (kind, b, file) = (p.name, p.buckets, p.kind == "file");
+        if !file && p.kind != "get" {
+            continue;
+        }
         let slot = match counts.iter_mut().find(|(k, _)| *k == (kind, b)) {
             Some((_, n)) => n,
             None => {
@@ -887,21 +920,13 @@ impl Bundles {
                 brrrty_js::REFUSAL_PREFIX
             ));
         }
-        // 11ty's `getAssetKey` writes `bucket || "default"`: an empty name reads `default`.
-        let bucket = if bucket.is_empty() { "default" } else { bucket };
-        let t = if file { 'f' } else { 'g' };
-        Ok(Value::String(
-            format!("{OPEN}{t}:{kind}:{bucket}{CLOSE}").into(),
-        ))
+        let t = if file { "file" } else { "get" };
+        Ok(Value::String(asset_key(t, kind, bucket).into()))
     }
 
-    /// Whether `html` still holds a `getBundle` placeholder (Brrrty's differs from 11ty's text):
-    /// `OPEN`, `g:kind:buckets` with a known `kind`, then `CLOSE`. A lone private-use glyph isn't
-    /// one.
+    /// Whether `html` holds a placeholder for one of the config's bundles.
     pub fn has_placeholder(&self, html: &str) -> bool {
-        placeholders(html)
-            .iter()
-            .any(|(_, kind, _)| self.spec(kind).is_some())
+        placeholders(html).any(|p| self.spec(p.name).is_some())
     }
 
     /// 11ty's first bundle stage: `html` with each placeholder swapped for what the page at
@@ -1011,13 +1036,14 @@ impl Bundles {
             if !keep {
                 pages.remove(&url);
             }
-            parts
+            parts?
         };
         // The lock is gone: a transform runs in Node, which may add code to a page meanwhile.
         let mut out = String::with_capacity(html.len());
         for part in parts {
             match part {
                 Part::Text(t) => out.push_str(t),
+                Part::Key(key) => out.push_str(&key),
                 Part::Code {
                     spec,
                     file,
@@ -1045,54 +1071,54 @@ impl Bundles {
         html: &'h str,
         stage: Swap,
         files_only: bool,
-    ) -> Vec<Part<'h, 's>> {
+    ) -> Result<Vec<Part<'h, 's>>, String> {
         let mut parts = Vec::new();
         let mut rest = html;
-        while let Some(start) = rest.find(OPEN) {
+        while let Some((start, end, p)) = next_placeholder(rest) {
             parts.push(Part::Text(&rest[..start]));
-            let after = &rest[start + OPEN.len_utf8()..];
-            let Some(end) = after.find(CLOSE) else {
-                rest = &rest[start..];
-                break;
+            let whole = &rest[start..end];
+            rest = &rest[end..];
+            let (file, bs) = (p.kind == "file", p.buckets);
+            // 11ty's `getManager` throws, whatever the type.
+            let Some(spec) = self.spec(p.name) else {
+                return Err(format!(
+                    "the page has the `getBundle` placeholder `{whole}` for the bundle `{}`, which the config doesn't add (`addBundle`): 11ty fails on it too",
+                    p.name
+                ));
             };
-            let whole = &rest[start..start + OPEN.len_utf8() + end + CLOSE.len_utf8()];
-            if let Some((file, kind, bs)) = parse_placeholder(&after[..end]) {
-                match self.spec(kind) {
-                    Some(spec) if spec.swap > stage => parts.push(Part::Text(whole)),
-                    Some(_) if files_only && !file => parts.push(Part::Text(whole)),
-                    // 11ty's `writeBundle`: nothing added to the bundle on this page, no file
-                    // and no transforms.
-                    Some(_) if file && !entries.keys().any(|(name, _)| name == kind) => {}
-                    Some(spec) => {
-                        let mut seen: Vec<&String> = Vec::new();
-                        for b in bs.split(',') {
-                            if let Some(list) = entries.get(&(kind.to_string(), b.to_string())) {
-                                for (c, _) in &list.codes {
-                                    if !seen.contains(&c) {
-                                        seen.push(c);
-                                    }
-                                }
+            if spec.swap > stage {
+                parts.push(Part::Key(asset_key(p.kind, p.name, bs)));
+            } else if files_only && !file {
+                parts.push(Part::Text(whole));
+            } else if file && !entries.keys().any(|(name, _)| name == p.name) {
+                // 11ty's `writeBundle`: nothing added to the bundle on this page, no file
+                // and no transforms.
+            } else if file || p.kind == "get" {
+                let mut seen: Vec<&String> = Vec::new();
+                for b in bs.split(',') {
+                    if let Some(list) = entries.get(&(p.name.to_string(), b.to_string())) {
+                        for (c, _) in &list.codes {
+                            if !seen.contains(&c) {
+                                seen.push(c);
                             }
                         }
-                        let code = seen
-                            .iter()
-                            .map(|c| c.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        parts.push(Part::Code {
-                            spec,
-                            file,
-                            buckets: bs,
-                            code,
-                        });
                     }
-                    None => {}
                 }
+                let code = seen
+                    .iter()
+                    .map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                parts.push(Part::Code {
+                    spec,
+                    file,
+                    buckets: bs,
+                    code,
+                });
             }
-            rest = &after[end + CLOSE.len_utf8()..];
         }
         parts.push(Part::Text(rest));
-        parts
+        Ok(parts)
     }
 
     /// 11ty's `BundleFileOutput.writeBundle`: the code goes to `<directory>/<hash>.<extension>`
