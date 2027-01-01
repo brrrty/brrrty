@@ -2328,6 +2328,7 @@ impl Worker {
                 let is = |key: &str| h.get(key).and_then(Json::as_bool) == Some(true);
                 brrrty_js::functions::note_highlighted(brrrty_js::functions::Highlighted {
                     loaded_yaml: is("loaded"),
+                    asked_yaml: is("asked"),
                     front_matter: (h.get("needs").and_then(Json::as_str))
                         .map(|language| (language.to_string(), is("yaml"))),
                 });

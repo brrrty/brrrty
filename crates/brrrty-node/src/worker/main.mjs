@@ -55,7 +55,7 @@ function freshState() {
     mentionedMade: false,
     // A collection's callback may keep what it is given, so it wasn't tried (see `keepsNothing`).
     unproven: false,
-    // What the site's own markdown-it highlighted in the request (see `followFrontMatter`).
+    // What the request did in the syntax highlighting plugin's Prism (see `highlighted`).
     highlighted: null,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
@@ -13065,7 +13065,7 @@ function finishRequest(req, run, reply) {
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   if (s.unproven) reply.unproven = true;
-  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
+  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

@@ -739,17 +739,136 @@ function yamlLoader({ prismRequire, versions, version }) {
   };
 }
 
+// What the running request did in the installed plugin's Prism, which goes back with its reply, so
+// each page's part in 11ty's order is known: `loaded` YAML, `asked` for YAML that was there, or
+// `needs` it for Markdown's front matter in code of that language (`yaml`: whether it had it).
+const highlighted = () => (S().highlighted ??= { loaded: false });
+
+// The place in the site's code, or in a package's, that called the worker: `file:line:column`.
+function callingPlace(below) {
+  const frames = (from) => {
+    const trace = {};
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 24;
+    Error.captureStackTrace(trace, from);
+    const stack = String(trace.stack);
+    Error.stackTraceLimit = limit;
+    return stack.split("\n").map((line) => /^\s*at (?:.*? \()?(.+:\d+:\d+)\)?$/.exec(line)?.[1]).filter(Boolean);
+  };
+  const fileOf = (place) => place.replace(/:\d+:\d+$/, "");
+  const own = fileOf(frames()[0] ?? "");
+  return frames(below).find((place) => !place.startsWith("node:") && fileOf(place) !== own) ?? "";
+}
+
+// Follows YAML in the Prism that the installed plugin uses, from when the config has loaded. No load
+// is missed, whoever makes it: Prism's loader and its grammars put a language in `Prism.languages`.
+//
+// `fixed`: YAML was there by then, so it is for every page, and what Prism writes is right in any
+// order. Else a request that puts it there has `loaded` it. One that finds it there may be the first
+// to load it in 11ty's order: it has if the same place in the code loaded it when it was missing
+// (`if (!Prism.languages.yaml) load("yaml")`), and else it has `asked`, which Brrrty can't settle.
+function watchYaml(pkg) {
+  let Prism;
+  let folder;
+  try {
+    Prism = pkg.prismRequire("prismjs");
+    folder = path.dirname(pkg.prismRequire.resolve("prismjs/package.json")) + path.sep;
+  } catch {
+    return undefined;
+  }
+  const { languages } = Prism;
+  const loadsYaml = yamlLoader(pkg);
+  const isYaml = (key) => typeof key === "string" && loadsYaml(key);
+  const frontMatter = () => languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
+  const watch = {
+    fixed: languages.yaml !== undefined,
+    // `highlighting`: the plugin's highlighter runs, which says what it loads by the language.
+    highlighting: false,
+    // `starting`: the plugin itself runs, which 11ty does as it loads the config.
+    starting: false,
+    loadsYaml,
+    frontMatter,
+    yaml: () => quietly(() => languages.yaml),
+    // Whether front matter gets that YAML: not if Markdown was loaded first, without the loader.
+    everywhere: () => watch.fixed && (languages.markdown === undefined || frontMatter()?.inside !== undefined),
+  };
+  if (watch.fixed) return watch;
+  let quiet = false;
+  const quietly = (read) => {
+    const was = quiet;
+    quiet = true;
+    try {
+      return read();
+    } finally {
+      quiet = was;
+    }
+  };
+  const loaders = new Set();
+  const missed = new WeakMap();
+  const asked = (below) => {
+    if (quiet || watch.fixed || watch.highlighting || watch.starting) return;
+    const place = callingPlace(below);
+    if (place.replace(/^file:\/\//, "").startsWith(folder)) return;
+    const did = highlighted();
+    if (!Object.hasOwn(languages, "yaml")) {
+      if (!missed.has(did)) missed.set(did, new Set());
+      missed.get(did).add(place);
+    } else if (loaders.has(place)) did.loaded = true;
+    else if (!did.loaded) did.asked = true;
+  };
+  const put = (key, value) => {
+    // On the object itself, for code that holds it from before.
+    const get = () => {
+      asked(get);
+      return value;
+    };
+    Object.defineProperty(languages, key, { configurable: true, enumerable: true, get, set: (v) => put(key, v) });
+    if (watch.starting) watch.fixed = true;
+    if (watch.fixed) return;
+    const did = highlighted();
+    did.loaded = true;
+    for (const place of missed.get(did) ?? []) loaders.add(place);
+  };
+  const traps = {
+    get(target, key) {
+      if (isYaml(key)) asked(traps.get);
+      return quietly(() => target[key]);
+    },
+    has(target, key) {
+      if (isYaml(key)) asked(traps.has);
+      return key in target;
+    },
+    getOwnPropertyDescriptor(target, key) {
+      if (isYaml(key)) asked(traps.getOwnPropertyDescriptor);
+      const d = Reflect.getOwnPropertyDescriptor(target, key);
+      return d?.get ? { value: quietly(d.get), writable: true, enumerable: true, configurable: true } : d;
+    },
+    ownKeys(target) {
+      asked(traps.ownKeys);
+      return Reflect.ownKeys(target);
+    },
+    set(target, key, value) {
+      if (isYaml(key)) put(key, value);
+      else target[key] = value;
+      return true;
+    },
+    defineProperty(target, key, d) {
+      if (!isYaml(key) || !("value" in d)) return Reflect.defineProperty(target, key, d);
+      put(key, d.value);
+      return true;
+    },
+  };
+  Prism.languages = new Proxy(languages, traps);
+  return watch;
+}
+
 // The installed plugin's highlighter, `found`, with Markdown's front matter as 11ty's order of the
 // pages gives it. Prism highlights it as YAML when YAML was loaded before, which here follows the
 // order Node is asked in. In a page's Markdown the answer is known fence by fence (`rendering.yaml`,
 // then what the page's own fences load), and only that fence is given it: Prism stays as it was.
 //
-// What the running request loaded and needed goes back with its reply (`highlighted`), also for code
-// highlighted elsewhere, so each page's part in the order is known.
-function followFrontMatter(found, pkg, rendering) {
-  const { prismRequire } = pkg;
-  if (!prismRequire) return found;
-  const loadsYaml = yamlLoader(pkg);
+// `watching()`: see `watchYaml`; nothing while the config loads.
+function followFrontMatter(found, { prismRequire }, rendering, watching) {
   let ownYaml;
   // YAML's grammar without loading it, which would change what other code gets.
   const yamlGrammar = () => {
@@ -761,14 +880,23 @@ function followFrontMatter(found, pkg, rendering) {
     return ownYaml;
   };
   return (code, language, ...rest) => {
+    const watch = watching();
+    if (watch === undefined || watch.fixed) return found(code, language, ...rest);
+    const highlight = () => {
+      watch.highlighting = true;
+      try {
+        return found(code, language, ...rest);
+      } finally {
+        watch.highlighting = false;
+      }
+    };
     const name = String(language ?? "").split("/")[0];
-    const did = (S().highlighted ??= { loaded: false });
-    if (loadsYaml(name)) did.loaded = true;
-    const html = found(code, language, ...rest);
+    const did = highlighted();
+    if (watch.loadsYaml(name)) did.loaded = true;
+    const html = highlight();
     // Prism escapes `<` in the code, so this is its own.
     if (typeof html !== "string" || !html.includes('<span class="token front-matter')) return html;
-    const { languages } = prismRequire("prismjs");
-    const token = languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
+    const token = watch.frontMatter();
     if (!token) return html;
     const had = token.inside;
     if (!did.loaded && did.needs === undefined) {
@@ -778,9 +906,9 @@ function followFrontMatter(found, pkg, rendering) {
     if (!rendering.running) return html;
     const yaml = did.loaded || rendering.yaml;
     if (yaml === (had !== undefined)) return html;
-    token.inside = yaml ? (languages.yaml ?? yamlGrammar()) : undefined;
+    token.inside = yaml ? (watch.yaml() ?? yamlGrammar()) : undefined;
     try {
-      return found(code, language, ...rest);
+      return highlight();
     } finally {
       token.inside = had;
     }
@@ -796,7 +924,7 @@ function followFrontMatter(found, pkg, rendering) {
 // does that as it reads the first `.md` template, before any page renders, so Brrrty asks for it
 // then (`markdownSetup`). Without a `.md` template (a page that only names `md` in its
 // `templateEngineOverride`) the first render does it, in 11ty too.
-function markdownRunner(library, amendments, findHighlighter, rendering) {
+function markdownRunner(library, amendments, findHighlighter, rendering, watching) {
   let lib;
   let failed = null;
   const make = () => {
@@ -898,7 +1026,11 @@ function markdownRunner(library, amendments, findHighlighter, rendering) {
     }
     return html;
   };
-  run.library = ready;
+  run.library = () => {
+    ready();
+    // Before any page renders: the config's YAML is there for what Brrrty highlights too.
+    if (watching()?.everywhere()) highlighted().loaded = true;
+  };
   // See `argumentUnopened`.
   run.brrrtyOpensHeld = true;
   return run;
@@ -1647,6 +1779,8 @@ function configRecorder() {
   let lazyDiffPlugin = false;
   // The installed plugin, with the `require` that loads its `prismjs` (see `packageOf`).
   let highlighterPackage;
+  // YAML in its Prism, once the config has loaded (see `watchYaml`).
+  let yamlWatch;
   // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
   let markdownHighlighter;
   methods.addMarkdownHighlighter = (fn) => {
@@ -1664,9 +1798,14 @@ function configRecorder() {
     const stub = new Proxy({}, {
       get: (_, key) => (key === "addMarkdownHighlighter" ? (fn) => { found = fn; } : () => {}),
     });
-    highlighterSource(stub);
+    if (yamlWatch) yamlWatch.starting = true;
+    try {
+      highlighterSource(stub);
+    } finally {
+      if (yamlWatch) yamlWatch.starting = false;
+    }
     if (!found) return found;
-    found = followFrontMatter(found, highlighterPackage, rendering);
+    found = followFrontMatter(found, highlighterPackage, rendering, () => yamlWatch);
     return (code, language, ...rest) => {
       if (!rendering.running) rendering.elsewhere = true;
       if (!lazyDiffPlugin) return found(code, language, ...rest);
@@ -1709,7 +1848,7 @@ function configRecorder() {
     else liquidTags[same] = tag;
   };
   let markdownRun;
-  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
+  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering, () => yamlWatch));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {
@@ -3378,6 +3517,7 @@ function configRecorder() {
       if (dateParsers.length > 0) functions.push({ kind: "dateParsingRunner", name: "dateParsing", fn: runDateParsing });
       if (preprocessors > 0) functions.push({ kind: "preprocessorRunner", name: "preprocessors", fn: runPreprocessors });
       if (markdownLibrary !== undefined || markdownAmendments.length > 0 || markdownHighlighter) {
+        if (highlighterPackage) yamlWatch = watchYaml(highlighterPackage);
         functions.push({ kind: "markdownRunner", name: "markdown", fn: runMarkdown() });
         functions.push({ kind: "highlightedElsewhere", name: "markdown", fn: () => rendering.elsewhere });
       }

@@ -840,6 +840,7 @@ impl Contents {
             .enumerate()
             .filter(|&(_, i)| loads(i))
             .collect();
+        let maybe = |i: usize| matches!(&self.states[i], State::Done { highlight, .. } if highlight.maybe_yaml);
         let mut unmet = Vec::new();
         for (at, &i) in order.iter().enumerate() {
             let State::Done { highlight, .. } = &self.states[i] else {
@@ -860,16 +861,23 @@ impl Contents {
             }
             // One whose place isn't.
             let unknown = loaders.iter().find(|&&(_, j)| !own(j) && (js(i) || js(j)));
-            unmet.push((
-                i,
-                match unknown {
-                    Some(&(_, j)) => YamlBefore::Unknown(format!(
-                        "{} loads YAML, and which of the two 11ty renders first depends on how fast it loads its JavaScript templates",
-                        self.labels[j]
-                    )),
-                    None => elsewhere.cloned().unwrap_or(YamlBefore::No),
-                },
-            ));
+            // One before it, or itself, that may have.
+            let asked = (order.iter().enumerate())
+                .find(|&(place, &j)| maybe(j) && (place <= at || js(i) || js(j)));
+            let before = if let Some(&(_, j)) = unknown {
+                YamlBefore::Unknown(format!(
+                    "{} loads YAML, and which of the two 11ty renders first depends on how fast it loads its JavaScript templates",
+                    self.labels[j]
+                ))
+            } else if let Some((_, &j)) = asked {
+                YamlBefore::Unknown(format!(
+                    "On {}, your 11ty config uses Prism's YAML without the plugin, and Brrrty can't tell whether that page is the first to load it",
+                    self.labels[j]
+                ))
+            } else {
+                elsewhere.cloned().unwrap_or(YamlBefore::No)
+            };
+            unmet.push((i, before));
         }
         unmet
     }
@@ -1200,7 +1208,7 @@ impl Contents {
         let loaded = self
             .states
             .iter()
-            .any(|s| matches!(s, State::Done { highlight, .. } if highlight.loaded_yaml));
+            .any(|s| matches!(s, State::Done { highlight, .. } if highlight.loaded_yaml || highlight.maybe_yaml));
         let sure = |yaml: bool| match elsewhere {
             Some(YamlBefore::Yes) => yaml,
             Some(_) => false,

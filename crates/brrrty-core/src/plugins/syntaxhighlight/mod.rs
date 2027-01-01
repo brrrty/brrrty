@@ -462,6 +462,12 @@ impl SyntaxHighlight {
                 page.front_matter(page.no_yaml())
                     .map_err(|e| (language.clone(), e))?;
             }
+            if h.asked_yaml {
+                RECORD.with(|r| match r.borrow_mut().as_mut() {
+                    Some(rec) => rec.maybe_yaml |= !rec.loaded_yaml,
+                    None => self.yaml.note(),
+                });
+            }
             if h.loaded_yaml {
                 RECORD.with(|r| match r.borrow_mut().as_mut() {
                     Some(rec) => {
@@ -1060,7 +1066,10 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
-    /// It did in the installed Prism, in Node.
+    /// The config found YAML in the installed Prism, without the plugin, before the page loaded
+    /// any: it may be what loads it in 11ty's order.
+    pub maybe_yaml: bool,
+    /// The page loaded YAML in the installed Prism, in Node.
     pub node_yaml: bool,
     /// The language of the first code with Markdown's front matter that the config highlighted
     /// outside the page's own Markdown (in a filter) before the page loaded YAML there, and whether
@@ -1081,6 +1090,7 @@ fn follow_node() {
             if !rec.node_yaml && rec.apart.is_none() {
                 rec.apart = h.front_matter;
             }
+            rec.maybe_yaml |= h.asked_yaml && !rec.loaded_yaml;
             rec.loaded_yaml |= h.loaded_yaml;
             rec.node_yaml |= h.loaded_yaml;
         });

@@ -358,12 +358,13 @@ pub fn unsettled() -> usize {
     UNSETTLED.with(std::cell::Cell::get)
 }
 
-/// What one call into Node had the syntax highlighting plugin's own highlighter do, in the site's
-/// markdown-it.
+/// What one call into Node did in the Prism of the installed syntax highlighting plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Highlighted {
     /// It loaded YAML in Prism.
     pub loaded_yaml: bool,
+    /// It found YAML there without the plugin, and might have loaded it otherwise.
+    pub asked_yaml: bool,
     /// The language of the first code with Markdown's front matter that came before any YAML of the
     /// call's own, and whether Prism had YAML for it.
     pub front_matter: Option<(String, bool)>,
@@ -373,19 +374,19 @@ thread_local! {
     static HIGHLIGHTED: RefCell<Option<Vec<Highlighted>>> = const { RefCell::new(None) };
 }
 
-/// A call that no [`HighlightedGuard`] follows loaded YAML.
+/// A call that no [`HighlightedGuard`] follows loaded YAML, or found it and may have.
 static YAML_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Note what the call that just returned highlighted.
 pub fn note_highlighted(h: Highlighted) {
     HIGHLIGHTED.with(|n| match n.borrow_mut().as_mut() {
         Some(list) => list.push(h),
-        None if h.loaded_yaml => YAML_APART.store(true, Ordering::Relaxed),
+        None if h.loaded_yaml || h.asked_yaml => YAML_APART.store(true, Ordering::Relaxed),
         None => {}
     });
 }
 
-/// Whether a call outside every [`HighlightedGuard`] loaded YAML since this was last asked.
+/// Whether a call outside every [`HighlightedGuard`] loaded YAML, or may have, since this was last asked.
 pub fn take_yaml_apart() -> bool {
     YAML_APART.swap(false, Ordering::Relaxed)
 }
