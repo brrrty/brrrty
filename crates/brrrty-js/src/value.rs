@@ -94,6 +94,7 @@ impl Refused {
             what: Self::PROMISE.into(),
             kept: None,
             fields: None,
+            stands_for: None,
         }
     }
 
