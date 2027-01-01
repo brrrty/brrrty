@@ -1036,6 +1036,43 @@ function isPureFunction(fn, prove = false) {
   return known;
 }
 
+// `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.
+const ONLY_JSON = /^(?:(?:function (?:[\w$]+ )?\( ([\w$]+) \)|(?:\( ([\w$]+) \)|([\w$]+)) =>) \{ return JSON \. stringify \( ([\w$]+) \) (?:; )?\}|(?:\( ([\w$]+) \)|([\w$]+)) => JSON \. stringify \( ([\w$]+) \)) $/;
+
+// Whether Brrrty answers calls of such a function itself, so that `JSON.stringify` has to stay what it is.
+let jsonCounts = false;
+const jsonReplaced = () => globalThis.JSON?.stringify !== JSON.stringify;
+
+// Whether all `fn` does is give `JSON.stringify` of its first argument, JavaScript's own.
+function onlyGivesJson(fn) {
+  if (isPureFunction(fn) !== true || jsonReplaced()) return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null || tokens.some((t) => t.t === "x")) return false;
+  const m = ONLY_JSON.exec(tokens.map((t) => `${t.v} `).join(""));
+  if (m === null || (m[1] ?? m[2] ?? m[3] ?? m[5] ?? m[6]) !== (m[4] ?? m[7])) return false;
+  // The file it is in may have a `JSON` of its own, which its text doesn't show. So look where its
+  // call arrives: nothing else runs while another function stands in for JavaScript's.
+  const site = globalThis.JSON;
+  const was = reflectOwnDescriptor(site, "stringify");
+  if (was === undefined || !was.writable) return false;
+  const answer = {};
+  let given;
+  site.stringify = (v) => {
+    given = v;
+    return answer;
+  };
+  let only = false;
+  try {
+    only = ["text", 1, true, null].every((v) => fn(v) === answer && given === v);
+  } catch {
+    // Not JavaScript's `JSON`, then.
+  } finally {
+    defineProperty(site, "stringify", was);
+  }
+  if (only) jsonCounts = true;
+  return only;
+}
+
 // Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.
 function takesDates(fn) {
   return isPureFunction(fn) === true && dateSafe.has(fn);

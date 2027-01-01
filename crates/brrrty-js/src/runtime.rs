@@ -518,6 +518,10 @@ pub trait JsRuntime: Send {
     fn purity(&mut self, _f: FnHandle, _prove: bool) -> Purity {
         Purity::Unknown
     }
+    /// Whether all `f` does is give JavaScript's own `JSON.stringify` of its first argument.
+    fn only_gives_json(&mut self, _f: FnHandle) -> bool {
+        false
+    }
     /// Whether what [`JsRuntime::purity`] proves holds for a Nunjucks `SafeString` among the arguments
     /// too: the class has no code but Nunjucks's own.
     fn proof_takes_safe_strings(&mut self) -> bool {

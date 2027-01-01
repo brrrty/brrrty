@@ -7487,6 +7487,12 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// The same where Brrrty gives the `JSON.stringify` of a text itself (`onlyGivesJson`).
+function checkJson(labelOf) {
+  if (!jsonCounts || exportChange !== null || !jsonReplaced()) return;
+  exportChange = `${labelOf()} replaces \`JSON.stringify\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
 // The same where a proven function makes a Nunjucks `SafeString` and the class is no longer that one.
 function checkSafeString(labelOf) {
   if (safeStringsAt.length === 0 || exportChange !== null || !safeStringReplaced()) return;
@@ -7507,6 +7513,7 @@ function walkIsDue(since, early) {
 // first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
+  checkJson(labelOf);
   checkSafeString(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
@@ -12890,6 +12897,7 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      checkJson(() => "the site's code");
       if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
@@ -12923,6 +12931,7 @@ async function handle(req) {
         return { ok: null };
       }
       if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
