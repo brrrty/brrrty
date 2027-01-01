@@ -1027,9 +1027,10 @@ function markdownRunner(library, amendments, findHighlighter, rendering, watchin
     return html;
   };
   run.library = () => {
-    ready();
+    const library = ready();
     // Before any page renders: the config's YAML is there for what Brrrty highlights too.
     if (watching()?.everywhere()) highlighted().loaded = true;
+    return library;
   };
   // See `argumentUnopened`.
   run.brrrtyOpensHeld = true;
