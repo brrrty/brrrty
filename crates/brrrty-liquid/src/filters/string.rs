@@ -1,6 +1,6 @@
 //! String filters.
 
-use brrrty_js::{Truncation, Value, is_js_whitespace};
+use brrrty_js::{Sizing, Truncation, Value, is_js_whitespace};
 
 use super::{
     Args, Out, array, is_nil, js_string, string, stringify, text, throw, to_array, utf16_len,
@@ -163,8 +163,14 @@ pub(super) fn capitalize(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
     let s = stringify(r, &v.to_value());
     let mut chars = s.chars();
     let mut out = String::with_capacity(s.len());
+    // Before LiquidJS 10.31.1 the first unit is upper-cased, which leaves half a pair as
+    // it is.
     if let Some(first) = chars.next() {
-        out.extend(first.to_uppercase());
+        if first.len_utf16() > 1 && r.engine.sizing < Sizing::CodePoints {
+            out.push(first);
+        } else {
+            out.extend(first.to_uppercase());
+        }
         out.push_str(&chars.as_str().to_lowercase());
     }
     Ok(string(out))
@@ -223,6 +229,20 @@ pub(super) fn replace(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let s = stringify(r, &v.to_value());
     let pattern = stringify(r, &a.value(0));
     let replacement = stringify(r, &a.value(1));
+    if pattern.is_empty() && r.engine.sizing == Sizing::CodePoints {
+        // `['', ...str, ''].join(replacement)`.
+        let count = s.chars().count().saturating_add(1);
+        r.check_bytes(
+            s.len()
+                .saturating_add(count.saturating_mul(replacement.len())),
+        )?;
+        let mut out = replacement.clone();
+        for c in s.chars() {
+            out.push(c);
+            out.push_str(&replacement);
+        }
+        return Ok(string(out));
+    }
     if pattern.is_empty() {
         if replacement.is_empty() {
             // The units join back into the string.
