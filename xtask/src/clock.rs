@@ -407,6 +407,34 @@ mod tests {
     }
 
     #[test]
+    fn the_shim_freezes_the_date_intl_formats_when_given_none() {
+        // `Intl.DateTimeFormat` reads the clock itself, not through `Date`.
+        // Brrrty's frozen clock covers it, so 11ty's has to as well.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let script = "const f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' }); \
+            let d; \
+            console.log([f.format(), f.format(d), \
+              f.formatToParts().map((p) => p.value).join(''), \
+              f.format(0), f.format === f.format].join(' '));";
+        let out = std::process::Command::new("node")
+            .arg("--require")
+            .arg(shim_path(root))
+            .args(["-e", script])
+            .env("SOURCE_DATE_EPOCH", COMPAT_EPOCH.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim(),
+            "1/1/2026 1/1/2026 1/1/2026 1/1/1970 true"
+        );
+    }
+
+    #[test]
     fn brrrty_doctor_ships_the_same_shim() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let shipped = root.join("crates/brrrty/src/doctor/freeze-time.cjs");
