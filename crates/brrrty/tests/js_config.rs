@@ -19776,3 +19776,242 @@ fn a_map_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
     assert!(said.contains("byTag.get(\"a\")"), "{said}");
     assert!(!said.contains("every page"), "{said}");
 }
+
+/// Two posts and the page `a` with the other `files`, for what a function returns with a copy of
+/// each post's data.
+fn posts_with(files: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+    let mut all = vec![
+        (
+            "src/p1.md",
+            "---\ntitle: A\ntags: post\ndate: 2020-01-01\n---\nx",
+        ),
+        (
+            "src/p2.md",
+            "---\ntitle: B\ntags: post\ndate: 2020-01-02\n---\nx",
+        ),
+        ("src/ok.njk", "ok"),
+    ];
+    all.extend_from_slice(files);
+    all
+}
+
+/// Expected from 11ty 3.1.8: a collection, a filter, computed data, a data function and a
+/// preprocessor can each return a copy of data that holds what can't cross (#1578). A page that
+/// doesn't read it is 11ty's; one that does is refused by name.
+#[test]
+fn a_returned_copy_of_what_cannot_cross_is_refused_only_when_it_is_read() {
+    if !has_node() {
+        return;
+    }
+    let collection = r#"c.addCollection("m", (api) => api.getFilteredByTag("post").map(i => ({ ...i.data, url: i.url })));"#;
+    let filter = r#"c.addFilter("cards", (l) => l.map(i => ({ ...i.data, url: i.url })));"#;
+    let preprocessor = r#"c.addPreprocessor("p", "*", (data) => { data.other = data.store; data.in = { held: data.store }; });"#;
+    // The config, the page's file, what it holds with `READ` where it may read the value, and
+    // 11ty's text when it doesn't.
+    let cases: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            collection,
+            "src/a.njk",
+            "{% for i in collections.m %}{{ i.title }}{{ i.url }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A/p1/;B/p2/;",
+        ),
+        (
+            collection,
+            "src/a.liquid",
+            "{% for i in collections.m %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            collection,
+            "src/a.11ty.js",
+            "module.exports = (d) => d.collections.m.map((i) => `${i.title};READ`).join('');",
+            "${i.store.u}",
+            "A;B;",
+        ),
+        (
+            filter,
+            "src/a.njk",
+            "{% for i in collections.post | cards %}{{ i.title }}{{ i.url }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A/p1/;B/p2/;",
+        ),
+        (
+            filter,
+            "src/a.liquid",
+            "{% assign l = collections.post | cards %}{% for i in l %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ title: 'T', eleventyComputed: { meta: (d) => ({ ...d, page: undefined, collections: undefined }) } }\n---\n{{ title }}{{ meta.title }}READ",
+            "{{ meta.store.u }}",
+            "TT",
+        ),
+        (
+            preprocessor,
+            "src/a.njk",
+            "---\ntitle: T\n---\n{{ title }}READ",
+            "{{ other.u }}",
+            "T",
+        ),
+        (
+            preprocessor,
+            "src/a.njk",
+            "---\ntitle: T\n---\n{{ title }}READ",
+            "{{ in.held.u }}",
+            "T",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for globals in CANNOT_CROSS.iter().filter(|g| !g.contains("10n")) {
+            s.spawn(move || {
+                for (config, file, page, read, expected) in cases {
+                    for reads in [false, true] {
+                        let body = page.replace("READ", if reads { read } else { "" });
+                        let mut files = posts_with(&[]);
+                        files.push((file, &body));
+                        let t = site_with_globals(globals, config, &files);
+                        let o = run(t.path(), "build", &[]);
+                        let said = text(&o);
+                        let at = format!("{globals}\n{config}\n{file} {body}\n{said}");
+                        let out = t.path().join("_site");
+                        assert_eq!(o.status.success(), !reads, "{at}");
+                        assert!(out.join("ok/index.html").exists(), "{at}");
+                        let written = fs::read_to_string(out.join("a/index.html")).ok();
+                        if reads {
+                            assert_eq!(written, None, "{at}");
+                            assert!(said.contains("data.store"), "{at}");
+                        } else {
+                            assert_eq!(written.as_deref(), Some(*expected), "{at}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// What is used straight away is refused by name: a printed result, a permalink, a key that
+/// changes how a page is built.
+#[test]
+fn a_returned_value_that_cannot_cross_is_refused_where_it_is_used_at_once() {
+    if !has_node() {
+        return;
+    }
+    let same = r#"c.addFilter("same", (v, d) => d ?? v);"#;
+    let cases: &[(&str, &str, &str)] = &[
+        (same, "src/a.njk", "{{ store | same }}"),
+        (same, "src/a.liquid", "{{ store | same }}"),
+        (
+            r#"c.addShortcode("give", function () { return this.ctx.store; });"#,
+            "src/a.njk",
+            "{% give %}",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ permalink: (d) => d.store }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { permalink: (d) => d.store } }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { tags: (d) => d.store } }\n---\nx",
+        ),
+        (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { eleventyExcludeFromCollections: (d) => d.store } }\n---\nx",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.tags = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.layout = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.tags = [data.store]; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.permalink = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => { data.date = data.store; });"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addPreprocessor("p", "njk", (data) => data.store);"#,
+            "src/a.njk",
+            "x",
+        ),
+        (
+            r#"c.addTransform("t", function (content) { return content; }); c.addCollection("m", () => [1]);"#,
+            "src/a.11ty.js",
+            "module.exports = { data: {}, render: (d) => d.store };",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for globals in [CANNOT_CROSS[0], CANNOT_CROSS[1], CANNOT_CROSS[5]] {
+            s.spawn(move || {
+                for (config, file, page) in cases {
+                    let t = site_with_globals(globals, config, &[(file, page)]);
+                    let o = run(t.path(), "build", &[]);
+                    let said = text(&o);
+                    let at = format!("{globals}\n{config}\n{file} {page}\n{said}");
+                    assert!(!o.status.success(), "{at}");
+                    assert!(said.contains("data.store"), "{at}");
+                    assert!(!t.path().join("_site/a/index.html").exists(), "{at}");
+                }
+            });
+        }
+    });
+}
+
+/// A `_data` file that gives a build key what can't cross stops every page, by name.
+#[test]
+fn a_data_function_that_returns_what_cannot_cross_for_a_build_key_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (file, z) in [
+        ("src/_data/tags.js", "(c) => c.store"),
+        ("src/_data/layout.js", "(c) => c.store"),
+        (
+            "src/_data/eleventyComputed.js",
+            "(c) => ({ tags: c.store })",
+        ),
+        ("src/src.11tydata.js", "(c) => ({ tags: c.store })"),
+        ("src/src.11tydata.js", "(c) => ({ layout: c.store })"),
+    ] {
+        let t = site_with_globals(
+            CANNOT_CROSS[0],
+            "",
+            &[
+                (file, &format!("module.exports = {z};")),
+                ("src/a.njk", "x"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{file} {z}\n{said}");
+        assert!(said.contains("data.store"), "{file} {z}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+    }
+}
