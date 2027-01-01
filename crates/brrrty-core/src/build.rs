@@ -53,7 +53,7 @@ use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::scan::ITEM;
 use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
-use crate::templates::Langs;
+use crate::templates::{Lang, Langs};
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::{DataWait, LoadTime};
 use brrrty_js::traps::{self, FollowWrites, LateReads, Outcome, Writer};
@@ -171,6 +171,8 @@ struct Source {
     uses_layouts: bool,
     /// Keys left out of the data because Brrrty can't supply their value.
     withheld: Vec<(String, Withheld)>,
+    /// The counters its Liquid can leave in its data, which its item's `data` lacks.
+    counters: crate::counted::Counters,
     /// The same keys, with why, for a function from JavaScript data that
     /// reads one.
     traps: Vec<(String, String)>,
@@ -344,7 +346,8 @@ impl Prepared {
             .places
             .as_ref()
             .is_some_and(any_order::pagination_varies);
-        if self.deferred.is_empty() && !varies {
+        let counters = &self.source.counters;
+        if self.deferred.is_empty() && !varies && counters.is_empty() {
             return Page::new(
                 &self.data,
                 self.page_number,
@@ -356,6 +359,9 @@ impl Prepared {
         let mut data = self.data.clone();
         for d in &self.deferred {
             data.shift_remove(d.root());
+        }
+        for key in counters.keys() {
+            data.shift_remove(key);
         }
         if varies {
             data.shift_remove("pagination");
@@ -590,6 +596,8 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
+    /// What the included Liquid files count ([`crate::counted`]).
+    included: crate::counted::Included,
     /// How the site's 11ty reads `eleventyExcludeFromCollections`.
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
@@ -1338,6 +1346,11 @@ impl ItemsWithheld {
         {
             withheld.push(("pagination".to_string(), Withheld::NameOrder));
         }
+        for (key, tag) in &page.source.counters {
+            if !withheld.iter().any(|(k, _)| k == key) {
+                withheld.push((key.clone(), Withheld::Counter(tag)));
+            }
+        }
         // Those the page has no other reason to withhold.
         let empty: Arc<[String]> = page
             .deferred
@@ -1415,6 +1428,8 @@ enum Withheld {
     Callback(String),
     /// A computed function wrote it, and that one or a later one was refused, with why.
     Computed(String),
+    /// This tag of a page's Liquid counts in it (see [`crate::counted`]).
+    Counter(&'static str),
 }
 
 impl Withheld {
@@ -1451,6 +1466,12 @@ impl Withheld {
             Withheld::NameOrder => format!(
                 "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
             ),
+            Withheld::Counter(tag) => {
+                let name = key.split('`').next().unwrap_or(key);
+                format!(
+                    "reads `{key}`, which `{{% {tag} {name} %}}` counts in there: 11ty has the count in that page's `data`, and Brrrty doesn't"
+                )
+            }
         }
     }
 }
@@ -1490,7 +1511,8 @@ impl Shared<'_> {
                 | Withheld::NameOrder
                 | Withheld::PageOrder
                 | Withheld::Callback(_)
-                | Withheld::Computed(_) => {
+                | Withheld::Computed(_)
+                | Withheld::Counter(_) => {
                     continue;
                 },
             });
@@ -2523,6 +2545,24 @@ fn load_page_inner(
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
+    let counters = match engines {
+        Engines::Template(Lang::Liquid)
+        | Engines::Markdown {
+            pre: Some(Lang::Liquid),
+        } => shared.included.counters(
+            shared.langs.liquid,
+            shared.langs.liquid_loader,
+            &shown.display().to_string(),
+            js_text.unwrap_or(body),
+        ),
+        Engines::Template(_)
+        | Engines::Markdown { .. }
+        | Engines::Raw
+        | Engines::Js(_)
+        | Engines::MarkdownJs(_)
+        | Engines::HtmlJs(_)
+        | Engines::JsMarkdown(_) => Default::default(),
+    };
     let source = Arc::new(Source {
         excludes: shared.excludes,
         input_path: rel.to_path_buf(),
@@ -2538,6 +2578,7 @@ fn load_page_inner(
         layouts,
         uses_layouts,
         withheld,
+        counters,
         traps: traps.clone(),
         feed: virt.and_then(|f| f.feed.clone()),
     });
@@ -4077,7 +4118,8 @@ fn unread_data_problem(
             Withheld::Js(_)
             | Withheld::JsValue { .. }
             | Withheld::Callback(_)
-            | Withheld::Computed(_) => {}
+            | Withheld::Computed(_)
+            | Withheld::Counter(_) => {}
         }
     }
     if let Some((key, Withheld::Callback(why))) = used
@@ -4100,6 +4142,19 @@ fn unread_data_problem(
                 format!("this page reads `{key}`, which a collection callback wrote before it failed, so Brrrty doesn't have what 11ty has there: {why}"),
             )
             .following("Fix the problem reported for that collection in the config file."),
+        );
+    }
+    if let Some((key, why @ Withheld::Counter(_))) = used
+        .iter()
+        .copied()
+        .find(|(_, w)| matches!(w, Withheld::Counter(_)))
+    {
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!("this page {}", why.trap_reason(key)),
+            )
+            .with_help("11ty builds this page; Brrrty can't match it yet. Don't read the counter from `data` (count again where you need the number, with `forloop.index0` or `assign` and `plus`), or count with `assign` and `plus` in the page that counts."),
         );
     }
     if let Some((key, Withheld::Computed(why))) = used
@@ -5727,6 +5782,7 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        included: Default::default(),
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
@@ -8027,19 +8083,35 @@ fn build_once(
                 .with_help(crate::render::WRITES_INSIDE_HELP),
         )
     };
+    // A counter that `counted` didn't find, in an include whose name is only known in the render:
+    // its item's `data` was made without knowing of it.
+    let uncounted = (0..prepared.len())
+        .filter(|&i| page_in_collections[i])
+        .filter_map(|i| {
+            let found = &prepared[i].source.counters;
+            let (key, tag) = (contents.writes(i)?.counters()).find(|(k, _)| !found.contains_key(*k))?;
+            let problem = Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!(
+                    "`{{% {tag} {key} %}}` counts in an included file whose name is only known when the page renders, and other pages can read the count through `collections`"
+                ),
+            )
+            .with_path(&prepared[i].source.shown)
+            .with_help("11ty builds this page; Brrrty can't match it yet. Give `include` the file's name in quotes, count with `assign` and `plus`, or set `eleventyExcludeFromCollections: true` on the page.");
+            Some((i, problem))
+        });
+    let written_inside =
+        (inside_writes.iter()).filter_map(|(i, keys)| Some((*i, read_elsewhere(*i, keys)?)));
     let mut unwritten_refusals: Vec<Problem> = Vec::new();
-    for (i, keys) in &inside_writes {
-        let Some(problem) = read_elsewhere(*i, keys) else {
-            continue;
-        };
+    for (i, problem) in uncounted.chain(written_inside) {
         if let Some(log) = log {
-            log.problem(&prepared[*i].source.shown, &problem);
+            log.problem(&prepared[i].source.shown, &problem);
         }
-        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if j == i);
+        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if *j == i);
         match ready.iter_mut().find(of) {
             Some(r) => *r = Err(Refused::Page(problem, None)),
             // 11ty renders a page without output too.
-            None if !writes(&prepared[*i]) => unwritten_refusals.push(problem),
+            None if !writes(&prepared[i]) => unwritten_refusals.push(problem),
             None => {}
         }
     }
@@ -8608,7 +8680,8 @@ fn build_once(
             | Withheld::NameOrder
             | Withheld::PageOrder
             | Withheld::Callback(_)
-            | Withheld::Computed(_) => None,
+            | Withheld::Computed(_)
+            | Withheld::Counter(_) => None,
         })
         .collect();
     let mut report = finish(report, strict, start);
