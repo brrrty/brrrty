@@ -264,7 +264,7 @@ fn class(site: &Site, t: usize) -> Class {
         format!("{:?}", t.engine),
         t.no_layouts,
         t.data_files,
-        t.added_last,
+        t.added_last.is_some(),
         t.date,
     )
 }
@@ -479,7 +479,7 @@ pub(crate) mod tests {
                     layout: some(layout),
                     no_layouts: false,
                     date: DateSource::Known,
-                    added_last: false,
+                    added_last: None,
                     unplaced: None,
                     engine: OrderEngine::of(rel, &[]),
                 })
