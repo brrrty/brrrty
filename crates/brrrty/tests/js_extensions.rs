@@ -2762,3 +2762,30 @@ fn a_listed_config_extension_makes_a_template_of_the_built_in_engine() {
     );
     assert!(!out.join("q").exists());
 }
+
+/// A `.11ty.js` file is a JavaScript template even when the config adds `js`, as in 11ty, so the
+/// order check runs its module code again and sees the state the templates share.
+#[test]
+fn an_added_js_extension_does_not_hide_a_js_template_from_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    const PAGE: &str = "globalThis.n = (globalThis.n || 0) + 1;\nconst mine = globalThis.n;\nmodule.exports = class { data() { return { v: \"a\" }; } render(d) { return d.v + mine + d.page.url; } };\n";
+    for ext in ["zz", "js", "11ty.js"] {
+        let config = format!(
+            "module.exports = function (c) {{\n  c.addTemplateFormats(\"{ext}\");\n  c.addExtension(\"{ext}\", {{ outputFileExtension: \"js\", compile: () => () => \"JS\" }});\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            ("eleventy.config.js", &config),
+            ("src/a.11ty.js", PAGE),
+            ("src/b.11ty.js", PAGE),
+            ("src/c.11ty.js", PAGE),
+        ]);
+        let o = build(t.path());
+        let out = text(&o);
+        assert!(
+            !o.status.success() && out.contains("js-data-impure"),
+            "{ext}: {out}"
+        );
+    }
+}
