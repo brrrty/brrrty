@@ -353,3 +353,56 @@ fn a_layout_that_waits_is_refused_beside_a_javascript_data_file() {
     let order = added(&[("j.11ty.js", J), data], &pages("j.11ty.js"));
     assert_eq!(order.as_deref(), Ok("./d.md;./e.md;./a.liquid;"));
 }
+
+/// `e.11tydata.mjs`, which applies to `e.md` alone, beside a page with a layout and one without.
+fn added_with_data(extra: &[(&str, &str)]) -> Result<String, String> {
+    added(extra, &[("b.liquid", "l.md"), ("d.md", ""), ("e.md", "")])
+}
+
+const DATA: &str = "../e.11tydata.mjs";
+const TIMER: &str = "await new Promise((r) => setTimeout(r, 200));\n";
+
+/// 11ty adds the pages of a data file that waits as it loads after all the others (`d b e`),
+/// so the order a file that doesn't wait gives would be wrong (brrrty#1498).
+#[test]
+fn a_data_file_that_waits_as_it_loads_is_not_given_a_place() {
+    if !has_node() {
+        return;
+    }
+    let top = format!("{TIMER}export default {{ k: 1 }};\n");
+    let imported = "import h from \"./lib/h.mjs\";\nexport default { k: h };\n";
+    let h = format!("{TIMER}export default 1;\n");
+    let function = format!("export default async () => {{ {TIMER}return {{ k: 1 }}; }};\n");
+    for files in [
+        vec![(DATA, top.as_str())],
+        vec![(DATA, imported), ("../lib/h.mjs", h.as_str())],
+        vec![(DATA, function.as_str())],
+    ] {
+        match added_with_data(&files) {
+            Ok(order) => assert_eq!(order, "./d.md;./b.liquid;./e.md;", "{files:?}"),
+            Err(said) => assert!(said.contains("that waits"), "{files:?}: {said}"),
+        }
+    }
+}
+
+#[test]
+fn a_data_file_that_does_not_wait_keeps_its_place() {
+    if !has_node() {
+        return;
+    }
+    let plain = "export default { k: 1 };\n";
+    let imports = "import h from \"./lib/h.mjs\";\nexport default { k: h };\n";
+    let inside = "export default async () => ({ k: await Promise.resolve(1) });\n";
+    for files in [
+        vec![(DATA, plain)],
+        vec![(DATA, imports), H],
+        vec![(DATA, inside)],
+        vec![("../e.11tydata.cjs", "module.exports = { k: 1 };\n")],
+    ] {
+        assert_eq!(
+            added_with_data(&files).as_deref(),
+            Ok("./d.md;./e.md;./b.liquid;"),
+            "{files:?}"
+        );
+    }
+}
