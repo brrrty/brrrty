@@ -518,6 +518,11 @@ pub trait JsRuntime: Send {
     fn purity(&mut self, _f: FnHandle, _prove: bool) -> Purity {
         Purity::Unknown
     }
+    /// Whether what [`JsRuntime::purity`] proves holds for a Nunjucks `SafeString` among the arguments
+    /// too: the class has no code but Nunjucks's own.
+    fn proof_takes_safe_strings(&mut self) -> bool {
+        false
+    }
     /// Whether the functions' calls are run again in another order, to see that they give the same.
     fn checks_order(&self) -> bool {
         true

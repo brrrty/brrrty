@@ -7,9 +7,11 @@
 // - a helper: a function from around it that is the same one for good, only to call it. It has to pass
 //   the same proof, with all it calls (see `isPureFunction`);
 // - a table: an object of plain values from around it that nothing changes, only to read a member;
+// - a regex from around it that keeps nothing between two uses, only for `R.test(...)`;
+// - Nunjucks's `SafeString`, by whatever name it has around it, only for `new`;
 // - its own name, only to call itself;
 // - a built-in below, only in the forms listed there.
-// The last two of these, and a helper, are the same object in every call, so any other use of them (a member of its own
+// A table, a helper, its own name and a built-in are the same object in every call, so any other use of them (a member of its own
 // name, a built-in under another name) could reach state a call before left there. For the same
 // reason it writes only to its locals and to members of an object or array it made itself: any
 // other object could be a shared one (`text.trim` is). It never reads `this` or `arguments`. A
@@ -724,13 +726,22 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     const { t, v } = tokens[k];
     return outer !== undefined && t === "id" && !isMember(tokens, k) && !PURE_KEYWORDS.has(v) && !NEVER.includes(v) && v !== "of" && !unplaced.has(v) && !decls.some((d) => d.name === v) && !(v in globalThis);
   };
-  // How the name from outside at `k` is used: "call" for `name(`, ".key" for `name.key`, "[number]" and
-  // "[key]" for a member by such a key, "value" for anything else.
+  // How the name from outside at `k` is used: "call" for `name(`, ".key" for `name.key`, ".key()" for
+  // `name.key(`, "[number]" and "[key]" for a member by such a key, "new" and "new.a.b" for `new name(`
+  // and `new name.a.b(`, "value" for anything else.
   const outerUse = (k) => {
+    const is = (at, v) => tokens[at] !== undefined && tokens[at].t === "p" && tokens[at].v === v;
     const next = tokens[k + 1];
     const before = tokens[k - 1];
     if (next === undefined || next.t !== "p") return "value";
-    if (next.v === "(") return before && before.t === "id" && before.v === "new" && !isMember(tokens, k - 1) ? "value" : "call";
+    if (before && before.t === "id" && before.v === "new" && !isMember(tokens, k - 1)) {
+      let end = k + 1;
+      while (is(end, ".") && tokens[end + 1]?.t === "id") end += 2;
+      if (is(end, "(")) return ["new", ...tokens.slice(k + 1, end).filter((t) => t.t === "id").map((t) => t.v)].join(".");
+      return "value";
+    }
+    if (next.v === "(") return "call";
+    if (next.v === "." && tokens[k + 2].t === "id" && is(k + 3, "(")) return `.${tokens[k + 2].v}()`;
     if ((next.v === "." || next.v === "?.") && tokens[k + 2].t === "id") return `.${tokens[k + 2].v}`;
     if (next.v === "[") return numberKey(tokens, k + 2, pureClose(tokens, k + 1)) ? "[number]" : "[key]";
     return "value";
