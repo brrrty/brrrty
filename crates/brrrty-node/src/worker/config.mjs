@@ -1562,8 +1562,11 @@ function configRecorder() {
     surveySafe = onlyLoads(fn);
     serverless = eleventyPackageExports().serverless.has(fn) ? { ...options } : null;
     if (serverless && process.env.ELEVENTY_SOURCE === "cli" && !REPLAY_ROLE) {
-      // The plugin's default is to write them; one set to nothing writes none.
-      const redirects = serverless.copyEnabled !== false && (!("redirects" in serverless) || serverless.redirects) ? " or its redirects in `netlify.toml`" : "";
+      // The default is to write them; `redirects` set to nothing writes none. A function of the site's
+      // own takes the plugin's URL map, which Brrrty doesn't make.
+      const own = serverless.copyEnabled !== false && typeof serverless.redirects === "function";
+      const toml = serverless.copyEnabled !== false && !own && (!("redirects" in serverless) || serverless.redirects);
+      const redirects = own ? " and doesn't run your `redirects` function, so what that writes is missing" : toml ? " or its redirects in `netlify.toml`" : "";
       process.stderr.write(`warning: 11ty's serverless plugin (\`${serverless.name}\`): Brrrty builds the pages but doesn't write all of the function bundle${redirects}. Build with 11ty to deploy the function.\n`);
     }
     try {
@@ -3179,10 +3182,7 @@ function configRecorder() {
       // Brrrty makes the maps only for a config that has a handler, which it is told with the rest.
       if (sent) throw new Error("an `eleventy.contentMap` handler added after the config has loaded is not supported by Brrrty yet: add it in the config function or a plugin");
       contentMapHandlers.push(fn);
-    } else if (serverless && SERVERLESS_SKIPPED.has(event)) {
-      // A `redirects` function is the site's own code, which may write anything.
-      if (event === "eleventy.serverlessUrlMap" && typeof serverless.redirects === "function" && serverless.copyEnabled !== false) notedAt(`on(${event})`);
-    } else if (!NEVER_IN_A_BUILD.has(event)) {
+    } else if (!NEVER_IN_A_BUILD.has(event) && !(serverless && SERVERLESS_SKIPPED.has(event))) {
       notedAt(`on(${String(event)})`);
     }
     return proxy;
