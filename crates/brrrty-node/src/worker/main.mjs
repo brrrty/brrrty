@@ -13322,6 +13322,9 @@ function provenCall(req) {
   if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
   const fn = handles[req.handle];
   if (isPureFunction(fn) !== true || keepsFiles(fn)) return false;
+  // `callFunction` says this of one whose text has the word `this`, if only in a comment. The order
+  // check may make the call there.
+  if (mayReadPageDate(fn)) return false;
   const args = [];
   let shared = false;
   for (const a of req.args) {
