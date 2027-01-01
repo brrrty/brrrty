@@ -6997,6 +6997,87 @@ module.exports = function (c) {
     assert!(html.contains("src=\"/blog/bundle/"), "{html}");
 }
 
+/// `renderTransforms` with a full base URL puts the config's `pathPrefix` on the URLs, as
+/// the HTML `<base>` plugin does in 11ty, whatever the plugin's own `baseHref` is. The
+/// expected files are real 11ty 3.1.8's.
+#[test]
+fn render_transforms_with_a_full_base_url_keeps_the_path_prefix() {
+    if !has_node() {
+        return;
+    }
+    let feed = r##"---
+permalink: /feed.xml
+---
+{% set h %}<a href="/a//b/">x</a><a href="r/">r</a>{% endset %}{{ h | renderTransforms({url:"/p/",outputPath:"_site/p/index.html",inputPath:"./src/p.md"}, "https://e.com/") | safe }}
+"##;
+    let more = r##"---
+permalink: /more.xml
+---
+{% set h %}<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href="">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">{% endset %}
+{% for base in ["https://e.com/", "https://e.com/sub/dir/", "https://e.com", "//e.com/", "/x/", "/", "x/"] %}{{ base }}
+{{ h | renderTransforms({url:"/p/q/",outputPath:"_site/p/q/index.html",inputPath:"./src/p.md"}, base) | safe }}
+{% endfor %}nourl
+{{ h | renderTransforms({outputPath:"_site/p/index.html",inputPath:"./src/p.md"}, "https://e.com/") | safe }}
+none
+{{ h | renderTransforms({url:"/p/q/",outputPath:"_site/p/index.html",inputPath:"./src/p.md"}) | safe }}
+"##;
+    let feed_out = r##"<a href="https://e.com/blog/a/b/">x</a><a href="https://e.com/blog/p/r/">r</a>
+"##;
+    let more_out = r##"
+https://e.com/
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+https://e.com/sub/dir/
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+https://e.com
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+//e.com/
+<a href="/e.com/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/e.com/blog/z/">9</a><a href="/e.com/a b/é?x=a b#c d">10</a><img src="/e.com/i.png" srcset="/e.com/a.png 1x, b.png 2x">
+/x/
+<a href="/x/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/x/blog/z/">9</a><a href="/x/a b/é?x=a b#c d">10</a><img src="/x/i.png" srcset="/x/a.png 1x, b.png 2x">
+/
+<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">
+x/
+<a href="/x/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/x/blog/z/">9</a><a href="/x/a b/é?x=a b#c d">10</a><img src="/x/i.png" srcset="/x/a.png 1x, b.png 2x">
+nourl
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/r">2</a><a href="https://e.com/blog/#h">3</a><a href="https://e.com/blog/?q=1">4</a><a href="https://e.com/blog/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/b.png 2x">
+"##;
+    // Without a base, the plugin's own `baseHref` decides.
+    for (options, no_base) in [
+        (
+            "",
+            r##"<a href="/blog/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/blog/z/">9</a><a href="/blog/a b/é?x=a b#c d">10</a><img src="/blog/i.png" srcset="/blog/a.png 1x, b.png 2x">
+"##,
+        ),
+        (
+            ", { baseHref: \"\" }",
+            r##"<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">
+"##,
+        ),
+    ] {
+        for prefix in ["/blog/", "blog"] {
+            let config = format!(
+                "module.exports = (c) => {{\n  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"){options});\n  return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }};\n}};\n"
+            );
+            let t = site(&[
+                ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+                ("eleventy.config.js", &config),
+                ("src/f.njk", feed),
+                ("src/more.njk", more),
+            ]);
+            let o = run(t.path(), "build", &[]);
+            let s = text(&o);
+            assert!(o.status.success(), "{s}");
+            let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+            assert_eq!(read("_site/feed.xml"), feed_out, "{options} {prefix}");
+            assert_eq!(
+                read("_site/more.xml"),
+                format!("{more_out}none\n{no_base}"),
+                "{options} {prefix}"
+            );
+        }
+    }
+}
+
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
 /// carries no `pathPrefix`: a returned prefix doesn't change it and doesn't refuse the pages.
 #[test]
