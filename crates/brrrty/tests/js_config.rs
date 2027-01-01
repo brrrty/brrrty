@@ -19348,3 +19348,244 @@ fn global_data_that_cannot_cross_under_a_build_key_refuses_every_page() {
     assert!(said.contains("`tags`"), "{said}");
     assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
 }
+
+/// A site whose config gives `globals` and then runs `more`, with a template `src/a.njk` of
+/// `{{ z }}` and the other `files`.
+fn site_with_globals(globals: &str, more: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let config = format!(
+        "class Store {{ constructor() {{ this.u = 1; }} }}\nmodule.exports = function (c) {{\n  {globals}\n  {more}\n  return {{ dir: {{ input: \"src\" }} }};\n}};\n"
+    );
+    let mut all = vec![
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", config.as_str()),
+    ];
+    all.extend_from_slice(files);
+    site(&all)
+}
+
+/// Values of `addGlobalData` that can't cross, at the top and inside a plain object.
+const CANNOT_CROSS: &[&str] = &[
+    r#"c.addGlobalData("store", () => new Store());"#,
+    r#"c.addGlobalData("store", new Set(["x"]));"#,
+    r#"c.addGlobalData("store", process.env);"#,
+    r#"c.addGlobalData("store", () => new (class List extends Array {})());"#,
+    r#"c.addGlobalData("store", { u: new Set(["x"]), list: [new Store()] });"#,
+    r#"c.addGlobalData("store", new Map([["a", new Set([1, 2])]]));"#,
+    r#"c.addGlobalData("store", 10n);"#,
+];
+
+/// Expected from 11ty 3.1.8: handing a `_data` function the config's global data reads none of it
+/// (#1578).
+#[test]
+fn a_data_function_that_does_not_read_what_cannot_cross_loads() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        for z in [
+            "() => 'z'",
+            "async (c) => 'z'",
+            "({ store, ...rest }) => 'z'",
+        ] {
+            // Taking a BigInt out by name is a read of it: nothing can stand for one.
+            if globals.contains("10n") && z.contains("store") {
+                continue;
+            }
+            let t = site_with_globals(
+                globals,
+                "",
+                &[
+                    ("src/_data/z.js", &format!("module.exports = {z};")),
+                    ("src/a.njk", "[{{ z }}]"),
+                ],
+            );
+            let o = run(t.path(), "build", &[]);
+            assert!(o.status.success(), "{globals} {z}\n{}", text(&o));
+            let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+            assert_eq!(page, "[z]", "{globals} {z}");
+        }
+    }
+}
+
+#[test]
+fn a_data_function_that_reads_what_cannot_cross_is_refused_by_name() {
+    if !has_node() {
+        return;
+    }
+    for (globals, z) in [
+        (CANNOT_CROSS[0], "(c) => c.store.u"),
+        (CANNOT_CROSS[0], "(c) => `${c.store}`"),
+        (CANNOT_CROSS[0], "(c) => Object.keys(c.store).length"),
+        (CANNOT_CROSS[0], "(c) => c.store instanceof Set"),
+        (CANNOT_CROSS[1], "(c) => c.store.size"),
+        (CANNOT_CROSS[4], "(c) => c.store.u.size"),
+        (CANNOT_CROSS[5], "(c) => c.store.size"),
+        // The value itself handed on: the page that reads it is refused.
+        (CANNOT_CROSS[0], "(c) => c.store"),
+        (CANNOT_CROSS[0], "(c) => ({ held: c.store })"),
+    ] {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[
+                ("src/_data/z.js", &format!("module.exports = {z};")),
+                ("src/a.njk", "[{{ z }}{{ z.held }}]"),
+                ("src/ok.njk", "ok"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{globals} {z}\n{said}");
+        assert!(said.contains("data.store"), "{globals} {z}\n{said}");
+        let out = t.path().join("_site");
+        assert!(!out.join("a/index.html").exists(), "{globals} {z}\n{said}");
+        assert!(out.join("ok/index.html").exists(), "{globals} {z}\n{said}");
+    }
+}
+
+/// Expected from 11ty 3.1.8: a preprocessor that only reads `data.draft` runs on every page,
+/// whatever else the page's data holds; the page after it still can't read that (#1578).
+#[test]
+fn a_preprocessor_that_does_not_read_what_cannot_cross_runs() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS {
+        let t = site_with_globals(
+            globals,
+            r#"c.addPreprocessor("drafts", "*", (data) => { data.seen = "s"; if (data.draft) return false; });"#,
+            &[
+                ("src/a.njk", "[{{ seen }}]"),
+                ("src/b.md", "# hi"),
+                ("src/draft.njk", "---\ndraft: true\n---\nno"),
+                ("src/j.11ty.js", "module.exports = (d) => `<${d.seen}>`;"),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{globals}\n{}", text(&o));
+        let out = t.path().join("_site");
+        let read = |p: &str| fs::read_to_string(out.join(p)).unwrap();
+        assert_eq!(read("a/index.html"), "[s]", "{globals}");
+        assert_eq!(read("b/index.html"), "<h1>hi</h1>\n", "{globals}");
+        assert_eq!(read("j/index.html"), "<s>", "{globals}");
+        assert!(!out.join("draft").exists(), "{globals}");
+    }
+}
+
+#[test]
+fn what_cannot_cross_is_refused_by_name_in_and_after_a_preprocessor() {
+    if !has_node() {
+        return;
+    }
+    for (preprocessor, page) in [
+        ("(data) => { data.n = data.store.u; }", "[{{ n }}]"),
+        ("(data) => {}", "[{{ store.u }}]"),
+        ("(data) => { data.other = data.store; }", "[{{ other.u }}]"),
+    ] {
+        let t = site_with_globals(
+            CANNOT_CROSS[0],
+            &format!("c.addPreprocessor(\"p\", \"*\", {preprocessor});"),
+            &[("src/a.njk", page)],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        assert!(!o.status.success(), "{preprocessor}\n{said}");
+        assert!(said.contains("store"), "{preprocessor}\n{said}");
+        assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+    }
+    // One that replaces it gives the page a value it can read.
+    let t = site_with_globals(
+        CANNOT_CROSS[0],
+        r#"c.addPreprocessor("p", "*", (data) => { data.store = { u: 2 }; });"#,
+        &[("src/a.njk", "[{{ store.u }}]")],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+    assert_eq!(page, "[2]");
+}
+
+/// Expected from 11ty 3.1.8: `...rest` copies each value and looks in none (#1578).
+#[test]
+fn a_copy_of_a_pages_data_does_not_read_what_cannot_cross() {
+    if !has_node() {
+        return;
+    }
+    for globals in CANNOT_CROSS.iter().filter(|g| !g.contains("10n")) {
+        let t = site_with_globals(
+            globals,
+            "",
+            &[
+                (
+                    "src/a.11ty.js",
+                    "module.exports = ({ title, ...rest }) => `x${rest.page.url}${typeof rest.store}${rest.store ? 1 : 0}`;",
+                ),
+                (
+                    "src/list.11ty.js",
+                    "module.exports = (d) => `${Array.isArray(d.store)}`;",
+                ),
+                (
+                    "src/c.njk",
+                    "---js\n{ eleventyComputed: { t: (d) => { const { store, ...r } = d; return r.page.url; } } }\n---\n{{ t }}",
+                ),
+                (
+                    "src/read.11ty.js",
+                    "module.exports = ({ title, ...rest }) => `${Object.keys(rest.store.u ?? rest.store)}`;",
+                ),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let said = text(&o);
+        let out = t.path().join("_site");
+        let read = |p: &str| {
+            fs::read_to_string(out.join(p)).unwrap_or_else(|e| panic!("{globals} {p} {e}\n{said}"))
+        };
+        assert_eq!(read("a/index.html"), "x/a/object1", "{globals}");
+        assert_eq!(read("c/index.html"), "/c/", "{globals}");
+        assert_eq!(
+            read("list/index.html"),
+            globals.contains("Array").to_string(),
+            "{globals}"
+        );
+        assert!(!o.status.success(), "{globals}\n{said}");
+        assert!(!out.join("read/index.html").exists(), "{globals}\n{said}");
+        assert!(said.contains("data.store"), "{globals}\n{said}");
+    }
+}
+
+/// A Map with a part that can't cross stops only the pages that read the Map (#1578).
+#[test]
+fn a_map_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with_globals(
+        r#"c.addGlobalData("byTag", () => new Map([["a", new Set([1, 2])]]));"#,
+        "",
+        &[
+            ("src/plain.njk", "plain"),
+            ("src/b.md", "# hi"),
+            ("src/a.njk", "[{{ byTag.size }}]"),
+            ("src/c.liquid", "[{{ byTag.size }}]"),
+            (
+                "src/d.11ty.js",
+                "module.exports = (d) => `${d.byTag.size}`;",
+            ),
+        ],
+    );
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    let out = t.path().join("_site");
+    assert!(!o.status.success(), "{said}");
+    for page in ["plain", "b"] {
+        assert!(out.join(page).join("index.html").exists(), "{page}\n{said}");
+    }
+    for page in ["a", "c", "d"] {
+        assert!(
+            !out.join(page).join("index.html").exists(),
+            "{page}\n{said}"
+        );
+    }
+    assert!(said.contains("byTag.get(\"a\")"), "{said}");
+    assert!(!said.contains("every page"), "{said}");
+}
