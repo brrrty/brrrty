@@ -5577,7 +5577,10 @@ function rootView(data, same, plain = false, item = false, scope = null) {
   handler.top = handler;
   const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
   if (writesTracked) viewHandlers.set(p, handler);
-  return scope === null ? p : scope.gave(p, data);
+  // Not among what the scope looks for after the render: 11ty makes this object new for every
+  // page, so code that only keeps it (the helpers eleventy-plugin-webc sets) can't tell. A list
+  // read through it later is caught then.
+  return p;
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
@@ -9154,12 +9157,6 @@ function aliasMade(file) {
   let p = aliasMades.get(file);
   if (!p) aliasMades.set(file, (p = makeTemplate(file)));
   return p;
-}
-
-function customExtensionOf(file) {
-  const name = path.basename(String(file)).toLowerCase();
-  for (const ext of customExtensions.keys()) if (name.length > ext.length + 1 && name.endsWith(`.${ext}`)) return ext;
-  return undefined;
 }
 
 // An entry whose `key` aliases the JavaScript template format: 11ty's `Custom` engine gives it
@@ -12820,10 +12817,10 @@ async function handle(req) {
         const feed = feedOf(Array.isArray(item.feed) ? item.feed : []);
         S().clockFeed = feed;
         try {
-          if (item.kind === "template" && customExtensionOf(item.path)) {
+          if (item.kind === "template" && item.custom !== undefined) {
             // A custom template's file is not a module: its load makes it, unless it aliases
             // `11ty.js`: then the file is a module, run now like any template's.
-            if (isJsAlias(customExtensions.get(customExtensionOf(item.path)))) {
+            if (isJsAlias(customExtensions.get(item.custom))) {
               const p = makeTemplate(item.path);
               p.catch(() => {});
               aliasMades.set(item.path, p);

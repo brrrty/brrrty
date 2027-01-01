@@ -69,7 +69,7 @@ fn json_value(v: &Val) -> Value {
     match v {
         Val::V(v) => v.clone(),
         Val::Loop(d) => loop_object(d),
-        Val::Nil | Val::Empty | Val::Blank | Val::Block => Value::Object(Default::default()),
+        Val::Nil | Val::Empty | Val::Blank | Val::Block(_) => Value::Object(Default::default()),
     }
 }
 

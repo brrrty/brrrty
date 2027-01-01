@@ -86,6 +86,11 @@ pub(crate) struct Renderer<'a> {
     /// Parsed partials by the path the loader resolved, so a partial in a
     /// loop is parsed once.
     pub partials: HashMap<String, Rc<Template>>,
+    /// Which load of a partial or layout `template` is, and how many there
+    /// have been. LiquidJS, as 11ty runs it, parses a file each time it is
+    /// named, so a `block` tag in it is another tag each time.
+    pub load: usize,
+    pub loads: usize,
     /// The partials being rendered: `(resolved path, name as written)`.
     pub stack: Vec<(String, String)>,
 }
@@ -108,6 +113,8 @@ impl<'a> Renderer<'a> {
                 ctx
             },
             partials: HashMap::new(),
+            load: 0,
+            loads: 0,
             stack: Vec::new(),
         }
     }
@@ -226,7 +233,7 @@ impl<'a> Renderer<'a> {
                                     Some(e) => match self.eval(e)? {
                                         // A drop is an object in JavaScript, so
                                         // it is truthy inside the pair.
-                                        Val::Nil | Val::Empty | Val::Blank | Val::Block => {
+                                        Val::Nil | Val::Empty | Val::Blank | Val::Block(_) => {
                                             Value::Object(Default::default())
                                         }
                                         other => other.to_value(),
@@ -450,7 +457,12 @@ impl<'a> Renderer<'a> {
                     },
                 };
                 for p in rest {
-                    v = ops::read_property(&v, p);
+                    v = match &v {
+                        Val::Block(parent) if p.to_js_string() == "super" => {
+                            crate::tags::layout::render_parent(self, parent)?
+                        }
+                        _ => ops::read_property(&v, p),
+                    };
                 }
                 v
             }
@@ -523,7 +535,7 @@ pub(crate) fn drop_arg(filter: &str, what: &str, v: &Val) -> R<()> {
         Val::Empty => "`empty`, LiquidJS's EmptyDrop",
         Val::Blank => "`blank`, LiquidJS's BlankDrop",
         Val::Loop(_) => "`forloop`, LiquidJS's ForloopDrop",
-        Val::Block => "`block`, LiquidJS's BlockDrop",
+        Val::Block(_) => "`block`, LiquidJS's BlockDrop",
     };
     Err(RenderErr::new(
         ErrorKind::Render,
