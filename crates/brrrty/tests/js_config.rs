@@ -19308,7 +19308,7 @@ module.exports = (c) => {
     Prism.first?.();
     if (!Prism.languages[name]) load([name]);
     if (name !== "markdown") return `<pre>${name}</pre>`;
-    if (code.includes("```js")) return `<pre><span class="token code-block${" language-js".repeat(Prism.hooks())}">x</span></pre>`;
+    if (code.includes("```js")) return `<pre><span class="token code-block${" language-js".repeat(Prism.hooks.all["after-tokenize"].length)}">x</span></pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
     return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
   });
@@ -19355,12 +19355,22 @@ module.exports = function (c) {
             r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
         ),
         ("node_modules/prismjs/prism.js", &prism),
-        ("node_modules/prismjs/components/index.js", PRISM_LOADER),
+        (
+            "node_modules/prismjs/components/index.js",
+            if extra.prism == HOOKS {
+                COMPONENTS_LOADER
+            } else {
+                PRISM_LOADER
+            },
+        ),
         (
             "node_modules/prismjs/components/prism-yaml.js",
             "Prism.languages.yaml = {};",
         ),
     ];
+    if extra.prism == HOOKS {
+        files.push(("node_modules/prismjs/components.json", COMPONENTS));
+    }
     files.extend_from_slice(pages);
     build_with(&files, args)
 }
@@ -19382,17 +19392,47 @@ fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
 
 const CODE: &str = "````markdown\n```js\nlet a = 1;\n```\n````\n";
 
-/// Like Prism, the stand-in here adds Markdown's hooks again when YAML is loaded after Markdown,
-/// and a code block then has its language class once for each.
-const HOOKS: &str = r#"let hooks = 0;
-exports.languages = new Proxy({}, {
-  defineProperty(target, key, d) {
-    if (key === "markdown") hooks ||= 1;
-    if (key === "yaml" && hooks === 1) hooks = 2;
-    return Reflect.defineProperty(target, key, d);
+/// Like Prism, the stand-in here adds Markdown's hooks each time it is loaded, which it is again
+/// after a language it depends on, and a code block then has its language class once for each.
+const HOOKS: &str = r#"exports.hooks = { all: { "after-tokenize": [] } };
+exports.languages = new Proxy({ markup: {}, clike: {}, javascript: {} }, {
+  set(target, key, value) {
+    if (key === "markdown") exports.hooks.all["after-tokenize"].push(() => "code-block");
+    target[key] = value;
+    return true;
   },
-});
-exports.hooks = () => hooks;"#;
+});"#;
+
+/// The part of Prism's own list that is about the languages the tests load.
+const COMPONENTS: &str = r#"{ "languages": {
+  "meta": {},
+  "markup": {},
+  "clike": {},
+  "javascript": { "require": "clike", "modify": "markup", "optional": "regex" },
+  "markdown": { "require": "markup", "optional": "yaml", "alias": "md" },
+  "yaml": { "alias": "yml" },
+  "regex": {},
+  "bash": {},
+  "java": { "require": "clike" },
+  "javadoclike": { "modify": ["java", "javascript"] },
+  "jsdoc": { "require": ["javascript", "javadoclike"], "modify": "javascript" },
+  "js-extras": { "require": "javascript", "modify": "javascript" }
+} }"#;
+
+/// Its loader, which loads those that depend on what it loads again.
+const COMPONENTS_LOADER: &str = r#"const Prism = require("../prism.js");
+const again = ["yaml", "regex", "jsdoc", "js-extras"];
+const load = (names) => {
+  for (const name of [names].flat()) {
+    delete Prism.languages[name];
+    if (name === "markdown") {
+      Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+    } else if (name !== "js-extras") Prism.languages[name] = {};
+    if (again.includes(name) && Prism.languages.markdown) load(["markdown"]);
+  }
+};
+module.exports = load;
+"#;
 
 fn build_code_blocks(
     config_function: &'static str,
@@ -19475,6 +19515,115 @@ fn a_code_block_in_the_library_s_markdown_fence_has_its_class_once_as_in_11ty() 
                 }
             }
         }
+    }
+}
+
+/// YAML isn't the only language that Prism loads Markdown again for.
+#[test]
+fn any_language_that_loads_markdown_again_counts_for_the_class_of_a_code_block() {
+    if !has_node() {
+        return;
+    }
+    for language in ["regex", "jsdoc", "js-extras"] {
+        let other = format!("```{language}\na\n```\n");
+        let same = format!("{CODE}\n{other}\n{CODE}");
+        let apart = [
+            ("src/a.md", CODE),
+            ("src/b.md", &*other),
+            ("src/c.md", CODE),
+        ];
+        for pages in [&apart[..], &[("src/c.md", &*same)]] {
+            for args in [&[][..], &["--no-order-check"]] {
+                let (_t, o) = build_code_blocks("", pages, args);
+                assert!(!o.status.success(), "{pages:?}: {}", text(&o));
+                assert!(text(&o).contains("src/c.md"), "{}", text(&o));
+                assert!(!text(&o).contains("src/a.md"), "{}", text(&o));
+                assert!(text(&o).contains("language class twice"), "{}", text(&o));
+            }
+        }
+    }
+    // Loaded before Markdown, it is there already: but `js-extras` is loaded at each block.
+    let regex = "```regex\na\n```\n";
+    let extras = "```js-extras\na\n```\n";
+    for (first, fine) in [(regex, true), (extras, false)] {
+        let pages = [
+            ("src/a.md", first),
+            ("src/b.md", CODE),
+            ("src/c.md", first),
+            ("src/d.md", CODE),
+        ];
+        let (t, o) = build_code_blocks("", &pages, &[]);
+        assert_eq!(o.status.success(), fine, "{first}: {}", text(&o));
+        if fine {
+            assert_eq!((classes(&t, "b"), classes(&t, "d")), (vec![1], vec![1]));
+        }
+    }
+    // Languages that Markdown doesn't depend on, unless one that changes them is there too.
+    let pages = [
+        ("src/a.md", CODE),
+        ("src/b.md", "```java\na\n```\n```bash\na\n```\n"),
+        ("src/c.md", CODE),
+    ];
+    let (t, o) = build_code_blocks("", &pages, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!((classes(&t, "a"), classes(&t, "c")), (vec![1], vec![1]));
+}
+
+/// What the config loaded before any page is there for every page.
+#[test]
+fn markdown_that_the_config_loaded_again_gives_every_code_block_its_class_twice() {
+    if !has_node() {
+        return;
+    }
+    let pages = [("src/a.md", CODE), ("src/b.md", CODE)];
+    for (config, times) in [
+        (r#"load(["markdown"]); load(["regex"]);"#, 2),
+        (r#"load(["markdown"]); load(["regex"]); load(["yaml"]);"#, 3),
+        (r#"load(["regex"]); load(["markdown"]);"#, 1),
+    ] {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_code_blocks(config, &pages, args);
+            assert!(o.status.success(), "{config}: {}", text(&o));
+            assert_eq!(
+                (classes(&t, "a"), classes(&t, "b")),
+                (vec![times], vec![times]),
+                "{config}"
+            );
+        }
+    }
+    // A page that loads it again after that.
+    let pages = [("src/a.md", CODE), ("src/b.md", YAML), ("src/c.md", CODE)];
+    let config = r#"load(["markdown"]); load(["regex"]);"#;
+    let (_t, o) = build_code_blocks(config, &pages, &[]);
+    assert!(
+        !o.status.success() && text(&o).contains("src/c.md"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A filter that loads a language itself, without the plugin.
+#[test]
+fn a_filter_that_loads_markdown_again_counts_for_the_class_of_a_code_block() {
+    if !has_node() {
+        return;
+    }
+    let pages = [
+        ("src/a.md", CODE),
+        ("src/b.md", "{{ 1 | own }}\n"),
+        ("src/c.md", CODE),
+    ];
+    for body in [
+        r#"load(["regex"]);"#,
+        r#"if (!Prism.languages.regex) load(["regex"]);"#,
+        r#"load(["markdown"]);"#,
+    ] {
+        let config: &'static str = Box::leak(
+            format!(r#"c.addFilter("own", () => {{ {body} return "own"; }});"#).into_boxed_str(),
+        );
+        let (_t, o) = build_code_blocks(config, &pages, &[]);
+        assert!(!o.status.success(), "{body}: {}", text(&o));
+        assert!(text(&o).contains("src/c.md"), "{body}: {}", text(&o));
     }
 }
 
