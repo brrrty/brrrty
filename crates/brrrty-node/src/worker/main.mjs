@@ -10762,12 +10762,17 @@ const PLACE_MARK = "\u0001place\u0001";
 const refusers = [];
 const refuserIds = new WeakMap();
 
+// How a refusal for listing the names in `collections` starts (`LISTS_NAMES` in client.rs).
+const LISTS_NAMES = "lists the names in `collections`";
+
 // `placed`, for the function of the call that was just refused. Where the call read content that
 // isn't there yet, the page is most likely a draft: it renders again, and no one sees the message.
+// Nor does anyone where the call listed the names and every order of them then gives one output.
 // Finding a place takes tens of milliseconds where much code is loaded, so Brrrty then asks for it
 // if it shows the message after all.
 function refuserNamed({ name, fn }) {
-  if (S().itemTrapIds.size === 0 || typeof fn !== "function") return placed({ name, fn });
+  const maybeUnseen = S().itemTrapIds.size !== 0 || S().refusedInCall?.startsWith(LISTS_NAMES);
+  if (!maybeUnseen || typeof fn !== "function") return placed({ name, fn });
   let id = refuserIds.get(fn);
   if (id === undefined) refuserIds.set(fn, (id = refusers.push(fn) - 1));
   S().refuser = id;

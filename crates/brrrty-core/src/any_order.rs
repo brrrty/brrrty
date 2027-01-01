@@ -426,6 +426,15 @@ impl<T> Attempt<T> {
         }
     }
 
+    /// Whether its error, or a note of it, has `text`.
+    fn says(&self, text: &str) -> bool {
+        let noted = |u: &BTreeSet<String>| u.iter().any(|n| n.contains(text));
+        match &self.result {
+            Ok(o) => noted(&o.undefined),
+            Err((p, undefined)) => p.message.contains(text) || noted(undefined),
+        }
+    }
+
     /// Add what this render asked of `unsettled` to `asked`: whether that is
     /// anything new.
     fn asks_more(&self, why: &str, unsettled: &Unsettled<'_>, asked: &mut Asked) -> bool {
@@ -445,7 +454,7 @@ impl<T> Attempt<T> {
                 asked.lists.insert(name.clone());
             }
         }
-        let lists_names = |text: &str| text.contains("lists the names in `collections`");
+        let lists_names = |text: &str| text.contains(LISTS_NAMES);
         asked.names |= self.asks_order(why)
             || undefined.contains(&format!("{OPEN_PREFIX}*"))
             || lists_names(message)
@@ -453,6 +462,9 @@ impl<T> Attempt<T> {
         before != (asked.lists.len(), asked.names)
     }
 }
+
+/// What a refusal for listing the names in `collections` says.
+const LISTS_NAMES: &str = "lists the names in `collections`";
 
 /// Render `job` with `attempt`. When the page depends on the names' order
 /// (it lists them, or has `places`), it is rendered in every order, and
@@ -471,9 +483,17 @@ pub(crate) fn render<T>(
         if let Some(unsettled) = &names.unsettled {
             return in_every_order(names, unsettled, job, attempt);
         }
-        let first = attempt(job);
+        let first = {
+            let _probe = brrrty_js::traps::OrderProbe::enter();
+            attempt(job)
+        };
         if !first.held && !first.asks_order(&names.why) {
-            return first;
+            // A refusal that asks for no more tries is shown, so it is made again, whole.
+            return if first.says(LISTS_NAMES) {
+                attempt(job)
+            } else {
+                first
+            };
         }
         refusal = Some(first);
     }
@@ -507,11 +527,15 @@ pub(crate) fn render<T>(
             None => kept = Some(tried),
             Some(k) if same_output(k, &tried) => {}
             Some(_) => {
-                return refusal.or(kept).map_or(tried, |r| refuse(r, &names.why));
+                // The first try's message is the page's now: rendered again, to say it whole.
+                return refusal
+                    .map(|_| attempt(job))
+                    .or(kept)
+                    .map_or(tried, |r| refuse(r, &names.why));
             }
         }
     }
-    kept.or(refusal).unwrap_or_else(|| attempt(job))
+    kept.unwrap_or_else(|| attempt(job))
 }
 
 /// [`render`], for a build with unsettled collections. The first render lacks
