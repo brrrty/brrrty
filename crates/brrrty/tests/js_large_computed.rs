@@ -606,3 +606,82 @@ fn reading_a_large_value_puts_nothing_in_a_weak_collection() {
         assert_eq!(page, format!("{PAGES} nodes, 0 entries"), "page {i}");
     }
 }
+
+/// The number in the trace's line that ends with `what`.
+fn counted(log: &str, what: &str) -> usize {
+    log.lines()
+        .find_map(|l| l.strip_prefix("note: ")?.strip_suffix(what))
+        .unwrap_or_else(|| panic!("no line that ends with {what:?}: {log}"))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// Each page has its own copy of such a value. Brrrty makes the next page's while Node works on
+/// that page, and not once the reply is there and Node has nothing to do.
+#[test]
+fn the_next_pages_copy_of_a_large_value_is_made_while_node_works() {
+    if !has_node() {
+        return;
+    }
+    let t = site("", "{{ graph.nodes['/n03/'].title }}");
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    let ahead = counted(
+        &log,
+        " copies of large replies were made while Node worked on the next page",
+    );
+    // All but the first page's, which is read, and the second's, which says that there are more.
+    assert!(ahead >= PAGES - 3, "{ahead}\n{log}");
+    for i in 0..PAGES {
+        let page = t.path().join(format!("_site/n{i:02}/index.html"));
+        assert_eq!(fs::read_to_string(page).unwrap(), "Note 3");
+    }
+}
+
+/// A function that goes over the notes on every page reads each one's `data` several times. Whose
+/// data it is (the page being built has its own) is found out for the first read only.
+#[test]
+fn whose_data_a_note_has_is_found_out_once_while_a_function_reads_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site_with(
+        // With an event that runs before the build, every read is trapped.
+        r#"  c.on("eleventy.before", () => {});"#,
+        "{{ sum }}",
+        r#"module.exports = {
+  eleventyComputed: {
+    sum: async (data) => {
+      let own = 0, same = 0, titles = 0;
+      for (const n of data.collections.note || []) {
+        const before = n.data;
+        if (n.data.title && n.data.tags && n.data.permalink) titles++;
+        if (n.data === data) own++;
+        await n.template.read();
+        if (n.data === before && n.data.page.url === n.url) same++;
+      }
+      return `${own} ${same} ${titles}`;
+    },
+  },
+};
+"#,
+    );
+    let o = build(&t, &[("BRRRTY_JS_TRACE", "1")]);
+    let log = text(&o);
+    assert!(o.status.success(), "{log}");
+    for i in 0..PAGES {
+        let page = t.path().join(format!("_site/n{i:02}/index.html"));
+        assert_eq!(
+            fs::read_to_string(page).unwrap(),
+            format!("1 {PAGES} {PAGES}")
+        );
+    }
+    let again = counted(
+        &log,
+        " of them were the `data` of the item whose `data` was read last",
+    );
+    // Of the seven reads of each note, all but those of the page's own and the first two.
+    assert!(again >= PAGES * (PAGES - 1) * 4, "{again}\n{log}");
+}
