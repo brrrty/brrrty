@@ -68,6 +68,7 @@ fn empty_equals(other: &Val) -> bool {
     match other.to_value() {
         Value::String(s) => s.is_empty(),
         Value::Array(a) => a.is_empty(),
+        Value::Refused(r) if r.list().is_some() => r.list().is_some_and(|l| l.is_empty()),
         Value::Object(o) => brrrty_js::traps::is_empty(&o),
         // `Object.keys(map)` is empty.
         Value::Map(_) => true,
@@ -178,6 +179,13 @@ pub(crate) fn contains(l: &Val, r: &Val, tz: Tz) -> bool {
         Value::Array(a) => a.iter().any(|item| equals(&Val::V(item.clone()), r)),
         // `String.prototype.indexOf` converts its argument to a string.
         Value::String(s) => s.contains(to_js_string(&r.to_value(), tz).as_str()),
+        Value::Refused(what) => match what.list() {
+            Some(a) => a.iter().any(|item| equals(&Val::V(item.clone()), r)),
+            None => {
+                brrrty_js::functions::used_refused(&what, "searches");
+                false
+            }
+        },
         _ => false,
     }
 }
@@ -236,10 +244,13 @@ pub(crate) fn to_enumerable(v: &Val) -> Vec<Value> {
             brrrty_js::functions::used_printable("loops over");
             Vec::new()
         }
-        Value::Refused(what) => {
-            brrrty_js::functions::used_refused(&what, "loops over");
-            Vec::new()
-        }
+        Value::Refused(what) => match what.list() {
+            Some(l) => l.to_vec(),
+            None => {
+                brrrty_js::functions::used_refused(&what, "loops over");
+                Vec::new()
+            }
+        },
         _ => Vec::new(),
     }
 }
@@ -255,10 +266,13 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
             brrrty_js::functions::used_printable("loops over");
             0
         }
-        Value::Refused(what) => {
-            brrrty_js::functions::used_refused(&what, "loops over");
-            0
-        }
+        Value::Refused(what) => match what.list() {
+            Some(l) => l.len(),
+            None => {
+                brrrty_js::functions::used_refused(&what, "loops over");
+                0
+            }
+        },
         _ => 0,
     }
 }
@@ -282,7 +296,12 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
     if matches!(v, Value::Null | Value::Undefined) {
         return Val::V(v.clone());
     }
-    if let (Value::Array(a), Value::Number(n)) = (v, key) {
+    let items = match v {
+        Value::Array(a) => Some(a),
+        Value::Refused(r) => r.list(),
+        _ => None,
+    };
+    if let (Some(a), Value::Number(n)) = (items, key) {
         let len = a.len() as f64;
         let i = if *n < 0.0 { len + n } else { *n };
         return Val::V(if i.fract() == 0.0 && i >= 0.0 && i < len {
@@ -303,10 +322,18 @@ pub(crate) fn read_property(obj: &Val, key: &Value) -> Val {
         "size" if special => own.unwrap_or_else(|| size_of(v)),
         "first" if special => match v {
             Value::Array(a) => a.first().cloned().unwrap_or(Value::Undefined),
+            Value::Refused(r) if r.list().is_some() => {
+                let list = r.list().and_then(|l| l.first().cloned());
+                list.unwrap_or(Value::Undefined)
+            }
             _ => own.unwrap_or(Value::Undefined),
         },
         "last" if special => match v {
             Value::Array(a) => a.last().cloned().unwrap_or(Value::Undefined),
+            Value::Refused(r) if r.list().is_some() => {
+                let list = r.list().and_then(|l| l.last().cloned());
+                list.unwrap_or(Value::Undefined)
+            }
             _ => own.unwrap_or(Value::Undefined),
         },
         _ => own.unwrap_or(Value::Undefined),
@@ -325,6 +352,16 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
             "length" => Some(Value::Number(a.len() as f64)),
             _ => array_index(key).and_then(|i| a.get(i as usize).cloned()),
         },
+        // An array with other properties: what it inherits isn't its own.
+        Value::Refused(what) if what.list().is_some() => {
+            let len = what.list().map_or(0, |l| l.len());
+            if key == "length" || array_index(key).is_some_and(|i| (i as usize) < len) {
+                what.read(key)
+            } else {
+                let own = &what.fields.as_ref()?.own;
+                brrrty_js::traps::get(own, key)
+            }
+        }
         Value::String(s) => match key {
             "length" => Some(Value::Number(s.encode_utf16().count() as f64)),
             _ => {
@@ -362,6 +399,9 @@ fn size_of(v: &Value) -> Value {
         Value::String(s) => Value::Number(s.encode_utf16().count() as f64),
         Value::Object(o) => Value::Number(brrrty_js::traps::visible_len(o) as f64),
         Value::Map(m) => Value::Number(m.len() as f64),
+        Value::Refused(what) if what.list().is_some() => {
+            Value::Number(what.list().map_or(0, |l| l.len()) as f64)
+        }
         Value::Date(_) => Value::Number(0.0),
         _ => Value::Undefined,
     }

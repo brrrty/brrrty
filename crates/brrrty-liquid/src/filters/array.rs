@@ -132,6 +132,12 @@ fn element(v: &Value, last: bool) -> Value {
         Value::Array(a) => if last { a.last() } else { a.first() }
             .cloned()
             .unwrap_or_else(undefined),
+        Value::Refused(r) if r.list().is_some() => {
+            let list = r
+                .list()
+                .and_then(|a| if last { a.last() } else { a.first() });
+            list.cloned().unwrap_or_else(undefined)
+        }
         Value::String(s) if !s.is_empty() => {
             let units: Vec<u16> = s.encode_utf16().collect();
             let unit = if last {
@@ -161,7 +167,9 @@ fn element(v: &Value, last: bool) -> Value {
 
 fn end_element(r: &Renderer<'_>, v: &Val, last: bool) -> Value {
     let v = v.to_value();
-    if r.engine.first_last_need_an_array && !matches!(v, Value::Array(_)) {
+    let an_array =
+        matches!(v, Value::Array(_)) || matches!(&v, Value::Refused(r) if r.list().is_some());
+    if r.engine.first_last_need_an_array && !an_array {
         return string("");
     }
     element(&v, last)
@@ -199,6 +207,9 @@ pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
         Value::Printable(_) => {
             brrrty_js::functions::used_printable("reads the size of");
             Value::Undefined
+        }
+        Value::Refused(what) if what.list().is_some() => {
+            Value::Number(what.list().map_or(0, |l| l.len()) as f64)
         }
         Value::Refused(what) => {
             brrrty_js::functions::used_refused(&what, "reads the size of");

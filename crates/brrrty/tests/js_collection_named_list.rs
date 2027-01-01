@@ -2,7 +2,7 @@
 //! picomatch), and a callback that returns an array with other properties.
 //!
 //! The expected bytes are what 11ty 3.1.8 wrote for these files
-//! (https://github.com/brrrty/corpus/actions/runs/53077354783).
+//! (https://github.com/brrrty/corpus/actions/runs/53078529564).
 
 use std::fs;
 use std::process::Command;
@@ -70,6 +70,26 @@ want={% for r in collections.reads.want %}{{ r.name }}{% endfor %}
 zero={{ collections.reads[0].name }} first={{ (collections.reads | first).name }} last={{ (collections.reads | last).name }}
 missing=[{{ collections.reads.nothing }}]
 if={% if collections.reads %}y{% endif %} in={% if "started" in collections.reads %}y{% endif %}
+"##,
+    ),
+    (
+        "list3.liquid",
+        r##"---
+permalink: /filters.txt
+---
+size={{ collections.reads | size }} first={% assign f = collections.reads | first %}{{ f.name }} last={% assign l = collections.reads | last %}{{ l.name }}
+limit={% for r in collections.reads limit: 1 %}{{ r.name }}{% endfor %} rev={% for r in collections.reads reversed %}{{ r.name }}{% endfor %} offset={% for r in collections.reads offset: 1 %}{{ r.name }}{% endfor %}
+contains={% if collections.reads contains "started" %}y{% else %}n{% endif %}
+"##,
+    ),
+    (
+        "list4.njk",
+        r##"---
+permalink: /njk2.txt
+---
+{% set f = collections.reads | first %}{% set l = collections.reads | last %}{{ f.name }}{{ l.name }} {{ collections.reads | length }} {{ collections.reads["total"] }} {{ collections.reads["1"].name }}
+{% for r in collections.reads %}{{ loop.revindex }}{{ loop.last }};{% else %}none{% endfor %}
+{% for r in collections.reads["none"] %}x{% else %}none{% endfor %}
 "##,
     ),
     (
@@ -192,6 +212,20 @@ missing=[]
 if=y in=
 "##,
         ),
+        (
+            "filters.txt",
+            r##"size=2 first=a last=b
+limit=a rev=ba offset=b
+contains=n
+"##,
+        ),
+        (
+            "njk2.txt",
+            r##"ab 2 2 b
+2false;1true;
+none
+"##,
+        ),
     ] {
         let got = fs::read_to_string(t.path().join("_site").join(rel)).unwrap();
         assert_eq!(got, want, "{rel}");
@@ -210,21 +244,13 @@ fn other_uses_of_a_named_list_are_refused() {
         ("x.liquid", "{{ collections.reads | join: ',' }}"),
         (
             "x.liquid",
-            "{% for r in collections.reads | reverse %}{{ r.name }}{% endfor %}",
-        ),
-        (
-            "x.liquid",
-            "{% if collections.reads contains 'started' %}y{% endif %}",
+            "{% assign r = collections.reads | reverse %}{{ r.size }}",
         ),
         ("x.njk", "{{ collections.reads }}"),
         ("x.njk", "{{ collections.reads | dump }}"),
         (
             "x.njk",
             "{% for r in collections.reads | reverse %}{{ r.name }}{% endfor %}",
-        ),
-        (
-            "x.njk",
-            "{% if \"started\" in collections.reads %}y{% endif %}",
         ),
         ("x.njk", "{{ collections.reads.slice(0, 1).length }}"),
     ] {

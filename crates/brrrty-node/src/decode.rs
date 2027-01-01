@@ -423,12 +423,30 @@ fn value(
             finish(Value::Refused(kept), start, d, seen)
         }
         // An instance of a site's class that a filter returned: its own properties, and the
-        // names it inherits.
-        Json::Object(o) if o.len() == 3 && o.contains_key("$x") && o.contains_key("$in") => {
+        // names it inherits. With `$list`, an array with other properties: its items too.
+        Json::Object(o)
+            if (o.len() == 3 || o.len() == 4 && o.contains_key("$list"))
+                && o.contains_key("$x")
+                && o.contains_key("$in") =>
+        {
             let (Some(Json::String(what)), Some(Json::Array(entries)), Some(Json::Array(names))) =
                 (o.get("$x"), o.get("$own"), o.get("$in"))
             else {
                 return Err(format!("not a wire form: {json}"));
+            };
+            // The items first, as the worker encodes them first.
+            let list = match o.get("$list") {
+                None => None,
+                Some(Json::Array(items)) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for (i, v) in items.iter().enumerate() {
+                        path.push(PathPart::Index(i));
+                        out.push(value(v, path, d, false, known, seen)?);
+                        path.pop();
+                    }
+                    Some(Arc::new(out))
+                }
+                Some(_) => return Err(format!("not a wire form: {json}")),
             };
             let mut own = indexmap::IndexMap::with_capacity(entries.len());
             for entry in entries {
@@ -448,7 +466,11 @@ fn value(
             let instance = brrrty_js::Refused {
                 what: format!("value is {what}").into(),
                 kept: None,
-                fields: Some(Arc::new(brrrty_js::Fields { own, inherited })),
+                fields: Some(Arc::new(brrrty_js::Fields {
+                    own,
+                    inherited,
+                    list,
+                })),
             };
             finish(Value::Refused(instance), start, d, seen)
         }

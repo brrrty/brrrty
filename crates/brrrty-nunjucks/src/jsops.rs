@@ -1045,6 +1045,15 @@ pub(crate) fn in_operator(key: &Val, val: &Val, ops: Ops) -> R<bool> {
             let k = property_key(key, ops)?;
             Ok(has_own(val, &k)? || OBJECT_PROTO.contains(&&*k) || &*k == "__proto__")
         }
+        // An array with other properties: `in` looks in its items, as for any array.
+        Val::V(Value::Refused(what)) if what.list().is_some() => {
+            for item in what.list().into_iter().flat_map(|l| l.iter()) {
+                if strict_eq(&Val::V(item.clone()), key)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
         // An instance of a site's class: its own and inherited names both count.
         Val::V(Value::Refused(what)) if what.fields.is_some() => {
             let k = property_key(key, ops)?;

@@ -163,6 +163,7 @@ impl Reach {
             Value::Object(o) if Arc::as_ptr(o) as usize == list => return true,
             Value::Object(o) if traps::is_item_data(o) => return false,
             Value::Object(o) => Arc::as_ptr(o) as usize,
+            Value::Refused(r) => return r.held().any(|x| self.holds(x, list)),
             // value-wildcard-ok: nothing else holds a list to follow.
             _ => return false,
         };
@@ -261,6 +262,7 @@ fn holds_any(v: &Value, wanted: &HashSet<usize>, without: &mut HashSet<usize>) -
     let here = match v {
         Value::Array(l) => at(l),
         Value::Object(o) => Arc::as_ptr(o) as usize,
+        Value::Refused(r) => return r.held().any(|x| holds_any(x, wanted, without)),
         // value-wildcard-ok: nothing else holds a list to follow.
         _ => return false,
     };
@@ -658,6 +660,7 @@ fn replaced(v: &Value, orders: &Orders) -> Option<Value> {
             }
             out.map(|l| Value::Array(Arc::new(l)))
         }
+        Value::Refused(r) => r.replace_held(|x| replaced(x, orders)).map(Value::Refused),
         Value::Object(o) if !traps::is_item_data(o) => {
             let mut out: Option<IndexMap<String, Value>> = None;
             for (i, x) in o.values().enumerate() {

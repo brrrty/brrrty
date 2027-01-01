@@ -165,6 +165,10 @@ impl Spec {
         let config = &self.config;
         let mut items: Vec<Value> = match &target {
             Value::Array(a) => a.as_ref().clone(),
+            // `Array.isArray`, whatever other properties it has.
+            Value::Refused(r) if r.list().is_some() => {
+                r.list().map_or_else(Vec::new, |l| l.to_vec())
+            }
             Value::Object(o) => {
                 let values =
                     matches!(config.get("resolve"), Some(Value::String(s)) if &**s == "values");

@@ -1019,7 +1019,10 @@ pub fn check_filter_args_live<'a>(
     for v in values {
         url |= matches!(v, Value::Url(_));
         printable |= matches!(v, Value::Printable(_));
-        if let Value::Refused(what) = v {
+        if let Value::Refused(what) = v
+            // These only read an item or the count, which an array with other properties gives.
+            && !(what.list().is_some() && ["length", "size", "first", "last"].contains(&name))
+        {
             used_refused(what, &format!("passes to the `{name}` filter"));
         }
         function |= matches!(v, Value::Function(_));

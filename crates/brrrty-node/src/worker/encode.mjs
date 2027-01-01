@@ -18,6 +18,7 @@
 //   site instance  {"$x": "<what it is>", "$own": [[key, value], ...], "$in": [name, ...]}  (in a Nunjucks filter's result: an instance of a class of the site's own with no `toString()`: a template reads its own properties, and the inherited names are refused)
 //   sent apart     {"$P": <n>}  (in a computed function's result: a value of its own, whose encoding the
 //                   worker sent before under that number, in a frame of its own)
+//   named list     {"$x": "<what it is>", "$list": [item, ...], "$own": [[key, value], ...], "$in": [name, ...]}  (in a collection's result: an array with other properties; `$in` is what arrays inherit)
 //   refused        {"$x": "<what it is>"}
 //   plain data     {"$j": <the value as JSON>}  (a data file's whole value only: see `plainText`)
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
@@ -118,6 +119,13 @@ function unseen(v, isArray) {
   });
   const known = symbols.filter((s) => WELL_KNOWN.has(s) && !sealedMethods.has(ownDescriptor(v, s).value)).map((s) => s.description);
   return [...hidden, ...known];
+}
+
+// Every name an array inherits.
+let arrayNames = null;
+function inheritedByArrays() {
+  arrayNames ??= [...ownNames(Array.prototype).filter((k) => k !== "length"), ...ownNames(Object.prototype)];
+  return arrayNames;
 }
 
 function convertsItsOwnWay(f) {
@@ -421,7 +429,7 @@ function plainText(root, parts) {
 // `holding`: which of its lists and objects 11ty's pages hold themselves (`heldByPages`): the `parts`
 // its merge of the data doesn't copy, `all` (what a function of the config gave the data), or `none`
 // (what a filter gave a template, which writes it as text).
-function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null, holding = "parts") {
+function encodeValue(value, register, keepBuffers = false, readInstances = false, again = null, sendApart = null, holding = "parts", namedLists = false) {
   const held = holding === "none" ? null : heldByPages;
   const whole = holding === "all";
   const stack = [];
@@ -620,8 +628,8 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       }
       // Templates can read a property set on an array (`list.total`).
       const extra = Object.keys(v).filter((k) => !(String(k >>> 0) === k && (k >>> 0) !== 4294967295));
-      if (extra.length) return { $x: `an array with other properties (${extra.join(", ")})` };
       const hidden = unseen(v, true);
+      if (extra.length && !(namedLists && hidden.length === 0)) return { $x: `an array with other properties (${extra.join(", ")})` };
       if (hidden.length) return { $x: `an array with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
       stack.push(v);
       stackPaths.push(path.slice());
@@ -636,8 +644,20 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
         out.push(enc(v[i], true));
         path.pop();
       }
+      // A collection's array with other properties: templates read both (`collections.x.total`).
+      const own = [];
+      for (const key of extra) {
+        path.push(key);
+        const desc = ownDescriptor(v, key);
+        const x = desc.get || !wellFormed(key) ? { $x: "a property Brrrty can't read" } : enc(desc.value, true);
+        own.push([key, x]);
+        path.pop();
+      }
       stack.pop();
       stackPaths.pop();
+      if (extra.length) {
+        return done(v, { $x: `an array with other properties (${extra.join(", ")})`, $own: own, $in: inheritedByArrays(), $list: out }, true);
+      }
       return done(v, out, true);
     }
     if (plainObject) {
