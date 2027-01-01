@@ -56,6 +56,26 @@ pub struct Refused {
     pub fields: Option<Arc<Fields>>,
 }
 
+impl Refused {
+    const PROMISE: &'static str =
+        "function returned a Promise object that a template can only print";
+
+    /// The promise a data function returned to a Nunjucks template, which doesn't wait for it.
+    /// Printing it writes [`Refused::printed`]; every other use is refused.
+    pub fn promise() -> Refused {
+        Refused {
+            what: Self::PROMISE.into(),
+            kept: None,
+            fields: None,
+        }
+    }
+
+    /// `String(v)` of a value that may be printed, for the one kind that may.
+    pub fn printed(&self) -> Option<&'static str> {
+        (*self.what == *Self::PROMISE).then_some("[object Promise]")
+    }
+}
+
 /// What a template can read of an instance of a site's class.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fields {
@@ -341,10 +361,10 @@ impl Value {
             // `String(url)` is its `href`: the one use of a URL that crosses exactly.
             Value::Url(href) => href.to_string(),
             Value::Printable(p) => p.text.to_string(),
-            Value::Refused(what) => {
+            Value::Refused(what) => what.printed().map(str::to_string).unwrap_or_else(|| {
                 crate::functions::used_refused(what, "prints");
                 String::new()
-            }
+            }),
         }
     }
 

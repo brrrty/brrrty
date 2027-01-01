@@ -139,6 +139,8 @@ pub(super) fn escape(input: Val, ops: Ops) -> R<Val> {
 pub(super) fn safe(input: Val, ops: Ops) -> R<Val> {
     Ok(match input {
         Val::Safe(_) => input,
+        // `markSafe` gives back what is neither text nor a function, a promise among them.
+        Val::V(brrrty_js::Value::Refused(ref what)) if what.printed().is_some() => input,
         v if v.is_nullish() => Val::safe(""),
         v => Val::safe(jsops::to_string_method(&v, ops)?),
     })

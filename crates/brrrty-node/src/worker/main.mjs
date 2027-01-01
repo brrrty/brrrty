@@ -10378,6 +10378,18 @@ function refuserNamed({ name, fn }) {
 // What a Liquid filter's promise gives in LiquidJS 9.42.0 to 10.9.0: its `toPromise` takes the
 // reason of a rejection on a generator's last step as the value. (An async function returns it, so
 // a reason that is itself a promise is awaited, and fails if it rejects.)
+// Whether `String(value)` is `[object Promise]` and all there is to it: a promise of Node's own
+// class with nothing added that says how it reads.
+function printsAsPromise(value) {
+  return (
+    utilTypes.isPromise(value) &&
+    Object.getPrototypeOf(value) === NativePromise.prototype &&
+    Object.keys(value).length === 0 &&
+    [value, NativePromise.prototype].every((o) => !Object.hasOwn(o, "toString") && !Object.hasOwn(o, "valueOf") && !Object.hasOwn(o, Symbol.toPrimitive)) &&
+    Object.prototype.toString.call(value) === "[object Promise]"
+  );
+}
+
 async function orReason(promise) {
   try {
     return await promise;
@@ -10418,6 +10430,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   const copyIsOld = ownedObj === null && kept !== undefined && !sameOrder(kept.order, kept.lent.renders.get(link.render)?.order ?? kept.order);
   const chained = () => (lists === null ? {} : { ...took, ...lists.report(), ...(copyIsOld ? { outdated: true } : {}) });
   const before = S().liveRoot;
+  // The result is a promise a template may only print.
+  let printed = false;
   const threw = (e) => {
     setLiveRoot(before);
     S().liveOwn = null;
@@ -10468,6 +10482,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
         if (moved !== null) movedLists = [...reordered.keys()];
       }
     }
+    // Waited for, so that one that rejects fails here, as it ends 11ty's build.
+    printed = settle === "printed" && printsAsPromise(value);
+    if (printed) return waitFor(value);
     if (settle === "await" || settle === "awaitOrReason") {
       if (isObject(value)) return waitFor(value);
     } else if (value && typeof value.then === "function" && typeof value.catch === "function") {
@@ -10540,8 +10557,9 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
       const sent = safe === undefined ? undefined : encodeValue(safe, register);
       const encoded = () => JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none", fn?.brrrtySending !== undefined));
-      text =
-        typeof sent === "string"
+      text = printed
+        ? '{"$promise":1}'
+        : typeof sent === "string"
           ? safeString === "keep"
             ? JSON.stringify({ $s: sent })
             : JSON.stringify(sent)
@@ -11318,7 +11336,7 @@ function callFunction(req) {
     mapsSealed = true;
   }
   const run = sealed !== null ? (...a) => sealedCall.run(sealed, runOnce, ...a) : runOnce;
-  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
+  const r = run(fn, thisArg, args, req.await === "orReason" ? "awaitOrReason" : req.await === "printed" ? "printed" : req.await ? "await" : "asIs", null, own, link, req.safeString ?? "keep", req.raw === true && link === null && req.follows !== true, req.follows === true);
   const waited = utilTypes.isPromise(r);
   // What it kept from a file may not be what it would have kept in another order of the calls.
   const unsettled = keepsFiles(fn) && (keptUnsure(fn) || args.some(isObject));

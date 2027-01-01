@@ -588,6 +588,10 @@ fn value(
                     d.functions.push((path.clone(), FnHandle(h, true)));
                     Value::Function(FnHandle(h, true))
                 }
+                // A promise a data function gave a Nunjucks template (see `Settle::Printed`).
+                ("$promise", Json::Number(_)) if path.is_empty() => {
+                    Value::Refused(brrrty_js::Refused::promise())
+                }
                 ("$x", Json::String(what)) => {
                     d.refused.push((path.clone(), what.clone()));
                     Value::Undefined

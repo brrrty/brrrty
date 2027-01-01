@@ -38,7 +38,7 @@ fn call_data_fn(h: brrrty_js::FnHandle, this: Option<&Val>, args: &[Val]) -> R<V
         h,
         this,
         &values,
-        Settle::AsIs,
+        Settle::Printed,
     )))
 }
 

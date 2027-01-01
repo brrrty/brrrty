@@ -347,6 +347,9 @@ fn any_other_use_of_what_an_async_data_function_returns_is_refused() {
         ("argument", "{{ h.g(h.f()) }}"),
         ("thenable", "{{ h.then() }}"),
         ("own", "{{ h.own() }}"),
+        ("safe", "{{ h.f() | safe | upper }}"),
+        ("dump", "{{ [h.f()] | dump }}"),
+        ("nested", "{{ h.g([h.f()]) }}"),
     ];
     let mut files = vec![
         ("brrrty.config.rhai".to_string(), ON),
@@ -365,8 +368,7 @@ fn any_other_use_of_what_an_async_data_function_returns_is_refused() {
     assert_eq!(o.status.code(), Some(1), "{out}");
     for (name, _) in pages {
         assert!(
-            out.lines()
-                .any(|l| l.contains(&format!("src/{name}.njk:"))),
+            out.lines().any(|l| l.contains(&format!("src/{name}.njk:"))),
             "{name}: {out}"
         );
         assert!(

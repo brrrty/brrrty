@@ -99,6 +99,9 @@ fn to_primitive_in(v: &Val, hint: Hint, ops: Ops, seen: &mut Vec<usize>) -> R<Va
             )
             .with_help("Give the page a string from the data file (`String(object)`, or the part you need)"));
         }
+        Val::V(Value::Refused(what)) if hint == Hint::String && what.printed().is_some() => {
+            Value::String(what.printed().unwrap_or_default().into())
+        }
         Val::V(Value::Refused(what)) => {
             brrrty_js::functions::used_refused(what, "prints or calculates with");
             Value::Undefined
