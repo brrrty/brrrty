@@ -11407,6 +11407,36 @@ fn early_get_filter_returns_functions_for_the_3x_built_ins() {
     );
 }
 
+/// What an early `getFilter` returns for a collection item filter, and what a Liquid template
+/// calls by that name, find the neighbour.
+#[test]
+fn early_and_liquid_collection_item_filters_find_the_neighbour() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const next = c.getFilter(\"getNextCollectionItem\");\n  c.addFilter(\"nextUrl\", function (list) { return next.call(this, list)?.url; });\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            (
+                "src/a.njk",
+                "---\ntags: p\n---\n{{ collections.p | nextUrl }}",
+            ),
+            (
+                "src/b.liquid",
+                "---\ntags: p\n---\n{% assign prev = collections.p | getPreviousCollectionItem %}{{ prev.url }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "/b/");
+    assert_eq!(read("b/index.html"), "/a/");
+}
+
 #[test]
 fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
     if !has_node() {
@@ -16512,6 +16542,46 @@ fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
         ("fr/q/index.html", "njk: /fr/p1/".to_string()),
     ] {
         assert_eq!(read(page).trim_end(), expected, "{page}");
+    }
+}
+
+/// A `getCollectionItem` filter that is locale aware asks Brrrty for the page's
+/// translations: called from a timer the render didn't wait for, the build ends
+/// naming it, as for other filters, and not with a `TypeError` from the worker.
+#[test]
+fn the_i18n_collection_item_filters_called_after_the_render_are_named() {
+    if !has_node() {
+        return;
+    }
+    for name in [
+        "getCollectionItem",
+        "getPreviousCollectionItem",
+        "getNextCollectionItem",
+    ] {
+        let late = format!(
+            "exports.render = function (d) {{ setTimeout(() => {{ this.{name}(d.collections.all); }}, 5); return \"x\"; }};\n"
+        );
+        // Pages that wait keep the build running until the timer fires.
+        let wait = "exports.render = async function () { await new Promise((r) => setTimeout(r, 20)); return \"w\"; };\n";
+        let t = plugin_filters_site(
+            r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.page.url.split("/")[1]);"#,
+            &[
+                ("src/en/late.11ty.js", &late),
+                ("src/en/wait1.11ty.js", wait),
+                ("src/en/wait2.11ty.js", wait),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains(&format!(
+                "`this.{name}` is called in src/en/late.11ty.js after its render ended"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("TypeError"), "{out}");
     }
 }
 
