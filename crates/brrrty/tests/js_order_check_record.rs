@@ -231,6 +231,75 @@ fn a_content_edit_skips_the_check() {
     assert_eq!(quiet, "");
 }
 
+/// A custom engine whose first page reverses a list that the 40 after it read. They keep the list
+/// for good where the data says so.
+fn list_site() -> Site {
+    let s = Site::new(&[
+        (
+            "proj/brrrty.config.rhai",
+            "config.set_js_config(\"node\");\n",
+        ),
+        (
+            "proj/eleventy.config.js",
+            "let kept;\nmodule.exports = (c) => {\n  c.addTemplateFormats('tt');\n  c.addExtension('tt', { compile: (text) => (d) => {\n    if (text.startsWith('rev')) return String(d.collections.post.reverse().length);\n    if (d.site.keep) kept = d.collections.post;\n    return String(d.collections.post.length);\n  } });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        ("proj/package.json", "{ \"name\": \"site\" }\n"),
+        ("proj/src/_data/site.json", "{ \"keep\": false }\n"),
+        ("proj/src/a.tt", "rev"),
+        ("proj/src/p1.md", "---\ntags: post\n---\none\n"),
+        ("proj/src/p2.md", "---\ntags: post\n---\ntwo\n"),
+    ]);
+    for i in 0..40 {
+        write(s.dir.path(), &format!("proj/src/n{i:02}.tt"), "reads");
+    }
+    settle();
+    s
+}
+
+/// How many garbage collections the last Node that says so ran to look for lists an engine kept.
+fn looks(out: &str) -> u64 {
+    let (before, _) = out
+        .rsplit_once(" garbage collections to look for lists")
+        .unwrap_or_else(|| panic!("no count: {out}"));
+    before.rsplit(' ').next().unwrap().parse().unwrap()
+}
+
+/// Each look for lists that a custom engine keeps is a whole garbage collection, after which V8
+/// compiles much of the site's code again: pages that compile Pug took a third longer (#1766). The
+/// check passed with the same code, so a build after an edit looks once, at the end.
+#[test]
+fn a_build_after_an_edit_looks_for_kept_lists_once() {
+    if !has_node() {
+        return;
+    }
+    let s = list_site();
+    let traced = || s.run(s.command(&["build"]).env("BRRRTY_JS_TRACE", "1"));
+    let (ok, first) = traced();
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    assert!(looks(&first) > 1, "{first}");
+    s.write("proj/src/p1.md", "---\ntags: post\n---\nedited\n");
+    let (ok, edit) = traced();
+    assert!(ok && edit.contains(SKIPPED), "{edit}");
+    assert_eq!(looks(&edit), 1, "{edit}");
+}
+
+/// That one look finds a list that is kept since the edit: the page that reverses it is refused, as
+/// it is where the first build finds one.
+#[test]
+fn a_build_after_an_edit_finds_a_list_an_engine_keeps() {
+    if !has_node() {
+        return;
+    }
+    let s = list_site();
+    assert!(!s.skips(&[]), "the first build checks");
+    s.write("proj/src/_data/site.json", "{ \"keep\": true }\n");
+    let (ok, edit) = s.run(&mut s.command(&["build"]));
+    assert!(
+        !ok && edit.contains("changes the data it is given"),
+        "{edit}"
+    );
+}
+
 /// The npm launcher names its own process to Brrrty, another one in every build (#1663).
 #[test]
 fn the_npm_launchers_process_id_ends_nothing() {
