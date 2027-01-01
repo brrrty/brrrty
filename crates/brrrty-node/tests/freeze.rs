@@ -530,7 +530,7 @@ fn every_way_of_running_code_through_node_vm_sends_the_build_back() {
         ("import vm from 'node:vm';", "typeof vm.Script.__proto__"),
         (
             "import vm from 'node:vm';",
-            "typeof Object.getPrototypeOf(vm.Script.prototype).constructor('1')",
+            "typeof Object.getPrototypeOf(vm.Script.prototype).constructor",
         ),
         (
             "import { runInThisContext } from 'node:vm';",

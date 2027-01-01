@@ -1002,17 +1002,6 @@ function sawStrict(why) {
   if (strictified.size > 0) redo(why);
 }
 
-// A builtin of `UNSEEN_BUILTINS` was loaded. `node:vm` runs nothing until one
-// of its functions is called, and each of those is watched (below), so loading
-// it only rules out freezing: a file already loaded as strict doesn't send the
-// build back, which would load the config a second time.
-function sawBuiltin(id) {
-  const why = `the site's code loads ${id}`;
-  if (id !== "node:vm") return sawStrict(why);
-  cantVouch(why);
-  noStrictify = true;
-}
-
 // The config has work to run before the build (an `eleventy.before` handler, a plugin's `write`
 // wrapper). It may do anything, and must happen once: a build sent back after it started would do
 // it twice. So how files run is settled here, before it starts. Nothing more loads as strict and
@@ -1183,6 +1172,9 @@ function strictByTree(text) {
 // character, on the same line, so every line number stays.
 const rawBinding = typeof process.binding === "function" ? process.binding.bind(process) : null;
 const VmScript = vm.Script;
+// The worker's own calls: the functions on the modules are watched for the site's use.
+const { createContext, runInContext, runInNewContext } = vm;
+const { setFlagsFromString } = v8;
 const InspectorSession = inspector.Session;
 // Taken before the site can put its own in its place.
 const inspectValue = util.inspect;
@@ -1818,7 +1810,7 @@ function followLoads(config, textOf, sloppy, each) {
     let names;
     try {
       if (UNSEEN_BUILTINS.has(file)) {
-        if (isSure(step)) sawBuiltin(file);
+        if (isSure(step)) sawStrict(`the site's code loads ${file}`);
         continue;
       }
       const ext = path.extname(file);
@@ -1860,8 +1852,11 @@ function followLoads(config, textOf, sloppy, each) {
 let compileStandIn = null;
 
 // Builtin modules that run code the worker can't see, or change how
-// JavaScript runs.
-const UNSEEN_BUILTINS = new Set(["node:vm", "node:inspector", "node:inspector/promises", "node:repl", "node:v8", "node:wasi"]);
+// JavaScript runs, and whose functions aren't watched: loading one counts.
+// `node:vm`, `node:v8` and `node:inspector` do nothing until one of their
+// functions is used, and each of those is watched (below), so loading them,
+// as 11ty's core does, doesn't count.
+const UNSEEN_BUILTINS = new Set(["node:inspector/promises", "node:repl", "node:wasi"]);
 const STRICT_FORMATS = new Set(["module", "json", "builtin", "wasm", "module-typescript"]);
 
 // nanoid (3.1 to 5) cuts its ids from a pool of random bytes that it fills for 128 of them at a
@@ -1933,7 +1928,7 @@ if (loadHooks) {
     resolve(specifier, context, nextResolve) {
       const r = nextResolve(specifier, context);
       if (r && typeof r.url === "string" && UNSEEN_BUILTINS.has(r.url)) {
-        sawBuiltin(r.url);
+        sawStrict(`the site's code loads ${r.url}`);
       }
       return r;
     },
@@ -1993,7 +1988,7 @@ if (loadHooks) {
     if (!walkOnly) {
       const standIn = {
         getBuiltinModule(id) {
-          if (typeof id === "string" && names.has(id)) sawBuiltin(id.startsWith("node:") ? id : `node:${id}`);
+          if (typeof id === "string" && names.has(id)) sawStrict(`the site's code loads ${id.startsWith("node:") ? id : `node:${id}`}`);
           return original.apply(this, arguments);
         },
       }.getBuiltinModule;
@@ -2014,6 +2009,15 @@ if (loadHooks) {
           if (!d || typeof d.value !== "function" || (!d.writable && !d.configurable)) continue;
           const use = () => sawStrict(`the site's code uses ${id} (\`${k}\`)`);
           const standIn = new Proxy(d.value, {
+            // Asking for `vm.Script`'s parent is a way to the class it extends.
+            ...(id === "node:vm" && k === "Script"
+              ? {
+                  getPrototypeOf(t) {
+                    use();
+                    return Reflect.getPrototypeOf(t);
+                  },
+                }
+              : {}),
             apply(t, self, args) {
               use();
               return Reflect.apply(t, self, args);
@@ -2024,6 +2028,19 @@ if (loadHooks) {
             },
           });
           try {
+            // `vm.Script` extends a class of Node's own that compiles too: reaching
+            // for it counts.
+            const parent = Object.getPrototypeOf(d.value);
+            if (id === "node:vm" && k === "Script" && parent !== Function.prototype) {
+              defineProperty(parent.prototype, "constructor", {
+                configurable: true,
+                enumerable: false,
+                get() {
+                  use();
+                  return parent;
+                },
+              });
+            }
             // A class is also reached through its own instances' `constructor`.
             const proto = d.value.prototype;
             if (proto && ownDescriptor(proto, "constructor")?.value === d.value) {
@@ -4631,8 +4648,8 @@ function stillHeld(given) {
   for (let i = 0; i < 5 && held.length > 0; i++) {
     // Reading a reference keeps its object until the microtasks of the turn have run. Those of a
     // context with a queue of its own run now.
-    ownTurn ??= vm.createContext({}, { microtaskMode: "afterEvaluate" });
-    vm.runInContext("0", ownTurn);
+    ownTurn ??= createContext({}, { microtaskMode: "afterEvaluate" });
+    runInContext("0", ownTurn);
     collectGarbage();
     given = held;
     held = there();
@@ -4649,8 +4666,8 @@ function findKept() {
       finding = null;
       try {
         if (collectGarbage === undefined) {
-          v8.setFlagsFromString("--expose-gc");
-          collectGarbage = vm.runInNewContext("gc");
+          setFlagsFromString("--expose-gc");
+          collectGarbage = runInNewContext("gc");
         }
         // For the tests: one wrapper is still there after the first collection.
         if (gcLeaves) overScopes.at(-1)?.[0].ref.deref();
@@ -11285,7 +11302,7 @@ function setupOwn(tree) {
 let ownGlobals;
 function globalDescriptors() {
   if (ownGlobals === undefined) {
-    ownGlobals = Object.getOwnPropertyDescriptors(vm.runInContext("globalThis", vm.createContext({})));
+    ownGlobals = Object.getOwnPropertyDescriptors(runInContext("globalThis", createContext({})));
     for (const k of Reflect.ownKeys(ownGlobals)) {
       const { enumerable, configurable, writable = true } = ownGlobals[k];
       ownGlobals[k] = { value: globalThis[k], enumerable, configurable, writable };
