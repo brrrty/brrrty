@@ -31,7 +31,7 @@
 "crates/brrrty-core/src/permalink.rs" = 6
 "crates/brrrty-core/src/plugins/bundle.rs" = 2
 "crates/brrrty-core/src/plugins/collection_item.rs" = 1
-"crates/brrrty-core/src/plugins/i18n.rs" = 6
+"crates/brrrty-core/src/plugins/i18n.rs" = 5
 "crates/brrrty-core/src/plugins/input_path_to_url.rs" = 1
 "crates/brrrty-core/src/plugins/render.rs" = 4
 "crates/brrrty-core/src/plugins/rss/feed.rs" = 13

@@ -1,0 +1,8 @@
+# Where the `permalink: false` pages' one key sits among a language group's pages: where
+# the first of them put it. Built by 11ty 3.1.8.
+
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"

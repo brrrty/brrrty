@@ -1,0 +1,8 @@
+# The i18n filters on the `url` of a `permalink: false` page (`false`), which 11ty's maps
+# have a "false" key for. Built by 11ty 3.1.8.
+
+node = true
+input = "src"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
