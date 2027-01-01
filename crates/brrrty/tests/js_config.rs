@@ -16921,6 +16921,190 @@ fn doctor_loads_webc_as_the_plugin_does() {
     assert!(!t.path().join("site-handler-ran").exists(), "{s}");
 }
 
+/// brrrty#1763: eleventy-plugin-webc compiles `.webc` files with `addExtension`, which is where
+/// it gives them the site's components. A `.webc` layout is compiled by it as a page is; the
+/// extension here stands for the plugin, putting `x-card`'s markup where the tag is.
+#[test]
+fn a_webc_layout_is_compiled_by_the_extension_added_for_webc() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            "module.exports = (c) => {\n  c.addTemplateFormats('webc');\n  c.addExtension('webc', {\n    outputFileExtension: 'html',\n    compile: async (input) => async (data) => input.replace('<x-card></x-card>', '<h1>card</h1>').replace('CONTENT', () => data.content),\n  });\n  return { dir: { input: 'src' } };\n};\n",
+        ),
+        (
+            "src/_includes/base.webc",
+            "<body><x-card></x-card><main>CONTENT</main></body>\n",
+        ),
+        (
+            "src/_includes/post.webc",
+            "---\nlayout: base.webc\n---\n<article>CONTENT</article>\n",
+        ),
+        ("src/a.webc", "---\nlayout: base.webc\n---\n<p>a</p>\n"),
+        ("src/b.md", "---\nlayout: post.webc\n---\nb\n"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (out, main) in [
+        ("a/index.html", "<p>a</p>\n"),
+        ("b/index.html", "<article><p>b</p>\n</article>\n"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+            format!("<body><h1>card</h1><main>{main}</main></body>\n"),
+            "{out}"
+        );
+    }
+}
+
+/// A stand-in for how `@11ty/webc` 0.11 runs scripts: an expression in a context whose variables
+/// are its data and then Node's globals, and a `webc:type="render"` function as a module.
+const WEBC_SCRIPTS: &str = r#"const { Module } = require("module");
+const vm = require("vm");
+class ModuleScript {
+  static async evaluateScript(content, data) {
+    const get = (_, k) => (Reflect.has(data, k) ? data[k] : Reflect.has(global, k) ? global[k] : undefined);
+    return await new vm.Script(content).runInContext(vm.createContext(new Proxy({}, { get })));
+  }
+  static getModule(content, filePath) {
+    const m = new Module();
+    m._compile("module.exports = " + content, filePath);
+    return m.exports;
+  }
+}
+module.exports = { ModuleScript };
+"#;
+
+/// A stand-in for eleventy-plugin-webc 0.11.2: its helpers write `page` and `eleventy` on `this`,
+/// the global object for a call by name. `{...}` is an expression, over the page's data in a
+/// template and over `$data` alone in the component, which is where `<x-foot>` stands.
+const WEBC_PLUGIN: &str = r#"const fs = require("node:fs");
+const { ModuleScript } = require("./node_modules/@11ty/webc/src/moduleScript.cjs");
+function withContext(data, fn) {
+  return function (...args) {
+    for (const key of ["eleventy", "page"]) if (data && data[key]) this[key] = data[key];
+    return fn.call(this, ...args);
+  };
+}
+async function fill(text, data) {
+  let out = "";
+  for (const part of text.split(/(\{[^}]*\})/)) {
+    out += part.startsWith("{") ? await ModuleScript.evaluateScript(part.slice(1, -1), data) : part;
+  }
+  return out;
+}
+module.exports = (c) => {
+  c.addFilter("shout", (s) => String(s).toUpperCase());
+  c.addFilter("here", function () { return this.page.url; });
+  c.addFilter("later", async function () { await null; return this.page.url; });
+  c.addTemplateFormats("webc");
+  c.addExtension("webc", {
+    outputFileExtension: "html",
+    compile: async function (input) {
+      return async (data) => {
+        const helpers = {};
+        for (const name in this.config.javascriptFunctions) helpers[name] = withContext(data, this.config.javascriptFunctions[name]);
+        const [before, after] = input.split("<x-foot></x-foot>");
+        let out = await fill(before, { ...data, ...helpers });
+        if (after === undefined) return out;
+        const foot = fs.readFileSync("_components/x-foot.webc", "utf8");
+        out += foot.startsWith("function") ? ModuleScript.getModule(foot, "x-foot.webc").call({}) : await fill(foot, { ...helpers, $data: data });
+        return out + after;
+      };
+    },
+  });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// Three pages in a `.webc` layout, built with those stand-ins.
+fn webc_plugin_site(layout: &str, page: &str, foot: &str) -> (tempfile::TempDir, String, bool) {
+    let page = |t: &str| format!("---\nlayout: base.webc\ntitle: {t}\n---\n{page}");
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("eleventy.config.js", WEBC_PLUGIN),
+        ("node_modules/@11ty/webc/src/moduleScript.cjs", WEBC_SCRIPTS),
+        ("_components/x-foot.webc", foot),
+        ("src/_includes/base.webc", layout),
+        ("src/a.webc", &page("a")),
+        ("src/b.webc", &page("b")),
+        ("src/c.webc", &page("c")),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    (t, text(&o), o.status.success())
+}
+
+/// `page` and `eleventy` in a component that isn't given them are the globals the plugin's helpers
+/// wrote last, and 11ty renders its layouts side by side: each of three pages got `c`'s (corpus
+/// `probes/s1771-filter`). Brrrty's own WebC refuses that, and so does a layout the plugin renders.
+#[test]
+fn a_component_in_a_layout_the_webc_plugin_renders_that_reads_the_global_page_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let layout = "<b>{shout(title)}</b>{content}<x-foot></x-foot>";
+    for (key, foot) in [
+        ("page", "<i>{page.url}</i>"),
+        (
+            "page",
+            "<i>{typeof page === 'undefined' ? '' : page.url}</i>",
+        ),
+        ("page", "<i>{this.page.url}</i>"),
+        ("eleventy", "<i>{eleventy.generator}</i>"),
+        ("page", "function () { return page.url; }"),
+        ("eleventy", "function () { return eleventy.generator; }"),
+        // The filter's `this` is the global object too, and other pages render while it waits.
+        ("page", "<i>{later()}</i>"),
+    ] {
+        let (_t, out, ok) = webc_plugin_site(layout, "<p>x</p>", foot);
+        let out = out.replace("\n  │ ", " ");
+        assert!(!ok, "{foot}: {out}");
+        assert!(
+            out.contains(&format!("reads `{key}` in a component that isn't given it"))
+                && out.contains(&format!("`$data.{key}`")),
+            "{foot}: {out}"
+        );
+    }
+}
+
+/// What is the page's own in 11ty too still builds: `$data.page`, `page` in the layout's markup, a
+/// filter's `this.page`, and a component in a page's content, which 11ty renders page by page.
+#[test]
+fn a_page_read_that_is_the_pages_own_builds_in_a_layout_the_webc_plugin_renders() {
+    if !has_node() {
+        return;
+    }
+    let plain = "<b>{shout(title)}</b>{content}";
+    for (layout, page, foot) in [
+        (
+            "<b>{shout(title)}</b>{content}<x-foot></x-foot>",
+            "",
+            "<i>{$data.page.url}</i>",
+        ),
+        ("<b>{shout(title)}</b>{content}<i>{page.url}</i>", "", ""),
+        (
+            "<b>{shout(title)}</b>{content}<x-foot></x-foot>",
+            "",
+            "<i>{here()}</i>",
+        ),
+        (plain, "<x-foot></x-foot>", "<i>{shout(''), page.url}</i>"),
+    ] {
+        let (t, out, ok) = webc_plugin_site(layout, page, foot);
+        assert!(ok, "{layout} {foot}: {out}");
+        for p in ["a", "b", "c"] {
+            let html = fs::read_to_string(t.path().join(format!("_site/{p}/index.html"))).unwrap();
+            assert_eq!(
+                html,
+                format!("<b>{}</b><i>/{p}/</i>", p.to_uppercase()),
+                "{layout} {foot}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_url_transform_11ty_cannot_use_stops_the_build() {
     if !has_node() {

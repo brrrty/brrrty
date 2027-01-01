@@ -9089,8 +9089,10 @@ function hasOwnText(inst) {
 // The config a custom extension's `compile` and `init` see as `this.config`. 11ty gives the
 // resolved config; Brrrty models some of it, and refuses to read the rest rather than hand back
 // `undefined` where 11ty has a value.
-function customThisConfig() {
-  return configStandIn({}, (does) => new Error(`${does} in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`), "this.config");
+function customThisConfig(layout = false) {
+  const functions = () => withBundleShortcodes(filterFunctions(AS_CALLED));
+  const javascriptFunctions = () => (layout && helperGlobalsGuarded ? notingHelpers(functions()) : functions());
+  return configStandIn({ javascriptFunctions }, (does) => new Error(`${does} in an \`addExtension\` function is not available in Brrrty yet: 11ty gives the resolved config there`), "this.config");
 }
 
 // 11ty's resolved config: what Brrrty has of it, and `more`.
@@ -9282,7 +9284,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
               return inner.render.call(inner, d);
             }
           : undefined;
-        const self = { config: customThisConfig(), addDependencies() {}, defaultRenderer };
+        const self = { config: customThisConfig(layout), addDependencies() {}, defaultRenderer };
         const made = typeof entry.compile === "function" ? entry.compile.call(self, content, eleventyInputPath(inputPath)) : defaultRenderer;
         compiled = Promise.resolve(made).then((fn) => {
           if (fn === undefined) return fn;
@@ -9836,11 +9838,67 @@ function webcCompiled(mod, file) {
       return instance;
     });
   } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
+    guardHelperGlobals();
     patch(mod.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
       used()?.setups.add(data);
       return Reflect.apply(native, this, arguments);
     });
   }
+}
+
+// eleventy-plugin-webc's helpers write `page` and `eleventy` on the global object when they are
+// called by name, and all of `@11ty/webc` finds them there: an expression in a component that isn't
+// given them, a `webc:type="render"` function, a filter's `this.page`. 11ty renders its layouts side
+// by side, so in one they are those of whichever page called a helper last; here a page's layouts
+// are done before the next page's. So a render of a layout may read them only inside the helper's
+// own call, right after the write (`helpersInside`). A page's own content renders page by page in
+// 11ty too.
+let helpersInside = 0;
+let helperGlobalsGuarded = false;
+function guardHelperGlobals() {
+  if (helperGlobalsGuarded) return;
+  helperGlobalsGuarded = true;
+  for (const key of ["page", "eleventy"]) {
+    const d = reflectOwnDescriptor(globalThis, key);
+    if (d && (!d.configurable || !("value" in d))) continue;
+    let value = d?.value;
+    Object.defineProperty(globalThis, key, {
+      get() {
+        if (helpersInside === 0 && requestContext.getStore()?.customLayout === true) throw refuse(globalOfAnyPage(key));
+        return value;
+      },
+      set(v) {
+        value = v;
+      },
+      enumerable: d?.enumerable ?? false,
+      configurable: true,
+    });
+  }
+}
+
+function globalOfAnyPage(key) {
+  return `reads \`${key}\` in a component that isn't given it, or \`this.${key}\` in a filter after an \`await\`, which in 11ty is that of whichever page called a filter last, often another page; \`$data.${key}\` is this page's`;
+}
+
+// The config's functions as a layout's engine gets them: a call notes that it is running, until it
+// returns (what it does after an `await` is outside).
+function notingHelpers(fns) {
+  return new Proxy(fns, {
+    get(target, k, r) {
+      const fn = Reflect.get(target, k, r);
+      if (typeof fn !== "function" || !Object.hasOwn(target, k)) return fn;
+      return new Proxy(fn, {
+        apply(f, self, args) {
+          helpersInside++;
+          try {
+            return Reflect.apply(f, self, args);
+          } finally {
+            helpersInside--;
+          }
+        },
+      });
+    },
+  });
 }
 
 // `scope`'s render is over: the slots of WebC's contexts that hold one of its wrappers, in the data
@@ -9884,8 +9942,9 @@ async function renderTemplate(t, data, first, follows = false, left = undefined)
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
   if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
   try {
-    if (scope === null) return await renderWith(t, data, first, scope, follows);
-    return await requestContext.run({ ...requestContext.getStore(), scope }, renderWith, t, data, first, scope, follows);
+    const customLayout = t.ownLists === true && t.layout;
+    if (scope === null && !customLayout) return await renderWith(t, data, first, scope, follows);
+    return await requestContext.run({ ...requestContext.getStore(), scope, customLayout }, renderWith, t, data, first, scope, follows);
   } finally {
     if (scope !== null) {
       releaseWebcData(scope);
