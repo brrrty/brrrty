@@ -239,6 +239,16 @@ impl EleventyVersion {
         self.major() >= 2 && canary.is_none_or(|n| n >= 17)
     }
 
+    /// Whether the `page.fileSlug` of an `index` page drops the date prefix of its folder's
+    /// name: from 2.0.0-canary.10 (`getSlug` in `src/TemplateFileSlug.js` at the 11ty tags).
+    pub fn strips_folder_date_from_slug(&self) -> bool {
+        let canary = self
+            .raw
+            .strip_prefix("2.0.0-canary.")
+            .and_then(|n| n.parse::<u64>().ok());
+        self.major() >= 2 && canary.is_none_or(|n| n >= 10)
+    }
+
     /// Whether 11ty turns markdown-it's indented `code` rule off, on its own library and on a
     /// config's: from 2.0.0-canary.12 (read at the 11ty tags; output probed on 0.11.0, 1.0.2 and
     /// 2.0.1). Before that a line indented 4 or more starts a code block.

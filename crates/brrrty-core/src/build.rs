@@ -597,6 +597,8 @@ struct Shared<'a> {
     /// Whether the site's 11ty hides from Nunjucks what computed data sets over the template's
     /// data on a paginated page: 2.x.
     computed_hides: bool,
+    /// Whether an `index` page's `fileSlug` drops its folder's date, as the site's 11ty does.
+    strips_folder_date_from_slug: bool,
     /// Whether the site's 11ty renders a computed array in place.
     computed_arrays_in_place: bool,
     langs: &'a Langs<'a>,
@@ -841,7 +843,7 @@ fn js_this_functions(
     registered
         .iter()
         .filter(|(_, f)| match f {
-            JsThis::Node(_) => true,
+            JsThis::Node(_) | JsThis::Bundle => true,
             JsThis::Highlight => highlight.is_some_and(|p| p.has_js_function()),
         })
         .cloned()
@@ -883,7 +885,8 @@ fn js_filters(
         }),
     );
     // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
-    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`.
+    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`. A
+    // template's `this.css` is `bundleThis:<name>`, answered below with its own refusals.
     let managers = bundles.clone();
     if let Some(b) = bundles {
         for name in b.names() {
@@ -923,6 +926,14 @@ fn js_filters(
             return match &managers {
                 Some(b) => b.add_to_page(bundle, args).map(|()| Value::Undefined),
                 None => Err("calls `addToPage`, and no bundle is added".to_string()),
+            };
+        }
+        if let Some(bundle) = name.strip_prefix(brrrty_js::runtime::BUNDLE_THIS) {
+            return match &managers {
+                Some(b) => b
+                    .add_from_this(bundle, args)
+                    .map(|()| Value::String("".into())),
+                None => Err(format!("calls `this.{bundle}`, and no bundle is added")),
             };
         }
         let Some(f) = table.get(name) else {
@@ -1889,12 +1900,11 @@ impl PageDate {
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
 /// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
 fn add_page_keys(
+    shared: &Shared<'_>,
     data: &Data,
     input_name: &str,
     rel: &Path,
     syntax: &str,
-    output_ext: &str,
-    custom: &[CustomExtension],
     date: Option<PageDate>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
@@ -1903,11 +1913,14 @@ fn add_page_keys(
     };
     let string = |s: String| Value::String(s.into());
     page.insert("inputPath".into(), string(input_name.to_string()));
-    page.insert("fileSlug".into(), string(file_slug_of(rel, custom)));
+    let custom = shared.custom_extensions;
+    let slug = file_slug_of(rel, custom, shared.strips_folder_date_from_slug);
+    page.insert("fileSlug".into(), string(slug));
     page.insert(
         "filePathStem".into(),
         string(file_path_stem_of(rel, custom)),
     );
+    let output_ext = page_output_ext(shared, rel);
     page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
     if let Some(date) = date {
@@ -2215,12 +2228,11 @@ fn load_page_inner(
     if let Some(parsing) = shared.date_parsing {
         let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
         let page = Value::Object(Arc::new(add_page_keys(
+            shared,
             &data,
             &input_name,
             rel,
             &syntax,
-            page_output_ext(shared, rel),
-            shared.custom_extensions,
             None,
         )));
         let given = data.get("date");
@@ -2344,15 +2356,7 @@ fn load_page_inner(
             let own_page = data.get("page").cloned();
             // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
             let date_ms = date.whole_ms();
-            let given_page = add_page_keys(
-                &data,
-                &input_name,
-                rel,
-                &syntax,
-                page_output_ext(shared, rel),
-                shared.custom_extensions,
-                Some(date_ms),
-            );
+            let given_page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date_ms));
             let given_page = Value::Object(Arc::new(given_page));
             let mut given = data.clone();
             given.insert("page".into(), given_page.clone());
@@ -2433,15 +2437,7 @@ fn load_page_inner(
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
     let string = |s: String| Value::String(s.into());
-    let mut page = add_page_keys(
-        &data,
-        &input_name,
-        rel,
-        &syntax,
-        page_output_ext(shared, rel),
-        shared.custom_extensions,
-        Some(date),
-    );
+    let mut page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date));
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
     page.insert(
@@ -5249,7 +5245,7 @@ fn build_once(
     let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     // The plugins' own functions that no later registration replaced: Brrrty runs them.
     let native_this = js_this.iter().filter_map(|(name, f)| match f {
-        crate::options::JsThis::Node(_) => None,
+        crate::options::JsThis::Node(_) | crate::options::JsThis::Bundle => None,
         crate::options::JsThis::Highlight => highlight
             .as_ref()
             .map(|p| (name.clone(), highlight_js_function(p))),
@@ -5291,8 +5287,13 @@ fn build_once(
         })
         .filter_map(|(name, f)| match f {
             crate::options::JsThis::Node(handle) => Some((name.clone(), *handle)),
-            crate::options::JsThis::Highlight => None,
+            crate::options::JsThis::Highlight | crate::options::JsThis::Bundle => None,
         })
+        .collect();
+    js.bundle_this = js_this
+        .iter()
+        .filter(|(_, f)| **f == crate::options::JsThis::Bundle)
+        .map(|(name, _)| name.clone())
         .collect();
     // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
     // that name (a config's, a plugin's, the i18n plugin's).
@@ -5737,6 +5738,8 @@ fn build_once(
     let javascript = &javascript;
     let shared = Shared {
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
+        strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
+            .strips_folder_date_from_slug(),
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),

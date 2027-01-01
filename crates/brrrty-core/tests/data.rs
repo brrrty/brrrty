@@ -453,3 +453,42 @@ fn quoted_fold_blanks_follow_the_11ty_version() {
         assert_eq!(read(root, "index.html"), want, "{version}");
     }
 }
+
+/// Up to 2.0.0-canary.9, the `fileSlug` of an `index` page is its folder's name, date and all
+/// (`getSlug` in `src/TemplateFileSlug.js` at each tag; probe `1191-dated-folder`, 1.0.2 and
+/// 2.0.1). A date on the file's own name is stripped in every version.
+#[test]
+fn an_index_pages_file_slug_keeps_its_folders_date_before_2_0_0_canary_10() {
+    for (version, folder) in [
+        ("0.12.1", "2020-01-01-foo"),
+        ("1.0.2", "2020-01-01-foo"),
+        ("2.0.0-canary.9", "2020-01-01-foo"),
+        ("2.0.0-canary.10", "foo"),
+        ("2.0.0-beta.1", "foo"),
+        ("2.0.1", "foo"),
+        ("3.1.8", "foo"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let template = "{{ page.filePathStem }} {{ page.fileSlug }}|";
+        write(root, "src/2020-01-01-foo/index.njk", template);
+        write(root, "src/2020-01-01-foo/2020-02-02-bar.njk", template);
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            &format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#),
+        );
+        let r = run(root);
+        assert!(errors(&r).is_empty(), "{version}: {:#?}", r.problems);
+        assert_eq!(
+            read(root, "2020-01-01-foo/index.html"),
+            format!("/2020-01-01-foo/index {folder}|"),
+            "{version}"
+        );
+        assert_eq!(
+            read(root, "2020-01-01-foo/2020-02-02-bar/index.html"),
+            "/2020-01-01-foo/bar bar|",
+            "{version}"
+        );
+    }
+}
