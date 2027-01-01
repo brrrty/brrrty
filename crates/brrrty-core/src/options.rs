@@ -245,6 +245,8 @@ pub enum JsThis {
     /// The `highlight` function of [`ConfigOptions::syntax_highlight`], if the installed
     /// version adds one.
     Highlight,
+    /// The bundle plugin's: a bundle's paired shortcode, `getBundle` or `getBundleFileUrl`.
+    Bundle,
 }
 
 /// What set the list of template formats. The JS config's `setTemplateFormats` call, which Rust

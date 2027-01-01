@@ -849,7 +849,7 @@ fn js_this_functions(
     registered
         .iter()
         .filter(|(_, f)| match f {
-            JsThis::Node(_) => true,
+            JsThis::Node(_) | JsThis::Bundle => true,
             JsThis::Highlight => highlight.is_some_and(|p| p.has_js_function()),
         })
         .cloned()
@@ -891,7 +891,8 @@ fn js_filters(
         }),
     );
     // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
-    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`.
+    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`. A
+    // template's `this.css` is `bundleThis:<name>`, answered below with its own refusals.
     let managers = bundles.clone();
     if let Some(b) = bundles {
         for name in b.names() {
@@ -931,6 +932,14 @@ fn js_filters(
             return match &managers {
                 Some(b) => b.add_to_page(bundle, args).map(|()| Value::Undefined),
                 None => Err("calls `addToPage`, and no bundle is added".to_string()),
+            };
+        }
+        if let Some(bundle) = name.strip_prefix(brrrty_js::runtime::BUNDLE_THIS) {
+            return match &managers {
+                Some(b) => b
+                    .add_from_this(bundle, args)
+                    .map(|()| Value::String("".into())),
+                None => Err(format!("calls `this.{bundle}`, and no bundle is added")),
             };
         }
         let Some(f) = table.get(name) else {
@@ -5304,7 +5313,7 @@ fn build_once(
     let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     // The plugins' own functions that no later registration replaced: Brrrty runs them.
     let native_this = js_this.iter().filter_map(|(name, f)| match f {
-        crate::options::JsThis::Node(_) => None,
+        crate::options::JsThis::Node(_) | crate::options::JsThis::Bundle => None,
         crate::options::JsThis::Highlight => highlight
             .as_ref()
             .map(|p| (name.clone(), highlight_js_function(p))),
@@ -5346,8 +5355,13 @@ fn build_once(
         })
         .filter_map(|(name, f)| match f {
             crate::options::JsThis::Node(handle) => Some((name.clone(), *handle)),
-            crate::options::JsThis::Highlight => None,
+            crate::options::JsThis::Highlight | crate::options::JsThis::Bundle => None,
         })
+        .collect();
+    js.bundle_this = js_this
+        .iter()
+        .filter(|(_, f)| **f == crate::options::JsThis::Bundle)
+        .map(|(name, _)| name.clone())
         .collect();
     // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
     // that name (a config's, a plugin's, the i18n plugin's).

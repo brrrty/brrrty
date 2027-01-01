@@ -5056,6 +5056,7 @@ impl JsRuntime for Worker {
         &mut self,
         filters: &[String],
         node: &[(String, u32)],
+        bundles: &[String],
         twins: &brrrty_js::runtime::Twins,
     ) -> JsResult<()> {
         let text = op_text("templateSetup", |t| {
@@ -5072,6 +5073,8 @@ impl JsRuntime for Worker {
                 let _ = write!(t, ",{handle}]");
             }
             t.push(']');
+            t.push_str(",\"bundles\":");
+            crate::wire::strings(t, bundles);
             t.push_str(",\"twins\":");
             crate::wire::strings(t, &twins.names);
             t.push_str(",\"pathPrefix\":");
