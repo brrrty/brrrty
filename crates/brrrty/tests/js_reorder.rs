@@ -2324,3 +2324,280 @@ fn a_list_read_through_kept_data_is_not_followed() {
     assert_eq!(page("a"), None, "{out}");
     assert!(out.contains("changes the data it is given"), "{out}");
 }
+
+/// A stand-in for `@11ty/webc` 0.11's cache of script contexts: each template file keeps the
+/// data its last expression ran with, until it renders again.
+const WEBC_CACHE: &str = r#"class FasterVmContext {
+  constructor() { this.cache = {}; }
+  getContextInstance(key) { return (this.cache[key] ??= { data: {} }); }
+  executeScriptWithData(script, data, key) {
+    const instance = this.getContextInstance(key);
+    instance.data = data;
+    return script(instance);
+  }
+}
+module.exports = { FasterVmContext };
+"#;
+
+/// An extension that evaluates over a copy of its data, as WebC does, through that cache.
+const WEBC_LIKE: &str = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  const { FasterVmContext } = require("./node_modules/@11ty/webc/src/fasterVmContext.cjs");
+  const contexts = new FasterVmContext();
+  let last;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text, inputPath) => (data) => contexts.executeScriptWithData((instance) => {
+      const { collections, links } = instance.data;
+      const held = last;
+      if (text.startsWith("keep")) last = collections;
+      if (text.startsWith("peek")) return held.posts.map((p) => p.data.title).join();
+      if (text.startsWith("reverse")) collections.posts.reverse();
+      return collections.posts.map((p) => p.data.title).join() + " " + links.join();
+    }, { collections: data.collections, links: data.links }, inputPath),
+  });"#;
+
+const CACHE_PATH: &str = "../node_modules/@11ty/webc/src/fasterVmContext.cjs";
+
+/// WebC's cache holds a render's `collections` and data file lists, which it replaces before it
+/// reads them again, so a page may still reverse a collection (brrrty#1679).
+#[test]
+fn a_reorder_is_followed_where_only_webcs_cache_holds_the_lists() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        WEBC_LIKE,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[\"x\",\"y\"]"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one x,y"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x,y"), "{out}");
+}
+
+/// A list passed to a component as a prop is in the attributes of that data too.
+#[test]
+fn a_reorder_is_followed_where_webcs_cache_holds_a_list_as_a_prop() {
+    if !has_node() {
+        return;
+    }
+    let config = WEBC_LIKE.replace(
+        "links: data.links }",
+        "links: data.links, webc: { attributes: { posts: data.collections.posts } } }",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[]"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one "), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one "), "{out}");
+}
+
+/// So is an object of a data file that has a list in it.
+#[test]
+fn a_reorder_is_followed_where_webcs_cache_holds_an_object_with_a_list() {
+    if !has_node() {
+        return;
+    }
+    let config = WEBC_LIKE.replace(
+        "links: data.links }",
+        "links: data.resume.jobs, resume: data.resume }",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/resume.json", "{\"jobs\":[\"x\"]}"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one x"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x"), "{out}");
+}
+
+/// What the site's own code keeps of that data is still found.
+#[test]
+fn a_list_the_site_keeps_from_webcs_data_is_not_followed() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built(
+        WEBC_LIKE,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[]"),
+            ("a.rev", "keep"),
+            ("b.rev", "reverse"),
+            ("z.rev", "peek"),
+        ],
+    );
+    assert_eq!(page("b"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+/// What was read through the data a render kept is Brrrty's to let go of, an object with a list
+/// in it included (brrrty#1679).
+#[test]
+fn an_object_read_through_kept_data_does_not_stop_a_reorder() {
+    if !has_node() {
+        return;
+    }
+    let config = KEEPS.replace(
+        "last = data;",
+        "last = data; if (data.resume.jobs.length !== 1) return 'no';",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            ("_data/resume.json", "{\"jobs\":[\"x\"]}"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one"), "{out}");
+}
+
+/// A stand-in for how `@11ty/webc` 0.11 runs `webc:setup`: once, in a context whose globals are
+/// that render's data, which what the script declares keeps for good.
+const WEBC_SETUP: &str = r#"const vm = require("vm");
+class ModuleScript {
+  static async evaluateScriptAndReturnAllGlobals(code, filePath, data) {
+    return vm.runInContext(code, vm.createContext(data));
+  }
+}
+module.exports = { ModuleScript };
+"#;
+
+const SETUP_LIKE: &str = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  const { ModuleScript } = require("./node_modules/@11ty/webc/src/moduleScript.cjs");
+  let setup;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text) => async (data) => {
+      setup ??= await ModuleScript.evaluateScriptAndReturnAllGlobals(
+        "({ first: links[0], titles: () => collections.posts.map((p) => p.data.title).join() })",
+        "x", { collections: data.collections, links: data.links });
+      if (text.startsWith("call")) return setup.titles();
+      if (text.startsWith("reverse")) data.collections.posts.reverse();
+      return data.collections.posts.map((p) => p.data.title).join() + " " + setup.first;
+    },
+  });"#;
+
+const SETUP_PATH: &str = "../node_modules/@11ty/webc/src/moduleScript.cjs";
+
+fn built_with_setup(last: &str) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    built(
+        SETUP_LIKE,
+        &[
+            (SETUP_PATH, WEBC_SETUP),
+            ("_data/links.json", "[\"x\"]"),
+            ("a.rev", "reverse"),
+            ("z.rev", last),
+        ],
+    )
+}
+
+/// The context of a `webc:setup` script that nothing reads again doesn't stop a reorder
+/// (brrrty#1679).
+#[test]
+fn a_reorder_is_followed_where_a_setup_context_holds_the_lists() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with_setup("read");
+    assert_eq!(page("a").as_deref(), Some("two,three,one x"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x"), "{out}");
+}
+
+/// A function of that script which reads the context later is still caught.
+#[test]
+fn a_list_a_setup_function_reads_later_is_not_followed() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with_setup("call");
+    assert_eq!(page("a"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
+
+/// The number a config printed as `visits: N`, the largest where the build ran more than once.
+fn visits(out: &str) -> usize {
+    out.lines()
+        .filter_map(|l| l.split_once("visits: ")?.1.trim().parse().ok())
+        .max()
+        .unwrap_or_else(|| panic!("no count: {out}"))
+}
+
+/// `n` pages of `.rev` files after one that reverses the collection.
+fn many_rev(config: &str, lib: (&str, &str), n: usize) -> (Option<String>, String) {
+    let names: Vec<String> = (0..n).map(|i| format!("n{i:03}.rev")).collect();
+    let mut files = vec![lib, ("_data/links.json", "[\"x\"]"), ("a.rev", "reverse")];
+    files.extend(names.iter().map(|f| (f.as_str(), "read")));
+    let (page, out) = built(config, &files);
+    (page("a"), out)
+}
+
+/// What is done after a render goes by what that render touched, not by how many templates came
+/// before: looking at every context each time made 1,000 pages take eight times as long
+/// (brrrty#1679).
+#[test]
+fn webcs_contexts_are_not_all_looked_at_after_every_render() {
+    if !has_node() {
+        return;
+    }
+    // Each read of a context's data counts, the engine's own included.
+    let cache = WEBC_CACHE.replace(
+        "{ data: {} }",
+        "{ get data() { globalThis.visits = (globalThis.visits ?? 0) + 1; return this.own; }, set data(v) { this.own = v; } }",
+    );
+    let config = format!(
+        "{WEBC_LIKE}\n  c.on(\"eleventy.after\", () => console.log(`visits: ${{globalThis.visits}}`));"
+    );
+    let (a, out) = many_rev(&config, (CACHE_PATH, &cache), 60);
+    assert_eq!(a.as_deref(), Some("two,three,one x"), "{out}");
+    let n = visits(&out);
+    assert!((60..400).contains(&n), "{n} reads for 61 pages: {out}");
+}
+
+/// The same for the data of `webc:setup` scripts that has no list of the render's in it.
+#[test]
+fn webcs_setup_data_is_not_all_looked_at_after_every_render() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  const { ModuleScript } = require("./node_modules/@11ty/webc/src/moduleScript.cjs");
+  let visits = 0;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text) => async (data) => {
+      const own = new Proxy({ n: 1 }, { ownKeys(t) { visits++; return Reflect.ownKeys(t); } });
+      await ModuleScript.evaluateScriptAndReturnAllGlobals("1", "x", own);
+      if (text.startsWith("reverse")) data.collections.posts.reverse();
+      return data.collections.posts.map((p) => p.data.title).join();
+    },
+  });
+  c.on("eleventy.after", () => console.log(`visits: ${visits}`));"#;
+    let setup = "class ModuleScript {
+  static async evaluateScriptAndReturnAllGlobals(code, filePath, data) { return {}; }
+}
+module.exports = { ModuleScript };
+";
+    let (a, out) = many_rev(config, (SETUP_PATH, setup), 60);
+    assert_eq!(a.as_deref(), Some("two,three,one"), "{out}");
+    let n = visits(&out);
+    assert!(n < 400, "{n} looks for 61 pages: {out}");
+}
