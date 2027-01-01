@@ -173,6 +173,7 @@ impl Frame {
             } else {
                 let o = Val::Obj(Rc::new(Obj::default()));
                 target.set(part, o.clone());
+                crate::handed::note_change(&obj);
                 o
             };
         }
@@ -342,6 +343,8 @@ pub(crate) struct Context {
     pub exported: RefCell<Vec<String>>,
     /// The `this` of its JavaScript filters.
     pub this: Arc<brrrty_js::functions::SharedThis>,
+    /// What they were handed that the template made, where they may have kept it there.
+    pub handed: crate::handed::Handed,
 }
 
 impl Context {
@@ -363,6 +366,7 @@ impl Context {
             blocks: RefCell::new(blocks),
             exported: RefCell::new(Vec::new()),
             this: Arc::default(),
+            handed: Default::default(),
         })
     }
 

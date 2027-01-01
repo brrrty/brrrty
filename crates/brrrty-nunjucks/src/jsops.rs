@@ -1816,6 +1816,7 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
         }
         "pop" | "shift" => {
             let a = own()?;
+            crate::handed::note_change(this);
             let mut v = a.borrow_mut();
             Ok(if v.is_empty() {
                 Val::undef()
@@ -1827,6 +1828,7 @@ fn array_method(this: &Val, name: &str, args: &[Val], ops: Ops) -> R<Val> {
         }
         "reverse" => {
             own()?.borrow_mut().reverse();
+            crate::handed::note_change(this);
             Ok(this.clone())
         }
         "valueOf" => Ok(this.clone()),

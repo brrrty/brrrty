@@ -431,6 +431,8 @@ const KEEPS: &str = r#"module.exports = function (c) {
     isLast(v) { const r = this.last === v; this.last = v; return String(r); },
     fromCtx() { this.l = this.l || this.ctx.a; return json(this.l); },
     size() { return this.l.length; },
+    length2(v) { return v.length; },
+    index(v) { this.loop = this.loop || v; return this.loop.index; },
     both(v) { this.l = this.l || v; return [this.ctx.a === v, this.l === this.ctx.a, this.l.length].join(); },
     gives(v) { this.l = this.l || v; return this.l; },
     counts(v) { this.n = (this.n || 0) + 1; return this.n + ":" + v.length; },
@@ -554,6 +556,16 @@ fn a_kept_list_follows_what_the_template_does_to_it() {
         (
             "{% set a = [1] %}{% set who = 'a' %}{{ a | later }} {% set who = 'b' %}{% set x = a.push(2) %}{{ a | later }}",
             "1a 2b",
+        ),
+        // What is told of a change isn't lost on a filter that keeps nothing.
+        (
+            "{% set a = [1] %}{{ a | first }} {% set x = a.push(2) %}{{ a | length2 }} {{ [5] | length2 }} {{ 1 | first }}",
+            "[1] 2 1 [1,2]",
+        ),
+        // `loop` is one object that Nunjucks changes.
+        (
+            "{% for x in [1, 2, 3] %}{{ loop | index }} {% endfor %}",
+            "1 2 3",
         ),
         // Another list under the same name, and a list that isn't kept.
         (

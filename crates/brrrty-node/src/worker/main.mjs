@@ -5087,7 +5087,7 @@ function plainOf(v) {
     if (p !== null) membraneOf.set(v, p);
     return p;
   }
-  if (plainKeys(v, 1) === null) return null;
+  if (plainKeys(v, 1) === null || changingLists.has(v)) return null;
   // A read of what a stand-in holds isn't seen, and a tag may write to an object in a list.
   if (writesTracked && v.some((x) => isObject(x) && !isDateValue(x) && !isItem(x))) return null;
   const p = new Array(v.length);
@@ -10427,49 +10427,128 @@ function liquidContext(environments) {
 const keptContexts = new Map();
 let dropContextsAt = 1000;
 
-// The `this` of a filter call, which is the one the `Context`'s calls before it had.
-function filterContext(id, augmented) {
-  // The variables aren't on it: they are each call's own, and the proxy around it gives them.
-  const fresh = nunjucksContext(true, undefined, augmented);
-  const kept = keptContexts.get(id)?.context;
-  if (kept === undefined) return fresh;
-  // 11ty sets these at each call. The rest is as the calls left it.
-  for (const k of ["page", "eleventy"]) if (hasOwn.call(fresh, k)) Reflect.set(kept, k, fresh[k]);
-  return kept;
-}
+class FilterContext {
+  // What the filters set is on it. The variables aren't: the proxy around it gives them.
+  self = null;
+  unit = undefined;
+  // `this.ctx`, one object for all the calls, which reads the variables the last of them was sent
+  // (`now`, see `variables`).
+  ctx = null;
+  now = null;
+  hadVars = false;
+  // The template's own lists and objects that the calls were handed, by Brrrty's id.
+  made = new Map();
 
-// Keep the `this` of the call that just ended, where it set something there. Whether it did.
-function keepThis(id, context, unit) {
-  if (keptContexts.has(id)) return true;
-  const own = Reflect.ownKeys(context);
-  if (own.every((k) => NJK_FILTER_KEYS.includes(k))) return false;
-  keptContexts.set(id, { context, unit });
-  if (REPLAY_ROLE && keptContexts.size > dropContextsAt) {
-    for (const [k, of] of keptContexts) if (of.unit !== unit) keptContexts.delete(k);
-    dropContextsAt = Math.max(1000, 2 * keptContexts.size);
+  static of(id, augmented) {
+    const fresh = nunjucksContext(true, undefined, augmented);
+    const kept = keptContexts.get(id);
+    if (kept === undefined) {
+      const context = new FilterContext();
+      context.self = fresh;
+      return context;
+    }
+    // 11ty sets these at each call. The rest is as the calls left it.
+    for (const k of ["page", "eleventy"]) if (hasOwn.call(fresh, k)) Reflect.set(kept.self, k, fresh[k]);
+    return kept;
   }
-  return true;
+
+  // The call that had it just ended: keep it, where something was set there. Whether it is kept.
+  keep(id, unit) {
+    if (keptContexts.has(id)) return true;
+    const own = Reflect.ownKeys(this.self);
+    if (own.every((k) => NJK_FILTER_KEYS.includes(k))) return false;
+    this.unit = unit;
+    keptContexts.set(id, this);
+    if (REPLAY_ROLE && keptContexts.size > dropContextsAt) {
+      for (const [k, of] of keptContexts) if (of.unit !== unit) keptContexts.delete(k);
+      dropContextsAt = Math.max(1000, 2 * keptContexts.size);
+    }
+    return true;
+  }
+
+  // What to hand a call for `v`, a copy of the template's list or object `made.i` (`made.k`: those in
+  // it): the object that earlier calls got for it, which then holds what `v` does.
+  handed(v, made) {
+    const known = this.made.get(made.i);
+    const to = known ?? (Array.isArray(v) ? [] : {});
+    // `v` may be one that other calls were sent too, so nothing is put in it.
+    const all = ownDescriptors(v);
+    for (const [k, in_it] of Object.entries(made.k ?? {})) all[k] = { ...all[k], value: this.handed(all[k].value, in_it) };
+    if (known !== undefined) for (const k of Object.keys(to)) delete to[k];
+    Object.defineProperties(to, all);
+    if (Array.isArray(v)) {
+      if (trappedLists.has(v)) trappedLists.add(to);
+      if (writesFollowed) for (const k of Object.keys(made.k ?? {})) share(to[k]);
+    }
+    if (known === undefined) {
+      this.made.set(made.i, to);
+      changingLists.add(to);
+    }
+    return to;
+  }
 }
 
-function nunjucksThis(target, sent, set, njk, context) {
-  const liquid = njk.kind === "liquid";
-  const filter = njk.kind === "filter";
-  // Where the variables are on `this`, and what a message calls them.
-  const key = liquid ? "context" : "ctx";
-  const named = liquid ? "this.context.environments" : "this.ctx";
-  const base = guardedThis(
-    liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : (context ?? nunjucksContext(filter, sent?.vars, target)),
-    set,
-  );
-  // An old 11ty's shortcodes don't get the variables.
-  if (!liquid && !hasOwn.call(base, "ctx")) return base;
-  const withheld = new Map(njk.withheld);
+// The lists and objects of `FilterContext.made`: what reads one must see what it holds then.
+const changingLists = new WeakSet();
+
+// Whether the filter `fn` may keep something on `this`, by its source.
+const mayKeepCache = new WeakMap();
+function mayKeepOnThis(fn) {
+  if (fn && fn.brrrtyUserFn) fn = fn.brrrtyUserFn;
+  let r = mayKeepCache.get(fn);
+  if (r === undefined) {
+    let src = "this";
+    try {
+      src = Function.prototype.toString.call(fn);
+    } catch {}
+    r = /\bthis\b|\[native code\]|\beval\b/.test(src);
+    mayKeepCache.set(fn, r);
+  }
+  return r;
+}
+
+// `this.ctx`: the template's variables as `of()` gives them at each read (see `variables`).
+function readVariables(target, named, of) {
   const readOnly = (what) => () => {
     throw refuse(`${what} \`${named}\`, which Brrrty gives a function read-only`);
   };
-  const failKey = (k) => {
-    throw refuse(`reads \`${named}.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
-  };
+  const noteKey = (k) => S().varKeys.add(k);
+  const hand = (k, v) => (k === "page" ? watch(v) : handOwned(v));
+  return new Proxy(target, {
+    get: (_t, k, r) => {
+      const now = of();
+      noteKey(k);
+      now.check(k);
+      return hand(k, Reflect.get(now.at(k), k, r));
+    },
+    getOwnPropertyDescriptor: (_t, k) => {
+      const now = of();
+      noteKey(k);
+      now.check(k);
+      const d = openDescriptor(now.at(k), k);
+      // The target may be another call's.
+      return d && "value" in d ? { ...d, value: hand(k, d.value), configurable: true } : d;
+    },
+    has: (_t, k) => {
+      const now = of();
+      now.check(k);
+      return Reflect.has(now.vars, k);
+    },
+    ownKeys: () => {
+      const keys = of().keys();
+      noteKey("\0every");
+      return keys;
+    },
+    set: readOnly("writes to"),
+    deleteProperty: readOnly("deletes from"),
+    defineProperty: readOnly("defines a property on"),
+    setPrototypeOf: readOnly("changes the prototype of"),
+  });
+}
+
+// The variables a call was sent (`sent`, see `templateVars`), or those it can't read.
+function variables(sent, njk, named) {
+  const liquid = njk.kind === "liquid";
   if (njk.lazy || njk.unavailable) {
     // Nothing was sent: Brrrty doesn't have the variables here, or nothing in the function's
     // source says it could get here (see `readsCtx`; `eval` can). The call is never repeated:
@@ -10483,43 +10562,56 @@ function nunjucksThis(target, sent, set, njk, context) {
           : "reads `this.ctx` without naming it in its own source, so Brrrty didn't send it (a function that mentions `ctx` or `getVariables` gets it)",
       );
     };
-    const absent = new Proxy({}, { get: need, has: need, ownKeys: need, getOwnPropertyDescriptor: need });
-    return new Proxy(base, {
-      get: (t, k, r) => (k === key ? (liquid ? liquidContext(need) : absent) : filter && k === "getVariables" ? need : Reflect.get(t, k, r)),
-      has: (t, k) => k === key || (filter && k === "getVariables") || Reflect.has(t, k),
-    });
+    return { vars: {}, whole: need, check: need, keys: need, at: need };
   }
-  // Where a variable is (see `templateVars`).
-  const { own } = sent;
-  const at = own === null ? (t) => t : (t, k) => (hasOwn.call(own, k) ? own : t);
-  const noteKey = (k) => S().varKeys.add(k);
-  const ctx = new Proxy(sent.vars, {
-    get: (t, k, r) => (noteKey(k), withheld.has(k) ? failKey(k) : k === "page" ? watch(Reflect.get(at(t, k), k, r)) : handOwned(Reflect.get(at(t, k), k, r))),
-    getOwnPropertyDescriptor: (t, k) => {
-      noteKey(k);
-      if (withheld.has(k)) failKey(k);
-      const d = openDescriptor(at(t, k), k);
-      if (d && "value" in d && d.configurable) d.value = k === "page" ? watch(d.value) : handOwned(d.value);
-      return d;
-    },
-    has: (t, k) => (withheld.has(k) ? failKey(k) : Reflect.has(t, k)),
-    ownKeys: (t) => {
-      if (withheld.size) failKey([...withheld.keys()][0]);
+  const { vars, own } = sent;
+  const withheld = new Map(njk.withheld);
+  const check = (k) => {
+    if (withheld.has(k)) throw refuse(`reads \`${named}.${k}\`, which Brrrty can't hand to a function (${withheld.get(k)})`);
+  };
+  return {
+    vars,
+    whole: () => {},
+    check,
+    // Where a variable is.
+    at: (k) => (own !== null && hasOwn.call(own, k) ? own : vars),
+    keys: () => {
+      if (withheld.size) check([...withheld.keys()][0]);
       if (njk.unplaced !== undefined) {
         throw refuse(`lists \`${named}\`, where Brrrty doesn't know the place of \`${njk.unplaced}\`: it was set over data that can't cross from JavaScript`);
       }
-      noteKey("\0every");
-      return Reflect.ownKeys(t);
+      return Reflect.ownKeys(vars);
     },
-    set: readOnly("writes to"),
-    deleteProperty: readOnly("deletes from"),
-    defineProperty: readOnly("defines a property on"),
-    setPrototypeOf: readOnly("changes the prototype of"),
-  });
+  };
+}
+
+// `context`: the `FilterContext` of a Nunjucks filter's call.
+function nunjucksThis(target, sent, set, njk, context) {
+  const liquid = njk.kind === "liquid";
+  const filter = njk.kind === "filter";
+  // Where the variables are on `this`, and what a message calls them.
+  const key = liquid ? "context" : "ctx";
+  const named = liquid ? "this.context.environments" : "this.ctx";
+  const base = guardedThis(
+    liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : (context?.self ?? nunjucksContext(filter, sent?.vars, target)),
+    set,
+  );
+  // An old 11ty's shortcodes don't get the variables.
+  if (!liquid && !hasOwn.call(base, "ctx")) return base;
+  const now = variables(sent, njk, named);
+  let ctx;
+  if (context === undefined) {
+    ctx = readVariables(now.vars, named, () => now);
+  } else {
+    context.now = now;
+    if (sent !== null) context.hadVars = true;
+    ctx = context.ctx ??= readVariables(now.vars, named, () => context.now);
+  }
   const getVariables = function getVariables() {
     return ctx;
   };
-  const given = liquid ? liquidContext(() => ctx) : ctx;
+  // (A Liquid filter's is refused when it reads `environments`.)
+  const given = liquid ? liquidContext(() => (now.whole(), ctx)) : ctx;
   return new Proxy(base, {
     get: (t, k, r) => (k === key ? given : filter && k === "getVariables" ? getVariables : Reflect.get(t, k, r)),
     has: (t, k) => k === key || (filter && k === "getVariables") || Reflect.has(t, k),
@@ -11567,18 +11659,28 @@ function callFunction(req) {
   const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
   if (njk !== undefined && njk.lazy && readsCtx(fn, njk.kind === "liquid")) return { refused: NEEDS_CTX };
   const own_this = () => pageOfThis(fromWire(req.this), req.paged);
-  const context = req.shared === undefined ? undefined : filterContext(req.shared, own_this());
+  const context = req.shared === undefined ? undefined : FilterContext.of(req.shared, own_this());
+  const sent = req.ctx === undefined ? null : templateVars(req.ctx);
+  // The template's own lists and objects are the same ones in each call that may keep them. One it
+  // changed since is told of once, whichever filter that call is for.
+  const made = req.made;
+  const keeps = made !== undefined && mayKeepOnThis(fn);
+  if (made !== undefined) {
+    for (const [v, of] of made.changed) context.handed(fromWire(v), of);
+    if (keeps && sent !== null) for (const [k, of] of Object.entries(made.vars)) place((sent.own ??= {}), k, context.handed(openDescriptor(sent.vars, k).value, of));
+  }
   const thisArg =
     req.javascriptFunctions !== undefined
       ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(context === undefined ? own_this() : null, req.ctx === undefined ? null : templateVars(req.ctx), set, njk, context)
+        ? nunjucksThis(context === undefined ? own_this() : null, sent, set, njk, context)
         : req.guard !== undefined
         ? guardedThis(own_this(), set)
         : own_this();
   const args = (req.args || []).map(fn.brrrtyOpensHeld === true ? argumentUnopened : (a) => fromWire(a));
+  if (keeps) for (const [i, of] of Object.entries(made.args)) args[i] = context.handed(args[i], of);
   if (Array.isArray(req.safe) && req.safe.length > 0) {
     const SafeString = siteSafeString();
     if (typeof SafeString !== "function") {
@@ -11641,7 +11743,7 @@ function callFunction(req) {
     // Others may have run beside it.
     if (waited && follows) codeRan++;
     if (unsettled) r = { ...r, unsettled: true };
-    if (context !== undefined && keepThis(req.shared, context, req.unit)) r = { ...r, keptThis: true };
+    if (context !== undefined && context.keep(req.shared, req.unit)) r = { ...r, keptThis: context.hadVars ? "vars" : true };
     if (unit === null) return callReply(r);
     if (given !== undefined) {
       const who = afterOwnCall(given, fn, waited);
@@ -11692,9 +11794,9 @@ let givenComparisons = 0;
 let givenWalks = 0;
 
 // Whether `v` is a list or object of the site's own making. Data Brrrty gave the worker is
-// watched for writes as data.
+// watched for writes as data, and the template's own lists are changed by the template.
 function mayBeKept(v) {
-  return v !== null && typeof v === "object" && !utilTypes.isProxy(v) && !idOf.has(v) && !frozenByUs.has(v);
+  return v !== null && typeof v === "object" && !utilTypes.isProxy(v) && !idOf.has(v) && !frozenByUs.has(v) && !changingLists.has(v);
 }
 
 // What the getter `get` of `o` gives, as a template would read it.

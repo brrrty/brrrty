@@ -16,6 +16,7 @@ mod context;
 mod engine;
 mod error;
 mod filters;
+mod handed;
 mod jsops;
 mod lexer;
 mod parser;

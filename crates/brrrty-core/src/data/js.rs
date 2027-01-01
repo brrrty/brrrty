@@ -2247,6 +2247,10 @@ impl JsCalls {
         context: &brrrty_js::functions::CallContext,
     ) -> Option<Asked> {
         let (this, vars) = match this {
+            // What it finds on `this` may have changed in this render, and not in that one.
+            This::Nunjucks(n) if n.shared.is_some_and(|s| s.this.follows_template()) => {
+                return None;
+            }
             This::Nunjucks(n) => {
                 let read = |vars: &brrrty_js::TemplateVars| -> Option<Vec<(String, Value)>> {
                     let names = self.reads_of_ctx(f)?.into_iter();

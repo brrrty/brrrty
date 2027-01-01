@@ -788,11 +788,11 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     assert_eq!(ok(call(Some(&vars))).value, Value::String("2:T".into()));
 }
 
-/// What a filter leaves on `this` is there for the calls with the same [`SharedThis`], until that
+/// What a filter leaves on `this` is there for the calls with the same `SharedThis`, until that
 /// is over: the worker doesn't hold what every render of a build left.
 #[test]
 fn what_is_left_on_this_goes_when_its_context_does() {
-    use brrrty_js::functions::{NunjucksThis, SharedThis, Vars};
+    use brrrty_js::functions::{FilterThis, NunjucksThis, Vars};
     let Some(node) = node() else { return };
     let t = site(&[(
         "n.js",
@@ -801,7 +801,7 @@ fn what_is_left_on_this_goes_when_its_context_does() {
     let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
     let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
     let f = ok(w.load(&t.path().join("n.js"), false)).functions[0].1;
-    let call = |w: &mut Worker, shared: &SharedThis| {
+    let call = |w: &mut Worker, shared: &FilterThis| {
         let this = NunjucksThis {
             base: &base,
             guard: &[],
@@ -811,12 +811,12 @@ fn what_is_left_on_this_goes_when_its_context_does() {
         };
         ok(w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)).value
     };
-    let (a, b) = (SharedThis::default(), SharedThis::default());
+    let (a, b) = (FilterThis::default(), FilterThis::default());
     assert_eq!(call(&mut w, &a), Value::Number(1.0));
     assert_eq!(call(&mut w, &a), Value::Number(2.0));
     assert_eq!(call(&mut w, &b), Value::Number(1.0));
     let mut filters = |_: &str, _: &[Value]| Err("no filter is asked for".to_string());
-    if let Begun::Sent(sent) = w.begin(Op::ThisOver { id: a.id() }, &mut filters) {
+    if let Begun::Sent(sent) = w.begin(Op::ThisOver { id: a.this.id() }, &mut filters) {
         let waited = sent.wait(&mut filters);
         w.finish(waited);
     }

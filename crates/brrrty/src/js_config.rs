@@ -1350,7 +1350,11 @@ fn add_filters(
                         // them, and from then on send them up front.
                         match &fctx.vars {
                             None => call(Vars::Unavailable),
-                            Some(vars) if reads_ctx.load(std::sync::atomic::Ordering::Relaxed) => {
+                            // What a filter kept on `this` may read them in any later one.
+                            Some(vars)
+                                if reads_ctx.load(std::sync::atomic::Ordering::Relaxed)
+                                    || fctx.this.as_ref().is_some_and(|t| t.this.holds_vars()) =>
+                            {
                                 call(Vars::Sent(&vars.build()))
                             }
                             Some(vars) => match call(Vars::NotSent) {
@@ -1368,7 +1372,7 @@ fn add_filters(
                 };
                 stats.record(started.elapsed());
                 if let Some(this) = &fctx.this {
-                    this.note_call();
+                    this.this.note_call();
                 }
                 let safe = brrrty_js::functions::take_safe_result();
                 // Only Nunjucks keeps a `SafeString` safe; Liquid writes its text.

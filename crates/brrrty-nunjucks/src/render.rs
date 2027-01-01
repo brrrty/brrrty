@@ -128,6 +128,7 @@ fn with_gc(f: impl FnOnce(&mut Gc)) {
 
 /// Records that `v`, an array or object the template made, was changed.
 pub(crate) fn note_mutation(v: &Val) {
+    crate::handed::note_change(v);
     with_gc(|g| match v {
         Val::Arr(a) if g.seen.insert(Rc::as_ptr(a) as usize) => {
             g.arrays.push(Rc::downgrade(a));
@@ -158,6 +159,7 @@ impl Gc {
             *e.parent_template.borrow_mut() = None;
             e.context.vars.borrow_mut().clear();
             e.context.blocks.borrow_mut().clear();
+            e.context.handed.clear();
         }
         for s in self.scopes.iter().filter_map(Weak::upgrade) {
             s.slots.borrow_mut().clear();
@@ -309,6 +311,9 @@ impl<'a> Renderer<'a> {
         let result = self.render_program(program, CtxVars::new(base, lacks.into()), None);
         if let Some(gc) = GC.with(|g| g.borrow_mut().pop()) {
             gc.sweep();
+        }
+        if GC.with(|g| g.borrow().is_empty()) {
+            crate::handed::forget_changes();
         }
         let traps = brrrty_js::traps::take();
         match result {

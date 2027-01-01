@@ -250,10 +250,20 @@ fn run_user(
             vars.handed(|vars| template_vars(vars, &name))
         }));
     }
-    env.this = Some(scope.tpl.context.this.clone());
+    let context = &scope.tpl.context;
+    // A shortcode has a `this` of its own.
+    if shortcode.is_none() {
+        env.this = Some(Arc::new(filter_this(context, name, args)?));
+    }
+    brrrty_js::functions::take_this_kept();
     let input = values.first().cloned().unwrap_or(Value::Undefined);
     let rest = values.get(1..).unwrap_or(&[]);
-    let out = f(&input, rest, &env).map_err(|m| {
+    let out = f(&input, rest, &env);
+    // A call that was answered without the runtime told it nothing.
+    if brrrty_js::functions::take_this_kept() {
+        context.handed.keep(args, context);
+    }
+    let out = out.map_err(|m| {
         // Eleventy wraps what a filter throws.
         if let Some(why) = m.strip_prefix(crate::error::HIGHLIGHT_UNSUPPORTED_PREFIX) {
             RenderErr::new(ErrorKind::HighlightUnsupported, why)
@@ -318,6 +328,28 @@ fn page(scope: &Rc<Scope>) -> Option<Value> {
     top_object(scope, "page")
 }
 
+/// The `this` the filter `name` shares with the others of `context`, for a call with `args`.
+fn filter_this(
+    context: &crate::context::Context,
+    name: &str,
+    args: &[Val],
+) -> R<brrrty_js::functions::FilterThis> {
+    let mut changed = Vec::new();
+    for v in context.handed.changed() {
+        if let Some(made) = crate::handed::made(&v) {
+            let what = "a list or an object that a filter keeps on `this`";
+            changed.push((to_value(&v, name, what, 0, false)?, made));
+        }
+    }
+    Ok(brrrty_js::functions::FilterThis {
+        this: context.this.clone(),
+        args: (args.iter().enumerate())
+            .filter_map(|(i, a)| Some((i, crate::handed::made(a)?)))
+            .collect(),
+        changed,
+    })
+}
+
 /// The template's variables as `this.ctx`: the data and what the template set at its top level.
 /// One that can't be a plain [`Value`] is withheld, so that reading it refuses. For
 /// [`CtxVars::handed`](crate::context::CtxVars::handed), which keeps them.
@@ -325,7 +357,12 @@ fn template_vars(vars: &crate::context::CtxVars, filter: &str) -> brrrty_js::Tem
     let mut out = brrrty_js::TemplateVars::new(vars.base(), vars.lacks());
     for (k, v) in vars.own() {
         match crate::render::grow(|| to_value(v, filter, "`this.ctx`", 0, false)) {
-            Ok(v) => out.set(k, v),
+            Ok(value) => {
+                out.set(k, value);
+                if let Some(made) = crate::handed::made(v) {
+                    out.set_made(k, made);
+                }
+            }
             Err(_) => out.withhold(
                 k,
                 "set by the template to a macro, a function or a SafeString".to_string(),

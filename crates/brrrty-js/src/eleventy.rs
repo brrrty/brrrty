@@ -46,6 +46,8 @@ pub struct TemplateVars {
     withheld: Vec<(String, String)>,
     /// A variable that 11ty has in another place among them.
     unplaced: Option<String>,
+    /// Those the template made.
+    made: Vec<(String, crate::functions::Made)>,
 }
 
 impl TemplateVars {
@@ -66,6 +68,7 @@ impl TemplateVars {
             values,
             withheld,
             unplaced,
+            made: Vec::new(),
         }
     }
 
@@ -76,6 +79,15 @@ impl TemplateVars {
             self.unplaced.get_or_insert_with(|| name.to_string());
         }
         self.values.insert(name.to_string(), v);
+    }
+
+    /// The value of `name` is a list or an object the template made.
+    pub fn set_made(&mut self, name: &str, made: crate::functions::Made) {
+        self.made.push((name.to_string(), made));
+    }
+
+    pub fn made(&self) -> &[(String, crate::functions::Made)] {
+        &self.made
     }
 
     /// The template set `name` to something Brrrty can't hand over.
@@ -144,8 +156,8 @@ pub struct FilterEnv {
     /// The template's variables, which a Nunjucks JavaScript filter or shortcode reads as
     /// `this.ctx`.
     pub vars: Option<VarsSource>,
-    /// Whose `this` a Nunjucks JavaScript filter has.
-    pub this: Option<std::sync::Arc<crate::functions::SharedThis>>,
+    /// The `this` a Nunjucks JavaScript filter shares.
+    pub this: Option<std::sync::Arc<crate::functions::FilterThis>>,
     /// The keyword arguments of the call, in the order written. Nunjucks
     /// also passes them as a last object argument, with `__keywords: true`,
     /// which stays in the arguments a filter gets; this is the same data

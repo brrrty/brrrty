@@ -2531,6 +2531,40 @@ impl Worker {
         v
     }
 
+    /// What a filter call is handed that the template made, and may be kept on `this`.
+    fn write_made(
+        &mut self,
+        shared: &brrrty_js::functions::FilterThis,
+        vars: Vars<'_>,
+        text: &mut String,
+        added: &mut Added,
+    ) -> Result<(), String> {
+        let vars = vars.sent().map_or(&[][..], |v| v.made());
+        if shared.args.is_empty() && vars.is_empty() && shared.changed.is_empty() {
+            return Ok(());
+        }
+        text.push_str(",\"made\":{\"args\":{");
+        for (i, (at, made)) in shared.args.iter().enumerate() {
+            if i > 0 {
+                text.push(',');
+            }
+            let _ = write!(text, "\"{at}\":");
+            made_text(text, made);
+        }
+        text.push_str("},\"vars\":{");
+        made_parts(text, vars);
+        text.push_str("},\"changed\":[");
+        for (i, (v, made)) in shared.changed.iter().enumerate() {
+            text.push_str(if i > 0 { ",[" } else { "[" });
+            self.table.argument(v, true, text, added)?;
+            text.push(',');
+            made_text(text, made);
+            text.push(']');
+        }
+        text.push_str("]}");
+        Ok(())
+    }
+
     /// The requests an operation makes, how its results are shaped, and
     /// the page it opens. `Err` when a value can't be handed over.
     fn op_requests(&mut self, op: Op<'_>) -> Result<Planned, String> {
@@ -2625,7 +2659,7 @@ impl Worker {
                         if n.kind == VarsThis::NunjucksFilter
                             && let Some(shared) = n.shared
                         {
-                            let _ = write!(text, ",\"shared\":{}", shared.id());
+                            let _ = write!(text, ",\"shared\":{}", shared.this.id());
                         }
                         guard = Some(n.guard);
                         match n.vars {
@@ -2680,6 +2714,12 @@ impl Worker {
                     written?;
                 }
                 text.push(']');
+                if let This::Nunjucks(n) = this
+                    && n.kind == VarsThis::NunjucksFilter
+                    && let Some(shared) = n.shared
+                {
+                    self.write_made(shared, n.vars, &mut text, &mut added)?;
+                }
                 if let Some(t) = link.keep {
                     let _ = write!(text, ",\"keep\":{t}");
                 }
@@ -3446,8 +3486,8 @@ impl Worker {
         if reply.get("noted").is_some() {
             brrrty_js::functions::note_given();
         }
-        if reply.get("keptThis").is_some() {
-            brrrty_js::functions::mark_this_kept();
+        if let Some(kept) = reply.get("keptThis") {
+            brrrty_js::functions::mark_this_kept(kept.as_str() == Some("vars"));
         }
         if reply.get("waits").is_some() {
             self.computed_waited = true;
@@ -4373,6 +4413,28 @@ fn wrote_any(wrote: &Json) -> bool {
         && (some("ids")
             || some("dates")
             || wrote.get("other").and_then(Json::as_bool) != Some(false))
+}
+
+/// `{"i":id,"k":{key: what is in it}}`.
+fn made_text(out: &mut String, made: &brrrty_js::functions::Made) {
+    let _ = write!(out, "{{\"i\":{}", made.id);
+    if !made.parts.is_empty() {
+        out.push_str(",\"k\":{");
+        made_parts(out, &made.parts);
+        out.push('}');
+    }
+    out.push('}');
+}
+
+fn made_parts(out: &mut String, parts: &[(String, brrrty_js::functions::Made)]) {
+    for (i, (key, made)) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        crate::wire::string(out, key);
+        out.push(':');
+        made_text(out, made);
+    }
 }
 
 /// `[[key, why], ...]` as JSON text.

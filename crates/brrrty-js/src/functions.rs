@@ -107,8 +107,28 @@ pub struct NunjucksThis<'a> {
     /// The template's variables, as `this.ctx` (a Liquid filter's `this.context.environments`).
     pub vars: Vars<'a>,
     pub kind: VarsThis,
-    /// For a Nunjucks filter, the other calls that have the same `this`.
-    pub shared: Option<&'a SharedThis>,
+    /// For a Nunjucks filter, what the other calls that have the same `this` may have kept there.
+    pub shared: Option<&'a FilterThis>,
+}
+
+/// What a Nunjucks filter call says of the `this` it shares, and of the lists and objects it is
+/// handed that the template made: 11ty's filters get the template's own, so one they keep on `this`
+/// shows what the template does to it later.
+#[derive(Debug, Default)]
+pub struct FilterThis {
+    pub this: std::sync::Arc<SharedThis>,
+    /// The arguments the template made or that hold something it made, by their place.
+    pub args: Vec<(usize, Made)>,
+    /// What an earlier call was handed and the template changed since, as it is now.
+    pub changed: Vec<(Value, Made)>,
+}
+
+/// Which list or object of the template's a value is, and which are in it, by index or key: the
+/// value itself is a copy.
+#[derive(Debug, Clone)]
+pub struct Made {
+    pub id: u64,
+    pub parts: Vec<(String, Made)>,
 }
 
 /// The one `this` that all filter calls of a Nunjucks `Context` have in 11ty: a property one of them
@@ -118,6 +138,11 @@ pub struct SharedThis {
     id: u64,
     /// A call set something on it, which the runtime keeps until this drops.
     kept: AtomicBool,
+    /// What is kept may hold the template's variables, which a later call then needs whether or not
+    /// its function names them.
+    holds_vars: AtomicBool,
+    /// The template can change what is kept without a call: the variables, or a list it made.
+    follows_template: AtomicBool,
 }
 
 impl Default for SharedThis {
@@ -126,6 +151,8 @@ impl Default for SharedThis {
         SharedThis {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             kept: AtomicBool::new(false),
+            holds_vars: AtomicBool::new(false),
+            follows_template: AtomicBool::new(false),
         }
     }
 }
@@ -136,11 +163,30 @@ impl SharedThis {
         self.id
     }
 
-    /// Note whether the call just made on this thread left something on it ([`mark_this_kept`]).
+    /// Note whether the runtime keeps this since the call just made on this thread
+    /// ([`mark_this_kept`]).
     pub fn note_call(&self) {
-        if THIS_KEPT.take() {
+        if let Some(holds_vars) = THIS_KEPT.get() {
             self.kept.store(true, Ordering::Relaxed);
+            if holds_vars {
+                self.holds_vars.store(true, Ordering::Relaxed);
+                self.follow_template();
+            }
         }
+    }
+
+    pub fn holds_vars(&self) -> bool {
+        self.holds_vars.load(Ordering::Relaxed)
+    }
+
+    /// Note that a list or an object of the template's may be kept on it.
+    pub fn follow_template(&self) {
+        self.follows_template.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a call may answer differently from before for what the template did since.
+    pub fn follows_template(&self) -> bool {
+        self.follows_template.load(Ordering::Relaxed)
     }
 }
 
@@ -155,12 +201,18 @@ impl Drop for SharedThis {
 }
 
 thread_local! {
-    static THIS_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static THIS_KEPT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// Note that the call just made on this thread left something on its [`SharedThis`].
-pub fn mark_this_kept() {
-    THIS_KEPT.set(true);
+/// Note that the runtime made the call that runs on this thread, and keeps its [`SharedThis`], with
+/// the template's variables or not.
+pub fn mark_this_kept(holds_vars: bool) {
+    THIS_KEPT.set(Some(holds_vars));
+}
+
+/// Whether [`mark_this_kept`] was called on this thread since this was last asked.
+pub fn take_this_kept() -> bool {
+    THIS_KEPT.take().is_some()
 }
 
 /// How a call's result is used.
