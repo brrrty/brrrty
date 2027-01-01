@@ -474,6 +474,7 @@ fn settle_js(
                 first_inexact(&d).map_or("something else".to_string(), |(_, w)| w)
             }
             Value::Function(_) => "a function".to_string(),
+            Value::Refused(r) => format!("a value whose {}", r.what),
             other => crate::data::json_text(other),
         };
         return (
@@ -491,7 +492,9 @@ fn settle_js(
     let mut data = o.as_ref().clone();
     // Keys whose value has a function or a refused part inside.
     let mut inexact: Vec<JsInexact> = Vec::new();
-    for (path, what) in d.refused.iter().map(|(p, w)| (p, w.clone())).chain(
+    let handed_back = super::js::handed_back(&d, false);
+    let refused = d.refused.iter().chain(&handed_back);
+    for (path, what) in refused.map(|(p, w)| (p, w.clone())).chain(
         d.functions
             .iter()
             .filter(|(p, _)| !super::js::function_allowed(p))
