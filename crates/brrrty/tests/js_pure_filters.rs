@@ -110,6 +110,67 @@ export default function (eleventyConfig) {
 }
 "#;
 
+/// The functions of a data file are often methods of the object it gives. One that only uses its
+/// arguments is called once for each text; one that reads `this`, or is a getter's, every time.
+#[test]
+fn a_pure_method_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"export default function (eleventyConfig) {
+  eleventyConfig.addFilter("lnk", { lnk(u) { return "/" + u; } }.lnk);
+  return { dir: { input: "src" } };
+}
+"#;
+    let helpers = r#"let n = 0;
+export default {
+  made: 0,
+  words(text, least = 1) {
+    const words = text.split(/\s/g).filter((w) => w.length >= least);
+    return Math.ceil(words.length / 2);
+  },
+  delete({ length }) { return "-" + length; },
+  nth(text) { return text + ++this.made; },
+  count(text) { return text + ++n; },
+};
+"#;
+    let body = "{{ \"a\" | lnk }} {{ helpers.words(\"one two three\") }} {{ helpers.words(\"one two three\", 4) }} {{ helpers.delete(\"four\") }}";
+    let mut pages = many_pages(120, body);
+    pages.push(("src/_data/helpers.js".into(), helpers.into()));
+    let t = site(config, &pages);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for i in 0..120 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        assert_eq!(page.trim(), "/a 2 1 -4", "p{i}");
+    }
+    let most = out
+        .lines()
+        .filter_map(|l| l.split_once("function #")?.1.split_once(": "))
+        .filter_map(|(f, rest)| Some((f, rest.split_once(" calls")?.0.parse::<u64>().ok()?)))
+        .max_by_key(|(_, calls)| *calls);
+    assert!(most.is_some_and(|(_, calls)| calls < 60), "{most:?}\n{out}");
+
+    let body = "{% for n in range(0, 20) %}{{ helpers.nth(\"a\") }}{{ helpers.count(\"b\") }};{% endfor %}";
+    let t = site(
+        config,
+        &[
+            ("src/p.njk".into(), body.into()),
+            ("src/_data/helpers.js".into(), helpers.into()),
+        ],
+    );
+    let o = command(t.path())
+        .env("BRRRTY_JS_PROOF_MS", "0")
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+    let all: String = (1..=20).map(|n| format!("a{n}b{n};")).collect();
+    assert_eq!(html, all);
+}
+
 #[test]
 fn a_filter_that_keeps_state_runs_once_per_call() {
     if !has_node() {
