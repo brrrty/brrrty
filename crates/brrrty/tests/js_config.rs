@@ -19543,3 +19543,78 @@ module.exports = (c) => {
     assert_eq!(read("n.txt").trim_end(), "true,true 0 true,true");
     assert_eq!(read("l.txt").trim_end(), "true,true 1 true,true");
 }
+
+/// A page's functions may keep something on `this.page` for each other, as 11ty has one `page` for
+/// all of a page's calls: footnotes, a counter, a cache. Nothing else looks at it, so the pages are
+/// right and aren't refused (#1745). Expected output: real 11ty 3.1.8.
+#[test]
+fn what_functions_keep_on_this_page_for_each_other_is_followed() {
+    let config = r#"
+module.exports = (c) => {
+  c.addPairedShortcode("fn", function (s) { (this.page.notes ||= []).push(s); return "[" + this.page.notes.length + "]"; });
+  c.addShortcode("notes", function () { return (this.page.notes || []).join(); });
+  c.addFilter("count", function (s) { this.page.n = (this.page.n || 0) + 1; return s + this.page.n; });
+  c.addFilter("cache", function (s) { this.page._c ??= { by: s }; return this.page._c.by; });
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "{% fn %}a{% endfn %}{% fn %}b{% endfn %}{% notes %} {{ 'x' | count }}{{ 'x' | count }} {{ 'p' | cache }}{{ 'q' | cache }}\n";
+    let paged = format!(
+        "---\npagination:\n  data: l\n  size: 1\nl: [1, 2]\npermalink: \"/p-EXT/{{{{ pagination.pageNumber }}}}/\"\n---\n{body}"
+    );
+    let in_layout = "---\nlayout: l.njk\n---\n{% fn %}a{% endfn %}{% fn %}b{% endfn %}\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", config),
+            ("src/_includes/l.njk", "{{ content | safe }}{% notes %}"),
+            ("src/a.njk", body),
+            ("src/b.liquid", body),
+            ("src/c.njk", &paged.replace("EXT", "njk")),
+            ("src/d.liquid", &paged.replace("EXT", "liquid")),
+            ("src/e.njk", in_layout),
+            ("src/f.liquid", in_layout),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    for page in ["a", "b", "p-njk/0", "p-njk/1", "p-liquid/0", "p-liquid/1"] {
+        let html = read(&format!("{page}/index.html"));
+        assert_eq!(html, "[1][2]a,b x1x2 pp\n", "{page}");
+    }
+    for page in ["e", "f"] {
+        let html = read(&format!("{page}/index.html"));
+        assert_eq!(html, "[1][2]\na,b", "{page}");
+    }
+}
+
+/// On a paginated page, 11ty's `this.page` isn't the object a collection item has (#1745).
+#[test]
+fn this_page_of_a_paginated_page_is_no_collection_items_page() {
+    let config = r#"
+module.exports = (c) => {
+  c.addFilter("at", function (items) { return items.findIndex((i) => i.page === this.page); });
+  return { dir: { input: "src" } };
+};
+"#;
+    for all in ["true", "false"] {
+        let page = |ext: &str| {
+            format!(
+                "---\ntags: t\npagination:\n  data: l\n  size: 1\n  addAllPagesToCollections: {all}\nl: [1, 2]\npermalink: \"/{ext}{{{{ pagination.pageNumber }}}}.txt\"\n---\n{{{{ collections.t | at }}}}\n"
+            )
+        };
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", config),
+                ("src/a.njk", &page("n")),
+                ("src/b.liquid", &page("l")),
+            ],
+            &[],
+        );
+        assert!(o.status.success(), "{}", text(&o));
+        for f in ["n0", "n1", "l0", "l1"] {
+            let out = fs::read_to_string(t.path().join(format!("_site/{f}.txt"))).unwrap();
+            assert_eq!(out, "-1\n", "{f}, all: {all}");
+        }
+    }
+}
