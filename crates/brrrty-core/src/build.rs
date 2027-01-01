@@ -4390,6 +4390,10 @@ fn collect_waiting<T: Send>(
     pages: impl ParallelIterator<Item = T>,
     calls: Option<Arc<JsCalls>>,
 ) -> Vec<T> {
+    on_waiting_threads(calls, || pages.collect())
+}
+
+fn on_waiting_threads<T: Send>(calls: Option<Arc<JsCalls>>, run: impl FnOnce() -> T + Send) -> T {
     let threads = rayon::current_num_threads();
     let pool = (threads > 1).then(|| {
         rayon::ThreadPoolBuilder::new()
@@ -4398,13 +4402,55 @@ fn collect_waiting<T: Send>(
             .build()
     });
     let Some(Ok(pool)) = pool else {
-        return pages.collect();
+        return run();
     };
     pool.broadcast(|_| JsCalls::install_here(calls.clone()));
-    let out = pool.install(|| pages.collect());
+    let out = pool.install(run);
     // The threads end by themselves, some time later: none may still hold the runtime then.
     pool.broadcast(|_| JsCalls::install_here(None));
     out
+}
+
+/// [`collect_waiting`] of `run` over the pages `first` and `rest`, each with its place in what comes
+/// back. `rest` starts once every page of `first` has called what `run` is given, or is done.
+/// Nothing blocks until then: a thread that did could hold up the very page it waits for.
+fn collect_first<U: Send>(
+    first: Vec<(usize, usize)>,
+    rest: Vec<(usize, usize)>,
+    calls: Option<Arc<JsCalls>>,
+    run: impl Fn(usize, &dyn Fn()) -> U + Sync,
+) -> Vec<U> {
+    let left = std::sync::atomic::AtomicUsize::new(first.len());
+    let out = Mutex::new(Vec::with_capacity(first.len() + rest.len()));
+    let (left, out, rest, run) = (&left, &out, &rest, &run);
+    on_waiting_threads(calls, || {
+        rayon::scope_fifo(|s| {
+            for (at, page) in first {
+                s.spawn_fifo(move |s| {
+                    let told = std::cell::Cell::new(false);
+                    let passed = || {
+                        if told.replace(true)
+                            || left.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) != 1
+                        {
+                            return;
+                        }
+                        for &(at, page) in rest {
+                            s.spawn_fifo(move |_| {
+                                let made = run(page, &|| ());
+                                lock(out).push((at, made));
+                            });
+                        }
+                    };
+                    let made = run(page, &passed);
+                    passed();
+                    lock(out).push((at, made));
+                });
+            }
+        });
+    });
+    let mut out = std::mem::take(&mut *lock(out));
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, made)| made).collect()
 }
 
 /// Build the site described by `opts`.
@@ -7465,8 +7511,8 @@ fn build_once(
         }
         Refused::Page(problem, None)
     };
-    // `wait`: the last transforms don't run here.
-    let layouts = |i: usize, wait: bool| -> Ready<'_> {
+    // `wait`: the last transforms don't run here. `passed` is called when the layouts have run.
+    let layouts = |i: usize, wait: bool, passed: &dyn Fn()| -> Ready<'_> {
         let p = &prepared[i];
         crate::data::page_begins();
         let _unit = UnitGuard::enter_layouts(format!("6 layout {}", p.label()), i);
@@ -7711,6 +7757,7 @@ fn build_once(
             output_path: p.transform_path(&page),
             base_href: Value::Undefined,
         };
+        passed();
         let html = first_transforms(
             &opts.config,
             bundles.as_deref(),
@@ -7739,12 +7786,27 @@ fn build_once(
         .map_err(|f| transform_failed(f, shown))?;
         Ok((i, dest, html, shown.as_path(), layout_drawn))
     };
+    let has_image =
+        |i: usize| matches!(contents.content(i), Ok(Value::String(s)) if s.contains("<img"));
     let lay_out = |pages: &[usize], wait: bool| -> Vec<Ready<'_>> {
-        let laid = pages.par_iter().map(|&i| layouts(i, wait));
         // A posthtml plugin may wait (eleventy-img's transform does, for its images), and so may
         // the config's transforms, where they run here.
         let transforms = !wait && last_stage(&opts.config).is_some();
-        if opts.config.js_posthtml.is_some() || transforms {
+        let waits = opts.config.js_posthtml.is_some() || transforms;
+        // Images are encoded beside Node's own work, so the pages that have some get to their
+        // transforms before the others start: else the build may end with nothing to do but wait
+        // for one (a page's every call waits behind what the other pages keep Node busy with). In
+        // 11ty all pages are on their way together. A single render thread keeps to 11ty's order.
+        if waits && rayon::current_num_threads() > 1 {
+            let (first, rest): (Vec<_>, Vec<_>) =
+                (pages.iter().copied().enumerate()).partition(|&(_, i)| has_image(i));
+            if !first.is_empty() && !rest.is_empty() {
+                let run = |i, passed: &dyn Fn()| layouts(i, wait, passed);
+                return collect_first(first, rest, js_calls.clone(), run);
+            }
+        }
+        let laid = pages.par_iter().map(|&i| layouts(i, wait, &|| ()));
+        if waits {
             collect_waiting(laid, js_calls.clone())
         } else {
             laid.collect()
