@@ -217,17 +217,16 @@ fn an_uppercase_extension_is_found_and_a_skipped_file_does_not_warn() {
     let config = txt2(
         "{ compile: (s, p) => p.includes(\"_\") ? undefined : () => s }",
         "",
-    )
-    .replace("\"txt2\"", "\"TXT2\"");
+    );
     let t = site(&[
         ("eleventy.config.js", &config),
-        ("src/a.txt2", "a"),
+        ("src/a.TXT2", "a"),
         ("src/_b.txt2", "b"),
     ]);
     let o = build(t.path());
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
-        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        fs::read_to_string(t.path().join("_site/a.TXT2/index.html")).unwrap(),
         "a"
     );
     assert!(!text(&o).contains("render"), "{}", text(&o));
