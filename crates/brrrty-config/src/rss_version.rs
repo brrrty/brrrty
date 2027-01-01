@@ -89,8 +89,8 @@ impl<'a> Wanted<'a> {
     }
 }
 
-/// The versions package-lock.json (`text`) has for the packages `wanted`. It may be megabytes long,
-/// and Node starts only once the config has run: what isn't asked for is skipped, not kept.
+/// The versions package-lock.json (`text`) has for the packages `wanted`. It may be megabytes
+/// long, and Node starts only once the config has run: what isn't wanted is skipped, not kept.
 fn locked<const N: usize>(text: Option<&str>, wanted: &[Wanted; N]) -> [Option<String>; N] {
     let mut found = Locked {
         wanted,
@@ -136,7 +136,7 @@ impl At {
         Reader { at: self, found }
     }
 
-    /// What the value of `key` here is, if it matters.
+    /// What the value of `key` here is, if it leads to a package in `wanted`.
     fn within(self, key: &str, wanted: &[Wanted]) -> Option<At> {
         match self {
             At::Top if key == "packages" => Some(At::Packages),
@@ -344,8 +344,8 @@ pub(crate) enum PluginPrism {
     SiteAsks(String),
 }
 
-/// The [`Highlighter`] of the site in `root`. The lockfile, which may take milliseconds to
-/// parse, is read once.
+/// The [`Highlighter`] of the site in `root`. It reads the lockfile once: parsing it may take
+/// milliseconds.
 pub(crate) fn installed_highlighter(root: &Path) -> Highlighter {
     use crate::highlight::PACKAGE as PLUGIN;
     const ELEVENTY: &str = "@11ty/eleventy";
