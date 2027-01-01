@@ -185,3 +185,69 @@ fn using_a_part_brrrty_lacks_refuses_naming_the_function() {
         assert!(!t.path().join("_site/a/index.html").exists(), "{template}");
     }
 }
+
+const WRITES: &str = r#"module.exports = function (c) {
+  c.addFilter("sets", function () { const had = "mine" in this; this.mine = 1; return String(had); });
+  c.addFilter("keeps", function (v) { this.held = v; return this.held; });
+  c.addFilter("reads", function () { return String(this.mine); });
+  c.addFilter("lists", function () { return Object.keys(this).length > 0; });
+  c.addNunjucksShortcode("setsS", function () { const had = "mine" in this; this.mine = 1; return String(had); });
+  return { dir: { input: "src" } };
+};
+"#;
+
+fn build_writes(files: &[(&str, &str)]) -> (tempfile::TempDir, bool, String) {
+    let mut all = vec![(".eleventy.js", WRITES)];
+    all.extend_from_slice(files);
+    build("3.1.8", &all)
+}
+
+/// 11ty gives every filter call of a render the same `this`, so a property one sets there is for
+/// the next. Brrrty gives each call its own: a call that would find it is refused (brrrty#1700).
+#[test]
+fn a_property_a_filter_sets_on_this_is_not_silently_lost() {
+    if !has_node() {
+        return;
+    }
+    for files in [
+        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | sets }}")][..],
+        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | reads }}")],
+        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | lists }}")],
+        // In a permalink, which isn't the page's content.
+        &[(
+            "src/a.njk",
+            "---\npermalink: \"/{{ 1 | sets }}{{ 1 | sets }}/\"\n---\nx",
+        )],
+    ] {
+        let (t, ok, said) = build_writes(files);
+        assert!(!ok, "{files:?}\n{said}");
+        assert!(said.contains("`this.mine`"), "{files:?}\n{said}");
+        assert!(said.contains("filter `sets` set"), "{files:?}\n{said}");
+        assert!(
+            !t.path().join("_site/a/index.html").exists(),
+            "{files:?}\n{said}"
+        );
+    }
+}
+
+/// Where no call could find what an earlier one set, the build is as it was: a call reads what it
+/// set itself, another page and a layout have another `this` in 11ty too, and so has a shortcode.
+#[test]
+fn a_write_to_this_no_other_call_sees_builds() {
+    if !has_node() {
+        return;
+    }
+    let (t, ok, said) = build_writes(&[
+        ("src/_includes/l.njk", "{{ 1 | sets }}|{{ content | safe }}"),
+        (
+            "src/a.njk",
+            "---\nlayout: l.njk\n---\n{{ 1 | sets }} {{ 2 | keeps }} {{ 3 | keeps }} {% setsS %} {% setsS %}",
+        ),
+        ("src/b.njk", "{{ 1 | lists }} {{ 1 | sets }}"),
+        ("src/c.njk", "{{ 1 | reads }}"),
+    ]);
+    assert!(ok, "{said}");
+    let read = |p: &str| std::fs::read_to_string(t.path().join(format!("_site/{p}/index.html")));
+    assert_eq!(read("a").unwrap(), "false|false 2 3 false false", "{said}");
+    assert_eq!(read("c").unwrap(), "undefined", "{said}");
+}
