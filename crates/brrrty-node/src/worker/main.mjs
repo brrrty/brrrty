@@ -11534,6 +11534,18 @@ function siteSafeString() {
   return safeStringClass;
 }
 
+// Whether a `SafeString` is a text as far as a proof goes (`isPureFunction`): it has the methods of one
+// and Nunjucks's two, and the site put none on it.
+function safeStringIsPlain() {
+  const proto = siteSafeString()?.prototype;
+  if (proto === undefined || Object.getPrototypeOf(proto) !== String.prototype) return false;
+  return Reflect.ownKeys(proto).every((key) => {
+    const d = Object.getOwnPropertyDescriptor(proto, key);
+    if (key === "length" || key === "constructor") return Object.hasOwn(d, "value");
+    return (key === "toString" || key === "valueOf") && typeof d.value === "function" && /^function\s*\w*\s*\(\)\s*\{\s*return this\.val;?\s*\}$/.test(Function.prototype.toString.call(d.value));
+  });
+}
+
 // The call that runs, and what it left running (a timer, a promise nothing waits for), where it was
 // handed Maps inside its arguments' objects (`sealedMaps`): `{ fn, over }`.
 const sealedCall = new AsyncLocalStorage();
@@ -12825,6 +12837,7 @@ async function handle(req) {
         settleCode();
         return { ok: null };
       }
+      if (req.safeStrings === true) return { ok: safeStringIsPlain() };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
@@ -13213,7 +13226,7 @@ const refuseFunctions = () => {
 // that isn't all there is to it, or the function throws: it is then called as any other, which for
 // such a function is the same as if this call had not been.
 function provenCall(req) {
-  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.computed === true || writesFollowed) return false;
   if (req.t !== undefined && req.t === staleTicket) return false;
   // What something left running did is found before the next call.
   if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
@@ -13230,6 +13243,12 @@ function provenCall(req) {
     const v = typeof a.$R === "number" ? objectAt(a.$R) : undefined;
     if (v === undefined || !readsArgumentsOnly(fn)) return false;
     args.push(v);
+    shared = true;
+  }
+  // (Each is made for this call. Brrrty asked `safeStringIsPlain`.)
+  for (const i of req.safe ?? []) {
+    if (typeof args[i] !== "string") return false;
+    args[i] = new (siteSafeString())(args[i]);
     shared = true;
   }
   noteCallWith(req.handle, fn, args, !shared);

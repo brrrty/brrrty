@@ -4725,6 +4725,12 @@ impl JsRuntime for Worker {
         matches!(d.value, Value::Array(_)).then_some(d.value)
     }
 
+    fn proof_takes_safe_strings(&mut self) -> bool {
+        let text = op_text("isPure", |t| t.push_str(",\"safeStrings\":true"));
+        let reply = self.request(Request::new("isPure", text), "Nunjucks's `SafeString`");
+        matches!(reply, JsResult::Ok(d) if matches!(d.value, Value::Bool(true)))
+    }
+
     fn purity(&mut self, f: FnHandle, prove: bool) -> Purity {
         let text = op_text("isPure", |t| {
             let _ = write!(t, ",\"handle\":{},\"prove\":{prove}", f.0);

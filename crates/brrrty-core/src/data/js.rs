@@ -479,6 +479,7 @@ impl<'a> JsSession<'a> {
             waiting: Default::default(),
             stage: Default::default(),
             checks_order: Default::default(),
+            safe_strings: Default::default(),
         }))
     }
 
@@ -542,6 +543,7 @@ pub(crate) struct JsCalls {
     stage: Mutex<Stage>,
     /// See [`JsRuntime::checks_order`].
     checks_order: std::sync::OnceLock<bool>,
+    safe_strings: std::sync::OnceLock<bool>,
 }
 
 /// Calls being made, by [`hash_of`]. The pages go through the orders they are tried in side by side,
@@ -635,8 +637,9 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
 }
 
 /// A call of a pure function as a key: the function, what becomes of its promise and of a
-/// `SafeString` it gives ([`This::safe_string`]), its arguments.
-type PureCall = (FnHandle, Settle, &'static str, Vec<PlainArg>);
+/// `SafeString` it gives ([`This::safe_string`]), its arguments, and which of them are
+/// `SafeString`s.
+type PureCall = (FnHandle, Settle, &'static str, Vec<PlainArg>, Vec<usize>);
 
 /// What a call gave before, for the template that makes it again.
 fn given_again(d: &Decoded) -> Value {
@@ -1890,15 +1893,25 @@ impl Caller for JsCalls {
             return Err("this render lacks a collection and is made again".to_string());
         }
         // A pure function called with plain arguments gives the same result every time.
-        // Not when it hands a `SafeString` over: the request carries that. In a chain (`x | a | b`)
+        // One with a `SafeString` among them is another call than one with its text. In a chain (`x | a | b`)
         // a list or an object is handed on as the very one the filter before made, so those calls
         // are all made. A text or a number has no such identity: the runtime keeps nothing for it.
         let context = brrrty_js::functions::peek_context();
         let linked = context.link != Default::default();
         let takes_one = context.link.owned.is_some() && args.first().is_some_and(has_identity);
-        let plain = !takes_one && context.safe_args.is_empty();
-        let purity = if plain {
+        let safe = &context.safe_args;
+        let purity = if takes_one {
+            Purity::Unknown
+        } else {
             self.purity(f, args)
+        };
+        // (Only the proof is known to hold for one.)
+        let proof = matches!(
+            purity,
+            Purity::Proven | Purity::ProvenDates | Purity::Unproven
+        );
+        let purity = if safe.is_empty() || proof && self.proof_takes_safe_strings() {
+            purity
         } else {
             Purity::Unknown
         };
@@ -1906,10 +1919,10 @@ impl Caller for JsCalls {
         // whether it is proven mustn't follow from how long calls took: it is asked for at once.
         let tried = !matches!(traps::trying(), None | Some(Trying::First));
         let (purity, unproven) = match purity {
-            Purity::Unproven => self.prove_if_it_pays(f, this, args, settle, linked, tried),
+            Purity::Unproven => self.prove_if_it_pays(f, this, args, safe, settle, linked, tried),
             known => (known, None),
         };
-        let (key, dates) = self.pure_call(f, purity, this, args, settle);
+        let (key, dates) = self.pure_call(f, purity, this, args, safe, settle);
         if let Some(key) = &key
             && let Some(d) = lock(&self.pure).results.get(key)
             && !(linked && has_identity(&d.value))
@@ -2324,6 +2337,12 @@ impl JsCalls {
         *lock(&self.pure).known.entry(f).or_insert(purity)
     }
 
+    /// See [`JsRuntime::proof_takes_safe_strings`].
+    fn proof_takes_safe_strings(&self) -> bool {
+        let ask = || (lock(&self.runtime).as_mut()).is_some_and(|r| r.proof_takes_safe_strings());
+        *self.safe_strings.get_or_init(ask)
+    }
+
     /// See [`JsRuntime::checks_order`]. Not for where [`PureMemo`] is locked.
     fn checks_order(&self) -> bool {
         let ask = || (lock(&self.runtime).as_ref()).is_none_or(|r| r.checks_order());
@@ -2338,12 +2357,14 @@ impl JsCalls {
         f: FnHandle,
         this: This<'_>,
         args: &[Value],
+        safe: &[usize],
         settle: Settle,
         linked: bool,
         tried: bool,
     ) -> (Purity, Option<bool>) {
         // By the widest of what the proof may allow.
-        let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, settle) else {
+        let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, safe, settle)
+        else {
             return (Purity::Unproven, None);
         };
         let checks_order = self.checks_order();
@@ -2381,6 +2402,7 @@ impl JsCalls {
         purity: Purity,
         this: This<'_>,
         args: &[Value],
+        safe: &[usize],
         settle: Settle,
     ) -> (Option<PureCall>, usize) {
         if matches!(purity, Purity::Unknown | Purity::Unproven) {
@@ -2410,7 +2432,7 @@ impl JsCalls {
         let key = (found.plain && dates_ok)
             .then(|| args.iter().map(|a| plain_key(a, looks, ids)).collect())
             .flatten()
-            .map(|args| (f, settle, this.safe_string(), args));
+            .map(|args| (f, settle, this.safe_string(), args, safe.to_vec()));
         (key, found.dates)
     }
 
@@ -3307,6 +3329,7 @@ mod tests {
                 waiting: Default::default(),
                 stage: Default::default(),
                 checks_order: Default::default(),
+                safe_strings: Default::default(),
             };
             Called { calls, made }
         }
