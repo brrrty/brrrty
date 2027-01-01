@@ -367,7 +367,8 @@ thread_local! {
 }
 
 /// The call that just returned is of a function proven to use only its arguments, but for what it
-/// keeps from files, and such a file may be the build's own: its result isn't to be remembered.
+/// keeps from files, and such a file may be the build's own, or it read the clock: its result isn't to
+/// be remembered.
 pub fn note_unsettled() {
     UNSETTLED.with(|n| n.set(n.get() + 1));
 }

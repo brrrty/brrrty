@@ -2075,7 +2075,8 @@ impl Caller for JsCalls {
             brrrty_js::functions::mark_safe_result();
         }
         // What the function keeps may change yet: the next call is made too.
-        let settled = unsettled == brrrty_js::functions::unsettled();
+        // (What the site says is pure is remembered whatever it reads.)
+        let settled = purity == Purity::Declared || unsettled == brrrty_js::functions::unsettled();
         let mut remembered = false;
         if !reordered
             && settled

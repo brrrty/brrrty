@@ -8,7 +8,9 @@
 //   so no other code can have it;
 // - a regex: a `const` that is one written out right there, without a flag that has it remember where
 //   it was, and with which the file only tests texts;
-// - Nunjucks's `SafeString`, or an object it is reached through: what it makes holds the text alone.
+// - Nunjucks's `SafeString`, or an object it is reached through: what it makes holds the text alone;
+// - Luxon's `DateTime`: what it makes never changes, and follows from what it is given, Luxon's settings,
+//   the time zone and the clock (see `isLuxon`).
 //
 // Two things are needed for that. V8 knows what each name around a closure holds now (`[[Scopes]]`),
 // but not how it was declared, nor what else is done with it. The script's text says that, once it is
@@ -330,6 +332,139 @@ function makesSafeStrings(value, uses, declared) {
   return true;
 }
 
+// Luxon's `DateTime`, where a proof relies on it: `{ Settings, settings, members }`, what its settings
+// and the members of its classes were then. Null for a class that isn't Luxon's own.
+const luxons = new Map();
+const LUXON_SETTINGS = ["now", "defaultZone", "defaultLocale", "defaultNumberingSystem", "defaultOutputCalendar", "defaultWeekSettings", "twoDigitCutoffYear", "throwOnInvalid"];
+const LUXON_FILE = /[\\/]node_modules[\\/]luxon[\\/]/;
+
+// What the module `DateTime` is from exports, if that is the site's Luxon.
+function luxonOf(DateTime) {
+  const isIt = (made) => made !== null && typeof made === "object" && !utilTypes.isProxy(made) && made.DateTime === DateTime;
+  for (const [file, loaded] of Object.entries(nodeModule._cache)) if (LUXON_FILE.test(file) && isIt(loaded?.exports)) return loaded.exports;
+  // One that was imported. (Node before 22.12 has no way to ask for it here.)
+  const require = createRequire(path.join(root, "brrrty-resolve.js"));
+  const main = require.resolve("luxon");
+  const dir = main.slice(0, main.search(LUXON_FILE)) + LUXON_FILE.exec(main)[0];
+  const { exports } = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  const made = createRequire(main)(path.join(dir, exports["."].import));
+  return isIt(made) ? made : undefined;
+}
+
+// The members of the class `made`, or null when one isn't from the class's own text.
+function ownMembers(made) {
+  const text = Function.prototype.toString.call(made);
+  const found = [];
+  for (const object of [made, made.prototype]) {
+    for (const key of Reflect.ownKeys(object)) {
+      const d = Object.getOwnPropertyDescriptor(object, key);
+      for (const f of [d.value, d.get, d.set]) {
+        if (typeof f === "function" && f !== made && !text.includes(Function.prototype.toString.call(f))) return null;
+      }
+      found.push([object, key, d]);
+    }
+  }
+  return found;
+}
+
+function sameSetting(a, b) {
+  if (a === b) return true;
+  // (A fixed offset is made anew each time it is asked for.)
+  return a !== null && b !== null && typeof a === "object" && typeof b === "object" && a.type === "fixed" && b.type === "fixed" && a.equals(b);
+}
+
+const sameSettings = ({ Settings, settings }) => LUXON_SETTINGS.every((key, i) => sameSetting(Settings[key], settings[i]));
+
+// A script of the site's that names Luxon's settings may change them in any call.
+const namesSettings = () => [...scriptTexts.values(), ...[...scriptsRead.values()].map((s) => s?.text)].some((text) => typeof text === "string" && /\bSettings\b/.test(text) && text.includes("luxon"));
+
+function readLuxon(DateTime) {
+  const made = luxonOf(DateTime);
+  if (made === undefined) return null;
+  const { Settings } = made;
+  // One that reads another clock.
+  if (!/^\(\)\s*=>\s*Date\.now\(\)$/.test(Function.prototype.toString.call(Settings.now))) return null;
+  const members = [];
+  for (const one of Object.values(made)) {
+    if (typeof one !== "function") continue;
+    const own = ownMembers(one);
+    if (own === null) return null;
+    members.push(...own);
+  }
+  const luxon = { Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
+  return sameSettings(luxon) ? luxon : null;
+}
+
+// Whether `value` is the `DateTime` of the site's Luxon, and all a function does with that outer name is
+// to call its methods and read its formats (`DateTime.DATE_MED`). Its objects can't be changed, and a
+// call that reads the clock shows that it did (`ambient` of main.mjs), so its result isn't remembered.
+function isLuxon(value, uses, declared) {
+  if (typeof value !== "function" || value.name !== "DateTime" || !["const", "import"].includes(declared.kind)) return false;
+  if (!luxons.has(value)) {
+    let luxon = null;
+    try {
+      luxon = readLuxon(value);
+    } catch {
+      // Not as Luxon is.
+    }
+    luxons.set(value, luxon);
+  }
+  const luxon = luxons.get(value);
+  if (luxon === null || !sameSettings(luxon) || namesSettings()) return false;
+  return [...uses].every((use) => {
+    const [, key, call] = /^\.([\w$]+)(\(\))?$/.exec(use) ?? [];
+    const d = key === undefined ? undefined : Object.getOwnPropertyDescriptor(value, key);
+    return d !== undefined && (call === undefined ? d.get !== undefined : typeof d.value === "function");
+  });
+}
+
+// Luxon reads the clock for every text it is given: for what the text leaves out, and for the offset the
+// zone has now, its first guess at the one of that date. A text with the whole date leaves nothing out.
+const WHOLE_DATE = /^\d{4}-\d\d-\d\d/;
+const FROM_TEXT = ["fromISO", "fromSQL"];
+
+// Runs `run`, a call of a proven function that may use Luxon, with that guess made for the same time in
+// every call: only what follows the time now counts as a read of the clock.
+function withWholeDates(run) {
+  const were = [];
+  for (const [DateTime, luxon] of luxons) {
+    if (luxon === null) continue;
+    luxon.fromText ??= FROM_TEXT.filter((key) => Object.getOwnPropertyDescriptor(DateTime, key)?.writable).map((key) => {
+      const real = DateTime[key];
+      const standIn = function (...args) {
+        const read = () => Reflect.apply(real, this, args);
+        return typeof args[0] === "string" && WHOLE_DATE.test(args[0]) ? atFixedTime(read) : read();
+      };
+      return { key, real, standIn };
+    });
+    for (const { key, real, standIn } of luxon.fromText) {
+      if (DateTime[key] !== real) continue;
+      DateTime[key] = standIn;
+      were.push([DateTime, key, real]);
+    }
+  }
+  try {
+    return run();
+  } finally {
+    for (const [DateTime, key, real] of were) DateTime[key] = real;
+  }
+}
+
+// What of a Luxon a proof relies on isn't as it was, if anything. `all`: its classes' members too, which
+// takes too long after every call.
+function luxonChanged(all) {
+  for (const luxon of luxons.values()) {
+    if (luxon === null) continue;
+    if (!sameSettings(luxon)) return "settings";
+    if (!all) continue;
+    for (const [object, key, was] of luxon.members) {
+      const d = Object.getOwnPropertyDescriptor(object, key);
+      if (d === undefined || d.value !== was.value || d.get !== was.get) return "classes";
+    }
+  }
+  return null;
+}
+
 // Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
 // do, where later ones give no value. Found out the first time it matters.
 let uninitializedReadsAsUndefined;
@@ -361,11 +496,16 @@ function readsAsUndefined(ask, own) {
 function helpersAround(fn, names, inside = undefined) {
   return lookAround(fn, new Set(names.keys()), ({ held, declared, script }) => {
     const helpers = [];
+    helpers.usesLuxon = false;
     for (const [name, uses] of names) {
       const how = declared.get(name);
       const value = held.get(name);
       if (inside !== undefined && !encloses(how.holder, inside)) return null;
       if (held.has(name) && makesSafeStrings(value, uses, how)) continue;
+      if (held.has(name) && isLuxon(value, uses, how)) {
+        helpers.usesLuxon = true;
+        continue;
+      }
       if (typeof value === "function") {
         if (how.kind === "function") script.uses ??= usesIn(script.tree);
         const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);

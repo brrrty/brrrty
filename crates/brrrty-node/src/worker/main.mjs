@@ -7498,6 +7498,13 @@ function checkSafeString(labelOf) {
   exportChange = `${labelOf()} replaces Nunjucks's \`SafeString\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
 }
 
+// The same where a proven function uses Luxon.
+function checkLuxon(labelOf, all = false) {
+  if (!luxonCounts || exportChange !== null) return;
+  const what = luxonChanged(all);
+  if (what !== null) exportChange = `${labelOf()} changes Luxon's ${what} while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Change them at the top of the config instead`;
+}
+
 // Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
 // its function.
 function walkIsDue(since, early) {
@@ -7513,6 +7520,7 @@ function walkIsDue(since, early) {
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
   checkSafeString(labelOf);
+  checkLuxon(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -12895,6 +12903,7 @@ async function handle(req) {
       }
       if (strayFilter !== null) return { refused: strayFilter, impure: true };
       checkTimeZone(() => "the site's code");
+      checkLuxon(() => "the site's code", true);
       if (exportChange === null && quickRecords !== null) walkData(false);
       if (exportChange !== null) return { refused: exportChange, impure: true };
       if (quickRecords === null) return { ok: imagesHeld() };
@@ -13302,6 +13311,10 @@ function quickly(run) {
   }
 }
 
+// By function that may read the clock, how many more of its calls through `provenCall` did than didn't.
+const clockReads = new WeakMap();
+const MOST_CLOCK_READS = 8;
+
 // How many calls `provenCall` answered (`BRRRTY_JS_TRACE`).
 let provenCalls = 0;
 // Thrown where a proven function gives a function.
@@ -13344,10 +13357,14 @@ function provenCall(req) {
     args[i] = new (siteSafeString())(args[i]);
     shared = true;
   }
+  const timed = mayReadClock.has(fn);
+  // (The reads of a load are noted elsewhere.)
+  if (timed && (clockPhase !== "calls" || req.feed !== undefined || req.now !== undefined || clockReads.get(fn) > MOST_CLOCK_READS)) return false;
   noteCallWith(req.handle, fn, args, !shared);
   let text;
+  if (timed) baseState.callClock = [];
   try {
-    const given = fn.apply(undefined, args);
+    const given = timed ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
     const keep = (req.safeString ?? "keep") === "keep";
     // (As `runOnce` has it cross.)
     const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
@@ -13361,6 +13378,15 @@ function provenCall(req) {
     }
   } catch {
     return false;
+  } finally {
+    if (timed) {
+      const reads = baseState.callClock.length;
+      baseState.callClock = [];
+      clockReads.set(fn, Math.max(0, (clockReads.get(fn) ?? 0) + (reads > 0 ? 1 : -1)));
+      // It gives the time now. The order check makes such a call again with every time it read, and
+      // `withWholeDates` left some out: made the ordinary way, it reads them all.
+      if (reads > 0) return false;
+    }
   }
   provenCalls++;
   frame(shared ? "r" : "s", req.id, { okText: text }, null);

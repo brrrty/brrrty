@@ -9,6 +9,8 @@
 // - a table: an object of plain values from around it that nothing changes, only to read a member;
 // - a regex from around it that keeps nothing between two uses, only for `R.test(...)`;
 // - Nunjucks's `SafeString`, by whatever name it has around it, only for `new`;
+// - Luxon's `DateTime`, only to call its methods and read its formats. One that gives the time now shows
+//   at the call (see `mayReadClock`);
 // - its own name, only to call itself;
 // - a built-in below, only in the forms listed there.
 // A table, a helper, its own name and a built-in are the same object in every call, so any other use of them (a member of its own
@@ -51,6 +53,9 @@ const DATE_MEMBERS = ["UTC", "parse"];
 // Without a date these give the time it is now.
 const FORMATS_A_DATE = new Set(["format", "formatToParts"]);
 
+// Luxon's own, which give a new object. A `Date` has no such method (`isPatched` sees one it was given).
+const LUXON_SETS = new Set(["setZone", "setLocale"]);
+
 // Functions Brrrty itself put in a built-in's place, which do what the built-in does.
 const ownBuiltIns = new WeakSet();
 const isBuiltIn = (f) => ownBuiltIns.has(f) || isNative(f);
@@ -61,6 +66,8 @@ const isBuiltIn = (f) => ownBuiltIns.has(f) || isNative(f);
 // Then a change of the zone stops the build (see `checkTimeZone` in main.mjs).
 let startTimeZone = process.env.TZ;
 let timeZoneCounts = false;
+// The same for Luxon's settings and classes (see `checkLuxon`).
+let luxonCounts = false;
 
 // The methods a built-in may be handed to by name: `list.map(String)`, `list.filter(Boolean)`.
 const CALLBACK_METHODS = new Set(["map", "filter", "some", "every", "find", "findIndex", "flatMap"]);
@@ -881,7 +888,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     namesDate: decls.some((d) => d.name === "Date"),
     // (`const { format } = new Intl.DateTimeFormat()` gives a function that reads the clock.)
     formatsAnything: members.some((k) => FORMATS_A_DATE.has(tokens[k].v) && !givenDate(k)),
-    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v)),
+    changesDates: !zoneHeld || readsAnyKey || members.some((k) => /^set[A-Z]/.test(tokens[k].v) && !LUXON_SETS.has(tokens[k].v)),
     changesAnything: outer !== undefined && members.some((k) => !harmlessMember(tokens, k, isMade)),
   };
   for (const [what, does] of Object.entries(here)) group[what] ||= does;
@@ -943,6 +950,9 @@ const dateSafe = new WeakSet();
 // The functions of `pureCache` that change nothing in a list or an object they are given either. The
 // proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
 const readsOnly = new WeakSet();
+
+// The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
+const mayReadClock = new WeakSet();
 
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
@@ -1015,9 +1025,22 @@ function isPureFunction(fn, prove = false) {
           known = false;
           break;
         }
+        if (helpers.usesLuxon === true) {
+          // What it makes of a date is in the process's time zone.
+          if (process.env.TZ !== startTimeZone) {
+            known = false;
+            break;
+          }
+          group.usesZone = true;
+          group.usesLuxon = true;
+        }
         for (const helper of helpers) all.add(helper);
       }
       if (known && prove) provenLate.add(fn);
+      if (known && group.usesLuxon) {
+        mayReadClock.add(fn);
+        luxonCounts = true;
+      }
       if (known && keeps.length > 0) {
         // The proof is for plain arguments alone, and those of its own calls: no `Date`, no list.
         watchesKept(fn, keeps);
