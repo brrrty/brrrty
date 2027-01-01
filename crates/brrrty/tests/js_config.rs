@@ -21088,3 +21088,165 @@ fn a_ported_highlighter_reads_a_range_as_npm_does() {
         assert!(html.contains("<br>"), "{range}: {html}");
     }
 }
+
+const HL_NESTED_PRISM: &str =
+    "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs/package.json";
+
+/// Builds a page with a ported config: whether it worked, and what Brrrty said.
+fn builds_ported_highlight(files: &[(&str, &str)]) -> (bool, String) {
+    let mut all = vec![("src/md.md", "```js\na\n```\n")];
+    all.extend_from_slice(files);
+    let (_t, o) = build_rhai_highlight("", &all);
+    (o.status.success(), text(&o))
+}
+
+/// The Prism that counts is the one the plugin loads: a copy nested under it comes before the
+/// site's own, in every file that says what is installed.
+#[test]
+fn a_ported_highlighter_checks_the_prism_nested_under_the_plugin() {
+    let lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "packages": {{
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2" }},
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs": {{ "version": "{nested}" }},
+  "node_modules/prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    // Before npm 7.
+    let old_lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "dependencies": {{
+  "@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2", "requires": {{ "prismjs": "^1.26.0" }},
+    "dependencies": {{ "prismjs": {{ "version": "{nested}" }} }} }},
+  "prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    for (top, nested, builds) in [("1.25.0", "1.30.0", true), ("1.30.0", "1.27.0", false)] {
+        let (new, old) = (lock(top, nested), old_lock(top, nested));
+        let package = |v: &str| format!(r#"{{ "name": "prismjs", "version": "{v}" }}"#);
+        let (top, nested) = (package(top), package(nested));
+        for (from, files) in [
+            ("lockfile", vec![("package-lock.json", new.as_str())]),
+            ("old lockfile", vec![("package-lock.json", old.as_str())]),
+            (
+                "node_modules",
+                vec![
+                    (HL_MANIFEST, r#"{ "version": "3.2.2" }"#),
+                    (PRISM_PACKAGE, top.as_str()),
+                    (HL_NESTED_PRISM, nested.as_str()),
+                ],
+            ),
+        ] {
+            let (built, said) = builds_ported_highlight(&files);
+            assert_eq!(built, builds, "{from}: {said}");
+            assert!(built || said.contains("Prism 1.27.0"), "{from}: {said}");
+        }
+    }
+}
+
+/// With only package.json, the plugin shares the site's Prism when its own range takes it.
+/// Otherwise npm nests the newest one under the plugin.
+#[test]
+fn a_ported_highlighter_shares_the_prism_in_package_json_only_when_it_can() {
+    for (plugin, prism, refused) in [
+        ("3.2.2", "1.25.0", None),
+        ("^3.2.2", "~1.25.0", None),
+        ("3.2.2", "^1.25.0", None),
+        ("3.2.2", "1.27.0", Some("Prism 1.27.0")),
+        ("3.2.2", "~1.27.0", Some("Prism 1.27.0")),
+        ("2.0.3", "1.14.0", None),
+        ("2.0.3", "1.25.0", Some("Prism 1.25.0")),
+    ] {
+        let package = format!(
+            r#"{{ "dependencies": {{ "prismjs": "{prism}", "@11ty/eleventy-plugin-syntaxhighlight": "{plugin}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, refused.is_none(), "{plugin}, {prism}: {said}");
+        assert!(said.contains(refused.unwrap_or("")), "{plugin}: {said}");
+    }
+}
+
+/// Neither plugin 2.0.3 nor 3.2.2 runs with a Prism Brrrty has no grammars of.
+#[test]
+fn a_ported_highlighter_refuses_prism_1_25_in_node_modules() {
+    for plugin in ["2.0.3", "3.2.2"] {
+        let manifest = format!(r#"{{ "version": "{plugin}" }}"#);
+        let (built, said) = builds_ported_highlight(&[
+            (HL_MANIFEST, &manifest),
+            (PRISM_PACKAGE, r#"{ "version": "1.25.0" }"#),
+        ]);
+        assert!(!built && said.contains("Prism 1.25.0"), "{plugin}: {said}");
+    }
+}
+
+/// Prism 1.23.0 nested under the plugin: the page is real 11ty 0.8.3's.
+#[test]
+fn a_ported_highlighter_highlights_with_a_nested_prism_1_23() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let (t, o) = build_rhai_highlight(
+        "",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            (HL_NESTED_PRISM, PRISM_1_23),
+            ("src/md.md", &md),
+        ],
+    );
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// pnpm links the plugin into `node_modules` and puts its Prism beside the plugin's real folder.
+#[cfg(unix)]
+#[test]
+fn a_ported_highlighter_finds_the_prism_pnpm_installs() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let store = "node_modules/.pnpm/plugin@2.0.3/node_modules";
+    let (plugin, prism) = (
+        format!("{store}/@11ty/eleventy-plugin-syntaxhighlight/package.json"),
+        format!("{store}/prismjs/package.json"),
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+        ),
+        (&plugin, r#"{ "version": "2.0.3" }"#),
+        (&prism, PRISM_1_23),
+        ("src/md.md", &md),
+    ]);
+    fs::create_dir_all(t.path().join("node_modules/@11ty")).unwrap();
+    std::os::unix::fs::symlink(
+        t.path().join(&plugin).parent().unwrap(),
+        t.path()
+            .join("node_modules/@11ty/eleventy-plugin-syntaxhighlight"),
+    )
+    .unwrap();
+    let o = run(t.path(), "build", &[]);
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// A 5.x newer than Brrrty knows is taken to be like the newest it has, locked or as a range.
+#[test]
+fn a_ported_highlighter_takes_a_newer_5_x_as_a_range_too() {
+    for (range, builds) in [
+        ("5.1.0", true),
+        ("^5.1.0", true),
+        ("~5.3", true),
+        (">=5.1 <6", true),
+        ("^4.9 || ^5.1", true),
+        ("^6", false),
+        ("^4.9", false),
+        ("next", false),
+    ] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, builds, "{range}: {said}");
+    }
+}
