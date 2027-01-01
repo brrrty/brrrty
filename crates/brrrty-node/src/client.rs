@@ -2644,6 +2644,13 @@ impl Worker {
                     }
                 }
                 // Which of a pagination's pages `this.page` is: a collection has another object there.
+                // Which render a Nunjucks filter's call is in: 11ty gives each render's filter
+                // calls one `this` (see `trackedThis` in the worker).
+                if matches!(&this, This::Nunjucks(n) if n.kind.name() == "filter")
+                    && let Some(unit) = brrrty_js::functions::unit()
+                {
+                    let _ = write!(text, ",\"scope\":{}", unit.id);
+                }
                 if matches!(this, This::Nunjucks(_) | This::Guarded(..))
                     && let Some((_, Some(n))) = brrrty_js::functions::own_page()
                 {

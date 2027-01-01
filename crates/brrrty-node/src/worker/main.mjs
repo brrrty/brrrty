@@ -10262,6 +10262,59 @@ function nunjucksContext(filter, ctx, augmented) {
   return out;
 }
 
+// The names the filter calls of each render added to their `this`, each with the function that did.
+// 11ty's filters of one render share a `this` (Nunjucks's `Context`), so a later call finds them;
+// here each call has its own. Where a call looks for one it hasn't set itself, it is refused: the
+// page would be written with no sign that it was gone. A render is a page's content or a layout.
+// 11ty has more `Context`s than that (an include has its own), so this may refuse where it needn't.
+const addedToThis = new Map();
+// The functions the config registered, each with its `kind` and `name`, to name one of them.
+let registered = [];
+function filterName(fn) {
+  const f = registered.find((f) => f.fn === fn);
+  return f === undefined ? describeFn(fn) : `the filter \`${f.name}\``;
+}
+
+// A filter's `this`, noting what is added to it and refusing a look for what an earlier call added.
+function trackedThis(target, scope, fn) {
+  const initial = new Set(Reflect.ownKeys(target));
+  const lost = (k) => {
+    const by = addedToThis.get(scope)?.get(k);
+    if (by !== undefined && !hasOwn.call(target, k)) {
+      throw refuse(
+        `reads \`this.${String(k)}\`, which ${filterName(by)} set on \`this\` in an earlier call: 11ty gives every filter call of a render the same \`this\`, Brrrty each call its own`,
+      );
+    }
+  };
+  const note = (k) => {
+    if (initial.has(k)) return;
+    let added = addedToThis.get(scope);
+    if (added === undefined) addedToThis.set(scope, (added = new Map()));
+    added.set(k, fn);
+  };
+  return new Proxy(target, {
+    get: (t, k, r) => (lost(k), Reflect.get(t, k, r)),
+    // Not through the proxy, which an assignment asks for the property first: writing isn't a look.
+    set: (t, k, v) => {
+      const done = Reflect.set(t, k, v);
+      if (done) note(k);
+      return done;
+    },
+    has: (t, k) => (lost(k), Reflect.has(t, k)),
+    getOwnPropertyDescriptor: (t, k) => (lost(k), Reflect.getOwnPropertyDescriptor(t, k)),
+    ownKeys: (t) => {
+      for (const k of addedToThis.get(scope)?.keys() ?? []) lost(k);
+      return Reflect.ownKeys(t);
+    },
+    defineProperty: (t, k, d) => {
+      const done = Reflect.defineProperty(t, k, d);
+      if (done) note(k);
+      return done;
+    },
+    deleteProperty: (t, k) => (addedToThis.get(scope)?.delete(k), Reflect.deleteProperty(t, k)),
+  });
+}
+
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
@@ -10370,16 +10423,14 @@ function liquidContext(environments) {
   );
 }
 
-function nunjucksThis(target, sent, set, njk) {
+function nunjucksThis(target, sent, set, njk, scope, fn) {
   const liquid = njk.kind === "liquid";
   const filter = njk.kind === "filter";
   // Where the variables are on `this`, and what a message calls them.
   const key = liquid ? "context" : "ctx";
   const named = liquid ? "this.context.environments" : "this.ctx";
-  const base = guardedThis(
-    liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : nunjucksContext(filter, sent?.vars, target),
-    set,
-  );
+  const context = liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : nunjucksContext(filter, sent?.vars, target);
+  const base = guardedThis(filter ? trackedThis(context, scope, fn) : context, set);
   // An old 11ty's shortcodes don't get the variables.
   if (!liquid && !hasOwn.call(base, "ctx")) return base;
   const withheld = new Map(njk.withheld);
@@ -11492,7 +11543,7 @@ function callFunction(req) {
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(own_this(), req.ctx === undefined ? null : templateVars(req.ctx), set, njk)
+        ? nunjucksThis(own_this(), req.ctx === undefined ? null : templateVars(req.ctx), set, njk, req.scope ?? `page ${S().thisPageName}`, fn)
         : req.guard !== undefined
         ? guardedThis(own_this(), set)
         : own_this();
@@ -12431,6 +12482,7 @@ async function handle(req) {
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
+      if (reply && Array.isArray(reply.functions)) registered = reply.functions;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
