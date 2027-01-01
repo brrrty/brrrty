@@ -257,6 +257,10 @@ impl Renderer<'_> {
                 brrrty_js::functions::used_printable("loops over");
                 Ok(Val::arr(Vec::new()))
             }
+            Val::V(Value::Refused(what)) if what.list().is_some() => {
+                let list = what.list().into_iter().flat_map(|l| l.iter());
+                Ok(Val::arr(list.map(|x| Val::V(x.clone())).collect()))
+            }
             Val::V(Value::Refused(what)) => {
                 brrrty_js::functions::used_refused(what, "loops over");
                 Ok(Val::arr(Vec::new()))

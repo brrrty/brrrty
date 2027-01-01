@@ -484,6 +484,8 @@ impl Holders {
             traps::object_id(o)
         } else if let Value::Array(l) = v {
             Arc::as_ptr(l) as usize
+        } else if let Value::Refused(r) = v {
+            return r.held().any(|x| self.holds_item(x));
         } else {
             return false;
         };

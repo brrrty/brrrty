@@ -447,6 +447,7 @@ function holdsFunction(v, seen = new Set()) {
 // read from the project root. Mirrors `brrrty-core/src/glob.rs`: `*`, `?`, `**` as a whole
 // folder name and literal ASCII text; anything else is refused rather than guessed.
 function compileGlob(glob) {
+  if (/[\x01\x02]/.test(glob)) throw new Error(`the glob \`${glob}\` has a control character`);
   const expanded = expandBraces(glob);
   if (expanded.length > 1 || expanded[0] !== glob) {
     const alts = expanded.map((g) => compileGlob1(glob, g));
@@ -471,7 +472,13 @@ function expandBraces(glob) {
     const body = after.slice(0, close);
     if (body.includes("{")) refuse("has braces inside braces, which Brrrty doesn't support");
     const parts = body.split(",");
-    if (parts.length < 2) refuse("has braces without a comma (a range or a single name), which Brrrty doesn't support");
+    // One name in braces is text to picomatch: `\x01` and `\x02` stand for the braces.
+    if (parts.length < 2 && body !== "" && !body.includes("/") && !body.includes("..")) {
+      out = out.map((o) => `${o}${before}\x01${body}\x02`);
+      rest = after.slice(close + 1);
+      continue;
+    }
+    if (parts.length < 2) refuse("has braces without a comma that Brrrty doesn't support (a range, empty braces or a `/`)");
     if (parts.some((p) => p.includes(".."))) refuse("has a `..` alternative in braces, which Brrrty doesn't support");
     if (out.length * parts.length > 256) refuse("has too many brace alternatives");
     out = out.flatMap((o) => parts.map((p) => o + before + p));
@@ -503,7 +510,9 @@ function compileGlob1(glob, expanded) {
     const chars = [...part];
     for (let i = 0; i < chars.length; ) {
       const c = chars[i++];
-      if (c === "*") tokens.push("*");
+      if (c === "\x01") tokens.push("{");
+      else if (c === "\x02") tokens.push("}");
+      else if (c === "*") tokens.push("*");
       else if (c === "?") tokens.push("?");
       else if (c === "!" && chars[i] === "(") {
         const len = chars.slice(i).indexOf(")");
@@ -2014,6 +2023,12 @@ function configRecorder() {
       if (Array.isArray(v)) {
         lists.set(v, v.slice());
         for (const x of v) todo.push(x);
+        // Its other properties too (`list.want = []`), which come after the indexes.
+        const keys = Object.keys(v);
+        for (let i = keys.length - 1; i >= 0 && !/^(?:0|[1-9]\d*)$/.test(keys[i]); i--) {
+          const d = ownDescriptor(v, keys[i]);
+          if (d && "value" in d) todo.push(d.value);
+        }
       } else if (isPlainObject11ty(v)) {
         // The getters of a stand-in are Brrrty's (an item and its data).
         const standIn = unwrapProxy(v) !== v;

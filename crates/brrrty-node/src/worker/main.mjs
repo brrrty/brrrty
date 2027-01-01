@@ -10495,7 +10495,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
       // don't cross.
       const href = safe === undefined && safeString !== "refuse" ? urlText(result) : undefined;
       const sent = safe === undefined ? undefined : encodeValue(safe, register);
-      const encoded = () => JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none"));
+      const encoded = () => JSON.stringify(encodeValue(result, register, false, safeString === "keep", null, null, safeString === "refuse" ? "all" : "none", fn?.brrrtySending !== undefined));
       text =
         typeof sent === "string"
           ? safeString === "keep"

@@ -13,7 +13,8 @@
 //! (one UTF-16 unit, as picomatch's regular expression has it) and `**` as
 //! a whole folder name (any number of folders). Letters match in any case.
 //! `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives
-//! like `{,**/}` are fine) are expanded to one glob each. `!(a|b)` (literal
+//! like `{,**/}` are fine) are expanded to one glob each; one name in braces (`{a}`) is that
+//! text. `!(a|b)` (literal
 //! ASCII alternatives) is picomatch's extglob negation within a name. Everything else (classes, other extglobs, negation, escapes, absolute
 //! or `..` paths, empty or `.` folder names, non-ASCII letters) is refused
 //! with an error rather than guessed. Each rule was checked against
@@ -57,6 +58,16 @@ const MAX_EXPANSIONS: usize = 256;
 /// Expand `{a,b}` alternatives (not nested, no ranges; empty and `/` alternatives are fine) into
 /// the plain globs picomatch's brace expansion would stand for. Passthrough filters use it too.
 pub(crate) fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
+    braces(glob, false)
+}
+
+/// What stands for `{` and `}` that picomatch reads as text.
+const LITERAL_OPEN: char = '\u{1}';
+const LITERAL_CLOSE: char = '\u{2}';
+
+/// [`expand_braces`]. With `single`, one name in braces (`{eats}`) is allowed and kept as text,
+/// as picomatch has it.
+fn braces(glob: &str, single: bool) -> Result<Vec<String>, String> {
     let refuse = |why: &str| {
         Err(format!(
             "the glob `{glob}` {why}; Brrrty supports `*`, `?`, `**`, literal ASCII text and `{{a,b}}` alternatives in globs, read from the project root"
@@ -74,9 +85,24 @@ pub(crate) fn expand_braces(glob: &str) -> Result<Vec<String>, String> {
             return refuse("has braces inside braces, which Brrrty doesn't support");
         }
         let parts: Vec<&str> = body.split(',').collect();
+        if parts.len() < 2
+            && single
+            && !body.is_empty()
+            && !body.contains('/')
+            && !body.contains("..")
+        {
+            for o in &mut out {
+                o.push_str(before);
+                o.push(LITERAL_OPEN);
+                o.push_str(body);
+                o.push(LITERAL_CLOSE);
+            }
+            rest = &after[close + 1..];
+            continue;
+        }
         if parts.len() < 2 {
             return refuse(
-                "has braces without a comma (a range or a single name), which Brrrty doesn't support",
+                "has braces without a comma that Brrrty doesn't support (a range, empty braces or a `/`)",
             );
         }
         if parts.iter().any(|p| p.contains("..")) {
@@ -102,7 +128,10 @@ fn literal(c: char) -> bool {
 impl Glob {
     /// Compile `glob` as 11ty would use it, or say why Brrrty can't.
     pub fn new(glob: &str) -> Result<Glob, String> {
-        let alternatives = expand_braces(glob)?
+        if glob.contains([LITERAL_OPEN, LITERAL_CLOSE]) {
+            return Err(format!("the glob `{glob}` has a control character"));
+        }
+        let alternatives = braces(glob, true)?
             .iter()
             .map(|g| Self::segments(glob, g))
             .collect::<Result<_, _>>()?;
@@ -168,6 +197,8 @@ impl Glob {
                         tokens.push(Token::Not(alts));
                         i += len + 1;
                     }
+                    LITERAL_OPEN => tokens.push(Token::Lit(u16::from(b'{'))),
+                    LITERAL_CLOSE => tokens.push(Token::Lit(u16::from(b'}'))),
                     c if literal(c) => tokens.push(Token::Lit(c.to_ascii_lowercase() as u16)),
                     c if !c.is_ascii() => {
                         return refuse(
@@ -333,10 +364,26 @@ mod tests {
         assert!(!m("./a/x.md", "{a/b,c}/x.md"));
     }
 
+    /// One name in braces is the braces as written: 11ty 3.1.8
+    /// (https://github.com/brrrty/corpus/actions/runs/53077354783).
+    #[test]
+    fn a_single_name_in_braces_is_literal() {
+        assert!(m("./posts/{eats}/lit.md", "posts/{eats}/*.md"));
+        assert!(!m("./posts/eats/a.md", "posts/{eats}/*.md"));
+        assert!(m("./posts/{EATS}/lit.md", "posts/{eats}/*.md"));
+        assert!(m("./posts/{eats}/lit.md", "posts/{ea*}/*.md"));
+        assert!(!m("./posts/eats/a.md", "posts/{ea*}/*.md"));
+        assert!(m("./posts/x{a}y/m.md", "posts/x{a}y/*.md"));
+        assert!(m("./posts/{a}/f.md", "posts/{a}/{f,g}.md"));
+        assert!(m("./posts/b/{eats}1.md", "posts/{b,zz}/{eats}*.md"));
+        assert!(!m("./posts/b/eats2.md", "posts/{b,zz}/{eats}*.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
-            "./src/posts/{a}.md",
+            "./src/posts/{}.md",
+            "./src/posts/{a/b}.md",
             "./src/posts/{a,..}.md",
             "./src/posts/{a,../b}.md",
             "./src/posts/{a,{b,c}}.md",
