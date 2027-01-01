@@ -367,6 +367,21 @@ mod tests {
         assert!(!ign(&t, &r, "src/gone"));
     }
 
+    /// 11ty globs with `caseSensitiveMatch: false`, ignore lines included: corpus probe run
+    /// 53074846178 (3.1.8; 2.0.1, 1.0.2 and 0.12.1 give the same).
+    #[test]
+    fn lines_match_whatever_the_case() {
+        let (t, mut r) = setup(
+            &["readme.md", "Sub/other.md", "Deep/page.md"],
+            "README.md\nsub\ndeep/Page.MD\n",
+        );
+        assert!(ign(&t, &r, "readme.md"));
+        assert!(ign(&t, &r, "Sub/other.md"));
+        assert!(ign(&t, &r, "Deep/page.md"));
+        r.add_config(Path::new("eleventy.config.js"), &["CHANGELOG.md".into()]);
+        assert!(ign(&t, &r, "changelog.md"));
+    }
+
     #[test]
     fn invalid_lines_warn_and_are_skipped() {
         let t = tempfile::tempdir().unwrap();
