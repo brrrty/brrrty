@@ -523,7 +523,37 @@ impl<'a> Layouts<'a> {
                 "Write it as .liquid, .njk, .md or .html, or make it a file.",
             ));
         }
-        let language = if lower.ends_with(".liquid") {
+        // An extension the config added wins over Brrrty's own engine of that name, as for a
+        // page: eleventy-plugin-webc compiles `.webc` with one, which has the site's components.
+        let language = if self.is_custom(&lower)
+            || [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
+                .iter()
+                .any(|x| lower.ends_with(x))
+        {
+            return match self.js.as_ref().and_then(|js| js.get(&real)) {
+                Some(Ok(JsLayout { id, data, load })) => Ok(Arc::new(LayoutFile {
+                    shown,
+                    real,
+                    kind: Kind::Js(*id),
+                    body: String::new(),
+                    data: data.clone(),
+                    body_line: 0,
+                    layout_line: None,
+                    load: *load,
+                })),
+                Some(Err(p)) => Err(Failure::File(p.clone())),
+                None if self.js.is_some() => Err(file(
+                    codes::LAYOUT_UNSUPPORTED,
+                    "this JavaScript layout is named in a way Brrrty didn't follow before the pages loaded, so it wasn't loaded".to_string(),
+                    "Name it with `layout` in front matter, a data file or a layout's data. This is a gap in Brrrty; please report it.",
+                )),
+                None => Err(file(
+                    codes::LAYOUT_UNSUPPORTED,
+                    "this JavaScript layout doesn't run while JavaScript is off".to_string(),
+                    JS_OFF_HELP,
+                )),
+            };
+        } else if lower.ends_with(".liquid") {
             Language::Template(Some(Lang::Liquid))
         } else if lower.ends_with(".njk") {
             Language::Template(Some(Lang::Nunjucks))
@@ -553,34 +583,6 @@ impl<'a> Layouts<'a> {
                     ));
                 }
             }
-        } else if [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
-            .iter()
-            .any(|x| lower.ends_with(x))
-            || self.is_custom(&lower)
-        {
-            return match self.js.as_ref().and_then(|js| js.get(&real)) {
-                Some(Ok(JsLayout { id, data, load })) => Ok(Arc::new(LayoutFile {
-                    shown,
-                    real,
-                    kind: Kind::Js(*id),
-                    body: String::new(),
-                    data: data.clone(),
-                    body_line: 0,
-                    layout_line: None,
-                    load: *load,
-                })),
-                Some(Err(p)) => Err(Failure::File(p.clone())),
-                None if self.js.is_some() => Err(file(
-                    codes::LAYOUT_UNSUPPORTED,
-                    "this JavaScript layout is named in a way Brrrty didn't follow before the pages loaded, so it wasn't loaded".to_string(),
-                    "Name it with `layout` in front matter, a data file or a layout's data. This is a gap in Brrrty; please report it.",
-                )),
-                None => Err(file(
-                    codes::LAYOUT_UNSUPPORTED,
-                    "this JavaScript layout doesn't run while JavaScript is off".to_string(),
-                    JS_OFF_HELP,
-                )),
-            };
         } else {
             return Err(file(
                 codes::LAYOUT_INVALID,
