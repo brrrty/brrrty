@@ -1672,6 +1672,8 @@ function configRecorder() {
         // Bundle 3's plugin body adds `getBundle` again, over its own lists.
         if (!v1) getBundleOf = 3;
         for (const b of ["css", "js", "html"]) methods.addBundle(b, { hoist: list.includes(b), outputFileExtension: b, shortcodeName: b, toFileDirectory: "bundle", transforms, v1 });
+        // The plugin body adds its two after the bundles'.
+        for (const n of ["getBundle", "getBundleFileUrl"]) onThis(n);
         return;
       } else if (plain && !filtersWithOptions && (pkg.native !== "rss" || proxy.pathPrefix === "/")) {
         (values.nativePackages ||= []).push({ name: pkg.native, kind: pkg.kind, version: pkg.version, prism: pkg.prism, eleventy: pkg.eleventy, options: given ?? {} });
@@ -2941,6 +2943,9 @@ function configRecorder() {
   methods.addBundle = (name, o) => {
     name = String(name);
     const v1 = o?.v1 === true;
+    // Where 11ty's `javascriptFunctions` gets the name's paired shortcode: bundle 3 adds it only
+    // at a name's first call.
+    if (v1 || !bundle3.has(name)) onThis(name);
     if (v1) {
       // The native 1.x plugin body: its own lists and `getBundle`.
       bundle1.set(name, bundleOptionsRead(name, { ...o, transforms: undefined }));
@@ -2952,6 +2957,9 @@ function configRecorder() {
     if (!(values.bundles ||= []).includes(name)) values.bundles.push(name);
     resolveBundles();
   };
+  // A function the bundle plugin puts on a JavaScript template's `this`, in its place among the
+  // config's own.
+  const onThis = (name) => functions.push({ kind: "bundleThis", name });
   const resolveBundles = () => {
     for (const name of values.bundles || []) {
       const three = bundle3.get(name);

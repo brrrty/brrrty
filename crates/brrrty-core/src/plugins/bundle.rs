@@ -620,6 +620,25 @@ impl Drop for AddingTo {
     }
 }
 
+/// `Ok` when `url` is the page being rendered: pages render in parallel, so code for another one
+/// could arrive after it is written. `what` is the call, for the refusal.
+fn on_current_page(what: &str, url: &str) -> Result<(), String> {
+    let current = ADDING
+        .with(|a| a.borrow().clone())
+        .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
+    if matches!(&current, Some(Value::String(c)) if **c == *url) {
+        return Ok(());
+    }
+    let during = if let Some(Value::String(c)) = &current {
+        format!("while it renders `{c}`")
+    } else {
+        "outside any page's render".to_string()
+    };
+    Err(format!(
+        "calls `{what}` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
+    ))
+}
+
 impl Bundles {
     pub fn new(bundles: &[JsBundle]) -> Arc<Bundles> {
         Arc::new(Bundles {
@@ -888,6 +907,16 @@ impl Bundles {
         Ok(())
     }
 
+    /// [`add_from_js`](Self::add_from_js) for a `.11ty.js` template's `this.css` and the like.
+    /// Only for the page being rendered, as [`add_to_page`](Self::add_to_page): 11ty's `this.page`
+    /// on a paginated template stays the first page's, which may be written by now.
+    pub fn add_from_this(&self, name: &str, args: &[Value]) -> Result<(), String> {
+        if let Some(Value::String(url)) = args.get(2) {
+            on_current_page(&format!("this.{name}"), url)?;
+        }
+        self.add_from_js(name, args)
+    }
+
     /// `getBundleManagers()[name].addToPage(url, code, bucket)` called from the site's
     /// JavaScript, or for a template's `bundle` export; the worker has already made `codes` and `buckets` lists, as 11ty's
     /// `CodeManager` does. Only for the page being rendered: pages render in parallel, so code
@@ -905,19 +934,7 @@ impl Bundles {
         let Some(lists) = self.open(name, Source::Manager) else {
             return Ok(());
         };
-        let current = ADDING
-            .with(|a| a.borrow().clone())
-            .or_else(|| brrrty_js::functions::own_page().map(|(page, _)| page.get("url")));
-        if !matches!(&current, Some(Value::String(c)) if c == url) {
-            let during = if let Some(Value::String(c)) = &current {
-                format!("while it renders `{c}`")
-            } else {
-                "outside any page's render".to_string()
-            };
-            return Err(format!(
-                "calls `getBundleManagers().{name}.addToPage()` for `{url}` {during}: Brrrty renders pages in parallel, so it can only add to the bundle of the page being rendered"
-            ));
-        }
+        on_current_page(&format!("getBundleManagers().{name}.addToPage()"), url)?;
         let texts = |list: &[Value]| list.iter().map(Value::to_js_string).collect::<Vec<_>>();
         lists.add_all(url, texts(buckets), &texts(codes));
         Ok(())

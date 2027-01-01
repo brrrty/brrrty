@@ -62,6 +62,8 @@ pub(crate) struct JsSession<'a> {
     /// The JS config's filters among those names, with their handles in
     /// Node: Node runs them itself.
     pub node_filters: Vec<(String, u32)>,
+    /// The names the bundle plugin has there: Node makes its own functions for them.
+    pub bundle_this: Vec<String>,
     /// 11ty's own filters Node runs itself, so they never ask Brrrty.
     pub twins: brrrty_js::runtime::Twins,
     /// Set when the runtime asks for the build to be run again (see
@@ -104,6 +106,7 @@ impl<'a> JsSession<'a> {
             check_ports: false,
             filters: None,
             node_filters: Vec::new(),
+            bundle_this: Vec::new(),
             twins: Default::default(),
             again: Arc::default(),
         }
@@ -133,7 +136,12 @@ impl<'a> JsSession<'a> {
                     JsResult::Ok(()) => {
                         if let Some((names, f)) = &self.filters {
                             rt.set_filters(f.clone());
-                            match rt.template_setup(names, &self.node_filters, &self.twins) {
+                            match rt.template_setup(
+                                names,
+                                &self.node_filters,
+                                &self.bundle_this,
+                                &self.twins,
+                            ) {
                                 JsResult::Ok(()) => {}
                                 JsResult::Failed(f) => {
                                     self.stopped(&f, None);
@@ -3093,7 +3101,13 @@ mod tests {
         fn set_filters(&mut self, _: Filters) {
             unreachable!()
         }
-        fn template_setup(&mut self, _: &[String], _: &[(String, u32)], _: &Twins) -> JsResult<()> {
+        fn template_setup(
+            &mut self,
+            _: &[String],
+            _: &[(String, u32)],
+            _: &[String],
+            _: &Twins,
+        ) -> JsResult<()> {
             unreachable!()
         }
         fn markdown_setup(&mut self, _: FnHandle) -> JsResult<()> {

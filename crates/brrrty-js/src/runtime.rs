@@ -803,6 +803,7 @@ pub trait JsRuntime: Send {
         &mut self,
         filters: &[String],
         node: &[(String, u32)],
+        bundles: &[String],
         twins: &Twins,
     ) -> JsResult<()>;
     /// Set up the config's markdown library (`library` renders with it) as 11ty does when it reads

@@ -45,7 +45,7 @@ fn verify(node: &NodeInfo, again: &str) -> JsResult<()> {
     fs::write(t.path().join("marker"), "0").unwrap();
     let mut w = Worker::start(node, t.path(), RunMode::Build).expect("starts");
     ok(w.set_argument(&Value::from_json(&serde_json::json!({}))));
-    ok(w.template_setup(&[], &[], &Default::default()));
+    ok(w.template_setup(&[], &[], &[], &Default::default()));
     let page = ok(w.load_template(&t.path().join("p.11ty.js"), false));
     ok(w.begin_calls());
     let _unit = brrrty_js::functions::UnitGuard::enter("content p".to_string());

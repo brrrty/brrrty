@@ -841,7 +841,7 @@ fn js_this_functions(
     registered
         .iter()
         .filter(|(_, f)| match f {
-            JsThis::Node(_) => true,
+            JsThis::Node(_) | JsThis::Bundle => true,
             JsThis::Highlight => highlight.is_some_and(|p| p.has_js_function()),
         })
         .cloned()
@@ -887,6 +887,17 @@ fn js_filters(
     let managers = bundles.clone();
     if let Some(b) = bundles {
         for name in b.names() {
+            let (own, own_name) = (b.clone(), name.clone());
+            table.insert(
+                format!("bundleThis:{name}"),
+                Arc::new(move |input, args| {
+                    let all: Vec<Value> = std::iter::once(input.clone())
+                        .chain(args.iter().cloned())
+                        .collect();
+                    own.add_from_this(&own_name, &all)
+                        .map(|()| Value::String("".into()))
+                }),
+            );
             let (b, n) = (b.clone(), name.clone());
             table.insert(
                 format!("bundle:{name}"),
@@ -5240,7 +5251,7 @@ fn build_once(
     let i18n_names: Vec<String> = i18n_own.iter().map(|(n, _)| n.clone()).collect();
     // The plugins' own functions that no later registration replaced: Brrrty runs them.
     let native_this = js_this.iter().filter_map(|(name, f)| match f {
-        crate::options::JsThis::Node(_) => None,
+        crate::options::JsThis::Node(_) | crate::options::JsThis::Bundle => None,
         crate::options::JsThis::Highlight => highlight
             .as_ref()
             .map(|p| (name.clone(), highlight_js_function(p))),
@@ -5282,8 +5293,13 @@ fn build_once(
         })
         .filter_map(|(name, f)| match f {
             crate::options::JsThis::Node(handle) => Some((name.clone(), *handle)),
-            crate::options::JsThis::Highlight => None,
+            crate::options::JsThis::Highlight | crate::options::JsThis::Bundle => None,
         })
+        .collect();
+    js.bundle_this = js_this
+        .iter()
+        .filter(|(_, f)| **f == crate::options::JsThis::Bundle)
+        .map(|(name, _)| name.clone())
         .collect();
     // 11ty's own `url`, `slug` and `slugify` run in Node unless the table has another filter of
     // that name (a config's, a plugin's, the i18n plugin's).
