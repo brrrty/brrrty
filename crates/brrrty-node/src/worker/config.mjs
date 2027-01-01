@@ -324,13 +324,14 @@ let eleventyExports;
 function eleventyPackageExports() {
   if (!eleventyExports) {
     if (!eleventyLoaded()) return NO_EXPORTS;
-    eleventyExports = { render: new Set(), i18n: new Set() };
+    eleventyExports = { render: new Set(), i18n: new Set(), serverless: new Set() };
     try {
       const m = requireHere("@11ty/eleventy");
       for (const k of ["EleventyRenderPlugin", "RenderPlugin"]) {
         if (m && typeof m[k] === "function") eleventyExports.render.add(m[k]);
       }
       if (m && typeof m.EleventyI18nPlugin === "function") eleventyExports.i18n.add(m.EleventyI18nPlugin);
+      if (m && typeof m.EleventyServerlessBundlerPlugin === "function") eleventyExports.serverless.add(m.EleventyServerlessBundlerPlugin);
     } catch {}
   }
   return eleventyExports;
@@ -370,6 +371,11 @@ function nativePlugin(fn) {
   if (fn.name === "eleventyI18nPlugin" && fn.eleventyPackage === "@11ty/eleventy/i18n-plugin" && src.includes("__locale_page_resolved")) return "i18n";
   return null;
 }
+
+// The handlers of 11ty 1.x and 2.x's `EleventyServerlessBundlerPlugin` that only write into its
+// `functionsDir`, and redirects into `netlify.toml`, never into the output folder. Brrrty doesn't
+// run them (its `before`, `after` and `directories` handlers run as any others do).
+const SERVERLESS_SKIPPED = new Set(["eleventy.env", "eleventy.globalDataFiles", "eleventy.dataFiles", "eleventy.serverlessUrlMap"]);
 
 // eleventy-plugin-og-image 4, told by its body: its `eleventy.before` handler makes the folder its
 // shortcode writes images to (earlier versions make it in the shortcode).
@@ -1548,9 +1554,18 @@ function configRecorder() {
       return false;
     }
   };
+  // The options of the serverless plugin while it runs, else null.
+  let serverless = null;
   const runPluginCode = (fn, options) => {
     const was = surveySafe;
+    const wasServerless = serverless;
     surveySafe = onlyLoads(fn);
+    serverless = eleventyPackageExports().serverless.has(fn) ? { ...options } : null;
+    if (serverless && process.env.ELEVENTY_SOURCE === "cli" && !REPLAY_ROLE) {
+      // The plugin's default is to write them; one set to nothing writes none.
+      const redirects = serverless.copyEnabled !== false && (!("redirects" in serverless) || serverless.redirects) ? " or its redirects in `netlify.toml`" : "";
+      process.stderr.write(`warning: 11ty's serverless plugin (\`${serverless.name}\`): Brrrty builds the pages but doesn't write all of the function bundle${redirects}. Build with 11ty to deploy the function.\n`);
+    }
     try {
       // Its `on` calls are all made before it returns.
       const result = runImagePlugin(fn, () => fn(proxy, options), functions, { config: proxy, logger, loggerWas, directories });
@@ -1558,6 +1573,7 @@ function configRecorder() {
       return result;
     } finally {
       surveySafe = was;
+      serverless = wasServerless;
     }
   };
   methods.addPlugin = (plugin, options = {}) => {
@@ -3163,6 +3179,9 @@ function configRecorder() {
       // Brrrty makes the maps only for a config that has a handler, which it is told with the rest.
       if (sent) throw new Error("an `eleventy.contentMap` handler added after the config has loaded is not supported by Brrrty yet: add it in the config function or a plugin");
       contentMapHandlers.push(fn);
+    } else if (serverless && SERVERLESS_SKIPPED.has(event)) {
+      // A `redirects` function is the site's own code, which may write anything.
+      if (event === "eleventy.serverlessUrlMap" && typeof serverless.redirects === "function" && serverless.copyEnabled !== false) notedAt(`on(${event})`);
     } else if (!NEVER_IN_A_BUILD.has(event)) {
       notedAt(`on(${String(event)})`);
     }
