@@ -20,6 +20,7 @@
 //                   worker sent before under that number, in a frame of its own)
 //   named list     {"$x": "<what it is>", "$list": [item, ...], "$own": [[key, value], ...], "$in": [name, ...]}  (in a collection's result: an array with other properties; `$in` is what arrays inherit)
 //   refused        {"$x": "<what it is>"}
+//   stand-in       {"$x": "<what it is>", "$w": <0, or 1 for an object, 2 for an array>}  (a part of the data Brrrty has as one that can't cross, handed back: that part again, refused where it is read)
 //   plain data     {"$j": <the value as JSON>}  (a data file's whole value only: see `plainText`)
 //   kept Buffer    {"$x": "<what it is>", "$k": <handle>}  (in a JavaScript template's own `data`: refused in Brrrty, and handed back to JavaScript as {"$f": <handle>}, the Buffer itself)
 // Strings, booleans, null, finite numbers and arrays are themselves.
@@ -85,8 +86,10 @@ function describeObject(value) {
     name = undefined;
   }
   if (!name) {
-    return "an object that isn't a plain object";
+    return Array.isArray(value) ? "an array that isn't a plain array" : "an object that isn't a plain object";
   }
+  // (`Array.isArray` sees an instance of a class that extends Array as one.)
+  if (Array.isArray(value)) return `an array of the class ${name}`;
   return `${article(name)} ${name} object`;
 }
 
@@ -233,6 +236,16 @@ const forgotten = new WeakSet();
 const trapGetters = new WeakSet();
 // The values `trapOnUse` put under such a key: a copy of the object holds the value itself.
 const useTraps = new WeakSet();
+// The lists with an element that is a trap.
+const trappedLists = new WeakSet();
+// Of those two, the ones for a part of the data that can't cross: how that part crosses back.
+const withheldParts = new WeakMap();
+// Whether `v` is what a function is handed for such a part, which nothing may look inside.
+let anyStandIn = false;
+const isStandIn = (v) => anyStandIn && v !== null && typeof v === "object" && withheldParts.has(unwrapHook(v));
+const withheldPart = (held) => ({ ...withheldParts.get(held) });
+// `what` it is, and the kind of object that stands for it: none for a key that refuses to be read.
+const withhold = (held, what, kind) => withheldParts.set(held, { $x: what, $w: kind });
 // The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
 // value it gave, and no longer shows that reading it ran code.
 const getterKeys = new Set();
@@ -552,6 +565,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     if (v === null) return null;
     // The worker's own view of data it handed a function is the data.
     v = unwrapHook(v);
+    if (withheldParts.has(v)) return withheldPart(v);
     // A proxy can answer reads its own properties don't hold.
     if (utilTypes.isProxy(v)) {
       encodedLive = true;
@@ -639,9 +653,15 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       stack.push(v);
       stackPaths.push(path.slice());
       const out = [];
+      const trapped = trappedLists.has(v);
       for (let i = 0; i < v.length; i++) {
         if (!Object.prototype.hasOwnProperty.call(v, i)) {
           out.push({ $hole: 1 });
+          continue;
+        }
+        const get = trapped ? ownDescriptor(v, i).get : undefined;
+        if (get !== undefined && withheldParts.has(get)) {
+          out.push(withheldPart(get));
           continue;
         }
         path.push(i);
@@ -680,6 +700,8 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
           const desc = ownDescriptor(v, key);
           if (desc && TRAP_KEYS.has(key) && (trapGetters.has(desc.get) || useTraps.has(desc.value))) {
             item = { $u: 1 };
+          } else if (desc && desc.get && withheldParts.has(desc.get)) {
+            item = withheldPart(desc.get);
           } else if (desc && desc.get) {
             getterKeys.add(key);
             encodedLive = true;

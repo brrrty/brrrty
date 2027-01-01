@@ -10,7 +10,7 @@
 const UNDEFINED_VALUE = "__11TY_UNDEFINED__";
 
 function isPlainObject11ty(value) {
-  if (value === null || typeof value !== "object") return false;
+  if (value === null || typeof value !== "object" || isStandIn(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return !proto || proto === Object.prototype;
 }
@@ -146,6 +146,7 @@ class ComputedDataProxy {
   }
 
   _getProxyData(data, keyRef, parentKey = "") {
+    if (isStandIn(data)) return data;
     if (isPlainObject11ty(data)) {
       return this._getProxyForObject(data, keyRef, parentKey);
     } else if (Array.isArray(data)) {
