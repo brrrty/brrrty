@@ -383,6 +383,31 @@ pub fn liquidjs_keeps_rejections(root: &std::path::Path) -> bool {
     installed_for_eleventy(root, "liquidjs").is_some_and(|v| ([9, 42, 0]..[10, 9, 1]).contains(&v))
 }
 
+/// What LiquidJS's `*_exp` filters take as true, which changed twice (`dist/liquid.node.*` of
+/// each published version; output probed on 10.12.0, 10.20.3, 10.21.0, 10.31.0, 10.31.1 and
+/// 10.31.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExpTruthiness {
+    /// Before 10.21.0: what JavaScript takes as true.
+    JavaScript,
+    /// From 10.21.0 to 10.31.0: `where_exp` and `reject_exp` want exactly `true` or `false`,
+    /// the `find`-like ones take what JavaScript does.
+    #[default]
+    Boolean,
+    /// From 10.31.1: what `if` takes as true, `jsTruthy` included.
+    Liquid,
+}
+
+/// The [`ExpTruthiness`] of the `liquidjs` a build of `root` renders with, found as
+/// [`nunjucks_escapes_backslash`] finds `nunjucks`, and taken as current likewise.
+pub fn liquidjs_exp_truthiness(root: &std::path::Path) -> ExpTruthiness {
+    match installed_for_eleventy(root, "liquidjs") {
+        Some(v) if v < [10, 21, 0] => ExpTruthiness::JavaScript,
+        Some(v) if v < [10, 31, 1] => ExpTruthiness::Boolean,
+        _ => ExpTruthiness::Liquid,
+    }
+}
+
 /// The version of `package` that 11ty's own `require` finds, without any prerelease part.
 fn installed_for_eleventy(root: &std::path::Path, package: &str) -> Option<[u64; 3]> {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());

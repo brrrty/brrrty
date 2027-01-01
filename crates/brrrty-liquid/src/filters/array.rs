@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use brrrty_js::{Value, traps};
+use brrrty_js::{ExpTruthiness, Value, traps};
 use indexmap::IndexMap;
 
 use super::{
@@ -86,7 +86,7 @@ fn each_exp(
     items: &[Value],
     item_name: &Value,
     exp: &FilteredValue,
-    mut visit: impl FnMut(usize, &Value, Val) -> bool,
+    mut visit: impl FnMut(&Renderer<'_>, usize, &Value, Val) -> bool,
 ) -> R<()> {
     let name = js_string(r, item_name);
     for (i, item) in items.iter().enumerate() {
@@ -95,7 +95,7 @@ fn each_exp(
         r.ctx.scopes.push(scope);
         let result = r.eval_filtered(exp);
         r.ctx.scopes.pop();
-        if !visit(i, item, result?) {
+        if !visit(r, i, item, result?) {
             break;
         }
     }
@@ -613,15 +613,24 @@ pub(super) fn find(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
 
 // ---- the expression filters --------------------------------------------------------------
 
-/// `filter_exp`: items for which the expression is exactly `include`.
+/// Whether `filter_exp` keeps an item whose expression gave `value`.
+fn exp_keeps(r: &Renderer<'_>, value: &Val, include: bool) -> bool {
+    match r.engine.exp_truthiness {
+        ExpTruthiness::JavaScript => value.js_truthy() == include,
+        ExpTruthiness::Boolean => matches!(value, Val::V(Value::Bool(b)) if *b == include),
+        ExpTruthiness::Liquid => r.truthy(value) == include,
+    }
+}
+
+/// `filter_exp`: the items the expression keeps.
 fn filter_exp(r: &mut Renderer<'_>, v: &Val, a: &[Val], include: bool) -> Out {
     let a = Args(a);
     let exp = parse_exp(r, &a.value(1))?;
     let items = to_array(&v.to_value());
     r.check_bytes(items.len().saturating_mul(std::mem::size_of::<Value>()))?;
     let mut out = Vec::new();
-    each_exp(r, &items, &a.value(0), &exp, |_, item, value| {
-        if matches!(value, Val::V(Value::Bool(b)) if b == include) {
+    each_exp(r, &items, &a.value(0), &exp, |r, _, item, value| {
+        if exp_keeps(r, &value, include) {
             out.push(item.clone());
         }
         true
@@ -637,14 +646,18 @@ pub(super) fn reject_exp(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     filter_exp(r, v, a, false)
 }
 
-/// `search_exp`: the first item whose expression is JavaScript-truthy.
+/// `search_exp`: the first item whose expression is true.
 fn search_exp(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> R<Option<(usize, Value)>> {
     let a = Args(a);
     let exp = parse_exp(r, &a.value(1))?;
     let items = to_array(&v.to_value());
     let mut found = None;
-    each_exp(r, &items, &a.value(0), &exp, |i, item, value| {
-        if value.js_truthy() {
+    each_exp(r, &items, &a.value(0), &exp, |r, i, item, value| {
+        let truthy = match r.engine.exp_truthiness {
+            ExpTruthiness::Liquid => r.truthy(&value),
+            ExpTruthiness::JavaScript | ExpTruthiness::Boolean => value.js_truthy(),
+        };
+        if truthy {
             found = Some((i, item.clone()));
             return false;
         }
@@ -711,7 +724,7 @@ pub(super) fn group_by_exp(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let items = ops::to_enumerable(v);
     r.check_bytes(items.len().saturating_mul(std::mem::size_of::<Value>()))?;
     let mut groups = Groups(Vec::new());
-    each_exp(r, &items, &a.value(0), &exp, |_, item, key| {
+    each_exp(r, &items, &a.value(0), &exp, |_, _, item, key| {
         groups.add(key.to_value(), item.clone());
         true
     })?;
