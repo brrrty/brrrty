@@ -14068,6 +14068,80 @@ fn js_collection_map_of_pages_by_url_reduced_without_a_start() {
     }
 }
 
+/// What that callback sets on the first page is on it for everything that reads the page another
+/// way, and the map can't be listed by paginating it (brrrty#1696). Real 11ty 3.1.8 (corpus probes
+/// `r1736-pag`, `r1736-later`, `r1736-through`) writes 15 pages of names, counts `3,0,0,0` and shows
+/// `/c/` on the first page; Brrrty gives the same or refuses.
+#[test]
+fn js_collection_map_of_pages_by_url_is_on_the_first_page() {
+    if !has_node() {
+        return;
+    }
+    let config = |more: &str| {
+        format!(
+            "module.exports = (c) => {{\n  c.addCollection('byUrl', (api) =>\n    api.getAll().reduce((map, page) => {{ map[page.url] = page; return map; }}));\n{more}\n  return {{ dir: {{ input: 'src' }} }};\n}};\n"
+        )
+    };
+    let counts = |list: &str| {
+        config(&format!(
+            "  c.addCollection('later', (api) => api.{list}.map((p) => Object.keys(p).filter((k) => k[0] === '/').length).join());"
+        ))
+    };
+    let out = |front: &str, text: &str| {
+        format!("---\ndate: 2024-01-01\npermalink: /o.txt\n{front}---\n{text}")
+    };
+    let paged = |more: &str| {
+        format!(
+            "---\ndate: 2024-01-01\npagination:\n  data: collections.byUrl\n  size: 1\n{more}permalink: \"/o{{{{ pagination.pageNumber }}}}.txt\"\n---\n{{{{ pagination.items.length }}}}"
+        )
+    };
+    let later = "{{ collections.later }}";
+    let through = "{% for p in collections.all %}{{ p.url }}:{{ p[\"/c/\"].url }};{% endfor %}";
+    // (config, page, what the page has where it is written).
+    let cases = [
+        (config(""), paged(""), None),
+        (config(""), paged("  resolve: values\n"), None),
+        (counts("getAll()"), out("", later), Some("3,0,0,0")),
+        (counts("getAllSorted()"), out("", later), None),
+        (config(""), out("", through), None),
+    ];
+    for (config, page, expected) in &cases {
+        for js in [false, true] {
+            let mut files = vec![
+                ("eleventy.config.js", config.as_str()),
+                ("src/a.md", "---\ntitle: A\ndate: 2024-01-01\n---\na\n"),
+                ("src/c.md", "---\ntitle: C\ndate: 2024-01-02\n---\nc\n"),
+                ("src/z.md", "---\ntitle: Z\ndate: 2024-01-03\n---\nz\n"),
+                ("src/o.njk", page.as_str()),
+            ];
+            if js {
+                files.push((
+                    "src/x.11ty.js",
+                    "module.exports = { data: { date: '2024-01-04', permalink: '/x.txt' }, render: () => 'x' };\n",
+                ));
+            }
+            let (t, o) = build_with(&files, &[]);
+            let said = text(&o);
+            let site = t.path().join("_site");
+            println!(
+                "{js} {page}\n=> {:?}\n{said}",
+                fs::read_to_string(site.join("o.txt"))
+            );
+            if let (Some(expected), false) = (expected, js) {
+                assert!(o.status.success(), "{page}: {said}");
+                let got = fs::read_to_string(site.join("o.txt")).unwrap();
+                assert_eq!(got.trim(), *expected);
+                continue;
+            }
+            assert!(!o.status.success(), "{js} {page}: {said}");
+            assert!(said.contains("byUrl"), "{js} {page}: {said}");
+            for name in ["o.txt", "o0.txt", "o1.txt"] {
+                assert!(!site.join(name).exists(), "{js} {page}: {said}");
+            }
+        }
+    }
+}
+
 /// A property a callback sets on its items (`p.year`) is on the live page everywhere it is held.
 /// The expected output is real 11ty 3.1.8's (corpus probe `1165-own`).
 #[test]
