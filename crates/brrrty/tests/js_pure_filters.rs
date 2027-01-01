@@ -1018,3 +1018,23 @@ fn a_luxon_date_filter_with_a_method_of_the_sites_runs_once_per_call() {
     let all: String = (1..=30).map(|n| format!("{n};")).collect();
     assert_eq!(html, all);
 }
+
+/// A call that read the clock is made again by the order check, with the times it read then. Where it
+/// waits for another call of its page, that goes the ordinary way, and has to read as many.
+#[test]
+fn a_luxon_date_filter_that_reads_the_clock_passes_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"eleventyConfig.addFilter("since", (date) => `${DateTime.fromISO(date).ts} ${DateTime.now().ts}`);
+  eleventyConfig.addAsyncFilter("slow", async (s) => { await new Promise((r) => setTimeout(r, 2)); return s + "!"; });"#;
+    let body = "{{ \"x{i}\" | slow }} {{ \"1970-01-01T00:00:01Z\" | since }}";
+    let t = luxon_site("", more, &many_pages(300, body));
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    // (It would build again, one page after another.)
+    assert!(!out.contains("the replay check found"), "{out}");
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert!(page.starts_with("x7! 1000 1"), "{page}");
+}
