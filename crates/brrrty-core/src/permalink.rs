@@ -804,7 +804,8 @@ impl Locator<'_> {
 
 /// `"/"` plus 11ty's `toOutputPath()`: the permalink as written, with
 /// `index.html` after a final `/` and Node's path normalization, so `/a/`
-/// gives `//a/index.html` (probed). A default permalink is the output path.
+/// gives `//a/index.html` (probed). A default permalink is the output path. `subdir`, a
+/// generated page's number, goes before the file name, as in the output path.
 fn link(rendered: Option<&Value>, permalink: &Permalink, subdir: Option<usize>) -> Option<String> {
     let Permalink::Write { output_rel, .. } = permalink else {
         return None;
