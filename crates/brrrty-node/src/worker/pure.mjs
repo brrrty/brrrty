@@ -1368,14 +1368,51 @@ function keepsNothing(fn) {
   }
 }
 
+// The list methods whose result no function they are given ever holds: `filter` and `slice` make a
+// new list, and `sort`'s function gets only what is in the list.
+const CHAINED_ON_A_LIST = new Set(["filter", "slice", "sort", "reverse"]);
+
+// `tokens` without the `.filter(…)`, `.sort(…)` and the like called on what a call or a `[…]` gave,
+// and what was left out. Null where one of those calls is the site's.
+function withoutListChain(tokens) {
+  const kept = [];
+  const dropped = [];
+  for (let k = 0; k < tokens.length; k++) {
+    const method = tokens[k + 1]?.v;
+    const before = kept.at(-1);
+    if (tokens[k].v !== "." || tokens[k].t !== "p" || !CHAINED_ON_A_LIST.has(method) || tokens[k + 2]?.v !== "(" || !(before?.v === ")" || before?.v === "]")) {
+      kept.push(tokens[k]);
+      continue;
+    }
+    if (isPatched(method)) return null;
+    let depth = 0;
+    let end = k + 2;
+    for (; end < tokens.length; end++) {
+      if (isOpen(tokens[end])) depth++;
+      else if (isClose(tokens[end]) && --depth === 0) break;
+    }
+    if (depth !== 0) return null;
+    dropped.push(...tokens.slice(k + 3, end));
+    k = end;
+  }
+  return { kept, dropped };
+}
+
 // Whether all a collection callback does is ask for a list, which 11ty makes for it, and return it:
 //   (api) => api.getFilteredByGlob("posts/*.md")
-// or the same in a block, by way of one name, or with its pages put in a new list (`[...LIST]`). Then
-// nothing of the site's holds the list.
+// or the same in a block, by way of one name, or with its pages put in a new list (`[...LIST]`),
+// each maybe filtered and sorted (`LIST.filter(…).sort(…)`). Then nothing of the site's holds the
+// list.
 function givesNewList(fn) {
   if (typeof fn !== "function") return false;
-  const tokens = pureTokens(Function.prototype.toString.call(fn));
-  if (tokens === null) return false;
+  const all = pureTokens(Function.prototype.toString.call(fn));
+  if (all === null) return false;
+  const chain = withoutListChain(all);
+  if (chain === null) return false;
+  const { kept: tokens, dropped } = chain;
+  // A function in the chain mustn't reach the list by its name.
+  const list = tokens.find((_, k) => ["const", "let", "var"].includes(tokens[k - 1]?.v))?.v;
+  if (dropped.some(({ t, v }) => t === "id" && (v === list || v === "eval"))) return false;
   // Names as they come: the parameter is `$0`, the name of the list `$1`.
   const names = new Map();
   const words = new Set(["function", "return", "const", "let", "var"]);

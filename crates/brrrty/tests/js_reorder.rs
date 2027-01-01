@@ -2260,13 +2260,29 @@ fn a_reorder_of_a_collection_that_is_filtered_and_sorted_is_followed() {
       return posts.map((p) => p.data.title).join();
     },
   });"#;
-    let (page, out) = built(
-        config,
-        &[
-            ("a.rev", "reverse"),
-            ("z.rev", "read"),
-        ],
-    );
+    let (page, out) = built(config, &[("a.rev", "reverse"), ("z.rev", "read")]);
     assert_eq!(page("a").as_deref(), Some("two,one,three"), "{out}");
     assert_eq!(page("z").as_deref(), Some("two,one,three"), "{out}");
+}
+
+/// A function in such a chain that can reach the list by its name may keep it for later, so the
+/// reorder is refused as before.
+#[test]
+fn a_chain_whose_function_names_the_list_may_keep_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"let keep;
+  c.addCollection("posts", (api) => {
+    var posts = api.getFilteredByTag("post").filter(() => (keep = () => posts));
+    return posts;
+  });
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: () => (data) => data.collections.posts.reverse().length + "",
+  });"#;
+    let (page, out) = built(config, &[("a.rev", "x")]);
+    assert_eq!(page("a"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
 }
