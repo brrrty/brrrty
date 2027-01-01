@@ -1377,7 +1377,14 @@ impl ItemsWithheld {
         let Some(Value::Object(data)) = item.get("data") else {
             return None;
         };
-        let keys: Arc<[String]> = withheld.iter().map(|(k, _)| k.clone()).collect();
+        // One made again may lack more already.
+        let before = traps::withheld_keys(data);
+        let before = before.iter().flat_map(|keys| keys.iter());
+        let more = before.filter(|k| !withheld.iter().any(|(w, _)| w == *k));
+        let keys: Arc<[String]> = (withheld.iter().map(|(k, _)| k))
+            .chain(more)
+            .cloned()
+            .collect();
         traps::withhold(traps::object_id(data), keys);
         self.held.push(data.clone());
         for (k, w) in withheld {
@@ -1426,7 +1433,15 @@ enum Withheld {
     Callback(String),
     /// A computed function wrote it, and that one or a later one was refused, with why.
     Computed(String),
+    /// This tag of a page's Liquid counted in it (see [`Counted`]).
+    Counter(&'static str),
 }
+
+/// What `increment` and `decrement` left in the data of pages in the collections: the keys, with
+/// the tag, by the page's file and its number in a pagination. In 11ty a page's item has them from
+/// its render on. Only the render tells them, and the items are made before it: where one may have
+/// been read, the build is made again with those keys missing from the items.
+type Counted = BTreeMap<(PathBuf, Option<usize>), BTreeMap<String, &'static str>>;
 
 impl Withheld {
     /// Why a function from JavaScript data can't read `key`.
@@ -1462,6 +1477,12 @@ impl Withheld {
             Withheld::NameOrder => format!(
                 "reads `{key}` of a page made from the names in `collections`, whose order 11ty changes from build to build"
             ),
+            Withheld::Counter(tag) => {
+                let name = key.split('`').next().unwrap_or(key);
+                format!(
+                    "reads `{key}`, which `{{% {tag} {name} %}}` counts in there: 11ty has the count in that page's `data`, and Brrrty doesn't"
+                )
+            }
         }
     }
 }
@@ -1501,7 +1522,8 @@ impl Shared<'_> {
                 | Withheld::NameOrder
                 | Withheld::PageOrder
                 | Withheld::Callback(_)
-                | Withheld::Computed(_) => {
+                | Withheld::Computed(_)
+                | Withheld::Counter(_) => {
                     continue;
                 },
             });
@@ -3592,6 +3614,8 @@ struct ItemChanges<'a> {
     lacking: &'a BTreeMap<usize, Vec<String>>,
     /// Keys of the item itself that it lacks from now on.
     lost_own: BTreeMap<usize, Vec<String>>,
+    /// Keys the page has and its item lacks from now on, besides those it lacks already.
+    counted: &'a BTreeMap<usize, Vec<String>>,
 }
 
 /// Makes the items of `changes` again from their pages' data, and gives every holder of one the new
@@ -3624,6 +3648,9 @@ fn remake_collections(
                     for d in unset {
                         data.shift_remove(d.root());
                     }
+                    for k in changes.counted.get(&i).into_iter().flatten() {
+                        data.shift_remove(k);
+                    }
                     // Left out, as `Page::new` does.
                     data.insert("collections".to_string(), Value::Undefined);
                     data
@@ -3635,7 +3662,8 @@ fn remake_collections(
                 lost_own: changes.lost_own.remove(&i).unwrap_or_default(),
                 lacks: changed.then(|| {
                     let lacking = changes.lacking.get(&i).into_iter().flatten();
-                    let keys = p.withheld_keys().chain(lacking).cloned();
+                    let counted = changes.counted.get(&i).into_iter().flatten();
+                    let keys = p.withheld_keys().chain(lacking).chain(counted).cloned();
                     keys.chain(unset.iter().map(|d| d.root().to_string()))
                         .collect()
                 }),
@@ -4082,7 +4110,8 @@ fn unread_data_problem(
             Withheld::Js(_)
             | Withheld::JsValue { .. }
             | Withheld::Callback(_)
-            | Withheld::Computed(_) => {}
+            | Withheld::Computed(_)
+            | Withheld::Counter(_) => {}
         }
     }
     if let Some((key, Withheld::Callback(why))) = used
@@ -4105,6 +4134,19 @@ fn unread_data_problem(
                 format!("this page reads `{key}`, which a collection callback wrote before it failed, so Brrrty doesn't have what 11ty has there: {why}"),
             )
             .following("Fix the problem reported for that collection in the config file."),
+        );
+    }
+    if let Some((key, why @ Withheld::Counter(_))) = used
+        .iter()
+        .copied()
+        .find(|(_, w)| matches!(w, Withheld::Counter(_)))
+    {
+        return Some(
+            Problem::error(
+                codes::DATA_UNSUPPORTED,
+                format!("this page {}", why.trap_reason(key)),
+            )
+            .with_help("11ty builds this page; Brrrty can't match it yet. Don't read the counter from `data` (count again where you need the number, with `forloop.index0` or `assign` and `plus`), or count with `assign` and `plus` in the page that counts."),
         );
     }
     if let Some((key, Withheld::Computed(why))) = used
@@ -4530,6 +4572,7 @@ fn build_in_pool(
     mode: Mode,
 ) -> BuildReport {
     let mut found = Vec::new();
+    let mut counted = Counted::new();
     // Set when the JavaScript runtime asks for the build to be run again:
     // it took a shortcut it can't stand behind for this site (see
     // `RuntimeFailure::again`), and the next one it starts here won't.
@@ -4565,7 +4608,7 @@ fn build_in_pool(
                         mode,
                         &found,
                         &mut again,
-                        (&rerun, &begun, &mut learns),
+                        (&rerun, &begun, &mut learns, &mut counted),
                     )
                 }),
                 Err(_) => build_once(
@@ -4575,7 +4618,7 @@ fn build_in_pool(
                     mode,
                     &found,
                     &mut again,
-                    (&rerun, &begun, &mut learns),
+                    (&rerun, &begun, &mut learns, &mut counted),
                 ),
             }
         } else {
@@ -4586,13 +4629,14 @@ fn build_in_pool(
                 mode,
                 &found,
                 &mut again,
-                (&rerun, &begun, &mut learns),
+                (&rerun, &begun, &mut learns, &mut counted),
             )
         };
-        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`).
+        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`, and
+        // `counted`, which grows each time, by names the templates have).
         if learns {
             crate::trace::note(|| {
-                "the build is made again: a collection callback that Brrrty stops may write onto pages"
+                "the build is made again: a collection callback that Brrrty stops may write onto pages, or a counter in a page's data may have been read"
                     .into()
             });
             begun = files.again(opts);
@@ -4687,11 +4731,12 @@ fn build_once(
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
     // The runtime's ask for another pass, whether this pass could begin, and what is set when it was
-    // only for what the config's collection callbacks write.
-    (rerun, begun, learns): (
+    // only for what the config's collection callbacks write, or for what is added to the last.
+    (rerun, begun, learns, counted): (
         &Arc<std::sync::atomic::AtomicBool>,
         &Result<(), String>,
         &mut bool,
+        &mut Counted,
     ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
@@ -6502,6 +6547,7 @@ fn build_once(
                         computed: &[],
                         lacking: &BTreeMap::new(),
                         lost_own: std::mem::take(&mut losses.own),
+                        counted: &BTreeMap::new(),
                     },
                     (&mut page_item, &mut page_items),
                     &mut in_orders,
@@ -6784,6 +6830,7 @@ fn build_once(
                     computed: &late,
                     lacking: &in_any_order,
                     lost_own: losses.own,
+                    counted: &BTreeMap::new(),
                 },
                 (&mut page_item, &mut page_items),
                 &mut in_orders,
@@ -6806,6 +6853,42 @@ fn build_once(
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_entry.retain(|_| keep.next().unwrap_or(true));
+    }
+    // From here on pages render, and a page's item has what it counted.
+    if let Some(old) = &page_collections
+        && !counted.is_empty()
+    {
+        let mut keys: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (i, p) in prepared.iter().enumerate() {
+            let Some(own) = counted.get(&(p.source.shown.clone(), p.page_number)) else {
+                continue;
+            };
+            keys.insert(i, own.keys().cloned().collect());
+            let reasons = &mut lock(&shared.items_withheld).reasons;
+            for (key, tag) in own {
+                reasons.entry(key.clone()).or_insert(Withheld::Counter(tag));
+            }
+        }
+        let all: Vec<usize> = (0..prepared.len()).collect();
+        let rebuilt = remake_collections(
+            &mut prepared,
+            old,
+            &mut remade,
+            &mut lock(&shared.items_withheld),
+            ItemChanges {
+                changed: &keys.keys().copied().collect(),
+                computed: &all,
+                lacking: &BTreeMap::new(),
+                lost_own: BTreeMap::new(),
+                counted: &keys,
+            },
+            (&mut page_item, &mut page_items),
+            &mut in_orders,
+        );
+        _open = open_for(&rebuilt);
+        _unordered = unordered_for(&rebuilt);
+        _watched = Some(watched_for(&rebuilt));
+        page_collections = Some(rebuilt);
     }
     if let Some(handlers) = &opts.config.js_content_map {
         // The build has failed already; what it still writes may lack the missing pages' URLs.
@@ -7780,6 +7863,25 @@ fn build_once(
             return report;
         }
     }
+    // What a page counted is in its item's `data` in 11ty.
+    let mut more = false;
+    for (i, p) in prepared.iter().enumerate() {
+        let Some(writes) = contents.writes(i).filter(|_| page_in_collections[i]) else {
+            continue;
+        };
+        for (key, tag) in writes.counters() {
+            // A read of a key the page has isn't noted.
+            if !p.data.contains_key(key) && !traps::item_data_missed(key) {
+                continue;
+            }
+            let own = counted.entry((p.source.shown.clone(), p.page_number));
+            more |= own.or_default().insert(key.to_string(), tag).is_none();
+        }
+    }
+    if more {
+        *learns = true;
+        return report;
+    }
     // Every template has rendered. One that looked at a property a call set on a collection item saw
     // the item without it (see `itemDrops` in the worker).
     if let (Some(c), Some(why)) = (&js_calls, traps::item_write_seen()) {
@@ -8620,7 +8722,8 @@ fn build_once(
             | Withheld::NameOrder
             | Withheld::PageOrder
             | Withheld::Callback(_)
-            | Withheld::Computed(_) => None,
+            | Withheld::Computed(_)
+            | Withheld::Counter(_) => None,
         })
         .collect();
     let mut report = finish(report, strict, start);

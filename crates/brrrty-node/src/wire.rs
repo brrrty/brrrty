@@ -1232,6 +1232,9 @@ impl Writer<'_> {
                 out.push(']');
             }
         }
+        if brrrty_js::traps::is_item_data(o) {
+            brrrty_js::traps::note_item_data_handed();
+        }
         if let Some(keys) = brrrty_js::traps::withheld_keys(o) {
             let empty = brrrty_js::traps::empty_until_run_keys(o);
             for k in keys.iter().filter(|k| !o.contains_key(k.as_str())) {

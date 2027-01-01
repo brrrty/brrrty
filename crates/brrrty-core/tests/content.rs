@@ -690,3 +690,115 @@ fn a_counter_named_as_what_11ty_reads_is_refused_by_the_tag_and_counter() {
     );
     assert_eq!(read(t.path(), "ok/index.html"), "0");
 }
+
+/// 11ty's `data` of a page in the collections has what its counters wrote. Brrrty's hasn't, so a
+/// page that reads it there is refused, and the ones that count, or read something else, build.
+#[test]
+fn reading_a_counter_in_an_items_data_is_refused() {
+    let t = site(&[
+        ("_includes/count.liquid", "{% decrement m %}"),
+        ("z.liquid", "---\ntags: z\ntitle: Z\n---\n{% increment n %}"),
+        (
+            "inc.liquid",
+            "---\ntags: inc\n---\n{% if true %}{% include 'count' %}{% endif %}",
+        ),
+        (
+            "kept.liquid",
+            "---\ntags: kept\nn: 5\n---\n{% liquid\n  increment n\n%}",
+        ),
+        (
+            "raw.liquid",
+            "---\ntags: raw\nn: 7\n---\n{% raw %}{% increment n %}{% endraw %}",
+        ),
+        (
+            "a.liquid",
+            "{% for i in collections.z %}[{{ i.data.n }}]{% endfor %}",
+        ),
+        (
+            "b.liquid",
+            "{% for i in collections.inc %}[{{ i.data.m }}]{% endfor %}",
+        ),
+        (
+            "c.liquid",
+            "{% for i in collections.kept %}[{{ i.data.n }}]{% endfor %}",
+        ),
+        (
+            "d.njk",
+            "{% for i in collections.z %}[{{ i.data.n }}]{% endfor %}",
+        ),
+        (
+            "other.liquid",
+            "{% for i in collections.z %}[{{ i.data.title }}]{% endfor %}",
+        ),
+        (
+            "shown.liquid",
+            "{% for i in collections.raw %}[{{ i.data.n }}]{% endfor %}",
+        ),
+    ]);
+    let root = t.path();
+    let r = run(root);
+    assert_eq!(errors(&r).len(), 4, "{:#?}", r.problems);
+    for (page, read) in [
+        ("src/a.liquid", "`{% increment n %}`"),
+        ("src/b.liquid", "`{% decrement m %}`"),
+        ("src/c.liquid", "`{% increment n %}`"),
+        ("src/d.njk", "`{% increment n %}`"),
+    ] {
+        let p = error_for(&r, page);
+        assert_eq!(p.code, codes::DATA_UNSUPPORTED, "{p:#?}");
+        assert!(p.message.contains(read), "{}", p.message);
+        assert!(p.message.contains("`data`"), "{}", p.message);
+    }
+    assert_eq!(read(root, "z/index.html"), "0");
+    assert_eq!(read(root, "inc/index.html"), "-1");
+    assert_eq!(read(root, "kept/index.html"), "5");
+    assert_eq!(read(root, "other/index.html"), "[Z]");
+    assert_eq!(read(root, "shown/index.html"), "[7]");
+}
+
+/// Only what a page counted in its render, and a read of that, matter: an include named by a
+/// variable or a template counts like any other, and the page that reads is the one refused.
+#[test]
+fn a_page_that_counts_in_an_include_named_by_a_variable_builds() {
+    let t = site(&[
+        (
+            "_includes/blocks/text.liquid",
+            "<p id=\"b{% increment block %}\">{{ b.t }}</p>",
+        ),
+        ("_includes/icons/star.liquid", "{% increment icons %}"),
+        (
+            "loop.liquid",
+            "---\nblocks:\n  - {type: text, t: one}\n  - {type: text, t: two}\n---\n{% for b in blocks %}{% assign f = \"blocks/\" | append: b.type %}{% include f %}{% endfor %}",
+        ),
+        (
+            "named.liquid",
+            "---\nicon: star\ntags: named\n---\n{% include \"icons/{{ icon }}\" %}",
+        ),
+        (
+            "other.liquid",
+            "{% for i in collections.named %}[{{ i.data.icon }}]{% endfor %}",
+        ),
+    ]);
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 0, "{:#?}", r.problems);
+    assert_eq!(
+        read(t.path(), "loop/index.html"),
+        "<p id=\"b0\">one</p><p id=\"b1\">two</p>"
+    );
+    assert_eq!(read(t.path(), "named/index.html"), "0");
+    assert_eq!(read(t.path(), "other/index.html"), "[star]");
+
+    fs::write(
+        t.path().join("src/reads.liquid"),
+        "{% for i in collections.named %}[{{ i.data.icons }}]{% endfor %}",
+    )
+    .unwrap();
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 1, "{:#?}", r.problems);
+    let p = error_for(&r, "src/reads.liquid");
+    assert!(
+        p.message.contains("`{% increment icons %}`"),
+        "{}",
+        p.message
+    );
+}
