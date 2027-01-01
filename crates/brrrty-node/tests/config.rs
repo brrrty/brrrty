@@ -83,8 +83,10 @@ fn the_config_loads_against_a_recorder_and_replies_with_what_it_set() {
         .map(|c| get(c, "input"))
         .collect();
     assert_eq!(copies, [&s("a"), &s("b")]);
+    let formats = get(values, "templateFormats");
+    assert_eq!(get(formats, "got"), &s("list"));
     assert_eq!(
-        get(values, "templateFormats"),
+        get(formats, "list"),
         &Value::Array(vec![s("njk"), s("md")].into())
     );
     assert_eq!(get(get(values, "globalData"), "x"), &Value::Number(1.0));
