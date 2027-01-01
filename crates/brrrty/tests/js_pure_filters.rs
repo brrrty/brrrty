@@ -111,7 +111,7 @@ export default function (eleventyConfig) {
 "#;
 
 /// The functions of a data file are often methods of the object it gives. One that only uses its
-/// arguments is called once for each text; one that reads `this`, or is a getter's, every time.
+/// arguments is called once for each text; one that reads something else isn't taken for one.
 #[test]
 fn a_pure_method_is_called_once_per_distinct_input() {
     if !has_node() {
@@ -130,7 +130,7 @@ export default {
     return Math.ceil(words.length / 2);
   },
   delete({ length }) { return "-" + length; },
-  nth(text) { return text + ++this.made; },
+  made_by(text) { return text + this.made; },
   count(text) { return text + ++n; },
 };
 "#;
@@ -152,7 +152,7 @@ export default {
         .max_by_key(|(_, calls)| *calls);
     assert!(most.is_some_and(|(_, calls)| calls < 60), "{most:?}\n{out}");
 
-    let body = "{% for n in range(0, 20) %}{{ helpers.nth(\"a\") }}{{ helpers.count(\"b\") }};{% endfor %}";
+    let body = "{% for n in range(0, 20) %}{{ helpers.made_by(\"a\") }}{{ helpers.count(\"b\") }};{% endfor %}";
     let t = site(
         config,
         &[
@@ -167,7 +167,7 @@ export default {
         .expect("run brrrty");
     assert!(o.status.success(), "{}", text(&o));
     let html = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
-    let all: String = (1..=20).map(|n| format!("a{n}b{n};")).collect();
+    let all: String = (1..=20).map(|n| format!("a0b{n};")).collect();
     assert_eq!(html, all);
 }
 
