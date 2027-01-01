@@ -2600,6 +2600,57 @@ mod tests {
     }
 
     #[test]
+    fn an_npm_config_variable_something_may_set_stays_unreadable() {
+        let read_todos = |script: &str, extra: Option<(&str, &str)>| {
+            let dir = site();
+            let pkg = serde_json::json!({ "scripts": { "build": script } });
+            write(&dir, "package.json", &pkg.to_string());
+            if let Some((rel, body)) = extra {
+                write(&dir, rel, body);
+            }
+            find(&pkg, dir.path()).map_or(0, |c| c.todos.len())
+        };
+        for script in [
+            "eleventy $npm_config_path_prefix",
+            "eleventy --pathprefix ${npm_config_path_prefix}",
+        ] {
+            assert_eq!(read_todos(script, None), 0, "{script}");
+        }
+        for (rel, body) in [
+            (".npmrc", "path-prefix=/x/\n"),
+            (
+                "netlify.toml",
+                "[build.environment]\nnpm_config_path_prefix = \"/x/\"\n",
+            ),
+            (
+                "vercel.json",
+                "{ \"env\": { \"npm_config_path_prefix\": \"/x/\" } }",
+            ),
+            (".env", "NPM_CONFIG_PATH_PREFIX=/x/\n"),
+            (
+                "deploy.sh",
+                "export npm_config_path_prefix=/x/\nnpm run build\n",
+            ),
+            (
+                ".github/workflows/d.yml",
+                "jobs:\n  b:\n    steps:\n      - run: npm run build --path-prefix=/x/\n",
+            ),
+        ] {
+            let script = "eleventy $npm_config_path_prefix";
+            assert!(read_todos(script, Some((rel, body))) > 0, "{rel}");
+        }
+        // npm sets some of these itself, and an empty quoted word is still an argument.
+        for script in [
+            "eleventy $npm_config_prefix",
+            "eleventy $npm_config_user_agent",
+            "eleventy \"$npm_config_path_prefix\"",
+            "eleventy $PATH_PREFIX",
+        ] {
+            assert!(read_todos(script, None) > 0, "{script}");
+        }
+    }
+
+    #[test]
     fn reads_yaml_commands_a_line_at_a_time() {
         let gh = "jobs:\n  b:\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - name: Build\n        run: |\n          npm run css\n          npx @11ty/eleventy --input=src\n      - run: \"echo 'done'\"\n      # - run: eleventy --old\n";
         assert_eq!(
