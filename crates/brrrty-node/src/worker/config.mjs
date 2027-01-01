@@ -2911,11 +2911,13 @@ function configRecorder() {
   };
   methods.setTemplateFormats = (formats) => {
     // 11ty 3 reads the list once the config function returns, before it runs the plugins (so a
-    // queued plugin's call changes nothing), and takes a falsy one for no call. 2.x and older
-    // read it after them.
-    const three = !(writeWrapper.major() < 3);
-    if (three && pluginsStarted) return;
-    if (three && !formats) delete values.templateFormats;
+    // queued plugin's call changes nothing). 2.x and older read it after them.
+    const major = writeWrapper.major();
+    if (!(major < 3) && pluginsStarted) return;
+    // No call: null or undefined in 2.x, which takes anything else that isn't a list or a string
+    // for an empty list; a falsy value in 3, and in 1.x, which first splits a string into a list.
+    const none = major === 2 ? formats === null || formats === undefined : !formats && !(major < 2 && formats === "");
+    if (none) delete values.templateFormats;
     else values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {

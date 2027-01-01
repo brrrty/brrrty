@@ -19862,48 +19862,55 @@ fn an_empty_template_formats_list_builds_no_pages() {
         ),
         ("", "templateFormats: [], ", &[], &[]),
     ];
-    for (calls, returned, three, two) in cases {
-        for (version, built) in [("3.1.8", three), ("2.0.1", two)] {
-            for init in [false, true] {
-                // The filter keeps the config on Node after `init`.
-                let config = format!(
-                    "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
-                );
-                let eleventy = format!(r#"{{ "name": "@11ty/eleventy", "version": "{version}" }}"#);
-                let package =
-                    format!(r#"{{ "devDependencies": {{ "@11ty/eleventy": "{version}" }} }}"#);
-                let files = [
-                    (".eleventy.js", config.as_str()),
-                    ("package.json", package.as_str()),
-                    ("node_modules/@11ty/eleventy/index.js", ""),
-                    (
-                        "node_modules/@11ty/eleventy/package.json",
-                        eleventy.as_str(),
-                    ),
-                    ("src/a.md", "a"),
-                    ("src/b.njk", "b"),
-                    ("src/c.html", "c"),
-                ];
-                let case = format!("{version}, init {init}: {calls} {returned}");
-                let (t, o) = if init {
-                    let t = site(&files);
-                    let o = run(t.path(), "init", &["-y"]);
-                    assert!(o.status.success(), "{case}: {}", text(&o));
-                    let o = run(t.path(), "build", &[]);
-                    (t, o)
-                } else {
-                    build_with(&files, &[])
-                };
+    let check = |version: &str, init: bool| {
+        for (calls, returned, three, two) in cases {
+            let built = if version == "2.0.1" { two } else { three };
+            // The filter keeps the config on Node after `init`.
+            let config = format!(
+                "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+            );
+            let eleventy = format!(r#"{{ "name": "@11ty/eleventy", "version": "{version}" }}"#);
+            let package =
+                format!(r#"{{ "devDependencies": {{ "@11ty/eleventy": "{version}" }} }}"#);
+            let files = [
+                (".eleventy.js", config.as_str()),
+                ("package.json", package.as_str()),
+                ("node_modules/@11ty/eleventy/index.js", ""),
+                (
+                    "node_modules/@11ty/eleventy/package.json",
+                    eleventy.as_str(),
+                ),
+                ("src/a.md", "a"),
+                ("src/b.njk", "b"),
+                ("src/c.html", "c"),
+            ];
+            let case = format!("{version}, init {init}: {calls} {returned}");
+            let (t, o) = if init {
+                let t = site(&files);
+                let o = run(t.path(), "init", &["-y"]);
                 assert!(o.status.success(), "{case}: {}", text(&o));
-                let pages: Vec<&str> = ALL
-                    .iter()
-                    .copied()
-                    .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
-                    .collect();
-                assert_eq!(&pages, built, "{case}: {}", text(&o));
+                let o = run(t.path(), "build", &[]);
+                (t, o)
+            } else {
+                build_with(&files, &[])
+            };
+            assert!(o.status.success(), "{case}: {}", text(&o));
+            let pages: Vec<&str> = ALL
+                .iter()
+                .copied()
+                .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
+                .collect();
+            assert_eq!(&pages, built, "{case}: {}", text(&o));
+        }
+    };
+    std::thread::scope(|s| {
+        for version in ["3.1.8", "2.0.1"] {
+            for init in [false, true] {
+                let check = &check;
+                s.spawn(move || check(version, init));
             }
         }
-    }
+    });
 }
 
 /// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross

@@ -737,9 +737,13 @@ pub fn apply(
         match val("templateFormats") {
             Some(f) => Some(normalize("`setTemplateFormats`", f)?),
             None if from == FormatsFrom::Returned => config.template_formats.take(),
+            // 11ty takes a falsy returned value for none.
             None => match js_returned.and_then(|r| get(r, "templateFormats")) {
-                Some(f) => Some(normalize("`templateFormats`", f)?),
-                None => None,
+                Some(f @ Value::Array(_)) => Some(normalize("`templateFormats`", f)?),
+                Some(f @ Value::String(s)) if !s.is_empty() => {
+                    Some(normalize("`templateFormats`", f)?)
+                }
+                Some(_) | None => None,
             },
         }
     };
@@ -760,9 +764,8 @@ pub fn apply(
         }
         f
     });
-    // An empty list the Rhai config set stays what it set.
-    let set = from != FormatsFrom::Unset;
-    config.template_formats = formats.filter(|f| set || !f.is_empty());
+    // An empty list stays one: 11ty then builds no templates.
+    config.template_formats = formats;
 
     // Template engines from the returned object, unless the Rhai config changed them.
     if config.template_engines == brrrty_core::TemplateEngines::default() {
