@@ -267,3 +267,106 @@ impl KeptCalls {
         self.since.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file() -> KeptFile {
+        KeptFile {
+            file: "nowhere".into(),
+            write: |_, _| false,
+        }
+    }
+
+    fn kept(bytes: Vec<u8>) -> KeptCalls {
+        KeptCalls {
+            file: file(),
+            before: entries(&bytes).expect("a whole file"),
+            bytes,
+            since: Mutex::default(),
+        }
+    }
+
+    fn gave(value: Value, safe: bool) -> Decoded {
+        Decoded {
+            value,
+            functions: Vec::new(),
+            refused: Vec::new(),
+            safe,
+            buffer: false,
+            kept: false,
+        }
+    }
+
+    #[test]
+    fn an_answer_comes_back_with_its_kind() {
+        let text = |s: &str| Value::String(s.into());
+        let args = [text("a&b")];
+        let all = [
+            gave(Value::Null, false),
+            gave(Value::Bool(false), false),
+            gave(Value::Bool(true), false),
+            gave(Value::Number(-0.0), false),
+            gave(text("a&amp;b"), false),
+            gave(text("a&amp;b"), true),
+            gave(text("a&b"), false),
+            gave(text("a&b"), true),
+            gave(text(""), false),
+        ];
+        let mut bytes = vec![0; HEAD];
+        for (i, d) in all.iter().enumerate() {
+            let (kind, text) = encode(d, &args).unwrap();
+            write_entry(&mut bytes, &[i as u8; 16], kind, &text);
+        }
+        let sum = checksum(&bytes[HEAD..]);
+        bytes[..8].copy_from_slice(MAGIC);
+        bytes[8..HEAD].copy_from_slice(&sum);
+        let kept = kept(bytes);
+        for (i, d) in all.iter().enumerate() {
+            let back = kept.answer(&[i as u8; 16], &args).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{d:?}"));
+        }
+        assert!(kept.answer(&[99; 16], &args).is_none());
+    }
+
+    #[test]
+    fn what_cannot_be_written_as_a_text_is_not_kept() {
+        for value in [
+            Value::Undefined,
+            Value::Array(Vec::new().into()),
+            Value::Date(brrrty_js::JsDate::INVALID),
+        ] {
+            assert!(encode(&gave(value, false), &[]).is_none());
+        }
+        let mut buffer = gave(Value::String("a".into()), false);
+        buffer.buffer = true;
+        assert!(encode(&buffer, &[]).is_none());
+    }
+
+    #[test]
+    fn two_calls_have_one_key_only_when_they_are_the_same() {
+        let s = |t: &str| PlainArg::String(t.into());
+        let key = |args: &[PlainArg], safe: &[usize], how| {
+            key(&print("f"), Settle::AsIs, how, args, safe).unwrap()
+        };
+        let keys = [
+            key(&[], &[], "keep"),
+            key(&[s("ab")], &[], "keep"),
+            key(&[s("ab")], &[0], "keep"),
+            key(&[s("ab")], &[], "text"),
+            key(&[s("a"), s("b")], &[], "keep"),
+            key(&[s("ab"), s("")], &[], "keep"),
+            key(&[PlainArg::Null], &[], "keep"),
+            key(&[PlainArg::Undefined], &[], "keep"),
+            key(&[PlainArg::Number(0)], &[], "keep"),
+            key(&[PlainArg::Date(0)], &[], "keep"),
+            super::key(&print("g"), Settle::AsIs, "keep", &[s("ab")], &[]).unwrap(),
+            super::key(&print("f"), Settle::Await, "keep", &[s("ab")], &[]).unwrap(),
+        ];
+        assert_eq!(HashSet::from(keys).len(), keys.len());
+        assert_eq!(key(&[s("ab")], &[0], "keep"), keys[2]);
+        let list = [PlainArg::Array(Vec::new())];
+        assert!(super::key(&print("f"), Settle::AsIs, "keep", &list, &[]).is_none());
+    }
+}

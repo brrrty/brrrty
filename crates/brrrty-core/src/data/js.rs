@@ -3438,6 +3438,8 @@ mod tests {
                 stage: Default::default(),
                 checks_order: Default::default(),
                 safe_strings: Default::default(),
+                kept: Default::default(),
+                prints: Default::default(),
             };
             Called { calls, made }
         }
