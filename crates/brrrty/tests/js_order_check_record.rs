@@ -2329,3 +2329,116 @@ fn a_build_that_stops_writing_the_index_ends_the_record() {
     s.skips(&[]);
     assert_eq!(builds(&s, 1), [false]);
 }
+
+/// A data file that takes some milliseconds to look through for a change, with functions that wait
+/// as long.
+const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 8000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nconst wait = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);\nmodule.exports = { rows, f(i) { wait(); return i + 1; }, add() { rows.push(1); return ''; }, count() { return rows.length; }, take() { rows.pop(); return ''; } };\n";
+
+const BIG_SITE: &[(&str, &str)] = &[
+    (
+        "proj/brrrty.config.rhai",
+        "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+    ),
+    (
+        "proj/eleventy.config.js",
+        "module.exports = () => ({ dir: { input: 'src' }, markdownTemplateEngine: 'njk' });\n",
+    ),
+    ("proj/package.json", "{ \"name\": \"site\" }\n"),
+    ("proj/src/_data/d.js", BIG_DATA),
+    (
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}\n",
+    ),
+];
+
+/// Build a site that has its data looked through for changes, not frozen: whether it passed, and
+/// what it printed.
+fn walked_build(s: &Site) -> (bool, String) {
+    s.run(
+        s.command(&["build"])
+            .env("BRRRTY_JS_EXPORTS", "walk")
+            .env("BRRRTY_JS_TRACE", "1"),
+    )
+}
+
+/// How often the data was looked through, from the trace of the last Node that said so.
+fn walks(out: &str) -> u64 {
+    let (_, rest) = out
+        .rsplit_once("the data files' values were walked ")
+        .unwrap_or_else(|| panic!("no walk count in the trace:\n{out}"));
+    rest.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// The check passed with the same code, and it looked through the data files' values for a change
+/// after many calls. The builds after an edit do so less often: on sites with large data files it
+/// was a tenth of their time (#1766).
+#[test]
+fn a_build_after_an_edit_looks_for_changed_data_less_often() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(BIG_SITE);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "edited {% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    assert!(ok && edit.contains(SKIPPED), "{edit}");
+    let (first, edit) = (walks(&first), walks(&edit));
+    assert!(
+        edit > 0 && edit * 2 <= first,
+        "walked {edit} times after the edit, {first} times before"
+    );
+}
+
+/// Less often, but after the first call of each function all the same, however late it comes: `add`'s
+/// change is found though the next call takes it back.
+#[test]
+fn a_build_after_an_edit_finds_a_change_that_is_taken_back() {
+    if !has_node() {
+        return;
+    }
+    let s = Site::new(BIG_SITE);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.add() }}[{{ d.count() }}]{{ d.take() }}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    assert!(!ok, "{edit}");
+    assert!(
+        edit.contains("changes the data src/_data/d.js gives"),
+        "{edit}"
+    );
+}
+
+/// A change that stays, by a later call, is found when the pages are done.
+#[test]
+fn a_build_after_an_edit_finds_a_change_that_stays() {
+    if !has_node() {
+        return;
+    }
+    let data = BIG_DATA.replace(
+        "wait(); return",
+        "wait(); if (i === 1000) rows.push(1); return",
+    );
+    let files: Vec<(&str, &str)> = (BIG_SITE.iter().copied())
+        .map(|(rel, body)| (rel, if rel.ends_with("d.js") { &*data } else { body }))
+        .collect();
+    let s = Site::new(&files);
+    let (ok, first) = walked_build(&s);
+    assert!(ok && !first.contains(SKIPPED), "{first}");
+    s.write(
+        "proj/src/index.md",
+        "{% for i in range(0, 500) %}{{ d.f(i) }}{% endfor %}{{ d.f(1000) }}\n",
+    );
+    let (ok, edit) = walked_build(&s);
+    assert!(!ok, "{edit}");
+    assert!(
+        edit.contains("changes the data src/_data/d.js gives"),
+        "{edit}"
+    );
+}
