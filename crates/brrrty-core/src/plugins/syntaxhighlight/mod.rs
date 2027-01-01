@@ -156,9 +156,27 @@ pub enum LiquidTag {
     Unsupported,
 }
 
+/// The options 5.0.1 and later read, by 11ty's names.
+const READ_BY_5: &[&str] = &[
+    "lineSeparator",
+    "alwaysWrapLineHighlights",
+    "preAttributes",
+    "codeAttributes",
+    "trim",
+    "templateFormats",
+    "errorOnInvalidLanguage",
+    "languages",
+];
+
 /// The plugin's options, as `Object.assign` leaves them over its defaults.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// The options the version reads, by 11ty's names: any other a config gives does nothing.
+    /// Set by the version, like [`Options::takes_prism`].
+    pub reads: &'static [&'static str],
+    /// How the Prism versions the plugin can be installed with, and Brrrty has the grammars
+    /// of, start. Empty when the plugin needs one of them.
+    pub prisms: &'static [&'static str],
     /// When JavaScript templates get `this.highlight`. Set by the version.
     pub js_function: JsFunction,
     /// When Prism's diff plugin loads. Set by the version, like the next two.
@@ -203,6 +221,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            reads: READ_BY_5,
+            prisms: &[],
             js_function: JsFunction::Always,
             diff_plugin: DiffPlugin::Always,
             empty_diff_grammar: false,
@@ -234,6 +254,8 @@ impl Options {
         let latest = Self::default();
         Some(match version {
             "2.0.3" => Self {
+                reads: &["templateFormats"],
+                prisms: &["1.23.0", "1.29.", "1.30."],
                 diff_plugin: DiffPlugin::Never,
                 looks_up_written_name: true,
                 tag_without_language: true,
@@ -242,6 +264,9 @@ impl Options {
                 ..Self::for_version("3.2.2")?
             },
             "3.2.2" => Self {
+                // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's,
+                // which 1.29 shares.
+                prisms: &["1.29.", "1.30."],
                 js_function: JsFunction::Never,
                 merges_class: false,
                 nunjucks_aliases: false,
@@ -249,6 +274,14 @@ impl Options {
                 ..Self::for_version("4.2.0")?
             },
             "4.2.0" => Self {
+                reads: &[
+                    "lineSeparator",
+                    "alwaysWrapLineHighlights",
+                    "preAttributes",
+                    "codeAttributes",
+                    "trim",
+                    "templateFormats",
+                ],
                 js_function: JsFunction::WithFormat,
                 diff_plugin: DiffPlugin::UnlessDiffLoaded,
                 drops_last_line: true,
@@ -257,6 +290,15 @@ impl Options {
                 ..latest
             },
             "5.0.0" => Self {
+                reads: &[
+                    "lineSeparator",
+                    "alwaysWrapLineHighlights",
+                    "preAttributes",
+                    "codeAttributes",
+                    "trim",
+                    "templateFormats",
+                    "errorOnInvalidLanguage",
+                ],
                 diff_plugin: DiffPlugin::OnDiffLanguage,
                 ..latest
             },
@@ -267,6 +309,11 @@ impl Options {
             "5.0.2" => latest,
             _ => return None,
         })
+    }
+
+    /// Whether the version gives 11ty's output with Prism `version` installed.
+    pub fn takes_prism(&self, version: &str) -> bool {
+        self.prisms.is_empty() || self.prisms.iter().any(|p| version.starts_with(p))
     }
 
     /// [`Options::for_version`] for a plugin installed with `prism` and `eleventy`, as far

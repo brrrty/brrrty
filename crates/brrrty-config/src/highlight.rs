@@ -14,6 +14,19 @@ pub(crate) const PACKAGE: &str = "@11ty/eleventy-plugin-syntaxhighlight";
 
 const CALL: &str = "add_plugin(\"syntaxhighlight\", ...)";
 
+/// The releases of the plugin on npm.
+const PUBLISHED: [&str; 29] = [
+    "1.0.0", "1.0.1", "1.0.3", "1.0.4", "1.0.5", "2.0.0", "2.0.1", "2.0.2", "2.0.3", "3.0.0",
+    "3.0.1", "3.0.2", "3.0.3", "3.0.4", "3.0.5", "3.0.6", "3.1.0", "3.1.1", "3.1.2", "3.1.3",
+    "3.2.0", "3.2.1", "3.2.2", "4.0.0", "4.1.0", "4.2.0", "5.0.0", "5.0.1", "5.0.2",
+];
+
+/// The releases of `prismjs` on npm from 1.15, the oldest any of the plugin's takes.
+const PRISM_PUBLISHED: [&str; 18] = [
+    "1.15.0", "1.16.0", "1.17.0", "1.17.1", "1.18.0", "1.19.0", "1.20.0", "1.21.0", "1.22.0",
+    "1.23.0", "1.24.0", "1.24.1", "1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0",
+];
+
 /// The options a script may give, and the names 11ty gives them.
 const OPTIONS: [(&str, &str); 8] = [
     ("line_separator", "lineSeparator"),
@@ -109,6 +122,19 @@ pub fn syntax_highlight(
         Some(v) => defaults(v)?,
         None => Options::default(),
     };
+    // package.json alone says which range of Prism the site asks for.
+    let prism = prism.map(|spec| match crate::npm_range::is_exact(spec) {
+        true => spec,
+        false => crate::npm_range::newest(spec, &PRISM_PUBLISHED).unwrap_or(spec),
+    });
+    if let Some(p) = prism
+        && crate::npm_range::is_exact(p)
+        && !defaults.takes_prism(p)
+    {
+        return Err(format!(
+            "{CALL}: this site installs Prism {p} with an old version of {PACKAGE}, and Brrrty's grammars are those of Prism 1.30; update the plugin to 5.0.2, or build with 11ty"
+        ));
+    }
     defaults.installed(prism, eleventy);
     read(options, defaults)
 }
@@ -116,16 +142,15 @@ pub fn syntax_highlight(
 /// The defaults of an installed or locked version, or of a range in package.json.
 fn defaults(version: &str) -> Result<Options, String> {
     let v = version.trim();
-    // A caret or `.x` range installs the newest release of its major version.
-    let range = v.starts_with('^') || v.ends_with(".x");
-    let major = crate::rss_version::major(v);
-    let found = match major {
-        // Anything wider (`*`, `>=4`, a tag) installs the newest release.
-        None => Some(Options::default()),
-        Some(5) => Some(Options::for_version(v).unwrap_or_default()),
-        Some(4) if range => Options::for_version("4.2.0"),
-        Some(3) if range => Options::for_version("3.2.2"),
-        _ => Options::for_version(v.trim_start_matches(['~', '=', 'v'])),
+    let found = if crate::npm_range::is_exact(v) {
+        let exact = v.trim_start_matches(['=', 'v']);
+        match crate::rss_version::major(exact) {
+            // A 5.x newer than Brrrty knows is taken to be like the newest it has.
+            Some(5) => Some(Options::for_version(exact).unwrap_or_default()),
+            _ => Options::for_version(exact),
+        }
+    } else {
+        crate::npm_range::newest(v, &PUBLISHED).and_then(Options::for_version)
     };
     found.ok_or_else(|| {
         format!(
@@ -136,6 +161,13 @@ fn defaults(version: &str) -> Result<Options, String> {
 
 fn read(options: Option<&Map>, mut o: Options) -> Result<SyntaxHighlight, String> {
     for (key, v) in options.into_iter().flatten() {
+        // 11ty's plugin takes an option its version doesn't read and does nothing with it.
+        if OPTIONS
+            .iter()
+            .any(|(rhai, js)| *rhai == key.as_str() && !o.reads.contains(js))
+        {
+            continue;
+        }
         match key.as_str() {
             "line_separator" => {
                 o.line_separator = v
@@ -201,4 +233,61 @@ pub fn syntax_highlight_js(
         format!("addPlugin(syntaxhighlight, ...): Brrrty has no native version of plugin {version}")
     })?;
     read(Some(&map), defaults)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The 11ty config's `addPlugin` is checked in Node, which has its own copy of which
+    /// options a version reads and which Prism it needs.
+    #[test]
+    fn the_node_worker_agrees_on_what_each_version_reads_and_needs() {
+        let worker = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../brrrty-node/src/worker/config.mjs"
+        );
+        let source = std::fs::read_to_string(worker).unwrap();
+        let line = |start: &str| {
+            let found = source.lines().find(|l| l.trim_start().starts_with(start));
+            found.unwrap_or_else(|| panic!("no line starts with {start}"))
+        };
+        let quoted = |text: &str| -> Vec<String> {
+            text.split('"')
+                .skip(1)
+                .step_by(2)
+                .map(String::from)
+                .collect()
+        };
+        let keys = quoted(line("const HIGHLIGHT_KEYS"));
+        for (version, prism) in [
+            ("2.0.3", Some(r"/^1\.(?:23\.0$|29\.|30\.)/")),
+            ("3.2.2", Some(r"/^1\.(?:29|30)\./")),
+            ("4.2.0", None),
+            ("5.0.0", None),
+            ("5.0.1", None),
+            ("5.0.2", None),
+        ] {
+            let entry = line(&format!("\"{version}\": {{"));
+            let reads = entry.split("reads: ").nth(1).unwrap();
+            let reads = reads.split(", lazyDiffPlugin").next().unwrap();
+            let mut node = quoted(reads);
+            if reads.contains("HIGHLIGHT_KEYS") {
+                node.extend(keys.clone());
+            }
+            node.sort();
+            let options = Options::for_version(version).unwrap();
+            let mut native: Vec<&str> = options.reads.to_vec();
+            native.sort_unstable();
+            assert_eq!(node, native, "{version}");
+            let node_prism = entry.split("prism: ").nth(1);
+            assert_eq!(
+                node_prism.map(|p| p.trim_end_matches(" },")),
+                prism,
+                "{version}"
+            );
+            assert_eq!(!options.takes_prism("1.27.0"), prism.is_some(), "{version}");
+            assert!(options.takes_prism("1.30.0"), "{version}");
+        }
+    }
 }
