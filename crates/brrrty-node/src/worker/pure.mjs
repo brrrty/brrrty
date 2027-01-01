@@ -517,7 +517,10 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   const isDeclared = (name, at) => seenAt(name, at).some((d) => d.kind !== "self");
   let bodyStart;
   const first = tokens[0];
-  if (first.t === "id" && first.v === "function") {
+  // `name(text) { ... }`, as an object's function is often written: a function without a name of its
+  // own inside. (A getter's text has another word before the name, and an async one's too.)
+  const isMethod = member === undefined && !group.callback && first.t === "id" && first.v !== "function" && tokens[1]?.t === "p" && tokens[1].v === "(" && tokens[pureClose(tokens, 1) + 1]?.v === "{";
+  if (first.t === "id" && (first.v === "function" || isMethod)) {
     let k = 1;
     if (tokens[k] && tokens[k].v === "*") return false;
     const nameAt = tokens[k] && tokens[k].t === "id" ? k++ : -1;
@@ -544,7 +547,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     for (const nm of names) declare(nm, 0, end);
     bodyStart = close + 2;
   } else {
-    // A method, a class, `async`: not followed.
+    // A class, a getter, `async`: not followed.
     return false;
   }
   // Declarations in the body: arrow parameters, inner functions, `const`/`let`/`var`, `catch`.
@@ -678,7 +681,7 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   group.argumentAt = (name) => {
     if (decls.filter((d) => d.name === name).length !== 1 || unplaced.has(name) || reassigned.has(name)) return -1;
     let open = 0;
-    if (first.v === "function") while (tokens[open].v !== "(") open++;
+    if (first.v === "function" || isMethod) while (tokens[open].v !== "(") open++;
     else if (first.v !== "(") return first.v === name ? 0 : -1;
     const close = pureClose(tokens, open);
     for (let k = open + 1, at = 0, depth = 0; k < close; k++) {
