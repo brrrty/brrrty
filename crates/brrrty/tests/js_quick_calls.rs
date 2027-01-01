@@ -939,3 +939,149 @@ fn a_transform_that_gives_half_a_character_is_answered_as_before() {
     });
     assert_eq!(said[0], said[1]);
 }
+
+/// How many calls of functions went to Node, all functions together.
+fn calls_made(all: &str) -> u64 {
+    all.lines()
+        .filter_map(|l| l.split_once("function #")?.1.split_once(": "))
+        .filter_map(|(_, rest)| rest.split(' ').next()?.parse::<u64>().ok())
+        .sum()
+}
+
+/// Brrrty writes what such a filter gives of a text or a number by itself, so a new value takes no
+/// trip to Node (#1787).
+#[test]
+fn a_filter_that_only_gives_json_stringify_doesnt_go_to_node_for_each_text() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("json", (v) => {
+    return JSON.stringify(v);
+  });
+  return { dir: { input: "src" }, markdownTemplateEngine: "njk" };
+};
+"#;
+    let pages: Vec<(String, String)> = (1..=1500)
+        .map(|n| {
+            (
+                format!("src/p{n}.md"),
+                format!("---\ntitle: \"Page {n}\"\nn: {n}\n---\n{{{{ title | json | safe }}}} {{{{ page.url | json | safe }}}} {{{{ page.inputPath | json | safe }}}} {{{{ n | json | safe }}}}\n"),
+            )
+        })
+        .collect();
+    let pages: Vec<(&str, &str)> = pages
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let t = site(config, &pages);
+    for args in [&["build"][..], &["build", "--no-order-check"]] {
+        let (o, all) = run(t.path(), args);
+        assert!(o.status.success(), "{all}");
+        let made = calls_made(&all);
+        assert!(made < 10, "{made} calls went to Node:\n{all}");
+        for n in [1, 2, 1500] {
+            assert_eq!(
+                page(t.path(), &format!("p{n}")),
+                format!(
+                    "<p>&quot;Page {n}&quot; &quot;/p{n}/&quot; &quot;./src/p{n}.md&quot; {n}</p>\n"
+                )
+            );
+        }
+    }
+}
+
+/// Values a page can hold, as JavaScript: all that `JSON.stringify` writes in a way of its own.
+const JSON_VALUES: &str = r#"[
+  "", "plain", "a \"quoted\" \\ back/slash </script> & <b>", "\b\f\n\r\t\v\0\u0001\u001f\u007f\u0080", "\u2028\u2029\ufeff\uffff",
+  "h\u00e9 \u{1f600} e\u0301", "__proto__", "1", 0, -0, 1, -1.5, 0.1, 1e21, 1e-7, 123456789012345680000, 5e-324, 1.7976931348623157e308,
+  9007199254740993, NaN, Infinity, -Infinity, true, false, null, undefined, [], [1, "a", null], {}, { a: 1, b: [NaN] }, new Date(0),
+]"#;
+
+/// A page that puts each value through the filters `a` and `b`, which are to give the same.
+const BOTH: &str = "{% for v in values %}{{ v | a | safe }}\n{% endfor %}=\n{% for v in values %}{{ v | b | safe }}\n{% endfor %}=\n{{ missing | a | safe }}=\n{{ missing | b | safe }}";
+
+/// `b` counts its calls, so it isn't proven and each goes to Node.
+fn both(before: &str, a: &str) -> tempfile::TempDir {
+    let config = format!(
+        "{before}\nlet calls = 0;\nmodule.exports = (c) => {{\n  c.addGlobalData(\"values\", () => ({JSON_VALUES}));\n  c.addFilter(\"a\", {a});\n  c.addFilter(\"b\", (v) => {{ calls++; return JSON.stringify(v); }});\n}};\n"
+    );
+    site(&config, &[("x.njk", BOTH)])
+}
+
+fn halves(dir: &Path) -> [String; 4] {
+    let text = page(dir, "x");
+    let parts: Vec<String> = text.split("=\n").map(str::to_string).collect();
+    parts.try_into().unwrap_or_else(|p| panic!("{p:?}"))
+}
+
+#[test]
+fn what_brrrty_writes_for_a_json_filter_is_what_node_writes() {
+    if !has_node() {
+        return;
+    }
+    // `JSON.stringify` asks only objects for a `toJSON`, not a text or a number.
+    let to_json = "for (const C of [String, Number, Boolean]) Object.defineProperty(C.prototype, \"toJSON\", { value: () => \"mine\", configurable: true });";
+    for before in ["", to_json] {
+        for a in [
+            "(v) => { return JSON.stringify(v); }",
+            "v => JSON.stringify(v)",
+            "function json(v) { return JSON.stringify(v) }",
+        ] {
+            let t = both(before, a);
+            let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+            assert!(o.status.success(), "{before} {a}\n{all}");
+            let [a1, b1, a2, b2] = halves(t.path());
+            assert_eq!(a1, b1, "{before} {a}");
+            assert_eq!(a2, b2, "{before} {a}");
+            assert!(a1.contains("\n\"plain\"\n"), "{a1}");
+        }
+    }
+}
+
+/// Filters whose text looks like it, but that don't give JavaScript's own `JSON.stringify`.
+#[test]
+fn a_json_stringify_of_the_sites_own_is_still_called() {
+    if !has_node() {
+        return;
+    }
+    let replaced =
+        "const own = JSON.stringify; JSON.stringify = (v) => \"mine\" + own.call(JSON, v);";
+    let native = "JSON.stringify = String;";
+    let shadowed = "const own = globalThis.JSON; const JSON = { stringify: (v) => \"mine\" + own.stringify(v) };";
+    for (before, plain) in [
+        (replaced, "mine\"plain\""),
+        (native, "plain"),
+        (shadowed, "mine\"plain\""),
+    ] {
+        let t = both(before, "(v) => { return JSON.stringify(v); }");
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{before}\n{all}");
+        let [a1, b1, a2, b2] = halves(t.path());
+        assert_eq!(a1, b1, "{before}");
+        assert_eq!(a2, b2, "{before}");
+        assert!(a1.contains(&format!("\n{plain}\n")), "{before}\n{a1}");
+    }
+}
+
+#[test]
+fn a_call_that_replaces_json_stringify_stops_a_build_that_relies_on_it() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("json", (v) => JSON.stringify(v));
+  c.addFilter("replace_it", (v) => { const own = JSON.stringify; JSON.stringify = (x) => "mine" + own.call(JSON, x); return v; });
+};
+"#;
+    let t = site(
+        config,
+        &[(
+            "x.njk",
+            "{{ 'a' | json | safe }}{{ 'b' | replace_it }}{{ 'c' | json | safe }}",
+        )],
+    );
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("replaces `JSON.stringify`"), "{all}");
+}
