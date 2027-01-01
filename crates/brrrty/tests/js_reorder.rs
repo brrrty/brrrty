@@ -2379,6 +2379,29 @@ fn a_reorder_is_followed_where_only_webcs_cache_holds_the_lists() {
     assert_eq!(page("z").as_deref(), Some("two,three,one x,y"), "{out}");
 }
 
+/// A list passed to a component as a prop is in the attributes of that data too.
+#[test]
+fn a_reorder_is_followed_where_webcs_cache_holds_a_list_as_a_prop() {
+    if !has_node() {
+        return;
+    }
+    let config = WEBC_LIKE.replace(
+        "links: data.links }",
+        "links: data.links, webc: { attributes: { posts: data.collections.posts } } }",
+    );
+    let (page, out) = built(
+        &config,
+        &[
+            (CACHE_PATH, WEBC_CACHE),
+            ("_data/links.json", "[]"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,three,one "), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one "), "{out}");
+}
+
 /// What the site's own code keeps of that data is still found.
 #[test]
 fn a_list_the_site_keeps_from_webcs_data_is_not_followed() {
