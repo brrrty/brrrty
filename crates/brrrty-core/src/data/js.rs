@@ -1919,7 +1919,11 @@ impl Caller for JsCalls {
         // whether it is proven mustn't follow from how long calls took: it is asked for at once.
         let tried = !matches!(traps::trying(), None | Some(Trying::First));
         let (purity, unproven) = match purity {
-            Purity::Unproven => self.prove_if_it_pays(f, this, args, safe, settle, linked, tried),
+            Purity::Unproven => {
+                // By the widest of what the proof may allow.
+                let (call, _) = self.pure_call(f, Purity::ProvenDates, this, args, safe, settle);
+                self.prove_if_it_pays(f, call, linked, tried)
+            }
             known => (known, None),
         };
         let (key, dates) = self.pure_call(f, purity, this, args, safe, settle);
@@ -2355,16 +2359,11 @@ impl JsCalls {
     fn prove_if_it_pays(
         &self,
         f: FnHandle,
-        this: This<'_>,
-        args: &[Value],
-        safe: &[usize],
-        settle: Settle,
+        call: Option<PureCall>,
         linked: bool,
         tried: bool,
     ) -> (Purity, Option<bool>) {
-        // By the widest of what the proof may allow.
-        let (Some(call), _) = self.pure_call(f, Purity::ProvenDates, this, args, safe, settle)
-        else {
+        let Some(call) = call else {
             return (Purity::Unproven, None);
         };
         let checks_order = self.checks_order();
@@ -3120,7 +3119,9 @@ mod tests {
             (
                 FnHandle(1, false),
                 Settle::AsIs,
+                "keep",
                 vec![PlainArg::Number(n.to_bits())],
+                Vec::new(),
             )
         };
         // How many calls with the same argument are made until it is, when each takes `took`.
