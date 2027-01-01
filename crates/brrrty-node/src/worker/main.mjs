@@ -9763,17 +9763,21 @@ function watchWebcCache() {
   }
 }
 
-// `scope`'s render is over: where WebC's cache holds one of its wrappers, it gets the one every
-// render shares.
+// `scope`'s render is over: where WebC's cache holds one of its wrappers, in the data or among a
+// component's props (`webc.attributes`), it gets the one every render shares.
 function releaseWebcData(scope) {
-  for (const { data } of webcContexts) {
-    if (!isObject(data)) continue;
-    for (const k of Object.keys(data)) {
-      const d = Reflect.getOwnPropertyDescriptor(data, k);
+  const release = (object) => {
+    if (!isObject(object)) return;
+    for (const k of Object.keys(object)) {
+      const d = Reflect.getOwnPropertyDescriptor(object, k);
       if (!d || !isObject(d.value)) continue;
       const of = sharedWrappers.get(d.value);
-      if (of !== undefined && scope.wrappers.get(of) === d.value) data[k] = watch(of);
+      if (of !== undefined && scope.wrappers.get(of) === d.value) object[k] = watch(of);
     }
+  };
+  for (const { data } of webcContexts) {
+    release(data);
+    release(data?.webc?.attributes);
   }
 }
 
