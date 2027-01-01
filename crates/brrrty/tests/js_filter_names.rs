@@ -325,7 +325,58 @@ fn a_later_page_adding_to_the_first_pages_bundle_is_refused() {
 "#;
     let (_t, ok, said) = build("3.1.8", &[(".eleventy.js", config), ("a.11ty.js", page)]);
     assert!(!ok, "{said}");
-    assert!(said.contains("`this.css`"), "{said}");
     assert!(said.contains("/p1.txt"), "{said}");
-    assert!(!said.contains("11ty stops"), "{said}");
+    refused_as_brrrtys_own(&said);
+}
+
+/// The refusal names `this.css` as the site wrote it, and doesn't claim that 11ty fails there.
+fn refused_as_brrrtys_own(said: &str) {
+    assert!(said.contains("calls `this.css`"), "{said}");
+    for wrong in ["bundleThis", "in 11ty the error", "11ty stops"] {
+        assert!(!said.contains(wrong), "{wrong}: {said}");
+    }
+}
+
+/// 11ty takes a list of buckets; Brrrty doesn't yet, and says that it is Brrrty's limit.
+#[test]
+fn a_list_of_buckets_is_refused_without_blaming_11ty() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => { c.addBundle("css"); };"#;
+    let page = r#"module.exports = {
+  data: { permalink: "a.txt" },
+  render() { this.css("a{}", ["p", "r"]); return ""; },
+};
+"#;
+    let (_t, ok, said) = build("3.1.8", &[(".eleventy.js", config), ("a.11ty.js", page)]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("list of buckets"), "{said}");
+    refused_as_brrrtys_own(&said);
+}
+
+/// Every `addBundle` registers the shortcode again, so it replaces a config function added since
+/// the first (corpus `probes/1753-override`).
+#[test]
+fn a_bundle_added_again_replaces_a_function_of_its_name() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addBundle("css");
+  c.addShortcode("css", () => "mine");
+  c.addShortcode("b", () => "b");
+  c.addBundle("css");
+};
+"#;
+    let (t, ok, said) = build(
+        "3.1.8",
+        &[(".eleventy.js", config), ("a.11ty.js", BUNDLE_PAGE)],
+    );
+    assert!(ok, "{said}");
+    let (.., names, _, _) = cases().pop().unwrap();
+    assert_eq!(
+        read(t.path(), "a.txt", &said),
+        format!("{names} css b\n{BUNDLE_WRITES}")
+    );
 }
