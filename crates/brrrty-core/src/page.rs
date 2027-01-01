@@ -103,17 +103,29 @@ fn slug_dirs(rel_to_input: &Path) -> impl Iterator<Item = Cow<'_, str>> {
 /// `YYYY-MM-DD-` removed, or the parent folder name (same strip) for `index.*` files
 /// (`""` at the input root, or in a folder [`slug_dirs`] drops).
 pub fn file_slug(rel_to_input: &Path) -> String {
-    file_slug_of(rel_to_input, &[])
+    file_slug_of(rel_to_input, &[], true)
 }
 
-/// [`file_slug`] under a config that added the extensions `custom`.
-pub fn file_slug_of(rel_to_input: &Path, custom: &[CustomExtension]) -> String {
+/// [`file_slug`] under a config that added the extensions `custom`, by an 11ty that does or
+/// doesn't `strip_folder_date`: before 2.0.0-canary.10 an `index.*` file's slug is its folder's
+/// name as it is.
+pub(crate) fn file_slug_of(
+    rel_to_input: &Path,
+    custom: &[CustomExtension],
+    strip_folder_date: bool,
+) -> String {
     let stem = stem(rel_to_input.file_name().unwrap_or_default(), custom).to_string_lossy();
     let stem = strip_date(&stem);
     if stem == "index" {
         return slug_dirs(rel_to_input)
             .last()
-            .map_or_else(String::new, |n| strip_date(&n).to_string());
+            .map_or_else(String::new, |n| {
+                if strip_folder_date {
+                    strip_date(&n).to_string()
+                } else {
+                    n.into_owned()
+                }
+            });
     }
     stem.to_string()
 }

@@ -597,6 +597,8 @@ struct Shared<'a> {
     /// Whether the site's 11ty hides from Nunjucks what computed data sets over the template's
     /// data on a paginated page: 2.x.
     computed_hides: bool,
+    /// Whether an `index` page's `fileSlug` drops its folder's date, as the site's 11ty does.
+    strips_folder_date_from_slug: bool,
     /// Whether the site's 11ty renders a computed array in place.
     computed_arrays_in_place: bool,
     langs: &'a Langs<'a>,
@@ -1898,12 +1900,11 @@ impl PageDate {
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
 /// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
 fn add_page_keys(
+    shared: &Shared<'_>,
     data: &Data,
     input_name: &str,
     rel: &Path,
     syntax: &str,
-    output_ext: &str,
-    custom: &[CustomExtension],
     date: Option<PageDate>,
 ) -> IndexMap<String, Value> {
     let mut page = match data.get("page") {
@@ -1912,11 +1913,14 @@ fn add_page_keys(
     };
     let string = |s: String| Value::String(s.into());
     page.insert("inputPath".into(), string(input_name.to_string()));
-    page.insert("fileSlug".into(), string(file_slug_of(rel, custom)));
+    let custom = shared.custom_extensions;
+    let slug = file_slug_of(rel, custom, shared.strips_folder_date_from_slug);
+    page.insert("fileSlug".into(), string(slug));
     page.insert(
         "filePathStem".into(),
         string(file_path_stem_of(rel, custom)),
     );
+    let output_ext = page_output_ext(shared, rel);
     page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
     if let Some(date) = date {
@@ -2224,12 +2228,11 @@ fn load_page_inner(
     if let Some(parsing) = shared.date_parsing {
         let input_name = format!("{}{}", dot_dir(shared.input_rel), slash_path(rel));
         let page = Value::Object(Arc::new(add_page_keys(
+            shared,
             &data,
             &input_name,
             rel,
             &syntax,
-            page_output_ext(shared, rel),
-            shared.custom_extensions,
             None,
         )));
         let given = data.get("date");
@@ -2353,15 +2356,7 @@ fn load_page_inner(
             let own_page = data.get("page").cloned();
             // JavaScript dates hold whole milliseconds, so the comparison below sees no change.
             let date_ms = date.whole_ms();
-            let given_page = add_page_keys(
-                &data,
-                &input_name,
-                rel,
-                &syntax,
-                page_output_ext(shared, rel),
-                shared.custom_extensions,
-                Some(date_ms),
-            );
+            let given_page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date_ms));
             let given_page = Value::Object(Arc::new(given_page));
             let mut given = data.clone();
             given.insert("page".into(), given_page.clone());
@@ -2442,15 +2437,7 @@ fn load_page_inner(
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
     let string = |s: String| Value::String(s.into());
-    let mut page = add_page_keys(
-        &data,
-        &input_name,
-        rel,
-        &syntax,
-        page_output_ext(shared, rel),
-        shared.custom_extensions,
-        Some(date),
-    );
+    let mut page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date));
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
     page.insert(
@@ -5751,6 +5738,8 @@ fn build_once(
     let javascript = &javascript;
     let shared = Shared {
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
+        strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
+            .strips_folder_date_from_slug(),
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
