@@ -9755,45 +9755,68 @@ function collectionItemIndex(collection, page) {
 const LAYOUT_PAGE =
   "reads `this.page` in a JavaScript layout, which 11ty sets from whichever page renders the layout first, and its pages render at the same time";
 
-// `@11ty/webc` 0.11 keeps one script context for each template file (`fasterVmContext.cjs`), with
-// the data its last expression ran with, which `setData` replaces before the file's next one runs.
-// So what it holds of a render that is over can't be told from 11ty's, but `findKept` takes it for
-// the site's keeping the lists. The contexts seen, by the classes already patched:
+// `@11ty/webc` 0.11 keeps contexts whose globals are a render's data: one for each template file
+// (`fasterVmContext.cjs`), with what its last expression ran with, and one for each `webc:setup`
+// script, which runs once (`moduleScript.cjs`). `findKept` would take what they hold for the site's
+// keeping the lists. Each such slot is given up when the render is over; a read of one after that
+// is as late as a read through anything else that was kept (`RenderScope.late`).
 const webcContexts = new Set();
+const webcSetups = new Set();
 const webcPatched = new WeakSet();
+
+// Puts `make(native)` in the place of `owner[name]`, once.
+function patchWebc(owner, name, make) {
+  const native = owner?.[name];
+  if (typeof native !== "function" || webcPatched.has(native)) return;
+  const patched = make(native);
+  webcPatched.add(patched);
+  owner[name] = patched;
+}
 
 function watchWebcCache() {
   for (const [file, loaded] of Object.entries(requireHere.cache)) {
-    if (!file.replaceAll("\\", "/").endsWith("/@11ty/webc/src/fasterVmContext.cjs")) continue;
-    const proto = loaded.exports?.FasterVmContext?.prototype;
-    const native = proto?.getContextInstance;
-    if (typeof native !== "function" || webcPatched.has(proto)) continue;
-    webcPatched.add(proto);
-    proto.getContextInstance = function () {
-      const instance = Reflect.apply(native, this, arguments);
-      webcContexts.add(instance);
-      return instance;
-    };
+    const at = file.replaceAll("\\", "/");
+    if (at.endsWith("/@11ty/webc/src/fasterVmContext.cjs")) {
+      patchWebc(loaded.exports?.FasterVmContext?.prototype, "getContextInstance", (native) => function () {
+        const instance = Reflect.apply(native, this, arguments);
+        webcContexts.add(instance);
+        return instance;
+      });
+    } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
+      patchWebc(loaded.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
+        webcSetups.add(data);
+        return Reflect.apply(native, this, arguments);
+      });
+    }
   }
 }
 
-// `scope`'s render is over: where WebC's cache holds one of its wrappers, in the data or among a
-// component's props (`webc.attributes`), reading it gives the one every render shares.
+// `scope`'s render is over: the slots of WebC's contexts that hold one of its wrappers, in the data
+// or among a component's props (`webc.attributes`), give it up. Says whether any did.
 function releaseWebcData(scope) {
   const release = (object) => {
-    if (!isObject(object)) return;
+    if (!isObject(object)) return false;
+    let any = false;
     for (const k of Object.keys(object)) {
       const d = Reflect.getOwnPropertyDescriptor(object, k);
       if (!d || !isObject(d.value)) continue;
       const of = scope.made.get(d.value);
-      // Made only if read: making it hands the list out again.
-      if (of !== undefined) Reflect.defineProperty(object, k, { get: () => watch(of), enumerable: d.enumerable, configurable: true });
+      if (of === undefined) continue;
+      // The shared wrapper is made only if read: making it hands the list out again.
+      const get = () => {
+        scope.late(of);
+        return watch(of);
+      };
+      any = Reflect.defineProperty(object, k, { get, enumerable: d.enumerable, configurable: true }) || any;
     }
+    return any;
   };
   for (const { data } of webcContexts) {
     release(data);
     release(data?.webc?.attributes);
   }
+  // A setup script's data is one render's only, so it is done with once given up.
+  for (const data of webcSetups) if (release(data)) webcSetups.delete(data);
 }
 
 // One render, as the function `JavaScript.compile()` returns: `page` and
