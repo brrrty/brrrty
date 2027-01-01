@@ -819,6 +819,36 @@ function watchYaml(pkg) {
       quiet = was;
     }
   };
+  // Loading YAML makes Prism load Markdown again if it is there, which adds its hooks once more, and
+  // each of them writes the class of a code block in Markdown. `again`: the hooks added so, which
+  // are there a second time. Another language that was loaded since has new ones, and keeps them.
+  // `hooksBefore`: the lists before the load, until the next look at them.
+  const again = new Set();
+  let hooksBefore;
+  const hooks = () => Object.entries(Prism.hooks?.all ?? {});
+  const settleHooks = () => {
+    if (hooksBefore === undefined) return;
+    for (const [name, list] of hooks()) {
+      const before = hooksBefore.get(name) ?? [];
+      const sources = new Set(before.map(String));
+      for (const hook of list) if (!before.includes(hook) && sources.has(String(hook))) again.add(hook);
+    }
+    hooksBefore = undefined;
+  };
+  // Runs `highlight` with Prism's hooks as they are before any YAML is loaded.
+  watch.beforeYaml = (highlight) => {
+    if (again.size === 0) return highlight();
+    const { all } = Prism.hooks;
+    const were = hooks();
+    for (const [name, list] of were) all[name] = list.filter((hook) => !again.has(hook));
+    try {
+      return highlight();
+    } finally {
+      // With what the highlighting itself added.
+      for (const [name, list] of were) all[name] = [...list, ...all[name].filter((hook) => !list.includes(hook))];
+    }
+  };
+  watch.settleHooks = settleHooks;
   const loaders = new Set();
   const missed = new WeakMap();
   const asked = (below) => {
@@ -833,6 +863,9 @@ function watchYaml(pkg) {
     else if (!did.loaded) did.asked = true;
   };
   const put = (key, value) => {
+    if (!watch.fixed && !watch.starting && Object.hasOwn(languages, "markdown")) {
+      hooksBefore ??= new Map(hooks().map(([name, list]) => [name, [...list]]));
+    }
     // On the object itself, for code that holds it from before.
     const get = () => {
       asked(get);
@@ -882,6 +915,7 @@ function watchYaml(pkg) {
 // pages gives it. Prism highlights it as YAML when YAML was loaded before, which here follows the
 // order Node is asked in. In a page's Markdown the answer is known fence by fence (`rendering.yaml`,
 // then what the page's own fences load), and only that fence is given it: Prism stays as it was.
+// Without YAML, a fence is highlighted without the hooks that loading it added (`beforeYaml`).
 //
 // `watching()`: see `watchYaml`; nothing while the config loads.
 function followFrontMatter(found, { prismRequire }, rendering, watching) {
@@ -898,17 +932,21 @@ function followFrontMatter(found, { prismRequire }, rendering, watching) {
   return (code, language, ...rest) => {
     const watch = watching();
     if (watch === undefined || watch.fixed) return found(code, language, ...rest);
-    const highlight = () => {
+    const name = String(language ?? "").split("/")[0];
+    const did = highlighted();
+    if (watch.loadsYaml(name)) did.loaded = true;
+    const run = () => {
       watch.highlighting = true;
       try {
         return found(code, language, ...rest);
       } finally {
         watch.highlighting = false;
+        watch.settleHooks();
       }
     };
-    const name = String(language ?? "").split("/")[0];
-    const did = highlighted();
-    if (watch.loadsYaml(name)) did.loaded = true;
+    watch.settleHooks();
+    // A page that 11ty renders before any YAML is there may be rendered here after it.
+    const highlight = () => (rendering.running && !rendering.yaml && !did.loaded ? watch.beforeYaml(run) : run());
     const html = highlight();
     // Prism escapes `<` in the code, so this is its own.
     if (typeof html !== "string" || !html.includes('<span class="token front-matter')) return html;
