@@ -2612,6 +2612,14 @@ fn events_run(
             }
             .map_err(fail)?;
             handler_threw(&reply)?;
+            if let Some(Value::Array(unrun)) = get(&reply, "unrun") {
+                let names: Vec<String> = unrun
+                    .iter()
+                    .filter_map(|name| text(Some(name)))
+                    .map(|name| format!("`{name}`"))
+                    .collect();
+                return Ok((!names.is_empty()).then(|| names.join(" and ")));
+            }
             // They ran, and one reads what may be otherwise in 11ty.
             Ok(text(get(&reply, "unsure")).map(|what| {
                 format!(

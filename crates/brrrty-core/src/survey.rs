@@ -21,6 +21,9 @@ pub struct Survey {
     /// Global data keys a JavaScript data file sets, which Brrrty can't
     /// supply, with the file (relative to the project root).
     pub js_keys: BTreeMap<String, PathBuf>,
+    /// The events before a build (`` `eleventy.before` ``) with handlers this survey didn't
+    /// run, as it writes nothing, for a message. `None` when it ran them all.
+    pub unrun_handlers: Option<String>,
 }
 
 /// One template's record.
