@@ -10,6 +10,7 @@ use super::{
 };
 use crate::ast::{Expr, FilteredValue};
 use crate::context::{Context, Val};
+use crate::engine::Sizing;
 use crate::error::Located;
 use crate::lexer;
 use crate::ops::{self, Cmp};
@@ -22,10 +23,10 @@ fn undefined() -> Value {
 // ---- reading properties -----------------------------------------------------------
 
 /// `context._getFromScope(item, path.split('.'), false)`.
-fn read_path(item: &Value, path: &str) -> Value {
+fn read_path(item: &Value, path: &str, sizing: Sizing) -> Value {
     let mut v = Val::V(item.clone());
     for key in path.split('.') {
-        v = ops::read_property(&v, &Value::String(key.into()));
+        v = ops::read_property(&v, &Value::String(key.into()), sizing);
     }
     v.to_value()
 }
@@ -191,12 +192,16 @@ pub(super) fn reverse(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
     Ok(array(items.iter().rev().cloned().collect()))
 }
 
-/// `(v && v.length) || 0`.
-pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
-    let len = match v.to_value() {
-        Value::String(s) => Value::Number(utf16_len(&s) as f64),
-        Value::Array(a) => Value::Number(a.len() as f64),
-        Value::Object(o) => traps::get(&o, "length").unwrap_or(Value::Undefined),
+/// `(v && v.length) || 0`; from LiquidJS 10.31.0, `readSize(v)` if that is a number.
+pub(super) fn size(r: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
+    let v = v.to_value();
+    let sizing = r.engine.sizing;
+    let len = match &v {
+        Value::String(s) if sizing == Sizing::Length => Value::Number(utf16_len(s) as f64),
+        Value::Array(a) if sizing == Sizing::Length => Value::Number(a.len() as f64),
+        Value::Object(o) if sizing == Sizing::Length => {
+            traps::get(o, "length").unwrap_or(Value::Undefined)
+        }
         // A function's `length` is its parameter count: JavaScript's to say.
         Value::Function(_) => {
             brrrty_js::functions::used_as_value("reads the size of");
@@ -211,26 +216,48 @@ pub(super) fn size(_: &mut Renderer<'_>, v: &Val, _: &[Val]) -> Out {
             Value::Undefined
         }
         Value::Refused(what) if what.list().is_some() => {
-            Value::Number(what.list().map_or(0, |l| l.len()) as f64)
+            let own = match sizing {
+                Sizing::Length => None,
+                _ => ops::own_property(&v, "size"),
+            };
+            match own {
+                None => Value::Number(what.list().map_or(0, |l| l.len()) as f64),
+                Some(n @ Value::Number(_)) => n,
+                Some(_) => Value::Undefined,
+            }
         }
         Value::Refused(what) => {
-            brrrty_js::functions::used_refused(&what, "reads the size of");
+            brrrty_js::functions::used_refused(what, "reads the size of");
             Value::Undefined
+        }
+        Value::String(_) | Value::Array(_) | Value::Object(_) | Value::Map(_) => {
+            match ops::own_property(&v, "size").unwrap_or_else(|| ops::size_of(&v, sizing)) {
+                // Only a number is kept, whatever the value's own `size` is.
+                n @ Value::Number(_) if sizing > Sizing::Length => n,
+                _ => Value::Undefined,
+            }
         }
         _ => Value::Undefined,
     };
-    Ok(if len.js_truthy() {
-        len
-    } else {
-        Value::Number(0.0)
-    })
+    Ok(
+        if len.js_truthy() || sizing > Sizing::Length && matches!(len, Value::Number(_)) {
+            len
+        } else {
+            Value::Number(0.0)
+        },
+    )
 }
 
 pub(super) fn map(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let items = to_array(&v.to_value());
     let path = stringify(r, &Args(a).value(0));
     r.check_bytes(items.len().saturating_mul(std::mem::size_of::<Value>()))?;
-    Ok(array(items.iter().map(|x| read_path(x, &path)).collect()))
+    Ok(array(
+        items
+            .iter()
+            .map(|x| read_path(x, &path, r.engine.sizing))
+            .collect(),
+    ))
 }
 
 pub(super) fn sum(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
@@ -240,7 +267,7 @@ pub(super) fn sum(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let mut total = 0.0;
     for item in items.iter() {
         let x = match &path {
-            Some(p) => read_path(item, p),
+            Some(p) => read_path(item, p, r.engine.sizing),
             None => item.clone(),
         };
         let n = x.to_js_number();
@@ -539,7 +566,7 @@ fn sort_by(
         .iter()
         .map(|item| {
             let key = match &path {
-                Some(p) => read_path(item, p),
+                Some(p) => read_path(item, p, r.engine.sizing),
                 None => item.clone(),
             };
             (item.clone(), key)
