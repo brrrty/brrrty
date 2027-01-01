@@ -331,37 +331,173 @@ fn the_id_attribute_plugin_runs_after_bundles_are_resolved_and_pruned() {
     );
 }
 
-/// An integer-named config transform runs in 11ty before the bundle placeholders are swapped,
-/// so it sees `/*__EleventyBundle:get:...*/` text. Brrrty's placeholder is different, so a page
-/// with a `getBundle` call and such a transform is refused by name, not built differently.
+/// An integer-named config transform runs in 11ty before the bundle's code goes in, so it sees
+/// `/*__EleventyBundle:get:...*/` text, and what it echoes of it gets the code too (real 11ty
+/// 3.1.8, probe `r1493-int` in brrrty/corpus).
 #[test]
-fn an_early_transform_on_a_page_with_a_get_bundle_call_is_refused_by_name() {
+fn an_early_transform_on_a_page_with_a_get_bundle_call_sees_11tys_text() {
     if !has_node() {
         return;
     }
-    let t = site(&[
-        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        (
-            "eleventy.config.js",
-            &config(
-                "eleventyConfig.addBundle(\"css\");\n  eleventyConfig.addTransform(\"0\", (s) => s.replace(\"x\", \"y\"));",
-            ),
-        ),
-        ("package.json", "{}"),
+    let add = r#"eleventyConfig.addBundle("css"); eleventyConfig.addTransform("0", (h) => h.replace("x", "y") + "|" + h.length + "|" + h.replace(/</g, "&lt;"));"#;
+    let t = bundle_site(&[
+        ("eleventy.config.js", &config(add)),
         (
             "index.njk",
-            "{% css %}a{color:red}{% endcss %}\n<style>{% getBundle \"css\" %}</style>",
+            "{% css %}a{color:red}{% endcss %}\n<style>{% getBundle \"css\" %}</style>x<a href=\"{% getBundleFileUrl \"css\" %}\">f</a>",
+        ),
+    ]);
+    assert_eq!(
+        built(&t),
+        "\n<style>a{color:red}</style>y<a href=\"/6hWWMOcF-m.css\">f</a>|140|\n&lt;style>a{color:red}&lt;/style>x&lt;a href=\"/6hWWMOcF-m.css\">f&lt;/a>"
+    );
+}
+
+/// A transform that strips comments takes 11ty's placeholder, and the code with it (probes
+/// `r1493-strip` and `r1493-strip-selector`).
+#[test]
+fn a_comment_stripping_transform_removes_a_late_bundles_code() {
+    if !has_node() {
+        return;
+    }
+    let strip = r#"eleventyConfig.addTransform("strip", (h) => h.replace(/\/\*[^]*?\*\//g, ""));"#;
+    let cases = [
+        (
+            "{ delayed: true }",
+            "{% css %}a{}{% endcss %}<p></p><i>{% getBundle \"css\" %}</i>",
+        ),
+        (
+            "{ bundleHtmlContentFromSelector: \"style\" }",
+            "<style>a{}</style><p></p><i>{% getBundle \"css\" %}</i>",
+        ),
+    ];
+    for (options, page) in cases {
+        let add = format!("{strip}\n  eleventyConfig.addBundle(\"css\", {options});");
+        let t = bundle_site(&[("eleventy.config.js", &config(&add)), ("index.njk", page)]);
+        assert_eq!(built(&t), "<p></p><i></i>", "{options}");
+    }
+}
+
+/// `__` and `*` in 11ty's placeholder are Markdown emphasis, so a `getBundle` inside a
+/// paragraph or a heading never gets its code; a link to the bundle's file does (probe
+/// `r1493-md`).
+#[test]
+fn a_get_bundle_in_a_markdown_paragraph_is_emphasis_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let t = bundle_site(&[
+        (
+            "eleventy.config.js",
+            &config("eleventyConfig.addBundle(\"css\");"),
+        ),
+        (
+            "index.md",
+            "{% css %}a{}{% endcss %}\n\nBODY <i>{% getBundle \"css\" %}</i>\n\n[l]({% getBundleFileUrl \"css\" %})\n\n## H {% getBundle \"css\" %}\n",
+        ),
+    ]);
+    let seen = "/<em><strong>EleventyBundle:get:css:default:EleventyBundle</strong></em>/";
+    assert_eq!(
+        built(&t),
+        format!(
+            "<p>BODY <i>{seen}</i></p>\n<p><a href=\"/X1RutGBrXC.css\">l</a></p>\n<h2>H {seen}</h2>\n"
+        )
+    );
+}
+
+/// A call from JavaScript returns 11ty's text too (probe `r1493-js`).
+#[test]
+fn get_bundle_from_javascript_returns_11tys_text() {
+    if !has_node() {
+        return;
+    }
+    let add = r#"eleventyConfig.addBundle("css"); eleventyConfig.addTransform("0", (h) => h + "|" + h.replace(/\//g, "\\"));"#;
+    let t = bundle_site(&[
+        ("eleventy.config.js", &config(add)),
+        (
+            "index.11ty.js",
+            "module.exports = { render() { return this.getBundle(\"css\") + \",\" + this.getBundleFileUrl(\"css\", \"b\") + \",\" + this.getBundle(\"css\", \"\"); } };\n",
+        ),
+    ]);
+    assert_eq!(
+        built(&t),
+        r",,|\*__EleventyBundle:get:css:default:EleventyBundle__*\,\*__EleventyBundle:file:css:b:EleventyBundle__*\,\*__EleventyBundle:get:css:default:EleventyBundle__*\"
+    );
+}
+
+/// 11ty finds its placeholders by their text, so one written by hand is swapped too (probe
+/// `r1493-hand`).
+#[test]
+fn a_hand_written_placeholder_is_swapped_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let key =
+        |t: &str, n: &str, b: &str| format!("/*__EleventyBundle:{t}:{n}:{b}:EleventyBundle__*/");
+    let page = format!(
+        "{{% css %}}a{{}}{{% endcss %}}\n<p>{}</p>\n<p>{}</p>\n<p>{}</p>\n<p>/*__EleventyBundle:get:css:default</p>\n<p>{}</p>\n<p>/*__EleventyBundle:x{}</p>\n",
+        key("get", "css", "default"),
+        key("nope", "css", "default"),
+        key("get", "js", ""),
+        key("get", "css", "a:b"),
+        key("get", "css", "default"),
+    );
+    let add =
+        "eleventyConfig.addBundle(\"css\"); eleventyConfig.addBundle(\"js\", { delayed: true });";
+    let t = bundle_site(&[("eleventy.config.js", &config(add)), ("index.njk", &page)]);
+    assert_eq!(
+        built(&t),
+        format!(
+            "\n<p>a{{}}</p>\n<p></p>\n<p></p>\n<p>/*__EleventyBundle:get:css:default</p>\n<p>{}</p>\n<p>/*__EleventyBundle:xa{{}}</p>\n",
+            key("get", "css", "a:b"),
+        )
+    );
+}
+
+/// For a bundle the config doesn't add, 11ty's transform throws (probe `r1493-unknown`).
+#[test]
+fn a_hand_written_placeholder_for_an_unknown_bundle_is_an_error() {
+    if !has_node() {
+        return;
+    }
+    let t = bundle_site(&[
+        (
+            "eleventy.config.js",
+            &config("eleventyConfig.addBundle(\"css\");"),
+        ),
+        (
+            "index.njk",
+            "<p>/*__EleventyBundle:get:nope:default:EleventyBundle__*/</p>",
         ),
     ]);
     let o = run(t.path(), "build");
     let s = text(&o);
-    assert!(!t.path().join("_site/index.html").exists(), "{s}");
-    assert!(s.contains("getBundle"), "{s}");
-    assert!(s.contains("transform"), "{s}");
+    assert!(!o.status.success(), "{s}");
+    assert!(s.contains("the bundle `nope`"), "{s}");
 }
 
-/// U+E000 is a Private Use Area character (icon fonts use it). Without `addBundle` there are
-/// no placeholders, so an early transform on a page holding it literally must still run.
+/// The selector's plucker leaves an element whose text has the start of a placeholder (probe
+/// `r1493-pluck`).
+#[test]
+fn an_element_with_the_start_of_a_placeholder_is_not_plucked() {
+    if !has_node() {
+        return;
+    }
+    let add = "eleventyConfig.addBundle(\"css\", { bundleHtmlContentFromSelector: \"style\" });";
+    let t = bundle_site(&[
+        ("eleventy.config.js", &config(add)),
+        (
+            "index.njk",
+            "<style>/*__EleventyBundle: note */</style><style>b{}</style><i>{% getBundle \"css\" %}</i>",
+        ),
+    ]);
+    assert_eq!(
+        built(&t),
+        "<style>/*__EleventyBundle: note */</style><i>b{}</i>"
+    );
+}
+
+/// U+E000 is a Private Use Area character (icon fonts use it): it is text like any other.
 #[test]
 fn an_early_transform_on_a_bundle_free_page_with_a_private_use_glyph_still_runs() {
     if !has_node() {
@@ -384,8 +520,8 @@ fn an_early_transform_on_a_bundle_free_page_with_a_private_use_glyph_still_runs(
     );
 }
 
-/// With bundles on, a page that holds a literal U+E000 but no `getBundle` call has no 11ty
-/// placeholder, so an early transform must still run on it.
+/// With bundles on, a page that holds a literal U+E000 but no `getBundle` call keeps it, and an
+/// early transform runs on it.
 #[test]
 fn an_early_transform_on_a_page_with_a_private_use_glyph_and_no_get_bundle_still_runs() {
     if !has_node() {
