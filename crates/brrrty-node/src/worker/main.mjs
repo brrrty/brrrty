@@ -1888,6 +1888,7 @@ function withoutPool(file, source) {
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       windowsCompiled(this, rest[0]);
+      webcCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -1903,6 +1904,7 @@ function withoutPool(file, source) {
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       windowsCompiled(this, rest[0]);
+      webcCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -4409,6 +4411,8 @@ class RenderScope {
     this.given = [];
     // The value each of them is of, by the wrapper (see `releaseWebcData`).
     this.made = new WeakMap();
+    // WebC's contexts that it used, until it is over (see `webcCompiled`).
+    this.webc = { contexts: new Set(), setups: new Set() };
     // The handlers of its views that keep the views of what is in them.
     this.caches = [];
     this.copies = new Map();
@@ -9786,43 +9790,37 @@ const LAYOUT_PAGE =
 // script, which runs once (`moduleScript.cjs`). `findKept` would take what they hold for the site's
 // keeping the lists. Each such slot is given up when the render is over; a read of one after that
 // is as late as a read through anything else that was kept (`RenderScope.late`).
-const webcContexts = new Set();
-const webcSetups = new Set();
-const webcPatched = new WeakSet();
-
-// Puts `make(native)` in the place of `owner[name]`, once.
-function patchWebc(owner, name, make) {
-  const native = owner?.[name];
-  if (typeof native !== "function" || webcPatched.has(native)) return;
-  const patched = make(native);
-  webcPatched.add(patched);
-  owner[name] = patched;
-}
-
-function watchWebcCache() {
-  for (const [file, loaded] of Object.entries(requireHere.cache)) {
-    const at = file.replaceAll("\\", "/");
-    if (at.endsWith("/@11ty/webc/src/fasterVmContext.cjs")) {
-      patchWebc(loaded.exports?.FasterVmContext?.prototype, "getContextInstance", (native) => function () {
-        const instance = Reflect.apply(native, this, arguments);
-        webcContexts.add(instance);
-        return instance;
-      });
-    } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
-      patchWebc(loaded.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
-        webcSetups.add(data);
-        return Reflect.apply(native, this, arguments);
-      });
-    }
+//
+// Each render notes the contexts it used itself (`RenderScope.webc`), so what is done after it
+// doesn't grow with the templates before it, and a render that runs beside it keeps its own.
+function webcCompiled(mod, file) {
+  if (typeof file !== "string") return;
+  const at = file.replaceAll("\\", "/");
+  // Puts `make(native)` in the place of `owner[name]`.
+  const patch = (owner, name, make) => {
+    const native = owner?.[name];
+    if (typeof native === "function") owner[name] = make(native);
+  };
+  const used = () => requestContext.getStore()?.scope?.webc;
+  if (at.endsWith("/@11ty/webc/src/fasterVmContext.cjs")) {
+    patch(mod.exports?.FasterVmContext?.prototype, "getContextInstance", (native) => function () {
+      const instance = Reflect.apply(native, this, arguments);
+      used()?.contexts.add(instance);
+      return instance;
+    });
+  } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
+    patch(mod.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
+      used()?.setups.add(data);
+      return Reflect.apply(native, this, arguments);
+    });
   }
 }
 
 // `scope`'s render is over: the slots of WebC's contexts that hold one of its wrappers, in the data
-// or among a component's props (`webc.attributes`), give it up. Says whether any did.
+// or among a component's props (`webc.attributes`), give it up.
 function releaseWebcData(scope) {
   const release = (object) => {
-    if (!isObject(object)) return false;
-    let any = false;
+    if (!isObject(object)) return;
     for (const k of Object.keys(object)) {
       const d = Reflect.getOwnPropertyDescriptor(object, k);
       if (!d || !isObject(d.value)) continue;
@@ -9833,16 +9831,15 @@ function releaseWebcData(scope) {
         scope.late(of);
         return watch(of);
       };
-      any = Reflect.defineProperty(object, k, { get, enumerable: d.enumerable, configurable: true }) || any;
+      Reflect.defineProperty(object, k, { get, enumerable: d.enumerable, configurable: true });
     }
-    return any;
   };
-  for (const { data } of webcContexts) {
+  for (const { data } of scope.webc.contexts) {
     release(data);
     release(data?.webc?.attributes);
   }
-  // A setup script's data is one render's only, so it is done with once given up.
-  for (const data of webcSetups) if (release(data)) webcSetups.delete(data);
+  for (const data of scope.webc.setups) release(data);
+  scope.webc = null;
 }
 
 // One render, as the function `JavaScript.compile()` returns: `page` and
@@ -9859,9 +9856,9 @@ async function renderTemplate(t, data, first, follows = false, left = undefined)
   if (late) return late;
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
   if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
-  if (scope !== null) watchWebcCache();
   try {
-    return await renderWith(t, data, first, scope, follows);
+    if (scope === null) return await renderWith(t, data, first, scope, follows);
+    return await requestContext.run({ ...requestContext.getStore(), scope }, renderWith, t, data, first, scope, follows);
   } finally {
     if (scope !== null) {
       releaseWebcData(scope);
