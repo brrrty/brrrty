@@ -5589,7 +5589,7 @@ fn using_vm_after_a_file_loaded_as_strict_loads_the_config_again() {
         "new (load('node:vm').Script)('1');",
         "new (load('node:vm').Script.prototype.constructor)('1');",
         "process.getBuiltinModule('node:vm').runInNewContext('1');",
-        "load('node:v8');",
+        "load('node:v8').serialize(1);",
     ] {
         let t = config_after_sloppy_file(&format!("const load = (id) => require(id);\n{code}"));
         let o = build(t.path(), &["--js-config", "node"], &[TRACE]);
@@ -5616,9 +5616,14 @@ fn a_walking_builds_replay_check_loads_files_as_written() {
             "helper.js",
             "const made = {};\nmodule.exports = function (s) { return made[s] || (made[s] = '<' + s + '>'); };\n",
         ),
+        // Strict mode would change it, so the build walks from where it loads.
+        (
+            "legacy.js",
+            "module.exports = (function (a) { return arguments[0]; })(1);\n",
+        ),
         (
             ".eleventy.js",
-            "const tag = require('./helper.js');\nrequire(['node:vm'][0]);\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
+            "const tag = require('./helper.js');\nrequire(['./legacy.js'][0]);\nmodule.exports = function (eleventyConfig) {\n  eleventyConfig.addFilter('tag', tag);\n  return { dir: { input: 'src', output: '_site' } };\n};\n",
         ),
         ("src/a.njk", "{{ 'a' | tag | safe }}"),
         ("src/b.njk", "{{ 'b' | tag | safe }}"),
