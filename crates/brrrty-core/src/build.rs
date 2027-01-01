@@ -4945,6 +4945,7 @@ fn build_once(
     engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
     engine.set_exp_truthiness(brrrty_js::liquidjs_exp_truthiness(&root));
     engine.set_truncation(brrrty_js::liquidjs_truncation(&root));
+    engine.set_sizing(brrrty_js::liquidjs_sizing(&root));
     engine.set_default_zone(
         opts.config
             .date_time_zone

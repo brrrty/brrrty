@@ -5,7 +5,10 @@
 //   another value. What that function does is for pure.mjs to prove;
 // - a table: a `const` that holds an object or a list of such values, which nothing changes. Either it
 //   is frozen, or it was written out right there and the file does no more with it than read a member,
-//   so no other code can have it.
+//   so no other code can have it;
+// - a regex: a `const` that is one written out right there, without a flag that has it remember where
+//   it was, and with which the file only tests texts;
+// - Nunjucks's `SafeString`, or an object it is reached through: what it makes holds the text alone.
 //
 // Two things are needed for that. V8 knows what each name around a closure holds now (`[[Scopes]]`),
 // but not how it was declared, nor what else is done with it. The script's text says that, once it is
@@ -274,6 +277,59 @@ function isTable(object, name, uses, declared, script) {
   return !script.uses.loose.has(name);
 }
 
+// Whether all that the code in `node` does with `name`, whichever variable it means there, is to declare
+// it and to call `name.test(...)`.
+function onlyTests(node, name) {
+  if (node.type === "Identifier") return node.name !== name;
+  let left = childNodes(node);
+  if (node.type === "VariableDeclarator" && node.id.name === name) left = node.init ? [node.init] : [];
+  else if (node.type === "ExportNamedDeclaration" && node.declaration?.declarations?.some((d) => namesIn(d.id).includes(name))) return false;
+  else if (node.type === "CallExpression" && isTest(node.callee, name)) left = node.arguments;
+  else if (node.type === "MemberExpression" && !node.computed) left = [node.object];
+  else if (["Property", "MethodDefinition", "PropertyDefinition"].includes(node.type) && !node.computed) left = node.value ? [node.value] : [];
+  return left.every((c) => onlyTests(c, name));
+}
+
+const isTest = (callee, name) => callee.type === "MemberExpression" && !callee.computed && callee.object.type === "Identifier" && callee.object.name === name && callee.property.name === "test";
+
+// Whether the regex a function's outer name holds is the same in every call (arguments as `isTable`'s).
+// (`g` and `y` go on from the last match.)
+function isSteadyRegex(regex, name, uses, declared, script) {
+  if (declared.kind !== "const" || !declared.init?.regex || /[gy]/.test(declared.init.regex.flags)) return false;
+  if (uses.size !== 1 || !uses.has(".test()")) return false;
+  if (Object.getPrototypeOf(regex) !== RegExp.prototype || Reflect.ownKeys(regex).some((k) => k !== "lastIndex")) return false;
+  return onlyTests(script.tree, name);
+}
+
+// The `SafeString` of the Nunjucks that 11ty loads (main.mjs puts it here).
+let nunjucksSafeString = () => undefined;
+// The members through which the functions proven so far reach it, with what each held: `[object, key,
+// value]`. Another value put in the place of one is found after the call that does.
+const safeStringsAt = [];
+const safeStringReplaced = () => safeStringsAt.some(([object, key, value]) => Object.getOwnPropertyDescriptor(object, key)?.value !== value);
+
+// Whether all a function does with its outer name is `new` of Nunjucks's `SafeString`, which is `value`
+// or a member of it.
+function makesSafeStrings(value, uses, declared) {
+  const SafeString = nunjucksSafeString();
+  if (declared.kind !== "const" || typeof SafeString !== "function") return false;
+  const found = [];
+  for (const use of uses) {
+    const [made, ...keys] = use.split(".");
+    if (made !== "new") return false;
+    let at = value;
+    for (const key of keys) {
+      const d = at !== null && typeof at === "object" && !utilTypes.isProxy(at) ? Object.getOwnPropertyDescriptor(at, key) : undefined;
+      if (d === undefined || !Object.hasOwn(d, "value")) return false;
+      found.push([at, key, d.value]);
+      at = d.value;
+    }
+    if (at !== SafeString) return false;
+  }
+  for (const [object, key, was] of found) if (!safeStringsAt.some((s) => s[0] === object && s[1] === key)) safeStringsAt.push([object, key, was]);
+  return true;
+}
+
 // Whether the inspector gives `undefined` for a `const` the code hasn't come to, as Node 18 and 20
 // do, where later ones give no value. Found out the first time it matters.
 let uninitializedReadsAsUndefined;
@@ -309,11 +365,14 @@ function helpersAround(fn, names, inside = undefined) {
       const how = declared.get(name);
       const value = held.get(name);
       if (inside !== undefined && !encloses(how.holder, inside)) return null;
+      if (held.has(name) && makesSafeStrings(value, uses, how)) continue;
       if (typeof value === "function") {
         if (how.kind === "function") script.uses ??= usesIn(script.tree);
         const same = how.kind === "const" || (how.kind === "function" && script.uses.given.get(name) === 1);
         if (!same || uses.size !== 1 || !uses.has("call")) return null;
         helpers.push(value);
+      } else if (utilTypes.isRegExp(value)) {
+        if (!isSteadyRegex(value, name, uses, how, script)) return null;
       } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
     }
     return helpers;

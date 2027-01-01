@@ -1459,6 +1459,7 @@ function pathHash(file) {
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
+nunjucksSafeString = siteSafeString;
 outerKept = (fn, top) => (handleOf.get(top) < configHandles ? keptAround(fn) : null);
 outputFolder = () => resolvedConfig("directories").output;
 
@@ -1888,6 +1889,7 @@ function withoutPool(file, source) {
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       windowsCompiled(this, rest[0]);
+      webcCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -1903,6 +1905,7 @@ function withoutPool(file, source) {
       navigationCompiled(this, rest[0], content);
       imageCompiled(this, rest[0]);
       windowsCompiled(this, rest[0]);
+      webcCompiled(this, rest[0]);
       return result;
     };
     Object.defineProperty(compileStandIn, "name", { value: compile.name, configurable: true });
@@ -4308,6 +4311,8 @@ const itemMembrane = {
 
 // The lists of the renders, by the copy the render has: `{ of, scope }`.
 const ownLists = new WeakMap();
+// `set` as JavaScript made it, for Brrrty's own weak maps of wrappers (see `noteKey`).
+const ownWeakSet = WeakMap.prototype.set;
 // The wrappers of what 11ty gives every render, with the value each is of.
 const sharedWrappers = new WeakMap();
 // Whether a list can be reached through an object of a render's data (`reachesList`).
@@ -4405,6 +4410,12 @@ class RenderScope {
     this.wrappers = new Map();
     // Every wrapper by such a reference, with the value it is of.
     this.given = [];
+    // The value each of them is of, by the wrapper (see `releaseWebcData`).
+    this.made = new WeakMap();
+    // WebC's contexts that it used, until it is over (see `webcCompiled`).
+    this.webc = { contexts: new Set(), setups: new Set() };
+    // The handlers of its views that keep the views of what is in them.
+    this.caches = [];
     this.copies = new Map();
     // The collections it read.
     this.names = new Set();
@@ -4455,7 +4466,10 @@ class RenderScope {
 
   // `p`, a wrapper of `of`, goes to the site's code.
   gave(p, of) {
-    if (!REPLAY_ROLE && reachesList(of)) this.given.push({ ref: new OwnWeakRef(p), of });
+    if (!REPLAY_ROLE && reachesList(of)) {
+      this.given.push({ ref: new OwnWeakRef(p), of });
+      Reflect.apply(ownWeakSet, this.made, [p, of]);
+    }
     return p;
   }
 
@@ -4558,6 +4572,10 @@ class RenderScope {
       scopesEnded++;
     }
     for (const [v, p] of this.wrappers) this.wrappers.set(v, new OwnWeakRef(p));
+    // What Brrrty kept of its views isn't the site's keeping them: the helpers that
+    // eleventy-plugin-webc sets hold the render's data.
+    for (const handler of this.caches) handler.kids = null;
+    this.caches = [];
     this.copies.clear();
     this.given = [];
   }
@@ -5497,6 +5515,7 @@ const ownHandler = {
       const owner = scope === null && !this.top?.item ? ownerOfView(this) : null;
       if (owner !== null) return ownedBy(owner, v);
     }
+    if (this.kids === null) scope?.caches.push(this);
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
@@ -7448,6 +7467,12 @@ function checkTimeZone(labelOf) {
   exportChange = `${labelOf()} changes the time zone (\`process.env.TZ\`) while pages render, so what a filter makes of a date follows the order of the calls, which isn't 11ty's in Brrrty. Set it at the top of the config instead`;
 }
 
+// The same where a proven function makes a Nunjucks `SafeString` and the class is no longer that one.
+function checkSafeString(labelOf) {
+  if (safeStringsAt.length === 0 || exportChange !== null || !safeStringReplaced()) return;
+  exportChange = `${labelOf()} replaces Nunjucks's \`SafeString\` while pages render, so what a filter makes with it follows the order of the calls, which isn't 11ty's in Brrrty. Replace it at the top of the config instead`;
+}
+
 // Whether to walk after a call, `since` ms after the first one. `early`: it is one of the first of
 // its function.
 function walkIsDue(since, early) {
@@ -7461,6 +7486,7 @@ function walkIsDue(since, early) {
 // first calls. A call with none always counts as one of the first.
 function checkAfterCall(labelOf, key) {
   checkTimeZone(labelOf);
+  checkSafeString(labelOf);
   if (quickRecords === null || exportChange !== null) return;
   calledCount++;
   const complete = definedOnWatched;
@@ -9767,6 +9793,63 @@ function collectionItemIndex(collection, page) {
 const LAYOUT_PAGE =
   "reads `this.page` in a JavaScript layout, which 11ty sets from whichever page renders the layout first, and its pages render at the same time";
 
+// `@11ty/webc` 0.11 keeps contexts whose globals are a render's data: one for each template file
+// (`fasterVmContext.cjs`), with what its last expression ran with, and one for each `webc:setup`
+// script, which runs once (`moduleScript.cjs`). `findKept` would take what they hold for the site's
+// keeping the lists. Each such slot is given up when the render is over; a read of one after that
+// is as late as a read through anything else that was kept (`RenderScope.late`).
+//
+// Each render notes the contexts it used itself (`RenderScope.webc`), so what is done after it
+// doesn't grow with the templates before it, and a render that runs beside it keeps its own.
+function webcCompiled(mod, file) {
+  if (typeof file !== "string") return;
+  const at = file.replaceAll("\\", "/");
+  // Puts `make(native)` in the place of `owner[name]`.
+  const patch = (owner, name, make) => {
+    const native = owner?.[name];
+    if (typeof native === "function") owner[name] = make(native);
+  };
+  const used = () => requestContext.getStore()?.scope?.webc;
+  if (at.endsWith("/@11ty/webc/src/fasterVmContext.cjs")) {
+    patch(mod.exports?.FasterVmContext?.prototype, "getContextInstance", (native) => function () {
+      const instance = Reflect.apply(native, this, arguments);
+      used()?.contexts.add(instance);
+      return instance;
+    });
+  } else if (at.endsWith("/@11ty/webc/src/moduleScript.cjs")) {
+    patch(mod.exports?.ModuleScript, "evaluateScriptAndReturnAllGlobals", (native) => function (code, filePath, data) {
+      used()?.setups.add(data);
+      return Reflect.apply(native, this, arguments);
+    });
+  }
+}
+
+// `scope`'s render is over: the slots of WebC's contexts that hold one of its wrappers, in the data
+// or among a component's props (`webc.attributes`), give it up.
+function releaseWebcData(scope) {
+  const release = (object) => {
+    if (!isObject(object)) return;
+    for (const k of Object.keys(object)) {
+      const d = Reflect.getOwnPropertyDescriptor(object, k);
+      if (!d || !isObject(d.value)) continue;
+      const of = scope.made.get(d.value);
+      if (of === undefined) continue;
+      // The shared wrapper is made only if read: making it hands the list out again.
+      const get = () => {
+        scope.late(of);
+        return watch(of);
+      };
+      Reflect.defineProperty(object, k, { get, enumerable: d.enumerable, configurable: true });
+    }
+  };
+  for (const { data } of scope.webc.contexts) {
+    release(data);
+    release(data?.webc?.attributes);
+  }
+  for (const data of scope.webc.setups) release(data);
+  scope.webc = null;
+}
+
 // One render, as the function `JavaScript.compile()` returns: `page` and
 // `eleventy` added to the instance unless it has them (so `this.page` is
 // the first page's: Brrrty sends page 0's page as `first`), the filters
@@ -9782,9 +9865,13 @@ async function renderTemplate(t, data, first, follows = false, left = undefined)
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
   if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
   try {
-    return await renderWith(t, data, first, scope, follows);
+    if (scope === null) return await renderWith(t, data, first, scope, follows);
+    return await requestContext.run({ ...requestContext.getStore(), scope }, renderWith, t, data, first, scope, follows);
   } finally {
-    scope?.close();
+    if (scope !== null) {
+      releaseWebcData(scope);
+      scope.close();
+    }
   }
 }
 
@@ -11447,6 +11534,18 @@ function siteSafeString() {
   return safeStringClass;
 }
 
+// Whether a `SafeString` is a text as far as a proof goes (`isPureFunction`): it has the methods of one
+// and Nunjucks's two, and the site put none on it.
+function safeStringIsPlain() {
+  const proto = siteSafeString()?.prototype;
+  if (proto === undefined || Object.getPrototypeOf(proto) !== String.prototype) return false;
+  return Reflect.ownKeys(proto).every((key) => {
+    const d = Object.getOwnPropertyDescriptor(proto, key);
+    if (key === "length" || key === "constructor") return Object.hasOwn(d, "value");
+    return (key === "toString" || key === "valueOf") && typeof d.value === "function" && /^function\s*\w*\s*\(\)\s*\{\s*return this\.val;?\s*\}$/.test(Function.prototype.toString.call(d.value));
+  });
+}
+
 // The call that runs, and what it left running (a timer, a promise nothing waits for), where it was
 // handed Maps inside its arguments' objects (`sealedMaps`): `{ fn, over }`.
 const sealedCall = new AsyncLocalStorage();
@@ -12738,6 +12837,7 @@ async function handle(req) {
         settleCode();
         return { ok: null };
       }
+      if (req.safeStrings === true) return { ok: safeStringIsPlain() };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
       // A transform is asked about for the order check, by the function under Brrrty's wrapper.
@@ -13126,7 +13226,7 @@ const refuseFunctions = () => {
 // that isn't all there is to it, or the function throws: it is then called as any other, which for
 // such a function is the same as if this call had not been.
 function provenCall(req) {
-  if (req.safe !== undefined || req.computed === true || writesFollowed) return false;
+  if (req.computed === true || writesFollowed) return false;
   if (req.t !== undefined && req.t === staleTicket) return false;
   // What something left running did is found before the next call.
   if (baseState.wrote || baseState.writes.size > 0 || baseState.touchedDates.size > 0 || lateMapUse !== null) return false;
@@ -13145,10 +13245,27 @@ function provenCall(req) {
     args.push(v);
     shared = true;
   }
+  // (Each is made for this call. Brrrty asked `safeStringIsPlain`.)
+  for (const i of req.safe ?? []) {
+    if (typeof args[i] !== "string") return false;
+    args[i] = new (siteSafeString())(args[i]);
+    shared = true;
+  }
   noteCallWith(req.handle, fn, args, !shared);
   let text;
   try {
-    text = JSON.stringify(encodeValue(fn.apply(undefined, args), refuseFunctions, false, (req.safeString ?? "keep") === "keep"));
+    const given = fn.apply(undefined, args);
+    const keep = (req.safeString ?? "keep") === "keep";
+    // (As `runOnce` has it cross.)
+    const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
+    // (`new SafeString(1)` is one without a text.)
+    if (safe === undefined && given instanceof String) return false;
+    if (safe === undefined) text = JSON.stringify(encodeValue(given, refuseFunctions, false, keep));
+    else {
+      const sent = encodeValue(safe, refuseFunctions);
+      if (typeof sent !== "string") return false;
+      text = JSON.stringify(keep ? { $s: sent } : sent);
+    }
   } catch {
     return false;
   }

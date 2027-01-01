@@ -444,8 +444,8 @@ impl Langs<'_> {
         }
     }
 
-    /// Renders `t`, which isn't a page's content or layout, with `data`. One that changes the top
-    /// level of that data is refused: 11ty keeps the change (the page's content, layouts and
+    /// Renders `t`, which isn't a page's content or layout, with `data`. A tag of the site that
+    /// changes the top level of that data is refused: 11ty keeps the change (the page's content, layouts and
     /// collections see what a permalink or a computed value wrote). `lacks` are the keys `data`
     /// lacks though 11ty has them.
     pub fn render(&self, t: &Compiled, data: &Value, lacks: &Lacks) -> Result<Rendered, TplError> {
@@ -838,6 +838,23 @@ impl Langs<'_> {
         let page = text.page.display().to_string();
         let t = self.compile(lang, &page, None, text.source)?;
         let r = self.render(&t, data, lacks)?;
+        // Only a permalink or computed value gets here. `render` also renders the text of
+        // `renderTemplate`, where a count isn't the page's.
+        if let Some((key, tag)) = r.writes.counters().next() {
+            return Err(TplError::Liquid(LiquidError {
+                kind: brrrty_liquid::ErrorKind::Render,
+                message: format!(
+                    "`{{% {tag} {key} %}}` counts here, and 11ty gives the count to the page's content, layouts and collections, which Brrrty can't follow from here"
+                ),
+                template: page,
+                line: 1,
+                column: 1,
+                help: Some(format!(
+                    "11ty builds this page; Brrrty can't follow that write yet. Count in the page's content instead, or use `plus` here (`{{% assign i = 0 | plus: 1 %}}`) in place of `{tag}`."
+                )),
+                undefined: None,
+            }));
+        }
         undefined.extend(r.undefined);
         Ok(r.output)
     }

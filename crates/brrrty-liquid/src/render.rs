@@ -461,7 +461,7 @@ impl<'a> Renderer<'a> {
                         Val::Block(parent) if p.to_js_string() == "super" => {
                             crate::tags::layout::render_parent(self, parent)?
                         }
-                        _ => ops::read_property(&v, p),
+                        _ => ops::read_property(&v, p, self.engine.sizing),
                     };
                 }
                 v
