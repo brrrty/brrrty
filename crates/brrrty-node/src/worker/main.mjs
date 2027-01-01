@@ -4308,6 +4308,8 @@ const itemMembrane = {
 
 // The lists of the renders, by the copy the render has: `{ of, scope }`.
 const ownLists = new WeakMap();
+// `set` as JavaScript made it, for Brrrty's own weak maps of wrappers (see `noteKey`).
+const ownWeakSet = WeakMap.prototype.set;
 // The wrappers of what 11ty gives every render, with the value each is of.
 const sharedWrappers = new WeakMap();
 // Whether a list can be reached through an object of a render's data (`reachesList`).
@@ -4405,6 +4407,10 @@ class RenderScope {
     this.wrappers = new Map();
     // Every wrapper by such a reference, with the value it is of.
     this.given = [];
+    // The value each of them is of, by the wrapper (see `releaseWebcData`).
+    this.made = new WeakMap();
+    // The handlers of its views that keep the views of what is in them.
+    this.caches = [];
     this.copies = new Map();
     // The collections it read.
     this.names = new Set();
@@ -4455,7 +4461,10 @@ class RenderScope {
 
   // `p`, a wrapper of `of`, goes to the site's code.
   gave(p, of) {
-    if (!REPLAY_ROLE && reachesList(of)) this.given.push({ ref: new OwnWeakRef(p), of });
+    if (!REPLAY_ROLE && reachesList(of)) {
+      this.given.push({ ref: new OwnWeakRef(p), of });
+      Reflect.apply(ownWeakSet, this.made, [p, of]);
+    }
     return p;
   }
 
@@ -4558,6 +4567,10 @@ class RenderScope {
       scopesEnded++;
     }
     for (const [v, p] of this.wrappers) this.wrappers.set(v, new OwnWeakRef(p));
+    // What Brrrty kept of its views isn't the site's keeping them: the helpers that
+    // eleventy-plugin-webc sets hold the render's data.
+    for (const handler of this.caches) handler.kids = null;
+    this.caches = [];
     this.copies.clear();
     this.given = [];
   }
@@ -5497,6 +5510,7 @@ const ownHandler = {
       const owner = scope === null && !this.top?.item ? ownerOfView(this) : null;
       if (owner !== null) return ownedBy(owner, v);
     }
+    if (this.kids === null) scope?.caches.push(this);
     const kids = (this.kids ??= new Map());
     const have = kids.get(k);
     if (have !== undefined && have.t === v) return have.p;
@@ -9771,9 +9785,9 @@ function releaseWebcData(scope) {
     for (const k of Object.keys(object)) {
       const d = Reflect.getOwnPropertyDescriptor(object, k);
       if (!d || !isObject(d.value)) continue;
-      const of = sharedWrappers.get(d.value);
+      const of = scope.made.get(d.value);
       // Made only if read: making it hands the list out again.
-      if (of !== undefined && scope.wrappers.get(of) === d.value) Reflect.defineProperty(object, k, { get: () => watch(of), enumerable: d.enumerable, configurable: true });
+      if (of !== undefined) Reflect.defineProperty(object, k, { get: () => watch(of), enumerable: d.enumerable, configurable: true });
     }
   };
   for (const { data } of webcContexts) {
