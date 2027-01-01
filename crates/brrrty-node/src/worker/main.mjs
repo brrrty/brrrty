@@ -1371,10 +1371,25 @@ function writtenColumn(file, line, column) {
 }
 
 // The files loaded as strict that were written sloppy, by the hash of
-// their path (see `pathHash`), each with the places where strict mode
-// throws an error sloppy mode wouldn't (see `strictPlaces`): an error the
-// watcher saw at one of them may be strict mode's doing.
+// their path (see `pathHash`), each with its strict text until the places
+// in it are asked for (see `placesOf`), then with those: where strict mode
+// throws an error sloppy mode wouldn't. An error the watcher saw at one of
+// them may be strict mode's doing.
 const strictified = new Map();
+
+// The places of a file in `strictified`, worked out when the first error in it is seen: that takes
+// a parse, and most builds see none. Undefined for another file, null where they can't be told.
+function placesOf(hash) {
+  let places = strictified.get(hash);
+  if (typeof places !== "string") return places;
+  try {
+    places = strictPlaces(acornParser().parse(places, SCRIPT), places);
+  } catch {
+    places = null;
+  }
+  strictified.set(hash, places);
+  return places;
+}
 
 // Where, in a file loaded as strict, an error may be one only strict mode
 // throws:
@@ -1465,18 +1480,18 @@ outputFolder = () => resolvedConfig("directories").output;
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
-// Sloppy CommonJS source as strict, from its syntax tree: the text, what was
-// put in and the text's own tree, or null when it must stay as written.
+// Sloppy CommonJS source as strict, from its syntax tree: the text and what was
+// put in, or null when it must stay as written.
 function strictText(source, ast) {
   try {
     const edits = strictEdits(ast);
     if (edits === null) return null;
     const strict = withUseStrict(source, edits);
-    // It must still be a program, to acorn and to V8, as Node wraps it.
-    const tree = acornParser().parse(strict, SCRIPT);
+    // It must still be a program to V8, as Node wraps it. Acorn isn't asked too: that parses
+    // the whole file again.
     const at = strict.indexOf('"use strict";');
     new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
-    return { strict, edits, tree };
+    return { strict, edits };
   } catch {
     return null;
   }
@@ -1497,9 +1512,9 @@ function asStrict(source, file) {
     lookedAt.delete(file);
     const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
     if (made === null) return null;
-    const { strict, edits, tree } = made;
+    const { strict, edits } = made;
     if (typeof file === "string") {
-      strictified.set(pathHash(file), strictPlaces(tree, strict));
+      strictified.set(pathHash(file), strict);
       strictLines.set(file, insertions(source, edits));
     } else if (edits.length > 0) {
       // Nothing to look its errors up by.
@@ -7852,8 +7867,12 @@ function checkWatcher() {
     let ours = m - from > RING;
     for (let i = from; i < m && !ours; i++) {
       const at = 4 + (i % RING) * 4;
-      const places = strictified.get(Atomics.load(flags, at));
+      const places = placesOf(Atomics.load(flags, at));
       if (places === undefined) continue;
+      if (places === null) {
+        ours = true;
+        continue;
+      }
       const line = Atomics.load(flags, at + 1);
       const column = Atomics.load(flags, at + 2);
       const kind = Atomics.load(flags, at + 3);
