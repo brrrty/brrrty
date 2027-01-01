@@ -19254,6 +19254,7 @@ module.exports = (c) => {
     Prism.first?.();
     if (!Prism.languages[name]) load([name]);
     if (name !== "markdown") return `<pre>${name}</pre>`;
+    if (code.includes("```js")) return `<pre><span class="token code-block${" language-js".repeat(Prism.hooks())}">x</span></pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
     return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
   });
@@ -19273,7 +19274,7 @@ module.exports = function (c) {
   const md = {
     set(options) { this.highlight = options.highlight; },
     render(source) {
-      return source.replace(/^```(\w+)\n([\s\S]*?)^```$/gm, (_, language, code) => this.highlight(code, language));
+      return source.replace(/^(`{3,})(\w+)\n([\s\S]*?)^\1$/gm, (_, _fence, language, code) => this.highlight(code, language));
     },
   };
   c.setLibrary("md", md);
@@ -19323,6 +19324,104 @@ fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
         .skip(1)
         .map(|rest| rest[..4].to_string())
         .collect()
+}
+
+const CODE: &str = "````markdown\n```js\nlet a = 1;\n```\n````\n";
+
+/// Like Prism, the stand-in here adds Markdown's hooks again when YAML is loaded after Markdown,
+/// and a code block then has its language class once for each.
+const HOOKS: &str = r#"let hooks = 0;
+exports.languages = new Proxy({}, {
+  defineProperty(target, key, d) {
+    if (key === "markdown") hooks ||= 1;
+    if (key === "yaml" && hooks === 1) hooks = 2;
+    return Reflect.defineProperty(target, key, d);
+  },
+});
+exports.hooks = () => hooks;"#;
+
+fn build_code_blocks(
+    config_function: &'static str,
+    pages: &[(&str, &str)],
+    args: &[&str],
+) -> (tempfile::TempDir, Output) {
+    let extra = Extra {
+        prism: HOOKS,
+        config_function,
+        ..Extra::default()
+    };
+    build_front_matter(extra, pages, args)
+}
+
+/// How often each code block of the page `page` has its language class.
+fn classes(t: &tempfile::TempDir, page: &str) -> Vec<usize> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("token code-block ")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().matches("language-").count())
+        .collect()
+}
+
+/// 11ty writes the class twice once a page has loaded YAML after Markdown: such pages are refused,
+/// and the others have it once, whichever page Node highlighted first.
+#[test]
+fn a_code_block_in_the_library_s_markdown_fence_is_refused_when_11ty_writes_its_class_twice() {
+    if !has_node() {
+        return;
+    }
+    let same = format!("{CODE}\n{YAML}\n{CODE}");
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "",
+            &[("src/a.md", CODE), ("src/b.md", YAML), ("src/c.md", CODE)],
+        ),
+        ("", &[("src/c.md", &same)]),
+        // Markdown loaded by the config.
+        (
+            r#"load(["markdown"]);"#,
+            &[("src/a.md", YAML), ("src/c.md", CODE)],
+        ),
+    ];
+    for (config, pages) in cases {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (_t, o) = build_code_blocks(config, pages, args);
+            assert!(!o.status.success(), "{pages:?}: {}", text(&o));
+            assert!(text(&o).contains("src/c.md"), "{}", text(&o));
+            assert!(text(&o).contains("language class twice"), "{}", text(&o));
+        }
+    }
+}
+
+#[test]
+fn a_code_block_in_the_library_s_markdown_fence_has_its_class_once_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let after = format!("{YAML}\n{CODE}");
+    let cases: [&[(&str, &str)]; 4] = [
+        // No YAML at all.
+        &[("src/a.md", CODE), ("src/b.md", CODE)],
+        // YAML before any Markdown, whatever Node renders first.
+        &[("src/a.md", YAML), ("src/b.md", CODE), ("src/c.md", CODE)],
+        &[("src/a.md", &after), ("src/b.md", CODE)],
+        // YAML only after the last code block.
+        &[("src/a.md", CODE), ("src/b.md", CODE), ("src/c.md", YAML)],
+    ];
+    for pages in cases {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_code_blocks("", pages, args);
+            assert!(o.status.success(), "{pages:?}: {}", text(&o));
+            for (path, source) in pages {
+                if source.contains(CODE) {
+                    let name = path.trim_start_matches("src/").trim_end_matches(".md");
+                    assert!(
+                        classes(&t, name).iter().all(|&n| n == 1),
+                        "{pages:?} {name}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
