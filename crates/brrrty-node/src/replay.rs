@@ -893,7 +893,11 @@ fn loads_reordered(
             _ => continue,
         };
         let clock: Json = parse_reply(feed(r).as_bytes()).unwrap_or(json!([]));
-        items.push((i, json!({"kind": kind, "path": r.path, "feed": clock})));
+        let mut item = json!({"kind": kind, "path": r.path, "feed": clock});
+        if let Some(ext) = &r.custom {
+            item["custom"] = json!(ext);
+        }
+        items.push((i, item));
     }
     if reverse {
         items.reverse();
