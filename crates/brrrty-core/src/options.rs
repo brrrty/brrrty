@@ -435,7 +435,9 @@ pub struct ConfigOptions {
 /// templates its `compile` makes render functions for, written with the output extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomExtension {
-    /// The extension, lowercase and without its dot.
+    /// The extension as the config wrote it, without its dot. File names are lowercased to
+    /// find an engine, so an entry with an uppercase letter is no file's: it only comes off a
+    /// name written the same way ([`crate::page::stem`]), as in 11ty.
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,

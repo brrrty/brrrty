@@ -8791,7 +8791,7 @@ async function loadTemplate(req) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     const wire = encodeTemplateData(root, req.path);
-    const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
+    const entry = customEntry(req.custom.ext);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
@@ -8882,7 +8882,7 @@ function standInFor(name, what, keys, error, absent = []) {
 // `true` or a list of keys: those keys (`data` for `true`) of the instance
 // `getInstanceFromInputPath` makes, read as `getJavaScriptData` reads them.
 async function customExtraData(ext, inputPath) {
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   if (entry.getData === false) return;
   if (!("getData" in entry)) {
     // An alias of `11ty.js` takes the data the aliased engine reads from the file.
@@ -8979,7 +8979,7 @@ let keepsState = false;
 // found a function that keeps state, every render is 11ty's.
 function customInstance(ext, inputPath, content, layout = false, file = false) {
   noteRan(content, relFile(inputPath));
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   let compiled;
   let inner;
   let innerTrapped = false;
@@ -9050,7 +9050,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
 // `inputPath` (`./a.vto`, relative to the project), and it and the function it returns run with
 // `this` = the config's JavaScript functions; a Buffer result is a string.
 async function renderPermalinkValue(ext, file, value, data) {
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   await runCustomInit(entry);
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
