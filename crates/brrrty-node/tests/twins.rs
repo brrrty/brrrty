@@ -104,7 +104,7 @@ fn the_workers_url_slug_and_slugify_give_what_brrrtys_give() {
             names: names.clone(),
             path_prefix: prefix.unwrap_or("/").to_string(),
         };
-        let JsResult::Ok(()) = w.template_setup(&names, &[], &twins) else {
+        let JsResult::Ok(()) = w.template_setup(&names, &[], &[], &twins) else {
             panic!("setup")
         };
         let JsResult::Ok(l) = w.load_template(&dir.path().join("f.11ty.js"), false) else {
