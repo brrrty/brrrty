@@ -690,3 +690,37 @@ fn a_counter_named_as_what_11ty_reads_is_refused_by_the_tag_and_counter() {
     );
     assert_eq!(read(t.path(), "ok/index.html"), "0");
 }
+
+/// 11ty 3.1.8 and 2.0.1 write `11` and `11c0` inside these pages' layout: the
+/// count from the permalink or computed value is in the page's data after it.
+#[test]
+fn a_counter_in_a_permalink_or_computed_value_is_refused_by_the_tag_and_counter() {
+    let t = site(&[
+        (
+            "_includes/l.liquid",
+            "[n={{ n }}|{{ content }}|{% increment n %}]",
+        ),
+        (
+            "perm.liquid",
+            "---\nlayout: l.liquid\npermalink: 'perm{% increment n %}/'\n---\n{{ n }}{% increment n %}\n",
+        ),
+        (
+            "comp.liquid",
+            "---\nlayout: l.liquid\neleventyComputed:\n  title: 'c{% decrement m %}'\n---\n{{ m }}{% decrement m %}{{ title }}\n",
+        ),
+        ("ok.liquid", "{% increment n %}"),
+    ]);
+    let r = run(t.path());
+    assert_eq!(errors(&r).len(), 2, "{:#?}", r.problems);
+    let p = error_for(&r, "src/perm.liquid");
+    assert_eq!(
+        p.message,
+        "`{% increment n %}` counts here, and 11ty gives the count to the page's content, layouts and collections, which Brrrty can't follow from here in `permalink`"
+    );
+    let p = error_for(&r, "src/comp.liquid");
+    assert_eq!(
+        p.message,
+        "`{% decrement m %}` counts here, and 11ty gives the count to the page's content, layouts and collections, which Brrrty can't follow from here in `eleventyComputed.title`"
+    );
+    assert_eq!(read(t.path(), "ok/index.html"), "0");
+}
