@@ -2264,7 +2264,8 @@ fn the_freeze_and_the_walk_write_the_same_pages() {
 
 /// A site that throws (and catches) errors by the hundred: the worker
 /// stops watching each one, and the build runs again walking, where an
-/// error costs what it costs in 11ty. The pages are the same.
+/// error costs what it costs in 11ty. The pages are the same. (The functions count their calls, or
+/// they would be proven to use only their arguments, and not watched.)
 #[test]
 fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
     if !has_node() || !node_freezes() {
@@ -2274,7 +2275,7 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
         ("brrrty.config.rhai".to_string(), ON.to_string()),
         (
             "src/_data/f.js".to_string(),
-            "'use strict';\nmodule.exports = { tryParse(x) { let n = 0; for (let i = 0; i < 60; i++) { try { JSON.parse('{'); } catch (e) { n++; } } return x + ':' + n; } };".to_string(),
+            "'use strict';\nlet calls = 0;\nmodule.exports = { tryParse(x) { calls++; let n = 0; for (let i = 0; i < 60; i++) { try { JSON.parse('{'); } catch (e) { n++; } } return x + ':' + n; } };".to_string(),
         ),
     ];
     for i in 0..12 {
@@ -2305,7 +2306,7 @@ fn a_site_that_throws_a_lot_is_walked_instead_of_watched() {
         ("brrrty.config.rhai".to_string(), ON.to_string()),
         (
             "src/_data/f.js".to_string(),
-            "'use strict';\nmodule.exports = { tryParse(x) { try { JSON.parse('{'); } catch (e) { return x + ':caught'; } } };".to_string(),
+            "'use strict';\nlet calls = 0;\nmodule.exports = { tryParse(x) { calls++; try { JSON.parse('{'); } catch (e) { return x + ':caught'; } } };".to_string(),
         ),
     ];
     for i in 0..130 {
@@ -2906,7 +2907,8 @@ fn js_front_matter_import_supports_package_imports_and_self_reference() {
 /// function hundreds of times used to pay it after every call (a site with
 /// 2200 pages and a 2200-entry data file took half an hour). The walks are
 /// now a share of the build's time, not one per call.
-const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 6000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { return i + 1; }, poke(i) { if (i === 350) rows[0].a = -1; return i; } };\n";
+/// (`f` reads `rows`, or it would be proven to use only its arguments, and never followed by a walk.)
+const BIG_DATA: &str = "const rows = [];\nfor (let i = 0; i < 6000; i++) rows.push({ a: i, b: 'x' + i, c: [i, i + 1], d: { e: i } });\nmodule.exports = { rows, f(i) { return i + rows.length - 5999; }, poke(i) { if (i === 350) rows[0].a = -1; return i; } };\n";
 const MANY_CALLS: &str = "{% for i in range(0, 400) %}{{ d.f(i) }}{% endfor %}";
 
 #[test]
