@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.219 - 2027-01-01
+
+- Changes output: a code block inside a `markdown` fence has its language class once again, where since 0.2.216 it could be written twice with no error (#1779, #1780).
+- Changes output: a WebC component used in a `.webc` layout now renders with its CSS and JavaScript, where it was written as an empty tag. A component there that reads a bare `page` or `eleventy`, or a filter that reads `this.page` after an `await`, is refused by name (#1763, #1771).
+- Changes output: `size`, `capitalize` and `replace` with an empty pattern in Liquid now follow the LiquidJS you have installed (#233, #1777).
+- Changes output: an `increment` or `decrement` tag in a `permalink` or a computed value now refuses the page, where the counter was written wrong with no error. Some pages that were right before are refused too (#1709, #1764).
+- Changes output: virtual templates added with `addTemplate` now render in the order they were added (#1726, #1788).
+- Changes output: a virtual template of an `11ty.js` alias now keeps its front matter block and uses its permalink as written, as in 11ty (#1725, #1768).
+- Faster builds after an edit for configs that run in Node: small escape and date filters are answered without asking Node, and Brrrty looks for changed data and kept lists less often. Some changes that a site's code makes and undoes during such a build can now go unseen (#1766, #1775, #1785, #1786).
+- Faster builds after an edit: a build no longer starts over or repeats the order check for what the last one already found (#1765, #1773).
+- Faster builds: `brrrty build` no longer spends time freeing the pages' data before it ends (#1211, #1789).
+- Faster builds where only some pages have images and transforms run: pages with images go first, so encoding overlaps the other pages (#1073, #1781).
+- Faster first builds and builds after an edit for configs that run in Node: each file is parsed once before the config loads (#1086, #1782).
+
 ## 0.2.218 - 2027-01-01
 
 - Changes output: `{% layout "file" %}` and `{% block %}` in Liquid now work as in 11ty, where pages that used them were refused (#1697, #1757).
