@@ -486,7 +486,7 @@ fn an_index_pages_file_slug_keeps_its_folders_date_before_2_0_0_canary_10() {
             "{version}"
         );
         assert_eq!(
-            read(root, "2020-01-01-foo/bar/index.html"),
+            read(root, "2020-01-01-foo/2020-02-02-bar/index.html"),
             "/2020-01-01-foo/bar bar|",
             "{version}"
         );
