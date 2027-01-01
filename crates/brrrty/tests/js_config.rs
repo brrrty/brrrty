@@ -19777,24 +19777,6 @@ fn a_map_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
     assert!(!said.contains("every page"), "{said}");
 }
 
-/// Two posts and the page `a` with the other `files`, for what a function returns with a copy of
-/// each post's data.
-fn posts_with(files: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
-    let mut all = vec![
-        (
-            "src/p1.md",
-            "---\ntitle: A\ntags: post\ndate: 2020-01-01\n---\nx",
-        ),
-        (
-            "src/p2.md",
-            "---\ntitle: B\ntags: post\ndate: 2020-01-02\n---\nx",
-        ),
-        ("src/ok.njk", "ok"),
-    ];
-    all.extend_from_slice(files);
-    all
-}
-
 /// Expected from 11ty 3.1.8: a collection, a filter, computed data, a data function and a
 /// preprocessor can each return a copy of data that holds what can't cross (#1578). A page that
 /// doesn't read it is 11ty's; one that does is refused by name.
@@ -19803,92 +19785,123 @@ fn a_returned_copy_of_what_cannot_cross_is_refused_only_when_it_is_read() {
     if !has_node() {
         return;
     }
-    let collection = r#"c.addCollection("m", (api) => api.getFilteredByTag("post").map(i => ({ ...i.data, url: i.url })));"#;
-    let filter = r#"c.addFilter("cards", (l) => l.map(i => ({ ...i.data, url: i.url })));"#;
-    let preprocessor = r#"c.addPreprocessor("p", "*", (data) => { data.other = data.store; data.in = { held: data.store }; });"#;
-    // The config, the page's file, what it holds with `READ` where it may read the value, and
+    let config = r#"
+  c.addCollection("m", (api) => api.getFilteredByTag("post").map(i => ({ ...i.data, url: i.url })));
+  c.addFilter("cards", (l) => l.map(i => ({ ...i.data, url: i.url })));
+  c.addPreprocessor("p", "*", (data) => { data.other = data.store; data.in = { held: data.store }; });"#;
+    // A page's extension, its text with `READ` where it may read the value, how it reads it, and
     // 11ty's text when it doesn't.
-    let cases: &[(&str, &str, &str, &str, &str)] = &[
+    let cases: &[(&str, &str, &str, &str)] = &[
         (
-            collection,
-            "src/a.njk",
+            "njk",
             "{% for i in collections.m %}{{ i.title }}{{ i.url }};READ{% endfor %}",
             "{{ i.store.u }}",
             "A/p1/;B/p2/;",
         ),
         (
-            collection,
-            "src/a.liquid",
+            "liquid",
             "{% for i in collections.m %}{{ i.title }};READ{% endfor %}",
             "{{ i.store.u }}",
             "A;B;",
         ),
         (
-            collection,
-            "src/a.11ty.js",
+            "11ty.js",
             "module.exports = (d) => d.collections.m.map((i) => `${i.title};READ`).join('');",
             "${i.store.u}",
             "A;B;",
         ),
         (
-            filter,
-            "src/a.njk",
+            "njk",
+            "---\npagination:\n  data: collections.m\n  size: 2\n  alias: l\n---\n{% for i in l %}{{ i.title }};READ{% endfor %}",
+            "{{ i.store.u }}",
+            "A;B;",
+        ),
+        (
+            "njk",
             "{% for i in collections.post | cards %}{{ i.title }}{{ i.url }};READ{% endfor %}",
             "{{ i.store.u }}",
             "A/p1/;B/p2/;",
         ),
         (
-            filter,
-            "src/a.liquid",
+            "liquid",
             "{% assign l = collections.post | cards %}{% for i in l %}{{ i.title }};READ{% endfor %}",
             "{{ i.store.u }}",
             "A;B;",
         ),
         (
-            "",
-            "src/a.njk",
+            "njk",
             "---js\n{ title: 'T', eleventyComputed: { meta: (d) => ({ ...d, page: undefined, collections: undefined }) } }\n---\n{{ title }}{{ meta.title }}READ",
             "{{ meta.store.u }}",
             "TT",
         ),
+        ("njk", "{{ z.mine }}READ", "{{ z.store.u }}", "1"),
+        ("njk", "{{ copied.mine }}READ", "{{ copied.store.u }}", "2"),
         (
-            preprocessor,
-            "src/a.njk",
+            "njk",
             "---\ntitle: T\n---\n{{ title }}READ",
             "{{ other.u }}",
             "T",
         ),
         (
-            preprocessor,
-            "src/a.njk",
+            "njk",
             "---\ntitle: T\n---\n{{ title }}READ",
             "{{ in.held.u }}",
             "T",
         ),
     ];
+    // Each case as two pages of one site: `plain-N` doesn't read the value, `reads-N` does.
+    let pages: Vec<(String, String)> = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(n, (ext, page, read, _))| {
+            [("plain", ""), ("reads", *read)]
+                .map(|(name, read)| (format!("src/{name}-{n}.{ext}"), page.replace("READ", read)))
+        })
+        .collect();
+    let mut files = vec![
+        (
+            "src/p1.md",
+            "---\ntitle: A\ntags: post\ndate: 2020-01-01\n---\nx",
+        ),
+        (
+            "src/p2.md",
+            "---\ntitle: B\ntags: post\ndate: 2020-01-02\n---\nx",
+        ),
+        (
+            "src/_data/z.js",
+            "module.exports = (c) => ({ ...c, mine: 1 });",
+        ),
+        (
+            "src/src.11tydata.js",
+            "module.exports = (c) => ({ copied: { ...c, mine: 2 } });",
+        ),
+    ];
+    files.extend(pages.iter().map(|(f, p)| (f.as_str(), p.as_str())));
+    let files = &files;
     std::thread::scope(|s| {
         for globals in CANNOT_CROSS.iter().filter(|g| !g.contains("10n")) {
             s.spawn(move || {
-                for (config, file, page, read, expected) in cases {
-                    for reads in [false, true] {
-                        let body = page.replace("READ", if reads { read } else { "" });
-                        let mut files = posts_with(&[]);
-                        files.push((file, &body));
-                        let t = site_with_globals(globals, config, &files);
-                        let o = run(t.path(), "build", &[]);
-                        let said = text(&o);
-                        let at = format!("{globals}\n{config}\n{file} {body}\n{said}");
-                        let out = t.path().join("_site");
-                        assert_eq!(o.status.success(), !reads, "{at}");
-                        assert!(out.join("ok/index.html").exists(), "{at}");
-                        let written = fs::read_to_string(out.join("a/index.html")).ok();
-                        if reads {
-                            assert_eq!(written, None, "{at}");
-                            assert!(said.contains("data.store"), "{at}");
-                        } else {
-                            assert_eq!(written.as_deref(), Some(*expected), "{at}");
-                        }
-                    }
+                let t = site_with_globals(globals, config, files);
+                let o = run(t.path(), "build", &[]);
+                let said = text(&o);
+                assert!(!o.status.success(), "{globals}\n{said}");
+                let written = |page: String| {
+                    fs::read_to_string(t.path().join("_site").join(page).join("index.html")).ok()
+                };
+                // What a page that is refused is told, whatever the line breaks.
+                let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+                for (n, (ext, page, _, expected)) in cases.iter().enumerate() {
+                    let at = format!("{globals}\n{n} {page}\n{said}");
+                    assert_eq!(
+                        written(format!("plain-{n}")).as_deref(),
+                        Some(*expected),
+                        "{at}"
+                    );
+                    assert_eq!(written(format!("reads-{n}")), None, "{at}");
+                    let own = flat
+                        .split("× ")
+                        .find(|p| p.contains(&format!("src/reads-{n}.{ext}")));
+                    assert!(own.is_some_and(|p| p.contains("data.store")), "{at}");
                 }
             });
         }
@@ -19932,6 +19945,31 @@ fn a_returned_value_that_cannot_cross_is_refused_where_it_is_used_at_once() {
             "---js\n{ eleventyComputed: { eleventyExcludeFromCollections: (d) => d.store } }\n---\nx",
         ),
         (
+            "",
+            "src/a.njk",
+            "---js\n{ eleventyComputed: { tags: (d) => [d.store] } }\n---\nx",
+        ),
+        (
+            r#"c.addCollection("m", (api) => api.getAll()[0].data.store);"#,
+            "src/a.njk",
+            "{% for i in collections.m %}x{% endfor %}",
+        ),
+        (
+            r#"c.addCollection("m", (api) => api.getAll()[0].data.store);"#,
+            "src/a.njk",
+            "---\npagination:\n  data: collections.m\n  size: 1\npermalink: a/index.html\n---\nx",
+        ),
+        (
+            "",
+            "src/a.11ty.js",
+            "module.exports = function (d) { return this.slug(d.store); };",
+        ),
+        (
+            r#"c.addFilter("bag", (v) => new Map([["k", v]]));"#,
+            "src/a.njk",
+            "{{ (store | bag).get('k') }}",
+        ),
+        (
             r#"c.addPreprocessor("p", "njk", (data) => { data.tags = data.store; });"#,
             "src/a.njk",
             "x",
@@ -19971,7 +20009,7 @@ fn a_returned_value_that_cannot_cross_is_refused_where_it_is_used_at_once() {
         for globals in [CANNOT_CROSS[0], CANNOT_CROSS[1], CANNOT_CROSS[5]] {
             s.spawn(move || {
                 for (config, file, page) in cases {
-                    let t = site_with_globals(globals, config, &[(file, page)]);
+                    let t = site_with_globals(globals, config, &[(file, page), ("src/p.md", "p")]);
                     let o = run(t.path(), "build", &[]);
                     let said = text(&o);
                     let at = format!("{globals}\n{config}\n{file} {page}\n{said}");

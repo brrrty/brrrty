@@ -2776,7 +2776,8 @@ pub(crate) fn first_unusable_in(
                     Some(_) => false,
                 }
         })
-        .cloned();
+        .cloned()
+        .or_else(|| handed_back(d, file_builds));
     let function = d
         .functions
         .iter()
@@ -2785,6 +2786,75 @@ pub(crate) fn first_unusable_in(
     match (refused, function) {
         (Some(r), Some(f)) => Some(if r.0.len() <= f.0.len() { r } else { f }),
         (r, f) => r.or(f),
+    }
+}
+
+/// The first part of other data that can't cross ([`brrrty_js::StandsFor`]) which a data file gives
+/// under a key that changes how pages are built, or anywhere if its own key is one
+/// (`file_builds`), and what it is. Anywhere else, the page that reads it is refused.
+pub(crate) fn handed_back(d: &Decoded, file_builds: bool) -> Option<(Vec<PathPart>, String)> {
+    match &d.value {
+        v if file_builds => {
+            let mut path = Vec::new();
+            withheld_in(v, &mut path).map(|what| (path, what))
+        }
+        Value::Object(o) => shaping_withheld(o.iter()),
+        // value-wildcard-ok: only an object has keys that change how pages are built
+        _ => None,
+    }
+}
+
+/// The first part that can't cross of the `entries` whose keys change how a page is built, and what
+/// it is.
+pub(crate) fn shaping_withheld<'v>(
+    entries: impl Iterator<Item = (&'v String, &'v Value)>,
+) -> Option<(Vec<PathPart>, String)> {
+    entries
+        .filter(|(k, _)| {
+            super::BUILD_KEYS.contains(&k.strip_prefix(super::OVERRIDE_PREFIX).unwrap_or(k))
+        })
+        .find_map(|(k, v)| {
+            let mut path = vec![PathPart::Key(k.clone())];
+            withheld_in(v, &mut path).map(|what| (path, what))
+        })
+}
+
+/// What the first part of `v` that can't cross is; `path` then leads to it.
+fn withheld_in(v: &Value, path: &mut Vec<PathPart>) -> Option<String> {
+    let mut inside = |part: PathPart, v: &Value| {
+        path.push(part);
+        let found = withheld_in(v, path);
+        if found.is_none() {
+            path.pop();
+        }
+        found
+    };
+    match v {
+        // One with a handle is among [`Decoded::refused`].
+        Value::Refused(r) => r
+            .kept
+            .is_none()
+            .then(|| format!("a value whose {}", r.what)),
+        Value::Object(o) => o
+            .iter()
+            .find_map(|(k, v)| inside(PathPart::Key(k.clone()), v)),
+        Value::Array(a) => a
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| inside(PathPart::Index(i), v)),
+        Value::Map(m) => m
+            .iter()
+            .enumerate()
+            .find_map(|(i, (_, v))| inside(PathPart::Entry(format!(".get(<key {i}>)")), v)),
+        Value::Undefined
+        | Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Date(_)
+        | Value::Function(_)
+        | Value::Url(_)
+        | Value::Printable(_) => None,
     }
 }
 

@@ -374,6 +374,7 @@ pub(crate) fn run_deferred(
     while at < deferred.len() {
         let d = &deferred[at];
         let set = |data: &mut Data, hidden: &mut Vec<String>, d: &AfterCollections, gave: Gave| {
+            shapes_the_page(&d.path, &gave.value).map_err(|p| p.with_path(shown))?;
             if d.clashes && hides(data.get(d.root()), &gave) {
                 hidden.push(d.key.clone());
             }
@@ -568,6 +569,22 @@ pub(crate) fn shared_array_problem(path: &[String]) -> Problem {
         ),
         "Compute a string or a function for each page instead of an array.".to_string(),
     )
+}
+
+/// The problem with a computed value that can't cross, or holds a part that can't, under a key that
+/// changes how the page is built. Under any other key, what reads it is refused.
+fn shapes_the_page(path: &[String], value: &Value) -> Result<(), Problem> {
+    match super::js::shaping_withheld(path.first().map(|root| (root, value)).into_iter()) {
+        None => Ok(()),
+        Some((_, what)) => Err(Problem::error(
+            codes::JS_DATA_VALUE,
+            format!(
+                "computed key `{}` gives {what}, which can't cross from JavaScript to Brrrty exactly",
+                path.join(".")
+            ),
+        )
+        .with_help("Return plain values: objects, arrays, strings, numbers, booleans, null or Dates.")),
+    }
 }
 
 fn unsupported(message: String, help: String) -> Problem {
@@ -1179,6 +1196,7 @@ impl Plan {
         gave: Gave,
         shown: &Path,
     ) -> Result<(), Problem> {
+        shapes_the_page(path, &gave.value).map_err(|p| p.with_path(shown))?;
         if hides(hiding.under(path), &gave) {
             hiding.keys.push(path.join("."));
         }

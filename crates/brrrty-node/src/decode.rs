@@ -423,6 +423,23 @@ fn value(
             };
             finish(Value::Refused(kept), start, d, seen)
         }
+        // A part of the data that Brrrty has as one that can't cross, handed back by any function:
+        // that part again. Not among `refused`, as nothing was lost: what reads it is refused.
+        Json::Object(o) if o.len() == 2 && o.contains_key("$x") && o.contains_key("$w") => {
+            let (Some(Json::String(what)), Some(kind)) =
+                (o.get("$x"), o.get("$w").and_then(Json::as_u64))
+            else {
+                return Err(format!("not a wire form: {json}"));
+            };
+            let mut part = brrrty_js::Refused::from(what.as_str());
+            part.stands_for = match kind {
+                0 => None,
+                1 => Some(brrrty_js::StandsFor::Object),
+                2 => Some(brrrty_js::StandsFor::Array),
+                _ => return Err(format!("not a wire form: {json}")),
+            };
+            Value::Refused(part)
+        }
         // An instance of a site's class that a filter returned: its own properties, and the
         // names it inherits. With `$list`, an array with other properties: its items too.
         Json::Object(o)
@@ -622,6 +639,31 @@ mod tests {
 
     fn address(v: &Value) -> usize {
         super::address(v).unwrap()
+    }
+
+    /// A part of the data that can't cross comes back as it was sent, wherever a function put it.
+    #[test]
+    fn a_part_that_cannot_cross_comes_back_as_itself() {
+        use brrrty_js::{Refused, StandsFor};
+        for (w, stands_for) in [
+            (0, None),
+            (1, Some(StandsFor::Object)),
+            (2, Some(StandsFor::Array)),
+        ] {
+            let text = format!(r#"{{"$o":[["in",[{{"$x":"data.a is a Set object","$w":{w}}}]]]}}"#);
+            let d = decode(&json(&text)).unwrap();
+            assert!(d.is_exact());
+            let Value::Refused(part) = at(&d.value, &["in", "0"]) else {
+                panic!("{:?}", d.value)
+            };
+            let mut sent = Refused::from("data.a is a Set object");
+            sent.stands_for = stands_for;
+            assert_eq!((&part.what, part.stands_for), (&sent.what, sent.stands_for));
+            let mut out = String::new();
+            crate::wire::refused(&mut out, part);
+            assert!(out.contains(r#""x":"data.a is a Set object""#), "{out}");
+        }
+        assert!(decode(&json(r#"{"$x":"data.a","$w":3}"#)).is_err());
     }
 
     /// The graph of a site is in what each page's function gives: it is read once, and each page

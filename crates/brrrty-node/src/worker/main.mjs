@@ -6884,7 +6884,8 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
     const x = stack.pop();
     const viaGetter = shapes.pop();
     const shared = shares.pop();
-    if (x === null || (typeof x !== "object" && typeof x !== "function")) {
+    // (Nothing can look inside a stand-in, or change it.)
+    if (x === null || (typeof x !== "object" && typeof x !== "function") || isStandIn(x)) {
       out[n++] = x;
       continue;
     }
@@ -7064,7 +7065,7 @@ function quickRecord(v, freezing = false) {
   const surface = surfaceRoots.has(v);
   while (stack.length) {
     const x = stack.pop();
-    if (x === null || typeof x !== "object" || seen.has(x)) continue;
+    if (x === null || typeof x !== "object" || seen.has(x) || isStandIn(x)) continue;
     seen.add(x);
     watchedObjects.add(x);
     // An instance in a surface-recorded root: a page can't read inside it.
@@ -8345,7 +8346,8 @@ function fromMarker(w, tag, def) {
       // entry is read first: each takes its ids.
       const entries = w.$m.map(([k, x]) => [decodeWire(k, def), decodeWire(x, def)]);
       const trap = entries.flat().find((x) => x instanceof Trap);
-      if (trap !== undefined) return trap;
+      // For a part of the data that can't cross, one that says it is an object, as the Map is.
+      if (trap !== undefined) return trap.what === undefined ? trap : new Trap(trap.why, 1, trap.what);
       const map = Object.defineProperties(new Map(entries), sealedProperties);
       sentMaps.add(map);
       return map;
@@ -9847,7 +9849,7 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, wh
   };
   trapGetters.add(get);
   trapWhys.set(get, why);
-  if (what !== undefined) withheldParts.set(get, what);
+  if (what !== undefined) withhold(get, what, 0);
   Object.defineProperty(o, k, {
     get,
     set(v) {
@@ -9928,12 +9930,13 @@ function startedAtOnce(pages) {
 // each part, as in 11ty.
 const standIns = new Map();
 function trapOnUse(o, k, why, what = undefined, list = false) {
-  let placeholder = what === undefined ? undefined : standIns.get(what);
+  const key = `${list ? 2 : 1}${what}`;
+  let placeholder = what === undefined ? undefined : standIns.get(key);
   if (placeholder === undefined) {
     placeholder = refusingObject(why, list);
     if (what !== undefined) {
-      standIns.set(what, placeholder);
-      withheldParts.set(placeholder, what);
+      standIns.set(key, placeholder);
+      withhold(placeholder, what, list ? 2 : 1);
       anyStandIn = true;
     }
   }
