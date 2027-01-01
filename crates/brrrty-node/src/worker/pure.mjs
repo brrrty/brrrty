@@ -954,6 +954,10 @@ const dateSafe = new WeakSet();
 // proof is about plain arguments: it lets `list.sort()` pass, as nothing plain has such a member.
 const readsOnly = new WeakSet();
 
+// Of each function of `pureCache` that is proven, and keeps no files and doesn't use Luxon: it and its
+// helpers, each with what the names around it hold (`holds` of `helpersAround`).
+const provenParts = new WeakMap();
+
 // The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
 const mayReadClock = new WeakSet();
 
@@ -1001,6 +1005,7 @@ function isPureFunction(fn, prove = false) {
       const group = {};
       // The function, then the helpers it calls, and theirs.
       const all = new Set([fn]);
+      const parts = [];
       const keeps = [];
       known = true;
       for (const one of all) {
@@ -1038,6 +1043,7 @@ function isPureFunction(fn, prove = false) {
           group.usesLuxon = true;
         }
         for (const helper of helpers) all.add(helper);
+        parts.push([one, helpers.holds ?? []]);
       }
       if (known && prove) provenLate.add(fn);
       if (known && group.usesLuxon) {
@@ -1051,6 +1057,7 @@ function isPureFunction(fn, prove = false) {
         pureCache.set(fn, known);
         return known;
       }
+      if (known && !group.usesLuxon) provenParts.set(fn, parts);
       if (known && !group.changesDates) dateSafe.add(fn);
       if (known && !group.changesAnything && !group.readsAnyKey && !group.writesMember) readsOnly.add(fn);
       if (known && group.usesZone) timeZoneCounts = true;
@@ -1060,6 +1067,44 @@ function isPureFunction(fn, prove = false) {
     pureCache.set(fn, known);
   }
   return known;
+}
+
+// What the members of the built-in prototypes were before any of the site's code ran, Brrrty's own
+// stand-ins among them (main.mjs calls `notePrototypes` then).
+let prototypesAtStart = null;
+const prototypesNow = () => [...BUILT_IN_PROTOTYPES, ...DATE_PROTOTYPES].flatMap((proto) => Reflect.ownKeys(proto).flatMap((key) => {
+  const d = Object.getOwnPropertyDescriptor(proto, key);
+  return [key, d.value, d.get, d.set];
+}));
+function notePrototypes() {
+  prototypesAtStart = prototypesNow();
+}
+
+// Whether the site added a member to one of those, or replaced one.
+function prototypesChanged() {
+  const now = prototypesNow();
+  return prototypesAtStart?.length !== now.length || now.some((v, i) => !Object.is(v, prototypesAtStart[i]));
+}
+
+// All that what a proven function gives follows from besides its arguments, as a text: two builds in which
+// it is the same get the same answers, so Brrrty may keep them from one to the next. Null for one that
+// isn't proven, or where something else may count.
+function printOf(fn) {
+  if (isPureFunction(fn) !== true || keepsFiles(fn) || !provenParts.has(fn) || prototypesChanged()) return null;
+  if (process.env.TZ !== startTimeZone) return null;
+  const parts = provenParts.get(fn);
+  const at = new Map(parts.map(([one], i) => [one, i]));
+  const print = [];
+  for (const [one, holds] of parts) {
+    const text = Function.prototype.toString.call(one);
+    const tokens = pureTokens(text);
+    if (tokens === null || hidesBuiltIn(one, new Set(tokens.filter((t) => t.t === "id" && t.v in globalThis).map((t) => t.v)))) return null;
+    print.push([text, holds.map(([name, held]) => [name, typeof held === "function" ? at.get(held) : held])]);
+  }
+  // The answers may be for a `Date`, which has methods that go by the zone.
+  timeZoneCounts = true;
+  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return JSON.stringify([print, process.versions, process.arch, process.execArgv, process.env.NODE_OPTIONS, process.env.NODE_ICU_DATA, process.env.TZ, locale, timeZone]);
 }
 
 // `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.

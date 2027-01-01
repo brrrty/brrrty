@@ -410,6 +410,13 @@ pub enum Purity {
 /// [`JsRuntime::starts`]).
 pub const MOST_STARTS: usize = 32;
 
+/// See [`JsRuntime::kept_calls`].
+pub struct KeptFile {
+    pub file: PathBuf,
+    /// Writes the file whole or not at all; whether it did.
+    pub write: fn(&Path, &[u8]) -> bool,
+}
+
 /// See [`JsRuntime::reads_of_this`].
 #[derive(Clone, Debug, Default)]
 pub struct ThisReads {
@@ -521,6 +528,16 @@ pub trait JsRuntime: Send {
     /// Whether all `f` does is give JavaScript's own `JSON.stringify` of its first argument.
     fn only_gives_json(&mut self, _f: FnHandle) -> bool {
         false
+    }
+    /// All that the results of `f`, a [`Purity::Proven`] function, follow from besides its arguments: its
+    /// text, what it uses from around it, Node and where it runs. In a build where this is the same,
+    /// the same call gives the same. `None` when unsure.
+    fn print_of(&mut self, _f: FnHandle) -> Option<String> {
+        None
+    }
+    /// Where results may be kept for the next build, if anywhere.
+    fn kept_calls(&self) -> Option<KeptFile> {
+        None
     }
     /// Whether what [`JsRuntime::purity`] proves holds for a Nunjucks `SafeString` among the arguments
     /// too: the class has no code but Nunjucks's own.

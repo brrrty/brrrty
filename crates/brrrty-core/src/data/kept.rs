@@ -1,0 +1,269 @@
+//! What proven functions gave, kept in the user's cache folder from one build to the next. After an edit
+//! most calls of a site's filters are the ones the build before made.
+//!
+//! Unlike the rest of what is kept there, this is part of what a build writes. So a call's key holds
+//! all its result follows from (see [`JsRuntime::print_of`]), and a file that isn't whole is not used.
+//!
+//! [`JsRuntime::print_of`]: brrrty_js::runtime::JsRuntime::print_of
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hasher;
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
+
+use brrrty_js::functions::Settle;
+use brrrty_js::runtime::{Decoded, KeptFile};
+use brrrty_js::{FnHandle, Value};
+use sha2::{Digest, Sha256};
+
+use super::js::PlainArg;
+
+/// With fewer calls than this to save, reading and writing the file isn't worth it.
+const LEAST: usize = 200;
+
+/// The largest file, in bytes.
+const MOST: usize = 64 << 20;
+
+/// What a file starts with. Another way to write one, or to make a [`Key`], needs another.
+const MAGIC: &[u8; 8] = b"brkept01";
+
+/// What the file says of itself: [`MAGIC`] and a checksum of the rest.
+const HEAD: usize = 16;
+
+/// What an entry has before its text: the key, the kind of answer and the text's length.
+const ENTRY: usize = 16 + 1 + 4;
+
+/// A hash of what a function's results follow from besides its arguments.
+pub(super) type Print = [u8; 32];
+
+/// A hash of a call: the function's [`Print`], the arguments, and how the result is used.
+pub(super) type Key = [u8; 16];
+
+const NULL: u8 = 0;
+const FALSE: u8 = 1;
+const TRUE: u8 = 2;
+const NUMBER: u8 = 3;
+const TEXT: u8 = 4;
+const SAFE_TEXT: u8 = 5;
+/// The text is the call's first argument: what an escaping filter mostly gives.
+const SAME: u8 = 6;
+const SAFE_SAME: u8 = 7;
+
+pub(super) fn print(text: &str) -> Print {
+    // (Another Brrrty may have a result cross another way.)
+    Sha256::new()
+        .chain_update(env!("CARGO_PKG_VERSION"))
+        .chain_update([0])
+        .chain_update(text)
+        .finalize()
+        .into()
+}
+
+/// The key of a call, or `None` for one with a list or an object among its arguments.
+pub(super) fn key(
+    print: &Print,
+    settle: Settle,
+    safe_string: &str,
+    args: &[PlainArg],
+    safe: &[usize],
+) -> Option<Key> {
+    let mut h = Sha256::new();
+    h.update(print);
+    // Each part says how long it is, so that no two calls are the same bytes.
+    let mut part = |kind: u8, bytes: &[u8]| {
+        h.update([kind]);
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    part(b'u', format!("{settle:?} {safe_string}").as_bytes());
+    for arg in args {
+        match arg {
+            PlainArg::Undefined => part(b'-', &[]),
+            PlainArg::Null => part(b'0', &[]),
+            PlainArg::Bool(b) => part(b'b', &[u8::from(*b)]),
+            PlainArg::Number(bits) => part(b'n', &bits.to_le_bytes()),
+            PlainArg::String(s) => part(b's', s.as_bytes()),
+            PlainArg::Date(bits) => part(b'd', &bits.to_le_bytes()),
+            PlainArg::Array(_) | PlainArg::Object(_) | PlainArg::Large(_) => return None,
+        }
+    }
+    for at in safe {
+        part(b'S', &(*at as u64).to_le_bytes());
+    }
+    let whole: [u8; 32] = h.finalize().into();
+    whole.first_chunk().copied()
+}
+
+/// The kind and the text of an answer, or `None` for one that isn't kept.
+fn encode(d: &Decoded, args: &[Value]) -> Option<(u8, Vec<u8>)> {
+    if !d.is_exact() || d.buffer || d.kept {
+        return None;
+    }
+    Some(match &d.value {
+        Value::String(s) => {
+            let same = matches!(args.first(), Some(Value::String(a)) if a == s);
+            match (same, d.safe) {
+                (true, false) => (SAME, Vec::new()),
+                (true, true) => (SAFE_SAME, Vec::new()),
+                (false, false) => (TEXT, s.as_bytes().to_vec()),
+                (false, true) => (SAFE_TEXT, s.as_bytes().to_vec()),
+            }
+        }
+        _ if d.safe => return None,
+        Value::Null => (NULL, Vec::new()),
+        Value::Bool(b) => (if *b { TRUE } else { FALSE }, Vec::new()),
+        Value::Number(n) => (NUMBER, n.to_bits().to_le_bytes().to_vec()),
+        _ => return None,
+    })
+}
+
+fn decode(kind: u8, text: &[u8], args: &[Value]) -> Option<Decoded> {
+    let value = match kind {
+        NULL => Value::Null,
+        FALSE => Value::Bool(false),
+        TRUE => Value::Bool(true),
+        NUMBER => Value::Number(f64::from_bits(u64::from_le_bytes(text.try_into().ok()?))),
+        TEXT | SAFE_TEXT => Value::String(std::str::from_utf8(text).ok()?.into()),
+        SAME | SAFE_SAME => match args.first()? {
+            Value::String(s) => Value::String(s.clone()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(Decoded {
+        value,
+        functions: Vec::new(),
+        refused: Vec::new(),
+        safe: matches!(kind, SAFE_TEXT | SAFE_SAME),
+        buffer: false,
+        kept: false,
+    })
+}
+
+fn checksum(entries: &[u8]) -> [u8; 8] {
+    let mut h = DefaultHasher::new();
+    h.write(entries);
+    h.finish().to_le_bytes()
+}
+
+fn write_entry(out: &mut Vec<u8>, key: &Key, kind: u8, text: &[u8]) {
+    out.extend_from_slice(key);
+    out.push(kind);
+    out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    out.extend_from_slice(text);
+}
+
+/// Where each entry of a file's `bytes` is: its kind, and its text. `None` unless the file is whole.
+fn entries(bytes: &[u8]) -> Option<HashMap<Key, (u8, Range<usize>)>> {
+    let (head, rest) = bytes.split_at_checked(HEAD)?;
+    if head[..8] != *MAGIC || head[8..] != checksum(rest) {
+        return None;
+    }
+    let mut found = HashMap::new();
+    let mut at = HEAD;
+    while at < bytes.len() {
+        let entry = bytes.get(at..at + ENTRY)?;
+        let len = u32::from_le_bytes(entry[17..].try_into().ok()?) as usize;
+        let text = at + ENTRY..at + ENTRY + len;
+        bytes.get(text.clone())?;
+        at = text.end;
+        found.insert(*entry.first_chunk()?, (entry[16], text));
+    }
+    Some(found)
+}
+
+#[derive(Default)]
+struct Since {
+    /// The answers of the builds before that this one used.
+    used: HashSet<Key>,
+    /// The answers it got from Node.
+    new: HashMap<FnHandle, Vec<(Key, u8, Vec<u8>)>>,
+    /// How many bytes those take.
+    size: usize,
+}
+
+pub(super) struct KeptCalls {
+    file: KeptFile,
+    bytes: Vec<u8>,
+    before: HashMap<Key, (u8, Range<usize>)>,
+    since: Mutex<Since>,
+}
+
+impl KeptCalls {
+    pub fn read(file: KeptFile) -> KeptCalls {
+        let bytes = std::fs::read(&file.file).unwrap_or_default();
+        let before = entries(&bytes).unwrap_or_default();
+        KeptCalls {
+            file,
+            bytes,
+            before,
+            since: Mutex::default(),
+        }
+    }
+
+    /// What the call `key` with `args` gave in a build before.
+    pub fn answer(&self, key: &Key, args: &[Value]) -> Option<Decoded> {
+        let (kind, text) = self.before.get(key)?;
+        let d = decode(*kind, &self.bytes[text.clone()], args)?;
+        self.since().used.insert(*key);
+        Some(d)
+    }
+
+    /// The call `key` of `f` with `args` gave `d`.
+    pub fn learn(&self, f: FnHandle, key: Key, args: &[Value], d: &Decoded) {
+        let Some((kind, text)) = encode(d, args) else {
+            return;
+        };
+        let mut since = self.since();
+        if since.size + ENTRY + text.len() > MOST {
+            return;
+        }
+        since.size += ENTRY + text.len();
+        since.new.entry(f).or_default().push((key, kind, text));
+    }
+
+    /// What writes the file for the next build, or `None` when it needn't be. `same` says whether a
+    /// function still goes by what it did when it was first called.
+    pub fn to_write(
+        &self,
+        mut same: impl FnMut(FnHandle) -> bool,
+    ) -> Option<impl FnOnce() + Send + 'static> {
+        let since = std::mem::take(&mut *self.since());
+        let mut new = since.new;
+        new.retain(|f, _| same(*f));
+        let learned: usize = new.values().map(Vec::len).sum();
+        let live = since.used.len() + learned;
+        crate::trace::note(|| {
+            let used = since.used.len();
+            format!("{used} calls were answered from the builds before, and {learned} are kept")
+        });
+        if learned == 0 || live < LEAST {
+            return None;
+        }
+        let mut out = vec![0; HEAD];
+        for (key, kind, text) in new.values().flatten() {
+            write_entry(&mut out, key, *kind, text);
+        }
+        // Those this build had no use for go once they are most of the file. Until then another
+        // build may have: of a part of the site, or with the edit taken back.
+        let all = self.before.len() <= 2 * live;
+        for (key, (kind, text)) in &self.before {
+            if (all || since.used.contains(key)) && out.len() + ENTRY + text.len() <= MOST {
+                write_entry(&mut out, key, *kind, &self.bytes[text.clone()]);
+            }
+        }
+        let KeptFile { file, write } = &self.file;
+        let (file, write) = (file.clone(), *write);
+        Some(move || {
+            let sum = checksum(&out[HEAD..]);
+            out[..8].copy_from_slice(MAGIC);
+            out[8..HEAD].copy_from_slice(&sum);
+            write(&file, &out);
+        })
+    }
+
+    fn since(&self) -> std::sync::MutexGuard<'_, Since> {
+        self.since.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
