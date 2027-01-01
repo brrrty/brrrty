@@ -53,7 +53,7 @@ use crate::reorders::{self, LayoutMove, Reach, Rendered, View};
 use crate::scan::ITEM;
 use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
-use crate::templates::{Lang, Langs};
+use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
 use brrrty_js::runtime::{DataWait, LoadTime};
 use brrrty_js::traps::{self, FollowWrites, LateReads, Outcome, Writer};
@@ -171,8 +171,6 @@ struct Source {
     uses_layouts: bool,
     /// Keys left out of the data because Brrrty can't supply their value.
     withheld: Vec<(String, Withheld)>,
-    /// The counters its Liquid can leave in its data, which its item's `data` lacks.
-    counters: crate::counted::Counters,
     /// The same keys, with why, for a function from JavaScript data that
     /// reads one.
     traps: Vec<(String, String)>,
@@ -346,8 +344,7 @@ impl Prepared {
             .places
             .as_ref()
             .is_some_and(any_order::pagination_varies);
-        let counters = &self.source.counters;
-        if self.deferred.is_empty() && !varies && counters.is_empty() {
+        if self.deferred.is_empty() && !varies {
             return Page::new(
                 &self.data,
                 self.page_number,
@@ -359,9 +356,6 @@ impl Prepared {
         let mut data = self.data.clone();
         for d in &self.deferred {
             data.shift_remove(d.root());
-        }
-        for key in counters.keys() {
-            data.shift_remove(key);
         }
         if varies {
             data.shift_remove("pagination");
@@ -596,8 +590,6 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
-    /// What the included Liquid files count ([`crate::counted`]).
-    included: crate::counted::Included,
     /// How the site's 11ty reads `eleventyExcludeFromCollections`.
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
@@ -1355,11 +1347,6 @@ impl ItemsWithheld {
         {
             withheld.push(("pagination".to_string(), Withheld::NameOrder));
         }
-        for (key, tag) in &page.source.counters {
-            if !withheld.iter().any(|(k, _)| k == key) {
-                withheld.push((key.clone(), Withheld::Counter(tag)));
-            }
-        }
         // Those the page has no other reason to withhold.
         let empty: Arc<[String]> = page
             .deferred
@@ -1388,7 +1375,14 @@ impl ItemsWithheld {
         let Some(Value::Object(data)) = item.get("data") else {
             return None;
         };
-        let keys: Arc<[String]> = withheld.iter().map(|(k, _)| k.clone()).collect();
+        // One made again may lack more already.
+        let before = traps::withheld_keys(data);
+        let before = before.iter().flat_map(|keys| keys.iter());
+        let more = before.filter(|k| !withheld.iter().any(|(w, _)| w == *k));
+        let keys: Arc<[String]> = (withheld.iter().map(|(k, _)| k))
+            .chain(more)
+            .cloned()
+            .collect();
         traps::withhold(traps::object_id(data), keys);
         self.held.push(data.clone());
         for (k, w) in withheld {
@@ -1437,9 +1431,15 @@ enum Withheld {
     Callback(String),
     /// A computed function wrote it, and that one or a later one was refused, with why.
     Computed(String),
-    /// This tag of a page's Liquid counts in it (see [`crate::counted`]).
+    /// This tag of a page's Liquid counted in it (see [`Counted`]).
     Counter(&'static str),
 }
+
+/// What `increment` and `decrement` left in the data of pages in the collections: the keys, with
+/// the tag, by the page's file and its number in a pagination. In 11ty a page's item has them from
+/// its render on. Only the render tells them, and the items are made before it: where one may have
+/// been read, the build is made again with those keys missing from the items.
+type Counted = BTreeMap<(PathBuf, Option<usize>), BTreeMap<String, &'static str>>;
 
 impl Withheld {
     /// Why a function from JavaScript data can't read `key`.
@@ -2563,24 +2563,6 @@ fn load_page_inner(
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
-    let counters = match engines {
-        Engines::Template(Lang::Liquid)
-        | Engines::Markdown {
-            pre: Some(Lang::Liquid),
-        } => shared.included.counters(
-            shared.langs.liquid,
-            shared.langs.liquid_loader,
-            &shown.display().to_string(),
-            js_text.unwrap_or(body),
-        ),
-        Engines::Template(_)
-        | Engines::Markdown { .. }
-        | Engines::Raw
-        | Engines::Js(_)
-        | Engines::MarkdownJs(_)
-        | Engines::HtmlJs(_)
-        | Engines::JsMarkdown(_) => Default::default(),
-    };
     let source = Arc::new(Source {
         excludes: shared.excludes,
         input_path: rel.to_path_buf(),
@@ -2596,7 +2578,6 @@ fn load_page_inner(
         layouts,
         uses_layouts,
         withheld,
-        counters,
         traps: traps.clone(),
         feed: virt.and_then(|f| f.feed.clone()),
     });
@@ -3646,6 +3627,8 @@ struct ItemChanges<'a> {
     lacking: &'a BTreeMap<usize, Vec<String>>,
     /// Keys of the item itself that it lacks from now on.
     lost_own: BTreeMap<usize, Vec<String>>,
+    /// Keys the page has and its item lacks from now on, besides those it lacks already.
+    counted: &'a BTreeMap<usize, Vec<String>>,
 }
 
 /// Makes the items of `changes` again from their pages' data, and gives every holder of one the new
@@ -3678,6 +3661,9 @@ fn remake_collections(
                     for d in unset {
                         data.shift_remove(d.root());
                     }
+                    for k in changes.counted.get(&i).into_iter().flatten() {
+                        data.shift_remove(k);
+                    }
                     // Left out, as `Page::new` does.
                     data.insert("collections".to_string(), Value::Undefined);
                     data
@@ -3689,7 +3675,8 @@ fn remake_collections(
                 lost_own: changes.lost_own.remove(&i).unwrap_or_default(),
                 lacks: changed.then(|| {
                     let lacking = changes.lacking.get(&i).into_iter().flatten();
-                    let keys = p.withheld_keys().chain(lacking).cloned();
+                    let counted = changes.counted.get(&i).into_iter().flatten();
+                    let keys = p.withheld_keys().chain(lacking).chain(counted).cloned();
                     keys.chain(unset.iter().map(|d| d.root().to_string()))
                         .collect()
                 }),
@@ -4598,6 +4585,7 @@ fn build_in_pool(
     mode: Mode,
 ) -> BuildReport {
     let mut found = Vec::new();
+    let mut counted = Counted::new();
     // Set when the JavaScript runtime asks for the build to be run again:
     // it took a shortcut it can't stand behind for this site (see
     // `RuntimeFailure::again`), and the next one it starts here won't.
@@ -4633,7 +4621,7 @@ fn build_in_pool(
                         mode,
                         &found,
                         &mut again,
-                        (&rerun, &begun, &mut learns),
+                        (&rerun, &begun, &mut learns, &mut counted),
                     )
                 }),
                 Err(_) => build_once(
@@ -4643,7 +4631,7 @@ fn build_in_pool(
                     mode,
                     &found,
                     &mut again,
-                    (&rerun, &begun, &mut learns),
+                    (&rerun, &begun, &mut learns, &mut counted),
                 ),
             }
         } else {
@@ -4654,13 +4642,14 @@ fn build_in_pool(
                 mode,
                 &found,
                 &mut again,
-                (&rerun, &begun, &mut learns),
+                (&rerun, &begun, &mut learns, &mut counted),
             )
         };
-        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`).
+        // Not one of the reruns below: it ends by itself (see `StoppedCallbacks::start_over`, and
+        // `counted`, which grows each time, by names the templates have).
         if learns {
             crate::trace::note(|| {
-                "the build is made again: a collection callback that Brrrty stops may write onto pages"
+                "the build is made again: a collection callback that Brrrty stops may write onto pages, or a counter in a page's data may have been read"
                     .into()
             });
             begun = files.again(opts);
@@ -4755,11 +4744,12 @@ fn build_once(
     found: &[crate::plugins::syntaxhighlight::scan::Found],
     again: &mut Vec<crate::plugins::syntaxhighlight::scan::Found>,
     // The runtime's ask for another pass, whether this pass could begin, and what is set when it was
-    // only for what the config's collection callbacks write.
-    (rerun, begun, learns): (
+    // only for what the config's collection callbacks write, or for what is added to the last.
+    (rerun, begun, learns, counted): (
         &Arc<std::sync::atomic::AtomicBool>,
         &Result<(), String>,
         &mut bool,
+        &mut Counted,
     ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
@@ -5805,7 +5795,6 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
-        included: Default::default(),
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
@@ -6569,6 +6558,7 @@ fn build_once(
                         computed: &[],
                         lacking: &BTreeMap::new(),
                         lost_own: std::mem::take(&mut losses.own),
+                        counted: &BTreeMap::new(),
                     },
                     (&mut page_item, &mut page_items),
                     &mut in_orders,
@@ -6851,6 +6841,7 @@ fn build_once(
                     computed: &late,
                     lacking: &in_any_order,
                     lost_own: losses.own,
+                    counted: &BTreeMap::new(),
                 },
                 (&mut page_item, &mut page_items),
                 &mut in_orders,
@@ -6873,6 +6864,42 @@ fn build_once(
         page_in_collections.retain(|_| keep.next().unwrap_or(true));
         let mut keep = refused.iter().map(|r| !r);
         page_entry.retain(|_| keep.next().unwrap_or(true));
+    }
+    // From here on pages render, and a page's item has what it counted.
+    if let Some(old) = &page_collections
+        && !counted.is_empty()
+    {
+        let mut keys: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (i, p) in prepared.iter().enumerate() {
+            let Some(own) = counted.get(&(p.source.shown.clone(), p.page_number)) else {
+                continue;
+            };
+            keys.insert(i, own.keys().cloned().collect());
+            let reasons = &mut lock(&shared.items_withheld).reasons;
+            for (key, tag) in own {
+                reasons.entry(key.clone()).or_insert(Withheld::Counter(tag));
+            }
+        }
+        let all: Vec<usize> = (0..prepared.len()).collect();
+        let rebuilt = remake_collections(
+            &mut prepared,
+            old,
+            &mut remade,
+            &mut lock(&shared.items_withheld),
+            ItemChanges {
+                changed: &keys.keys().copied().collect(),
+                computed: &all,
+                lacking: &BTreeMap::new(),
+                lost_own: BTreeMap::new(),
+                counted: &keys,
+            },
+            (&mut page_item, &mut page_items),
+            &mut in_orders,
+        );
+        _open = open_for(&rebuilt);
+        _unordered = unordered_for(&rebuilt);
+        _watched = Some(watched_for(&rebuilt));
+        page_collections = Some(rebuilt);
     }
     if let Some(handlers) = &opts.config.js_content_map {
         // The build has failed already; what it still writes may lack the missing pages' URLs.
@@ -7847,6 +7874,25 @@ fn build_once(
             return report;
         }
     }
+    // What a page counted is in its item's `data` in 11ty.
+    let mut more = false;
+    for (i, p) in prepared.iter().enumerate() {
+        let Some(writes) = contents.writes(i).filter(|_| page_in_collections[i]) else {
+            continue;
+        };
+        for (key, tag) in writes.counters() {
+            // A read of a key the page has isn't noted.
+            if !p.data.contains_key(key) && !traps::item_data_missed(key) {
+                continue;
+            }
+            let own = counted.entry((p.source.shown.clone(), p.page_number));
+            more |= own.or_default().insert(key.to_string(), tag).is_none();
+        }
+    }
+    if more {
+        *learns = true;
+        return report;
+    }
     // Every template has rendered. One that looked at a property a call set on a collection item saw
     // the item without it (see `itemDrops` in the worker).
     if let (Some(c), Some(why)) = (&js_calls, traps::item_write_seen()) {
@@ -8106,35 +8152,19 @@ fn build_once(
                 .with_help(crate::render::WRITES_INSIDE_HELP),
         )
     };
-    // A counter that `counted` didn't find, in an include whose name is only known in the render:
-    // its item's `data` was made without knowing of it.
-    let uncounted = (0..prepared.len())
-        .filter(|&i| page_in_collections[i])
-        .filter_map(|i| {
-            let found = &prepared[i].source.counters;
-            let (key, tag) = (contents.writes(i)?.counters()).find(|(k, _)| !found.contains_key(*k))?;
-            let problem = Problem::error(
-                codes::DATA_UNSUPPORTED,
-                format!(
-                    "`{{% {tag} {key} %}}` counts in an included file whose name is only known when the page renders, and other pages can read the count through `collections`"
-                ),
-            )
-            .with_path(&prepared[i].source.shown)
-            .with_help("11ty builds this page; Brrrty can't match it yet. Give `include` the file's name in quotes, count with `assign` and `plus`, or set `eleventyExcludeFromCollections: true` on the page.");
-            Some((i, problem))
-        });
-    let written_inside =
-        (inside_writes.iter()).filter_map(|(i, keys)| Some((*i, read_elsewhere(*i, keys)?)));
     let mut unwritten_refusals: Vec<Problem> = Vec::new();
-    for (i, problem) in uncounted.chain(written_inside) {
+    for (i, keys) in &inside_writes {
+        let Some(problem) = read_elsewhere(*i, keys) else {
+            continue;
+        };
         if let Some(log) = log {
-            log.problem(&prepared[i].source.shown, &problem);
+            log.problem(&prepared[*i].source.shown, &problem);
         }
-        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if *j == i);
+        let of = |r: &&mut Ready<'_>| matches!(r, Ok((j, ..)) if j == i);
         match ready.iter_mut().find(of) {
             Some(r) => *r = Err(Refused::Page(problem, None)),
             // 11ty renders a page without output too.
-            None if !writes(&prepared[i]) => unwritten_refusals.push(problem),
+            None if !writes(&prepared[*i]) => unwritten_refusals.push(problem),
             None => {}
         }
     }

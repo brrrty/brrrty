@@ -1153,7 +1153,10 @@ fn a_collection_that_copies_or_sorts_by_data_a_page_counts_in_builds() {
     assert!(!o.status.success(), "{}", text(&o));
     let said = text(&o);
     assert!(said.contains("reader.liquid"), "{said}");
-    assert!(said.contains("`{% increment extra %}`"), "{said}");
+    assert!(
+        said.contains("reads `extra` of another page's `data`"),
+        "{said}"
+    );
 }
 
 /// Where Brrrty has no `environments` for a filter, one that only has the word `context` in its
