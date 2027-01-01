@@ -1064,6 +1064,86 @@ fn a_json_stringify_of_the_sites_own_is_still_called() {
     }
 }
 
+/// Brrrty must find out which `JSON` a filter means without running the site's code: one of its own
+/// that counts its calls would then be a call ahead of 11ty's.
+#[test]
+fn a_json_of_the_sites_own_is_called_once_for_each_use() {
+    if !has_node() {
+        return;
+    }
+    let counts = "{ stringify: (v) => v + \":\" + n++ }";
+    let (common, module) = ("module.exports = (c) => {", "export default (c) => {");
+    let filter = "c.addFilter(\"json\", (v) => JSON.stringify(v));";
+    let commonjs = [
+        // Around the whole file, in the function around the filter, and in a block of it.
+        format!("let n = 0;\nconst JSON = {counts};\n{common} {filter} }};"),
+        format!("let n = 0;\n{common} const JSON = {counts}; {filter} }};"),
+        format!("let n = 0;\n{common} {{ let JSON = {counts}; {filter} }} }};"),
+        // As a parameter, and as a member of an object that `with` looks names up in.
+        format!("let n = 0;\n{common} ((JSON) => {{ {filter} }})({counts}); }};"),
+        format!(
+            "let n = 0;\n{common} with (Object.create({{ JSON: {counts} }})) {{ {filter} }} }};"
+        ),
+        // Given its value only after the filter is made, and declared by an `eval`.
+        format!("let n = 0;\n{common} {filter} var JSON = {counts}; }};"),
+        format!(
+            "let n = 0;\nmodule.exports = function (c) {{ eval('var JSON = {counts}'); {filter} }};"
+        ),
+        // In place of JavaScript's own.
+        format!("let n = 0;\nglobalThis.JSON = {{ ...JSON, ...{counts} }};\n{common} {filter} }};"),
+        // That of another global object.
+        format!(
+            "let n = 0;\nconst other = require(\"node:vm\").createContext({{}});\nother.JSON = {counts};\n{common} c.addFilter(\"json\", require(\"node:vm\").runInContext(\"(v) => JSON.stringify(v)\", other)); }};"
+        ),
+    ];
+    let modules = [
+        format!("let n = 0;\nconst JSON = {counts};\n{module} {filter} }};"),
+        format!("import {{ JSON }} from \"./own.js\";\n{module} {filter} }};"),
+    ];
+    let own = format!("let n = 0;\nexport const JSON = {counts};\n");
+    let x = ("src/x.njk", "{{ 'a' | json }} {{ 'b' | json }}");
+    let input = "{ dir: { input: \"src\" } }";
+    for (config, kind) in
+        (commonjs.iter().map(|c| (c, "commonjs"))).chain(modules.iter().map(|c| (c, "module")))
+    {
+        let config = config
+            .strip_suffix(" };")
+            .map(|c| format!("{c} return {input}; }};\n"))
+            .unwrap();
+        let package = format!("{{ \"type\": \"{kind}\" }}");
+        let mut files = vec![x, ("package.json", package.as_str())];
+        if kind == "module" {
+            files.push(("own.js", &own));
+        }
+        let t = site(&config, &files);
+        let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+        assert!(o.status.success(), "{config}\n{all}");
+        assert_eq!(page(t.path(), "x"), "a:0 b:1", "{config}");
+    }
+}
+
+/// Two whose text has the same words as one that gives the JSON of its argument.
+#[test]
+fn a_filter_that_only_looks_like_json_stringify_is_still_called() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("nothing", (v) => { return
+    JSON.stringify(v); });
+  c.addFilter("its_own", (JSON) => JSON.stringify(JSON));
+};
+"#;
+    let t = site(config, &[("x.njk", "[{{ 'a' | nothing }}]")]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(o.status.success(), "{all}");
+    assert_eq!(page(t.path(), "x"), "[]");
+    let t = site(config, &[("x.njk", "[{{ 'a' | its_own }}]")]);
+    let (o, all) = run(t.path(), &["build", "--no-order-check"]);
+    assert!(!o.status.success(), "{all}");
+    assert!(all.contains("JSON.stringify is not a function"), "{all}");
+}
+
 #[test]
 fn a_call_that_replaces_json_stringify_stops_a_build_that_relies_on_it() {
     if !has_node() {
