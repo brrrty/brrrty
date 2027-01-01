@@ -21,12 +21,12 @@ const SHORT: &str = r#"---
 permalink: /a.txt
 exact: "one  two three"
 trailing: "one two three "
-blank: "  "
+spaces: "  "
 ---
 [{{ exact | truncatewords: 3 }}]
 [{{ trailing | truncatewords: 3 }}]
 [{{ exact | truncatewords: 5 }}]
-[{{ blank | truncatewords: 2 }}]
+[{{ spaces | truncatewords: 2 }}]
 [{{ exact | truncatewords: 2 }}]
 "#;
 
