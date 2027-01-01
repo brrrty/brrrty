@@ -186,8 +186,14 @@ fn a_build_sent_back_walks_with_a_cache_folder_it_cant_write() {
         assert_eq!(files.len(), 1);
         fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap()
     };
+    // As after the builds that walk: none is left.
+    let file = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+    let text = kept();
+    let mut lines: Vec<_> = text.split('\n').collect();
+    assert_eq!(lines[1], "7", "walks left: {text}");
+    lines[1] = "0";
+    fs::write(file.path(), lines.join("\n")).unwrap();
     let before = kept();
-    assert_eq!(before.lines().nth(1), Some("0"), "no walks left: {before}");
     let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
     mode(0o555);
     // Root writes anyway, and then there is nothing to test.
