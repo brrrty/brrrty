@@ -1,0 +1,6 @@
+---
+tags: posts
+date: 2026-01-01
+
+---
+{% set n = collections.posts | getNextCollectionItem %}{% set v = collections.posts | getPreviousCollectionItem %}n={{ n.url | j | safe }} v={{ v.url | j | safe }}

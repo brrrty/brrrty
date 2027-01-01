@@ -1,0 +1,7 @@
+{% set h = collections.hidden[0] %}
+content={{ h.templateContent | safe }}
+links={{ h.url | locale_links | j | safe }}
+linkses={{ "/es/hidden/" | locale_links | j | safe }}
+page={{ (h.page | locale_page("es")).url | j | safe }}
+pageen={{ (h.page | locale_page("en")).url | j | safe }}
+back={{ ({url: "/es/hidden/", inputPath: "./src/es/hidden.njk", filePathStem: "/es/hidden"} | locale_page("en")).url | j | safe }}

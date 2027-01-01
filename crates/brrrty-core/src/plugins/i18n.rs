@@ -200,22 +200,16 @@ impl LocaleMap {
                 .push(url.clone());
         }
         // `getLocaleUrlsMap`; every page's group number is 0 (11ty never sets another).
-        // `urlToInputPath` is keyed by URL, so pages sharing a URL (every
-        // `permalink: false` one is "false") leave only the last.
-        let last: HashMap<&str, usize> = pages
+        // `urlToInputPath` is a JavaScript object keyed by URL, so pages sharing a URL (every
+        // `permalink: false` one is "false") are one key: where the first put it, with the
+        // last one's template.
+        let kept: indexmap::IndexMap<&str, &str> = pages
             .iter()
-            .enumerate()
-            .map(|(i, (u, _))| (u.as_str(), i))
-            .collect();
-        let kept: Vec<&(String, String)> = pages
-            .iter()
-            .enumerate()
-            .filter(|(i, (url, _))| last[url.as_str()] == *i)
-            .map(|(_, p)| p)
+            .map(|(url, input)| (url.as_str(), input.as_str()))
             .collect();
         let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
         // 2.0.1 lists a template once per language: its first page.
-        let mut listed: std::collections::HashSet<(String, String)> =
+        let mut listed: std::collections::HashSet<(&str, String)> =
             std::collections::HashSet::new();
         for (url, input) in kept {
             let stem = remove_extension(input, custom);
@@ -229,12 +223,12 @@ impl LocaleMap {
                     .unwrap_or(&options.default_language)
                     .to_string()
             };
-            if options.eleventy_2 && !listed.insert((input.clone(), lang.clone())) {
+            if options.eleventy_2 && !listed.insert((input, lang.clone())) {
                 continue;
             }
             let label = native_name(lang.split('-').next().unwrap_or("")).unwrap_or("");
             let entry = Entry {
-                url: url.clone(),
+                url: url.to_string(),
                 lang,
                 label,
             };
@@ -355,16 +349,22 @@ impl LocaleMap {
         })
     }
 
-    /// The `locale_links` filter: the other pages in the group of `url`.
-    pub fn locale_links(&self, url: &str) -> Value {
-        let list = self
-            .locale_urls
-            .get(url)
-            .map(|l| l.as_slice())
-            .unwrap_or(&[]);
+    /// `localeUrlsMap[url]` for any value: JavaScript makes a property key of it, so the `url`
+    /// of a `permalink: false` page (`false`) finds the "false" key.
+    fn group(&self, url: &Value) -> &[Entry] {
+        self.locale_urls
+            .get(&url.to_js_string())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The `locale_links` filter: the entries in the group of `url` whose URL it isn't.
+    pub fn locale_links(&self, url: &Value) -> Value {
+        // 11ty compares with `!==`: the string "false" of an entry isn't the value `false`.
+        let same = |e: &Entry| matches!(url, Value::String(u) if **u == *e.url);
         Value::Array(Arc::new(
-            list.iter()
-                .filter(|e| e.url != url)
+            self.group(url)
+                .iter()
+                .filter(|e| !same(e))
                 .map(|e| {
                     let mut o = indexmap::IndexMap::new();
                     o.insert("url".to_string(), Value::String(e.url.as_str().into()));
@@ -388,14 +388,12 @@ impl LocaleMap {
             Value::String(s) => Some(s.to_string()),
             _ => None,
         };
-        let url = text("url").and_then(|u| {
-            self.locale_urls
-                .get(&u)?
-                .iter()
-                .rev()
-                .find(|e| e.lang == lang)
-                .map(|e| e.url.clone())
-        });
+        let url = self
+            .group(&page.get("url"))
+            .iter()
+            .rev()
+            .find(|e| e.lang == lang)
+            .map(|e| e.url.clone());
         let input_path = text("inputPath").map(|p| swap(&p, lang));
         let has_pages = input_path
             .as_ref()
@@ -424,11 +422,9 @@ fn truthy_text(v: Option<&Value>) -> Option<String> {
     v.filter(|v| v.js_truthy()).map(Value::to_js_string)
 }
 
-fn page_url() -> Result<String, String> {
-    Ok(match this_page()?.get("url") {
-        Value::String(s) => s.to_string(),
-        _ => String::new(),
-    })
+/// `this.page?.url`.
+fn page_url() -> Result<Value, String> {
+    Ok(this_page()?.get("url"))
 }
 
 type Map = Arc<std::sync::OnceLock<LocaleMap>>;
@@ -462,7 +458,9 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
             // In a JavaScript layout 11ty's `this.page` is whichever page renders it first: a
             // URL that is the same from every page doesn't need it.
             None => match page_url() {
-                Ok(here) => here,
+                // A `url` that isn't a string has no language, as `false || ""` has none.
+                Ok(Value::String(here)) => here.to_string(),
+                Ok(_) => String::new(),
                 Err(why) => {
                     // A detached call throws in 11ty: only an unknown page is answered.
                     if let Value::String(url) = input
@@ -490,9 +488,10 @@ pub fn url_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
 pub fn links_filter(map: Map) -> brrrty_liquid::ArgsFilterFn {
     Arc::new(move |input, _args, _ctx| {
         let map = map_of(&map)?;
-        let url = match truthy_text(Some(input)) {
-            Some(url) => url,
-            None => page_url()?,
+        let url = if input.js_truthy() {
+            input.clone()
+        } else {
+            page_url()?
         };
         Ok(map.locale_links(&url))
     })
@@ -549,6 +548,11 @@ pub fn collection_item_filter(map: Map, modifier: i64) -> brrrty_liquid::ArgsFil
         };
         if !o.contains_key("__locale_page_resolved") {
             return Ok(neighbour);
+        }
+        // The string "false" is the other language's `permalink: false` page. No item's `url`
+        // is that string, and the result has no `outputPath`, so 11ty finds nothing.
+        if matches!(local.get("url"), Value::String(u) if &*u == "false") {
+            return Ok(Value::Undefined);
         }
         // 11ty looks the page up in `collections.all`; Brrrty has the collection it was given.
         match super::collection_item::get(input, &local, 0) {
@@ -660,7 +664,7 @@ mod tests {
         .collect();
         let templates: Vec<String> = pages.iter().map(|(_, i)| i.clone()).collect();
         let m = LocaleMap::new(options("strict"), &templates, &pages, &[]);
-        let Value::Array(links) = m.locale_links("/fr/p/") else {
+        let Value::Array(links) = m.locale_links(&Value::String("/fr/p/".into())) else {
             panic!("not an array")
         };
         assert_eq!(links.len(), 1, "{links:?}");
@@ -679,13 +683,13 @@ mod tests {
     #[test]
     fn labels_are_native_names_sorted_by_code() {
         let m = map("strict");
-        let links = m.locale_links("/en/");
+        let links = m.locale_links(&Value::String("/en/".into()));
         let Value::Array(a) = links else { panic!() };
         let langs: Vec<_> = a.iter().map(|e| e.get("lang").to_js_string()).collect();
         assert_eq!(langs, ["en-us", "es"]);
         assert_eq!(a[1].get("label").to_js_string(), "Español");
         // A page in no language group has no other pages.
-        let Value::Array(none) = m.locale_links("/plain/") else {
+        let Value::Array(none) = m.locale_links(&Value::String("/plain/".into())) else {
             panic!()
         };
         assert!(none.is_empty());
