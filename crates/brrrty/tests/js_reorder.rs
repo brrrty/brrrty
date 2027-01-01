@@ -2255,13 +2255,16 @@ fn a_reorder_of_a_collection_that_is_filtered_and_sorted_is_followed() {
   c.addTemplateFormats("rev");
   c.addExtension("rev", {
     outputFileExtension: "html",
-    compile: () => (data) => data.collections.posts.reverse().map((p) => p.data.title).join(),
+    compile: (text) => (data) => {
+      const posts = text.startsWith("reverse") ? data.collections.posts.reverse() : data.collections.posts;
+      return posts.map((p) => p.data.title).join();
+    },
   });"#;
     let (page, out) = built(
         config,
         &[
-            ("a.rev", "x"),
-            ("z.njk", "{{ collections.posts | titles }}"),
+            ("a.rev", "reverse"),
+            ("z.rev", "read"),
         ],
     );
     assert_eq!(page("a").as_deref(), Some("two,one,three"), "{out}");
