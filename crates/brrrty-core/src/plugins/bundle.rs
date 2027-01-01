@@ -865,6 +865,7 @@ impl Bundles {
                 .iter()
                 .map(|entry| match entry {
                     Value::String(s) => Ok(s.trim().to_string()),
+                    // value-wildcard-ok: only a string has `trim`, in 11ty too.
                     _ => Err(format!(
                         "`{name}` gets an array with an entry that isn't a string; 11ty stops with `TypeError: entry.trim is not a function`"
                     )),
