@@ -739,10 +739,12 @@ pub fn apply(
                     let language = brrrty_core::TemplateLanguage::from_name(n);
                     if language.is_none() {
                         // An engine the config added with `addExtension` runs the page's source.
+                        // 11ty lowercases the name it is given, not the keys.
+                        let n_lower = n.to_lowercase();
                         custom = config
                             .custom_extensions
                             .iter()
-                            .position(|c| c.name.eq_ignore_ascii_case(n));
+                            .position(|c| c.name == n_lower);
                         if custom.is_none() {
                             return Err(vec![problem(
                                 format!(
