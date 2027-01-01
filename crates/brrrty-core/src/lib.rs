@@ -50,8 +50,8 @@ mod yaml;
 
 pub use brrrty_nunjucks::LexOptions;
 pub use build::{
-    BuildReport, WrittenPage, build, content_hash, locale_message, locale_mismatch, survey,
-    tz_problem,
+    BuildReport, WrittenPage, build, build_last, content_hash, locale_message, locale_mismatch,
+    survey, tz_problem,
 };
 pub use data::{JsFileState, config_global_value};
 pub use discover::{Discovery, discover};

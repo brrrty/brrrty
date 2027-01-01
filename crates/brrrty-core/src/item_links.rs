@@ -448,6 +448,11 @@ impl Remade {
         }
     }
 
+    /// Keep every version of every item for as long as the process runs.
+    pub fn never_free(&self) {
+        std::mem::forget((self.held.clone(), self.swaps.clone()));
+    }
+
     /// How many values were looked at for items, for the trace.
     pub fn looked_at(&self) -> usize {
         self.looked_at + self.seen.visits
