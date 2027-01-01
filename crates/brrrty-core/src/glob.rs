@@ -333,10 +333,26 @@ mod tests {
         assert!(!m("./a/x.md", "{a/b,c}/x.md"));
     }
 
+    /// One name in braces is the braces as written: 11ty 3.1.8
+    /// (https://github.com/brrrty/corpus/actions/runs/53077354783).
+    #[test]
+    fn a_single_name_in_braces_is_literal() {
+        assert!(m("./posts/{eats}/lit.md", "posts/{eats}/*.md"));
+        assert!(!m("./posts/eats/a.md", "posts/{eats}/*.md"));
+        assert!(m("./posts/{EATS}/lit.md", "posts/{eats}/*.md"));
+        assert!(m("./posts/{eats}/lit.md", "posts/{ea*}/*.md"));
+        assert!(!m("./posts/eats/a.md", "posts/{ea*}/*.md"));
+        assert!(m("./posts/x{a}y/m.md", "posts/x{a}y/*.md"));
+        assert!(m("./posts/{a}/f.md", "posts/{a}/{f,g}.md"));
+        assert!(m("./posts/b/{eats}1.md", "posts/{b,zz}/{eats}*.md"));
+        assert!(!m("./posts/b/eats2.md", "posts/{b,zz}/{eats}*.md"));
+    }
+
     #[test]
     fn unsupported_syntax_is_refused() {
         for g in [
-            "./src/posts/{a}.md",
+            "./src/posts/{}.md",
+            "./src/posts/{a/b}.md",
             "./src/posts/{a,..}.md",
             "./src/posts/{a,../b}.md",
             "./src/posts/{a,{b,c}}.md",
