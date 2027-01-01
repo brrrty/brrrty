@@ -1433,10 +1433,11 @@ fn a_virtual_page_goes_through_a_custom_template_engine() {
     );
 }
 
-/// 11ty writes the content of a virtual template of a `11ty.js` alias as it is
-/// (`probes/1343-alias`). Brrrty refuses one whose text it would render.
+/// 11ty writes the content of a virtual template of a `11ty.js` alias as it is: a front matter
+/// block is part of it and no data, and permalinks and computed strings aren't rendered
+/// (11ty 3.1.8, brrrty/corpus `probes/1343-alias` and `probes/1725-raw`).
 #[test]
-fn a_virtual_template_of_a_javascript_alias_is_not_rendered_as_liquid() {
+fn a_virtual_template_of_a_javascript_alias_is_written_as_it_is() {
     if !has_node() {
         return;
     }
@@ -1444,6 +1445,64 @@ fn a_virtual_template_of_a_javascript_alias_is_not_rendered_as_liquid() {
   c.addTemplateFormats("x");
   c.addExtension("x", { key: "11ty.js" });
   c.addTemplate("v.x", "module.exports = () => '{{ page.url }}';", {});
+  c.addTemplate("fm.x", "---\ntitle: t\nlayout: l.njk\npermalink: /no/\n---\nplain {{ title }} {% if %}", {});
+  c.addTemplate("perm.x", "plain", { permalink: "/p/{{ title }}.html", title: "T" });
+  c.addTemplate("comp.x", "{{ a }}", { a: "A", layout: "l.njk", eleventyComputed: { b: "{{ a }}" } });
+  c.addTemplate("over.x", "---\ntitle: t\n---\n{{ a }}", { templateEngineOverride: "njk", a: "over", layout: "s.njk" });
+  c.addTemplate("syn.x", "s", { layout: "s.njk" });
+  c.addTemplate("empty.x", "", {});
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.md", "md\n"),
+        (
+            "src/_includes/l.njk",
+            "<l>{{ content | safe }}|{{ title }}|{{ b }}</l>\n",
+        ),
+        (
+            "src/_includes/s.njk",
+            "{{ page.templateSyntax }}|{{ content | safe }}\n",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    for (path, expected) in [
+        (
+            "v/index.html",
+            "module.exports = () => '{{ page.url }}';",
+        ),
+        (
+            "fm/index.html",
+            "---\ntitle: t\nlayout: l.njk\npermalink: /no/\n---\nplain {{ title }} {% if %}",
+        ),
+        ("p/{{ title }}.html", "plain"),
+        ("comp/index.html", "<l>{{ a }}||{{ a }}</l>\n"),
+        ("over/index.html", "njk|---\ntitle: t\n---\nover\n"),
+        ("syn/index.html", "x|s\n"),
+        ("empty/index.html", ""),
+    ] {
+        assert_eq!(
+            fs::read_to_string(out.join(path)).unwrap_or_else(|e| panic!("{path}: {e}")),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+/// With a `templateEngineOverride`, the first string 11ty renders decides the engine of the
+/// rest, so a computed string is refused, as on a file.
+#[test]
+fn a_computed_string_of_an_overridden_virtual_alias_template_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("x");
+  c.addExtension("x", { key: "11ty.js" });
+  c.addTemplate("v.x", "p", { templateEngineOverride: "njk", eleventyComputed: { b: "{{ 1 }}" } });
   return { templateFormats: ["md"], dir: { input: "src" } };
 };
 "##;
