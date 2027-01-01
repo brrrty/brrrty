@@ -1735,3 +1735,78 @@ fn pages_refused_by_a_late_computed_function_count_toward_doctor() {
         stderr(&out)
     );
 }
+
+/// A shortcode that reads a file; `before` is what the config does on `eleventy.before`.
+fn reads_a_file(before: &str) -> tempfile::TempDir {
+    let config = format!(
+        r#"const fs = require("node:fs");
+module.exports = (c) => {{
+  {before}
+  c.addAsyncShortcode("made", async () => await fs.promises.readFile(".cache/made.txt", "utf8"));
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"commonjs\"}\n"),
+        ("eleventy.config.js", &config),
+        ("src/index.njk", "{% made %}\n"),
+    ])
+}
+
+/// What an `eleventy.before` handler makes isn't there until a build runs it (#1625).
+#[test]
+fn a_page_that_may_need_what_eleventy_before_makes_is_not_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    let dir = reads_a_file(
+        r#"c.on("eleventy.before", async () => {
+    fs.mkdirSync(".cache", { recursive: true });
+    fs.writeFileSync(".cache/made.txt", "made");
+  });"#,
+    );
+    let out = run(dir.path(), &["doctor"]);
+    let text = stdout(&out);
+    assert!(
+        text.contains("doesn't run the config's `eleventy.before` handler"),
+        "{text}{}",
+        stderr(&out)
+    );
+    assert!(
+        text.ends_with("0 of 1 page will build, 1 more may; 0 blockers.\n"),
+        "{text}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{text}{}", stderr(&out));
+    assert!(!dir.path().join(".cache").exists());
+    assert!(!dir.path().join("_site").exists());
+
+    let out = run(dir.path(), &["doctor", "--json"]);
+    let v: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(v["blockers"], 0, "{v:#}");
+    assert_eq!(v["pages"]["mayBuild"], 1, "{v:#}");
+    assert_eq!(v["groups"][0]["blocker"], false, "{v:#}");
+
+    let out = run(dir.path(), &["build"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let page = std::fs::read_to_string(dir.path().join("_site/index.html")).unwrap();
+    assert!(page.contains("made"), "{page}");
+}
+
+#[test]
+fn a_missing_file_with_no_before_handler_is_a_blocker() {
+    if !node_here() {
+        return;
+    }
+    for before in ["", r#"c.on("eleventy.after", () => {});"#] {
+        let dir = reads_a_file(before);
+        let out = run(dir.path(), &["doctor"]);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(1), "{text}{}", stderr(&out));
+        assert!(
+            text.ends_with("0 of 1 page will build; 1 blocker, grouped below.\n"),
+            "{text}"
+        );
+    }
+}

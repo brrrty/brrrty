@@ -110,6 +110,43 @@ pub(crate) fn orders_among(site: &Site, of: &[usize]) -> Option<Vec<Vec<usize>>>
     Some(once_each(orders))
 }
 
+/// Orders that between them start with every template that can be added first. A template that reads
+/// the disk comes after those that don't, and one with no known place may come anywhere: each is put
+/// first in turn. `None` when every template is one of the two.
+pub(crate) fn first_orders(site: &Site) -> Option<Vec<Vec<usize>>> {
+    let all = 0..site.templates.len();
+    let unplaced: Vec<usize> = all
+        .clone()
+        .filter(|&t| site.templates[t].unplaced.is_some())
+        .collect();
+    let runs_of = |t: &usize| !unplaced.contains(t) && !site.templates[*t].waits(site.timing);
+    let (mut first, mut sets) = by_set(site);
+    first.retain(runs_of);
+    sets.iter_mut().for_each(|s| s.retain(runs_of));
+    sets.retain(|s| !s.is_empty());
+    if first.is_empty() && sets.is_empty() {
+        return None;
+    }
+    let runs = if sets.len() <= FEW {
+        every_order(site, &first, &sets)
+    } else {
+        covering_orders(site, first, sets)?
+    };
+    let fill = |head: &[usize], run: &[usize]| {
+        let mut order = head.to_vec();
+        order.extend(run.iter().filter(|t| !head.contains(t)));
+        let placed: HashSet<usize> = order.iter().copied().collect();
+        order.extend(all.clone().filter(|t| !placed.contains(t)));
+        order
+    };
+    let mut orders = Vec::new();
+    for run in &runs {
+        orders.push(fill(&[], run));
+        orders.extend(unplaced.iter().map(|&u| fill(&[u], run)));
+    }
+    Some(once_each(orders))
+}
+
 /// The templates that have no JavaScript data file, and each set that has.
 fn by_set(site: &Site) -> (Vec<usize>, Vec<Vec<usize>>) {
     let mut sets: BTreeMap<SetOf, Vec<usize>> = BTreeMap::new();

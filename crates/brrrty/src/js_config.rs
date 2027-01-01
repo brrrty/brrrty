@@ -4,7 +4,9 @@
 //!
 //! Plugins run against the recorder after the config function returns (11ty's order).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use brrrty_config::DirOptions;
@@ -1947,7 +1949,21 @@ fn js_collection(
             });
         }
         let (mut was_stopped, mut follows, mut ran_whole) = (false, false, false);
-        let result = attempt(&call, input, &mut was_stopped, &mut follows, &mut ran_whole);
+        let mut result = attempt(&call, input, &mut was_stopped, &mut follows, &mut ran_whole);
+        if let Ok(out) = &result
+            && get(&out.value, "brrrty:by-url").is_some()
+        {
+            result = map_by_url(&of, input).ok_or_else(|| {
+                let every: Vec<usize> = (0..input.pages.len()).collect();
+                note_lost_writes(set_by_url(input, &every));
+                CollectionFailure::Failed(Problem::error(
+                    codes::CONFIG_ERROR,
+                    format!(
+                        "collection `{of}` failed: it makes the first page 11ty adds a map of the others, and which pages there are by then isn't known"
+                    ),
+                ))
+            });
+        }
         // The one place a failure gets what the calls behind it wrote, the trial's too.
         let mut lost = take_lost_writes();
         // A result that is taken carries the new order of each list itself.
@@ -2044,6 +2060,7 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
             })
             .collect(),
         tried: false,
+        lost: Vec::new(),
         writes: writes
             .iter()
             .filter_map(|w| {
@@ -2065,7 +2082,112 @@ fn collection_output(v: Value) -> brrrty_core::CollectionOutput {
                 })
             })
             .collect(),
+        unlisted: None,
     }
+}
+
+/// The name `map[page.url]` sets.
+fn url_key(page: &brrrty_core::CollectionPage) -> String {
+    match get(&page.item, "url") {
+        Some(url) => url.to_js_string(),
+        None => "undefined".to_string(),
+    }
+}
+
+/// What [`map_by_url`]'s callback writes: every other page's url, on each of `firsts`, as any of them
+/// may be the first page. Kept with what every other callback writes, so that no reader of those
+/// pages misses it.
+fn set_by_url(
+    input: &brrrty_core::CollectionInput,
+    firsts: &[usize],
+) -> Vec<brrrty_js::functions::LostWrite> {
+    let mut pages: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, page) in input.pages.iter().enumerate() {
+        pages.entry(url_key(page)).or_default().push(i);
+    }
+    let on = |&page: &usize| {
+        let others = pages.iter().filter(move |(_, of)| **of != [page]);
+        others.map(move |(url, _)| brrrty_js::functions::LostWrite {
+            page,
+            in_data: false,
+            key: url.clone(),
+            inside: brrrty_js::functions::Inside::Whole,
+            unsure: firsts.len() > 1,
+        })
+    };
+    firsts.iter().flat_map(on).collect()
+}
+
+/// The map `api.getAll().reduce((map, page) => { map[page.url] = page; return map; })` makes:
+/// the first page 11ty added, with every other one set on it by its url. Only what the others set
+/// is given; what is the first page's own follows which page that is, and is refused where read.
+/// `None` where Brrrty can't say which pages may be first.
+fn map_by_url(
+    name: &str,
+    input: &brrrty_core::CollectionInput,
+) -> Option<brrrty_core::CollectionOutput> {
+    let every: Vec<usize> = (0..input.pages.len()).collect();
+    // Whether these are all the pages there are when 11ty makes it.
+    let (orders, all) = match &input.unordered {
+        None => (Vec::new(), true),
+        Some(_) => match input.other_orders() {
+            Some(orders) => (orders, true),
+            None => (input.orders_of_some()?, false),
+        },
+    };
+    let mut firsts = match &input.unordered {
+        None => BTreeSet::new(),
+        Some(_) => input
+            .first_pages()
+            .unwrap_or_else(|| orders.iter().filter_map(|o| o.first().copied()).collect()),
+    };
+    firsts.insert(0);
+    let follows = |what: &str| {
+        format!(
+            "reads {what} of `collections.{name}`, which is the first page 11ty adds with the others set on it by url: that follows which page is first"
+        )
+    };
+    let mut map = indexmap::IndexMap::new();
+    let mut urls: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &i in &every {
+        urls.entry(url_key(&input.pages[i])).or_default().push(i);
+    }
+    for (url, pages) in urls {
+        // The first page isn't set on itself, and of pages with one url the last is kept.
+        let first = firsts.contains(&pages[0]) && pages.len() == 1;
+        let absent = orders.iter().any(|o| pages.iter().any(|p| !o.contains(p)));
+        // 11ty adds the first page in every order, so it has nothing there.
+        if first && firsts.len() == 1 && !absent {
+            continue;
+        }
+        let value = match pages.as_slice() {
+            [page] if !first && !absent => input.pages[*page].item.clone(),
+            [.., last] if input.unordered.is_none() => input.pages[*last].item.clone(),
+            _ => Value::Refused(follows(&format!("`{url}`")).into()),
+        };
+        map.insert(url, value);
+    }
+    // What it has as the first page itself.
+    for &i in &firsts {
+        let Value::Object(item) = &input.pages[i].item else {
+            continue;
+        };
+        for key in item.keys().map(String::as_str).chain(["outputPath"]) {
+            map.entry(key.to_string())
+                .or_insert_with(|| Value::Refused(follows(&format!("`{key}`")).into()));
+        }
+    }
+    Some(brrrty_core::CollectionOutput {
+        value: Value::Object(Arc::new(map)),
+        sorted: Vec::new(),
+        writes: Vec::new(),
+        lost: set_by_url(input, &firsts.iter().copied().collect::<Vec<_>>()),
+        tried: false,
+        unlisted: Some(brrrty_core::Unlisted {
+            why: follows("the names"),
+            partial: !all,
+        }),
+    })
 }
 
 /// A transform from the JS config.
@@ -2490,6 +2612,14 @@ fn events_run(
             }
             .map_err(fail)?;
             handler_threw(&reply)?;
+            if let Some(Value::Array(unrun)) = get(&reply, "unrun") {
+                let names: Vec<String> = unrun
+                    .iter()
+                    .filter_map(|name| text(Some(name)))
+                    .map(|name| format!("`{name}`"))
+                    .collect();
+                return Ok((!names.is_empty()).then(|| names.join(" and ")));
+            }
             // They ran, and one reads what may be otherwise in 11ty.
             Ok(text(get(&reply, "unsure")).map(|what| {
                 format!(

@@ -90,6 +90,7 @@ pub mod codes {
     pub const PASSTHROUGH_COPY_FAILED: &str = "passthrough-copy-failed";
     pub const PASSTHROUGH_ESCAPES: &str = "passthrough-escapes";
     pub const PASSTHROUGH_IS_INPUT: &str = "passthrough-is-input";
+    pub const PASSTHROUGH_HOLDS_OUTPUT: &str = "passthrough-holds-output";
     pub const PASSTHROUGH_MISSING: &str = "passthrough-missing";
     pub const PASSTHROUGH_OVERRIDES_PAGE: &str = "passthrough-overrides-page";
     pub const PASSTHROUGH_UNSUPPORTED: &str = "passthrough-unsupported";
