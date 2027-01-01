@@ -34,6 +34,16 @@ feedPlugin.eleventyPluginOptions = { unique: false };
 export default rss;
 "#;
 
+/// 11ty's `RenderPlugin`, as far as Brrrty reads it before running its own.
+const RENDER_PLUGIN: &str = r#"function eleventyRenderPlugin(c, options = {}) {
+  async function _renderStringShortcodeFn() {}
+  let opts = { tagName: "renderTemplate", tagNameFile: "renderFile" };
+  c.addNunjucksTag(opts.tagName, () => ({}));
+}
+eleventyRenderPlugin.eleventyPackage = "@11ty/eleventy/render-plugin";
+module.exports.RenderPlugin = eleventyRenderPlugin;
+"#;
+
 /// Builds a site whose config function has `config` as its body, with version `rss` of the RSS
 /// plugin, and checks each file of `want`. The config has `rss`, `feedPlugin`, `base` and `i18n`
 /// (the plugins) and `feed(type, outputPath, title)` (the options of a feed of `posts`).
@@ -57,7 +67,7 @@ fn check_with_rss(rss: &str, config: &str, files: &[(&str, &str)], want: &[(&str
         &format!("{eleventy}/package.json"),
         r#"{"name":"@11ty/eleventy","version":"3.1.8","main":"src/index.js"}"#,
     );
-    write(&format!("{eleventy}/src/index.js"), "module.exports = {};");
+    write(&format!("{eleventy}/src/index.js"), RENDER_PLUGIN);
     write(
         &format!("{eleventy}/src/Plugins/HtmlBasePlugin.js"),
         HTML_BASE,
@@ -193,6 +203,30 @@ fn an_async_filter_beats_a_later_sync_one_in_nunjucks_alone() {
     check_base_url(
         r#"c.addAsyncFilter("htmlBaseUrl", async (s) => `as:${s}`); c.addFilter("htmlBaseUrl", (s) => `sy:${s}`);"#,
         ["as:/a/", "sy:/a/", "sy:/a/"],
+    );
+}
+
+/// `renderContent` through `RenderPlugin`'s filter and the config's, whichever is added first. The
+/// plugin's is asynchronous, so in Nunjucks it beats a later synchronous one.
+#[test]
+fn a_later_render_content_filter_wins_in_liquid() {
+    let files: [(&str, &str); 2] = [
+        ("l.liquid", "{{ \"*a*\" | renderContent: \"md\" }}"),
+        ("n.njk", "{{ \"*a*\" | renderContent(\"md\") | safe }}"),
+    ];
+    let mine = r#"c.addFilter("renderContent", (s) => `SYNC:${s}`);"#;
+    let plugin =
+        r#"const { RenderPlugin } = await import("@11ty/eleventy"); c.addPlugin(RenderPlugin);"#;
+    let native = "<p><em>a</em></p>";
+    check(
+        &format!("{plugin}\n  c.addPlugin((c) => {{ {mine} }});"),
+        &files,
+        &[("l/index.html", "SYNC:*a*"), ("n/index.html", native)],
+    );
+    check(
+        &format!("{mine}\n  {plugin}"),
+        &files,
+        &[("l/index.html", native), ("n/index.html", native)],
     );
 }
 
