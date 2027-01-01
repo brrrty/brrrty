@@ -67,6 +67,13 @@ jobs:
       - run: cargo test -p brrrty-node --test outer
       # How often a filter is called rests on that too.
       - run: cargo test -p brrrty --test js_quick_calls
+      # Before 22.12 or so, `import()` waits for the disk for any file: that isn't a wait of the site's.
+      - run: cargo test -p brrrty --test js_layout_order a_data_file
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node --version | grep '^v20\.'
+      - run: cargo test -p brrrty --test js_layout_order a_data_file
 
   oldest-rust:
     runs-on: ubuntu-latest

@@ -398,6 +398,26 @@ fn a_data_file_that_does_not_wait_keeps_its_place() {
         vec![(DATA, imports), H],
         vec![(DATA, inside)],
         vec![("../e.11tydata.cjs", "module.exports = { k: 1 };\n")],
+        vec![("../e.11tydata.js", "module.exports = { k: 1 };\n")],
+        // Packages: one that only `import` finds, one with a file for each way, one with neither.
+        vec![
+            (
+                DATA,
+                "import a from \"only\";\nimport b from \"@s/both/sub\";\nimport c from \"old\";\nexport default { k: a + b + c };\n",
+            ),
+            (
+                "../node_modules/only/package.json",
+                r#"{ "name": "only", "type": "module", "exports": { "import": "./o.js" } }"#,
+            ),
+            ("../node_modules/only/o.js", "export default 1;\n"),
+            (
+                "../node_modules/@s/both/package.json",
+                r#"{ "name": "@s/both", "exports": { "./sub": { "require": "./s.cjs", "import": { "node": "./s.mjs" } } } }"#,
+            ),
+            ("../node_modules/@s/both/s.cjs", "module.exports = 1;\n"),
+            ("../node_modules/@s/both/s.mjs", "export default 1;\n"),
+            ("../node_modules/old/index.js", "module.exports = 1;\n"),
+        ],
     ] {
         assert_eq!(
             added_with_data(&files).as_deref(),
@@ -419,4 +439,56 @@ fn a_data_file_that_waits_is_built_where_nothing_shows_the_order() {
         added_with_data(&[(DATA, top.as_str()), ("../list.liquid", list), config]).as_deref(),
         Ok("3")
     );
+}
+
+/// The same pages in `src`, with data files of that folder.
+fn added_in_src(data: &[(&str, &str)]) -> Result<String, String> {
+    let list = "---\ndate: 2020-01-01\npermalink: list.txt\neleventyExcludeFromCollections: true\n---\n{% for p in collections.inputs %}{{ p }};{% endfor %}";
+    let mut files = vec![
+        (
+            "../eleventy.config.js",
+            "module.exports = (c) => {\n  c.addCollection(\"inputs\", (api) => api.getAll().map((p) => p.inputPath));\n  return { dir: { input: \"src\" } };\n};\n",
+        ),
+        ("../src/_includes/l.md", "<l>{{ content }}</l>\n"),
+        ("../src/list.liquid", list),
+    ];
+    files.extend(data);
+    added(
+        &files,
+        &[("src/b.liquid", "l.md"), ("src/d.md", ""), ("src/e.md", "")],
+    )
+}
+
+/// A file is imported once, so a top-level `await` holds all its pages up together: where that is
+/// every page, the order is the one a file that doesn't wait gives (8 of 8 builds on 11ty 3.1.8,
+/// Node 18 to 24).
+#[test]
+fn a_data_file_that_waits_as_it_loads_and_covers_every_page_moves_none() {
+    if !has_node() {
+        return;
+    }
+    let top = format!("{TIMER}export default {{ k: 1 }};\n");
+    let all = ("../src/src.11tydata.mjs", top.as_str());
+    let own = ("../src/e.11tydata.mjs", "export default { j: 1 };\n");
+    for files in [vec![all], vec![all, own]] {
+        assert_eq!(
+            added_in_src(&files).as_deref(),
+            Ok("./src/d.md;./src/e.md;./src/b.liquid;"),
+            "{files:?}"
+        );
+    }
+}
+
+/// A function is called for each page, and 11ty adds each when its own call is done.
+#[test]
+fn a_data_file_whose_function_waits_is_refused_even_if_it_covers_every_page() {
+    if !has_node() {
+        return;
+    }
+    let function = format!("export default async () => {{ {TIMER}return {{ k: 1 }}; }};\n");
+    let both = format!("{TIMER}{function}");
+    for data in [function, both] {
+        let said = added_in_src(&[("../src/src.11tydata.mjs", data.as_str())]).unwrap_err();
+        assert!(said.contains("that waits"), "{data}: {said}");
+    }
 }
