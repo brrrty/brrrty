@@ -2632,6 +2632,38 @@ fn the_render_plugin_in_the_js_config_runs_natively() {
     assert_eq!(html.trim(), "<p><em>hi</em></p>", "{s}");
 }
 
+/// 11ty 2's RenderPlugin adds no `renderContent` filter, so the config's own is the one there
+/// is, wherever it is added.
+#[test]
+fn on_11ty_2_the_configs_render_content_filter_isnt_replaced_by_the_plugins() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", ""),
+        (
+            "eleventy.config.js",
+            &format!(
+                "{RENDER_PLUGIN}module.exports = (c) => {{ c.addFilter(\"renderContent\", (s) => `SYNC:${{s}}`); c.addPlugin(eleventyRenderPlugin); return {{}}; }};\n"
+            ),
+        ),
+        ("l.liquid", "{{ \"*a*\" | renderContent: \"md\" }}"),
+        ("n.njk", "{{ \"*a*\" | renderContent(\"md\") }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for page in ["_site/l/index.html", "_site/n/index.html"] {
+        let html = fs::read_to_string(t.path().join(page)).expect(&s);
+        assert_eq!(html.trim(), "SYNC:*a*", "{page}\n{s}");
+    }
+}
+
 /// 11ty 3.1.8 keeps transforms in an object, so an integer-like name sorts ahead of the
 /// `@11ty/eleventy/html-transformer` one (which adds heading ids): transform `0` sees the
 /// page before the ids exist, a named one sees them.
