@@ -19508,6 +19508,11 @@ module.exports = (c) => {
                 !t.path().join("_site/p/m/index.html").exists(),
                 "{ext} {page}"
             );
+            // The page that shows the value isn't written without it either.
+            assert!(
+                !t.path().join("_site/b/index.html").exists(),
+                "{ext} {page}"
+            );
         }
     }
 }
@@ -19616,5 +19621,87 @@ module.exports = (c) => {
             let out = fs::read_to_string(t.path().join(format!("_site/{f}.txt"))).unwrap();
             assert_eq!(out, "-1\n", "{f}, all: {all}");
         }
+    }
+}
+
+const KEEPS_ON_PAGE: &str = r#"
+module.exports = (c) => {
+  c.addFilter("n", function (s) { (this.page.notes ||= []).push(s); return s + this.page.notes.length; });
+  c.addFilter("list", function () { return (this.page.notes || []).join(); });
+  c.addFilter("theirs", (l) => l.map((i) => String((i.page.notes || []).length)).join());
+  c.addFilter("keys", (l) => l.map((i) => String("notes" in i.page)).join());
+  c.addTransform("t", function (s) { return s + (this.page.notes || []).join(); });
+  c.addFilter("v8", function () { const v8 = require("v8"); return v8.deserialize(v8.serialize(this.page)).url; });
+  return { dir: { input: "src" } };
+};
+"#;
+
+/// 11ty has one `page` from the page's computed text and `permalink` to its transforms, so what is
+/// kept on it goes along, on a paginated page too. Expected output: real 11ty 3.1.8.
+#[test]
+fn what_is_kept_on_this_page_goes_from_the_data_to_the_transforms() {
+    let computed = "---\neleventyComputed:\n  x: \"{{ 'x' | n }}\"\n---\n{{ x }} {{ 'b' | n }}\n";
+    let link = "---\npermalink: \"/EXT/{{ 'p' | n }}/\"\n---\n{{ 'b' | n }} {{ 1 | v8 }}\n";
+    let (t, o) = build_with(
+        &[
+            ("eleventy.config.js", KEEPS_ON_PAGE),
+            ("src/a.njk", computed),
+            ("src/b.liquid", computed),
+            ("src/c.njk", &link.replace("EXT", "njk")),
+            ("src/d.liquid", &link.replace("EXT", "liquid")),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |f: &str| fs::read_to_string(t.path().join("_site").join(f)).unwrap();
+    assert_eq!(read("a/index.html"), "x1 b2\nx,b");
+    assert_eq!(read("b/index.html"), "x1 b2\nx,b");
+    assert_eq!(read("njk/p1/index.html"), "b2 /njk/p1/\np,b");
+    assert_eq!(read("liquid/p1/index.html"), "b2 /liquid/p1/\np,b");
+}
+
+/// Where anything but the page's own functions looks for what they keep, the pages are refused, and
+/// the one that shows it isn't written without it (#1633).
+#[test]
+fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
+    let page = "---\ntags: t\n---\n{{ 'u' | n }}\n";
+    for (name, reader) in [
+        ("z.njk", "{{ collections.t | theirs }}"),
+        ("z.liquid", "{{ collections.t | keys }}"),
+        (
+            "z.njk",
+            "{% for i in collections.t %}{{ i.page.notes }}{% endfor %}",
+        ),
+        (
+            "z.liquid",
+            "{% for i in collections.t %}{{ i.page.notes }}{% endfor %}",
+        ),
+        ("z.njk", "{{ 'u' | n }}{{ page | dump }}"),
+        ("z.liquid", "{{ 'u' | n }}{{ page | json }}"),
+        (
+            "z.njk",
+            "{{ 'u' | n }}{% for k, v in page %}{{ k }}{% endfor %}",
+        ),
+    ] {
+        // Of one language, so that 11ty renders it first.
+        let before = name.replace("z.", "src/a.");
+        let (t, o) = build_with(
+            &[
+                ("eleventy.config.js", KEEPS_ON_PAGE),
+                (&before, page),
+                (&format!("src/{name}"), reader),
+            ],
+            &[],
+        );
+        assert!(!o.status.success(), "{name} {reader}: {}", text(&o));
+        assert!(
+            text(&o).contains("changes the data it is given"),
+            "{name} {reader}: {}",
+            text(&o)
+        );
+        assert!(
+            !t.path().join("_site/z/index.html").exists(),
+            "{name} {reader}"
+        );
     }
 }

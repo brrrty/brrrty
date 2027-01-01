@@ -2642,6 +2642,13 @@ impl Worker {
                         crate::wire::string(&mut text, what);
                     }
                 }
+                // Which of a pagination's pages `this.page` is: a collection has another object there.
+                if matches!(this, This::Nunjucks(_) | This::Guarded(..))
+                    && let Some((_, Some(n))) = brrrty_js::functions::own_page()
+                {
+                    text.push_str(",\"paged\":");
+                    crate::wire::number(&mut text, n);
+                }
                 let context = brrrty_js::functions::take_context();
                 let link = context.link;
                 text.push_str(",\"args\":[");
@@ -3380,6 +3387,16 @@ impl Worker {
         {
             if let Some(key) = key.as_str() {
                 brrrty_js::traps::note_item_write(key);
+            }
+        }
+        for key in reply
+            .get("pageWrites")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(key) = key.as_str() {
+                brrrty_js::traps::note_page_write(key);
             }
         }
         if let Some(why) = reply.get("again") {
