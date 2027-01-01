@@ -629,7 +629,12 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       // Templates can read a property set on an array (`list.total`).
       const extra = Object.keys(v).filter((k) => !(String(k >>> 0) === k && (k >>> 0) !== 4294967295));
       const hidden = unseen(v, true);
-      if (extra.length && !(namedLists && hidden.length === 0)) return { $x: `an array with other properties (${extra.join(", ")})` };
+      // Of a collection's array, properties that hold data cross; a function or a getter doesn't.
+      const named = namedLists && hidden.length === 0 && extra.every((k) => {
+        const d = ownDescriptor(v, k);
+        return wellFormed(k) && "value" in d && typeof d.value !== "function";
+      });
+      if (extra.length && !named) return { $x: `an array with other properties (${extra.join(", ")})` };
       if (hidden.length) return { $x: `an array with properties Brrrty can't list (${hidden.join(", ")}), which 11ty passes to templates as they are` };
       stack.push(v);
       stackPaths.push(path.slice());
@@ -648,9 +653,7 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
       const own = [];
       for (const key of extra) {
         path.push(key);
-        const desc = ownDescriptor(v, key);
-        const x = desc.get || !wellFormed(key) ? { $x: "a property Brrrty can't read" } : enc(desc.value, true);
-        own.push([key, x]);
+        own.push([key, enc(ownDescriptor(v, key).value, true)]);
         path.pop();
       }
       stack.pop();
