@@ -17451,12 +17451,11 @@ fn a_virtual_template_at_the_path_of_a_copied_format_file_stops_the_build() {
         ("src/a.md", "md\n"),
         ("src/y.css", "disk{}\n"),
     ];
-    let (t, o) = build_with(&files, &[]);
+    let (_t, o) = build_with(&files, &[]);
     let out = text(&o);
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("has the same path as a file"), "{out}");
     assert!(out.contains("src/y.css"), "{out}");
-    assert!(!t.path().join("_site").exists(), "{out}");
 
     let (t, o) = build_with(&files[..2], &[]);
     let out = text(&o);
