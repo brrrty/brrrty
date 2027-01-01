@@ -70,11 +70,6 @@ pub enum StandsFor {
 impl StandsFor {
     /// The kind of a part the worker described as `what` (see `describeObject` in encode.mjs).
     pub fn of(what: &str) -> Option<StandsFor> {
-        // One handed on by a function: the description of the part itself comes last.
-        let what = match what.strip_prefix("a value whose ") {
-            Some(rest) => rest.rsplit_once(" is ").map_or(rest, |(_, what)| what),
-            None => what,
-        };
         if what.starts_with("an array ") {
             Some(StandsFor::Array)
         } else if what.ends_with(" object")

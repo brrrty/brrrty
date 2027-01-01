@@ -2830,13 +2830,18 @@ fn part_mut<'v>(v: &'v mut Value, path: &[PathPart]) -> Option<&'v mut Value> {
 /// A global data file's value with each refused part (which [`first_unusable_in`] let through,
 /// with `lazy`) as an opaque [`Value::Refused`]: a page that never touches it builds, and one that
 /// does is refused. `None` when a path can't be followed, so the caller refuses as before.
-pub(crate) fn lazy_value(d: &Decoded, file: &Path) -> Option<Value> {
+///
+/// `stand_ins`: whether JavaScript can be handed something to copy for it
+/// ([`brrrty_js::StandsFor`]). Not for a data file, which often holds one instance in several places:
+/// each would get its own, and comparing them would be wrong with no error.
+pub(crate) fn lazy_value(d: &Decoded, file: &Path, stand_ins: bool) -> Option<Value> {
     let mut value = d.value.clone();
     for (path, what) in &d.refused {
         let mut refused = brrrty_js::Refused::from(refused_text(path, file, what));
         // A Map holds no refused part: all of it is refused, naming the part.
         let map = path.iter().position(|p| matches!(p, PathPart::Entry(_)));
         refused.stands_for = match map {
+            _ if !stand_ins => None,
             Some(_) => Some(brrrty_js::StandsFor::Object),
             None => brrrty_js::StandsFor::of(what),
         };
@@ -2879,7 +2884,7 @@ pub fn config_global_value(
     };
     let lazy = match first_unusable_in(&decoded, &keys, true) {
         Some(unusable) => Err(unusable),
-        None => lazy_value(&decoded, file)
+        None => lazy_value(&decoded, file, true)
             .and_then(|mut v| part_mut(&mut v, &root).map(|v| std::mem::replace(v, Value::Null)))
             .ok_or_else(|| decoded.refused[0].clone()),
     };
