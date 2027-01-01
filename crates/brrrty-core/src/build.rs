@@ -586,6 +586,8 @@ struct Virtual {
     data: Data,
     /// A feed's own template, which Brrrty renders itself.
     feed: Option<Arc<FeedTemplate>>,
+    /// Its place among the virtual templates, in the order they were added.
+    added: usize,
 }
 
 /// What every page shares while loading.
@@ -2680,7 +2682,7 @@ fn load_page_inner(
                 &format!("{}{}", dot_dir(shared.input_rel), slash_path(rel)),
             )
         },
-        added_last: virt.is_some(),
+        added_last: virt.map(|v| v.added),
         unplaced,
         engine,
     };
@@ -4569,6 +4571,16 @@ pub fn build(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildRepor
     build_with(opts, markdown, Mode::default())
 }
 
+/// [`build`], for a process that ends after it. The pages' data isn't freed: with a large computed
+/// value on every page that takes over a second, and the end of the process does it at once.
+pub fn build_last(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildReport {
+    let mode = Mode {
+        last: true,
+        ..Mode::default()
+    };
+    build_with(opts, markdown, mode)
+}
+
 /// Build the site described by `opts` the way `brrrty doctor` looks at it:
 /// the report is what [`build`] reports, plus a [`crate::Survey`] of every
 /// refusal per template, including the ones a plain build stops before
@@ -4581,6 +4593,7 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
         Mode {
             survey: true,
             dry_run,
+            last: false,
         },
     )
 }
@@ -5530,7 +5543,7 @@ fn build_once(
         true
     };
     let mut added: HashSet<PathBuf> = HashSet::new();
-    for t in &opts.config.virtual_templates {
+    for (added_at, t) in opts.config.virtual_templates.iter().enumerate() {
         let rel = PathBuf::from(&t.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5576,10 +5589,12 @@ fn build_once(
                 content: t.content.clone(),
                 data: t.data.clone(),
                 feed: None,
+                added: added_at,
             },
         );
     }
-    for feed in &opts.config.feeds {
+    let feeds_at = opts.config.virtual_templates.len();
+    for (n, feed) in opts.config.feeds.iter().enumerate() {
         let rel = PathBuf::from(&feed.input_path);
         if on_disk.contains(&rel) {
             report.problems.push(
@@ -5607,6 +5622,7 @@ fn build_once(
                 // With a filter of the site's own in it, Nunjucks renders the plugin's template.
                 feed: (!crate::filters::site_has_filter_of(&feed.template, &opts.config))
                     .then(|| feed.template.clone()),
+                added: feeds_at + n,
             },
         );
     }
@@ -8837,6 +8853,19 @@ fn build_once(
             templates,
             js_keys,
             unrun_handlers,
+        });
+    }
+    // One that may be made again in this process makes room for the next.
+    if mode.last && !report.has_errors() && !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+        // A list or object that is still held is never freed, nor is what it holds.
+        for p in &prepared {
+            std::mem::forget(p.data.clone());
+        }
+        std::mem::forget((page_collections.clone(), page_items.clone()));
+        remade.never_free();
+        crate::trace::note(|| {
+            let pages = prepared.len();
+            format!("the data of {pages} pages is left for the process to end with")
         });
     }
     report

@@ -288,9 +288,9 @@ pub(crate) struct OrderTemplate {
     /// Its engine is a config extension's with `useLayouts: false`.
     pub no_layouts: bool,
     pub date: DateSource,
-    /// A virtual template (a feed): 11ty adds them to the glob's list of
-    /// files, after every file.
-    pub added_last: bool,
+    /// A virtual template (`addTemplate`, a feed) has its place among them, in the order they
+    /// were added: 11ty appends them to the glob's list of files, after every file.
+    pub added_last: Option<usize>,
     /// What it is, when 11ty's place for it isn't known: a JavaScript template
     /// waits on its `import()` before 11ty can add it, so it goes with the pages
     /// that read the disk, and an unmeasured extension's page or layout may do
@@ -311,8 +311,9 @@ impl OrderTemplate {
     }
 
     /// The order templates pass the barrier of the global data in, when none has a JavaScript data
-    /// file.
-    pub(crate) fn barrier_key(&self) -> (usize, bool, (usize, &Path)) {
+    /// file: fewer data files first, then the files in the glob's order, then the virtual
+    /// templates in the order they were added.
+    pub(crate) fn barrier_key(&self) -> (usize, Option<usize>, (usize, &Path)) {
         (self.data_files, self.added_last, walk_key(&self.rel))
     }
 }
@@ -465,7 +466,7 @@ pub(crate) fn trace_keys(templates: &[OrderTemplate], order: &[usize]) {
             t.data_files,
             t.layout.clone(),
             t.date,
-            t.added_last,
+            t.added_last.is_some(),
             t.engine.clone(),
             t.no_layouts,
         )
@@ -939,7 +940,7 @@ mod tests {
             layout: layout.map(str::to_string),
             no_layouts: false,
             date: DateSource::Known,
-            added_last: false,
+            added_last: None,
             unplaced: None,
             engine: OrderEngine::of(rel, &[]),
         }
