@@ -19721,10 +19721,13 @@ fn a_set_call_left_for_node_beats_an_earlier_literal_one() {
             "c",
         ),
         (
-            r#"if (c.dir) { c.setTemplateFormats(["html"]); } c.setTemplateFormats(["html"].join());"#,
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); } c.setTemplateFormats(["html"].join());"#,
             "c",
         ),
-        (r#"if (!c.nope) { c.setTemplateFormats(["html"]); }"#, "c"),
+        (
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); }"#,
+            "c",
+        ),
         (r#"c.setTemplateFormats(null);"#, "b"),
     ] {
         let config = format!(

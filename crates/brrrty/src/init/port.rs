@@ -3578,6 +3578,12 @@ impl<'o, 'l> Reader<'o, 'l> {
             {
                 true
             }
+            // The last call wins, and a ported one beats every call Node runs. Node runs them
+            // all, in order, so with the JS config none is ported.
+            "setTemplateFormats" if self.out.site.js => {
+                self.js_note(a, b);
+                true
+            }
             "setTemplateFormats" | "addTemplateFormats" => {
                 let formats = match args {
                     [one] => self
