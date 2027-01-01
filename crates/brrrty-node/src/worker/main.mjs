@@ -3704,7 +3704,7 @@ function readThrough(t, k, r, see) {
   // page's one `page` object.
   if (k === "data" && isItem(t)) {
     const given = dataOfItem(v);
-    if (d !== undefined && "value" in d) noteLastData(t, v, given);
+    if (liveRoots !== 0 && d !== undefined && "value" in d) noteLastData(t, v, given);
     return given;
   }
   if (k === "page") return pageObject(v);
@@ -5460,21 +5460,21 @@ function dataOfItem(v) {
 }
 
 // The item whose `data` was read last, what that gave, and whose page was being built (`live`): a
-// function that goes over a collection reads `item.data.title`, `item.data.tags` and so on, and
+// computed function that goes over a collection reads `item.data.title`, `item.data.tags` and so on, and
 // finding out each time whose data it is takes longer than the read. Forgotten at any write, and at
 // each line from Brrrty. Only for values Brrrty defined: the site may change its own unseen.
 const lastData = { item: null, live: null, given: null, again: 0 };
 
 function noteLastData(item, data, given) {
+  // (For any other call it is the same whoever asks, and found at once.)
+  const live = S().liveRoot;
+  if (live === null || live.key === null) return;
   // Of a page that shares its `page` with others, or the one being built, which it is can change.
   if (rootOfData.get(data) !== given) return;
   if (!idOf.has(item) || sitesOwn.has(item) || !idOf.has(data) || sitesOwn.has(data)) return;
-  const live = S().liveRoot;
-  if (live !== null && live.key !== null) {
-    const page = ownDescriptor(data, "page");
-    const at = page !== undefined && "value" in page ? unwrapProxy(page.value) : null;
-    if (at === null || !pageKeys.has(at) || live.key.startsWith(pageKeys.get(at))) return;
-  }
+  const page = ownDescriptor(data, "page");
+  const at = page !== undefined && "value" in page ? unwrapProxy(page.value) : null;
+  if (at === null || !pageKeys.has(at) || live.key.startsWith(pageKeys.get(at))) return;
   lastData.item = item;
   lastData.live = live;
   lastData.given = given;
