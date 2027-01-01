@@ -9741,6 +9741,42 @@ function collectionItemIndex(collection, page) {
 const LAYOUT_PAGE =
   "reads `this.page` in a JavaScript layout, which 11ty sets from whichever page renders the layout first, and its pages render at the same time";
 
+// `@11ty/webc` 0.11 keeps one script context for each template file (`fasterVmContext.cjs`), with
+// the data its last expression ran with, which `setData` replaces before the file's next one runs.
+// So what it holds of a render that is over can't be told from 11ty's, but `findKept` takes it for
+// the site's keeping the lists. The contexts seen, by the classes already patched:
+const webcContexts = new Set();
+const webcPatched = new WeakSet();
+
+function watchWebcCache() {
+  for (const [file, loaded] of Object.entries(requireHere.cache)) {
+    if (!file.replaceAll("\\", "/").endsWith("/@11ty/webc/src/fasterVmContext.cjs")) continue;
+    const proto = loaded.exports?.FasterVmContext?.prototype;
+    const native = proto?.getContextInstance;
+    if (typeof native !== "function" || webcPatched.has(proto)) continue;
+    webcPatched.add(proto);
+    proto.getContextInstance = function () {
+      const instance = Reflect.apply(native, this, arguments);
+      webcContexts.add(instance);
+      return instance;
+    };
+  }
+}
+
+// `scope`'s render is over: where WebC's cache holds one of its wrappers, it gets the one every
+// render shares.
+function releaseWebcData(scope) {
+  for (const { data } of webcContexts) {
+    if (!isObject(data)) continue;
+    for (const k of Object.keys(data)) {
+      const d = Reflect.getOwnPropertyDescriptor(data, k);
+      if (!d || !isObject(d.value)) continue;
+      const of = sharedWrappers.get(d.value);
+      if (of !== undefined && scope.wrappers.get(of) === d.value) data[k] = watch(of);
+    }
+  }
+}
+
 // One render, as the function `JavaScript.compile()` returns: `page` and
 // `eleventy` added to the instance unless it has them (so `this.page` is
 // the first page's: Brrrty sends page 0's page as `first`), the filters
@@ -9755,10 +9791,14 @@ async function renderTemplate(t, data, first, follows = false, left = undefined)
   if (late) return late;
   const scope = t.ownLists === true && !plainReads && !sharedLists ? new RenderScope(left) : null;
   if (left !== undefined && scope === null) return { refused: `${describeRender(t.inst)} has no lists of its own` };
+  if (scope !== null) watchWebcCache();
   try {
     return await renderWith(t, data, first, scope, follows);
   } finally {
-    scope?.close();
+    if (scope !== null) {
+      releaseWebcData(scope);
+      scope.close();
+    }
   }
 }
 
