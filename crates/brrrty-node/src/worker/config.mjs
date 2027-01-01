@@ -2626,7 +2626,13 @@ function configRecorder() {
     values.useGitIgnore = !!v;
   };
   methods.setTemplateFormats = (formats) => {
-    values.templateFormats = formats;
+    // 11ty 3 reads the list once the config function returns, before it runs the plugins (so a
+    // queued plugin's call changes nothing), and takes a falsy one for no call. 2.x and older
+    // read it after them.
+    const three = !(writeWrapper.major() < 3);
+    if (three && pluginsStarted) return;
+    if (three && !formats) delete values.templateFormats;
+    else values.templateFormats = formats;
   };
   methods.addTemplateFormats = (formats) => {
     (values.templateFormatsAdded ||= []).push(...[].concat(formats));

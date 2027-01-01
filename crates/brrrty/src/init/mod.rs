@@ -356,6 +356,9 @@ pub fn plan(dir: &Path) -> Result<Plan, Refusal> {
                         cli,
                         load: Some(&load),
                         rss: rss.as_deref().and_then(brrrty_config::rss_version::major),
+                        eleventy: package_version(&root, &before_edit, "@11ty/eleventy")
+                            .as_deref()
+                            .and_then(brrrty_config::rss_version::major),
                         js: false,
                     };
                     let text = src.strip_prefix(BOM).unwrap_or(&src);
@@ -574,16 +577,21 @@ fn record_module(text: &mut String, name: &str, bytes: &[u8]) {
 /// The version of `@11ty/eleventy-plugin-rss` the site installs: from
 /// package-lock.json, the installed package, or package.json's range.
 fn rss_version(root: &Path, package: &serde_json::Value) -> Option<String> {
-    use brrrty_config::rss_version::{PACKAGE, from_files};
+    package_version(root, package, brrrty_config::rss_version::PACKAGE)
+}
+
+/// The version of the package `name` the site installs.
+fn package_version(root: &Path, package: &serde_json::Value, name: &str) -> Option<String> {
     let text = |name: &str| -> Option<String> {
         match read_inside(root, name) {
             Ok(Some(Read::Text(t))) => Some(t),
             _ => None,
         }
     };
-    from_files(
+    brrrty_config::rss_version::from_files_of(
+        name,
         text("package-lock.json").as_deref(),
-        text(&format!("node_modules/{PACKAGE}/package.json")).as_deref(),
+        text(&format!("node_modules/{name}/package.json")).as_deref(),
         Some(&package.to_string()),
     )
 }
