@@ -703,7 +703,11 @@ pub(crate) fn swap_items(
                             .insert(k.clone(), new);
                     }
                 }
-                out.map(|m| Value::Object(Arc::new(m)))
+                out.map(|m| {
+                    let new = Arc::new(m);
+                    seen.unlisted.carry(o, &new);
+                    Value::Object(new)
+                })
             }
         }
         Value::Array(list) => {
@@ -723,6 +727,50 @@ pub(crate) fn swap_items(
     result
 }
 
+impl SwapMemo {
+    /// For a new set of swaps. The objects made so far still can't be listed.
+    pub fn forget(&mut self) {
+        let unlisted = std::mem::take(&mut self.unlisted);
+        *self = SwapMemo {
+            unlisted,
+            ..SwapMemo::default()
+        };
+    }
+}
+
+/// Objects registered as [`brrrty_js::traps::unordered`] (or `partial`) until dropped.
+#[derive(Default)]
+pub(crate) struct UnlistedObjects(Vec<Arc<IndexMap<String, Value>>>);
+
+impl UnlistedObjects {
+    pub fn add(&mut self, o: &Arc<IndexMap<String, Value>>, why: &str, partial: bool) {
+        let id = brrrty_js::traps::object_id(o);
+        if partial {
+            brrrty_js::traps::partial(id, why);
+        } else {
+            brrrty_js::traps::unordered(id, why);
+        }
+        brrrty_js::traps::uncounted(id);
+        self.0.push(o.clone());
+    }
+
+    /// `new`, made from `old`, can't be listed where `old` can't.
+    fn carry(&mut self, old: &IndexMap<String, Value>, new: &Arc<IndexMap<String, Value>>) {
+        if let Some(why) = brrrty_js::traps::unordered_reason(old) {
+            let partial = brrrty_js::traps::partial_reason(old).is_some();
+            self.add(new, &why, partial);
+        }
+    }
+}
+
+impl Drop for UnlistedObjects {
+    fn drop(&mut self) {
+        for o in &self.0 {
+            brrrty_js::traps::ordered(brrrty_js::traps::object_id(o));
+        }
+    }
+}
+
 /// What one pass of [`swap_items`] has already done, by the address of each
 /// object and array it met, so a subtree shared by many pages (global data)
 /// is walked once. Each entry holds its input, so the address can't be
@@ -730,6 +778,8 @@ pub(crate) fn swap_items(
 #[derive(Default)]
 pub(crate) struct SwapMemo {
     done: HashMap<usize, (Value, Option<Value>)>,
+    /// The objects made anew here from ones that can't be listed.
+    pub unlisted: UnlistedObjects,
     /// How many values it looked at.
     pub visits: usize,
 }
@@ -1212,6 +1262,19 @@ impl OtherOrders {
             }
         }
         Some(orders)
+    }
+
+    /// The pages that may be the first 11ty adds. `None` when that can't be told.
+    pub fn first_pages(&self) -> Option<BTreeSet<usize>> {
+        let orders = load_orders::first_orders(&self.orders.site)?;
+        self.orders
+            .visited(orders)
+            .iter()
+            .map(|v| {
+                let mut before = self.before(v)?.iter();
+                before.find_map(|e| self.of.iter().position(|of| of == e))
+            })
+            .collect()
     }
 
     /// Whether the template `e` is in the lists.
@@ -2059,6 +2122,9 @@ pub(crate) fn build(
                         continue;
                     }
                     broken.remove(&key);
+                    if let Some(unlisted) = out.unlisted {
+                        writes.remade.unlisted(&out.value, unlisted);
+                    }
                     data.insert(key, out.value);
                 }
                 Err(CollectionError {

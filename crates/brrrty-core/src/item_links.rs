@@ -313,7 +313,7 @@ impl Remade {
         let mut holders = Holders::of(old.iter().flat_map(|item| &item.versions));
         self.swaps.clear();
         self.looked_at = self.looked_at();
-        self.seen = SwapMemo::default();
+        self.seen.forget();
         let mut links: Vec<(Object, IndexMap<String, Value>)> = Vec::new();
         let mut out = Vec::with_capacity(old.len());
         for item in old {
@@ -431,6 +431,13 @@ impl Remade {
                     .insert(traps::object_id(d), Value::Object(data.clone()));
             }
             self.held.push(v.clone());
+        }
+    }
+
+    /// `v`, a collection that is an object, can't be listed from now on.
+    pub fn unlisted(&mut self, v: &Value, unlisted: crate::options::Unlisted) {
+        if let Value::Object(o) = v {
+            self.seen.unlisted.add(o, &unlisted.why, unlisted.partial);
         }
     }
 

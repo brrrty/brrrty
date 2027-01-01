@@ -618,6 +618,10 @@ fn trap_after_collections(out: &mut String, why: &str, at_start: bool) {
 
 /// Why reading a [`Value::Refused`] refuses.
 pub(crate) fn refused_reason(what: &str) -> String {
+    // One that follows the order 11ty adds pages in says all there is to say.
+    if what.starts_with("reads ") {
+        return what.to_string();
+    }
     format!("reads a value whose {what}, which can't cross from JavaScript to Brrrty exactly")
 }
 
@@ -644,6 +648,7 @@ fn guard_of(o: &indexmap::IndexMap<String, Value>) -> Option<String> {
         string(&mut c, OPEN_MISSING);
     }
     let list = match (&unordered, open) {
+        (Some(why), _) if why.starts_with("reads ") => Some(why.to_string()),
         (Some(why), _) => Some(format!("lists the names in `collections`, {why}")),
         (None, true) => Some(OPEN_LIST.to_string()),
         (None, false) => None,

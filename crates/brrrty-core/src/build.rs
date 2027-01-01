@@ -6088,8 +6088,9 @@ fn build_once(
         }
         // What the config's collections wrote onto their items is on the pages too, and every
         // holder of an item has it as it is now.
+        // It also holds what is registered of a collection that is an object.
+        remade = built.remade;
         if !built.written.is_empty() {
-            remade = built.remade;
             for w in built.written.values() {
                 item_keys.extend(w.own.keys().chain(w.data.keys()).cloned());
                 item_keys.extend(w.output_path.iter().map(|_| "outputPath".to_string()));
