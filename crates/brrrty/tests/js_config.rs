@@ -19868,6 +19868,12 @@ fn an_empty_template_formats_list_builds_no_pages() {
             [&["c"], LIST, ALL],
         ),
         ("", "templateFormats: [], ", [&[], &[], &[]]),
+        // Brrrty refuses a name with a dot, but not in a list that a call replaces.
+        (
+            r#"c.setTemplateFormats(["html"]);"#,
+            r#"templateFormats: [".jpg"], "#,
+            [&["c"], &["c"], &["c"]],
+        ),
     ];
     let check = |column: usize, version: &str, init: bool| {
         for (calls, returned, built) in cases {
