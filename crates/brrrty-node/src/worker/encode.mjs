@@ -40,6 +40,9 @@ const ownSymbols = Object.getOwnPropertySymbols;
 // code may put something else in the global one's place, or delete it.
 // eslint-disable-next-line no-shadow-restricted-names, no-redeclare
 const Error = globalThis.Error;
+// JavaScript's own, whatever the site puts in its place: the replies to Brrrty are written with it.
+const JSON = Object.freeze({ parse: globalThis.JSON.parse, stringify: globalThis.JSON.stringify });
+const globalJson = globalThis.JSON;
 const errorToString = Error.prototype.toString;
 const reflectOwnDescriptor = Reflect.getOwnPropertyDescriptor;
 const objectIsFrozen = Object.isFrozen;

@@ -522,15 +522,13 @@ function helpersAround(fn, names, inside = undefined) {
 // Whether the node `outer` is `inner` or holds it.
 const encloses = (outer, inner) => outer.start <= inner.start && inner.end <= outer.end;
 
-// What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
-// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
-// of that isn't known.
-function lookAround(fn, names, then) {
-  const acorn = acornParser();
-  if (acorn === null) return null;
+// What `then` makes of what the inspector knows of `fn`. It gets the `session`, `ask(method, params)`,
+// `own(id)`, the properties of the object with that id, and `inner(name)`, an inside of `fn` such as
+// `[[Scopes]]`.
+// Null when it can't be asked. None of this runs code of the site.
+function inspectFunction(fn, then) {
   let session;
   try {
-    const src = Function.prototype.toString.call(fn);
     session = new InspectorSession();
     session.connect();
     // Answered before `post` returns, in the thread the session is for.
@@ -545,6 +543,48 @@ function lookAround(fn, names, then) {
     const { objectId } = ask("Runtime.evaluate", { expression: "globalThis.__brrrtyFunction" }).result;
     const own = (id) => ask("Runtime.getProperties", { objectId: id, ownProperties: true });
     const inner = (name) => own(objectId).internalProperties.find((p) => p.name === name).value;
+    return then({ session, ask, own, inner });
+  } catch {
+    return null;
+  } finally {
+    delete globalThis.__brrrtyFunction;
+    try {
+      session?.disconnect();
+    } catch {
+      // Nothing to disconnect.
+    }
+  }
+}
+
+// Whether `name`, which `fn` uses and doesn't declare, is a member of the global object to it. V8 keeps
+// each name around a function that it uses, so one declared nearer is among those. False where that
+// isn't certain.
+function meansGlobal(fn, name) {
+  // Code of `node:vm` can have another global object than this one, with a `Function` of its own.
+  if (Object.getPrototypeOf(fn) !== Function.prototype) return false;
+  const known = inspectFunction(fn, ({ own, inner }) => {
+    for (const { value: scope } of own(inner("[[Scopes]]").objectId).result) {
+      if (!scope?.objectId) continue;
+      // The last.
+      if (scope.description === "Global") return true;
+      // (With the name of the function it is in.) The object may have `name`, now or later.
+      if (scope.description.startsWith("With Block")) return false;
+      // (`arguments` is kept for a function with an `eval` in it, which can declare the name later.)
+      if (own(scope.objectId).result.some((p) => p.name === name || p.name === "arguments")) return false;
+    }
+    return false;
+  });
+  return known === true;
+}
+
+// What `then` makes of the names around `fn` in the set `names`: it gets the functions and objects they
+// hold (`held`), how each is declared (`declared`, see `declaredAround`) and the script. Null when any
+// of that isn't known.
+function lookAround(fn, names, then) {
+  const acorn = acornParser();
+  if (acorn === null) return null;
+  return inspectFunction(fn, ({ session, ask, own, inner }) => {
+    const src = Function.prototype.toString.call(fn);
     // The functions and objects themselves, by name.
     const held = new Map();
     const left = new Set(names);
@@ -579,16 +619,7 @@ function lookAround(fn, names, then) {
     const declared = script && declaredAround(script, script.starts[lineNumber] + columnNumber, src, names);
     if (!declared || !unsure.every((name) => declared.get(name).kind === "const" && declared.get(name).hasItsValue())) return null;
     return then({ held, declared, script });
-  } catch {
-    return null;
-  } finally {
-    delete globalThis.__brrrtyFunction;
-    try {
-      session?.disconnect();
-    } catch {
-      // Nothing to disconnect.
-    }
-  }
+  });
 }
 
 function readScript(acorn, text) {

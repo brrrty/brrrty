@@ -1062,6 +1062,35 @@ function isPureFunction(fn, prove = false) {
   return known;
 }
 
+// `v => JSON.stringify(v)` in each way to write it, as its tokens with a space after each.
+const ONLY_JSON = /^(?:(?:function (?:[\w$]+ )?\( ([\w$]+) \)|(?:\( ([\w$]+) \)|([\w$]+)) =>) \{ return JSON \. stringify \( ([\w$]+) \) (?:; )?\}|(?:\( ([\w$]+) \)|([\w$]+)) => JSON \. stringify \( ([\w$]+) \)) $/;
+
+// Whether Brrrty answers calls of such a function itself, so that `JSON.stringify` has to stay what it is.
+let jsonCounts = false;
+// (Looked up so that no getter of the site's runs.)
+const jsonReplaced = () => reflectOwnDescriptor(globalThis, "JSON")?.value !== globalJson || reflectOwnDescriptor(globalJson, "stringify")?.value !== JSON.stringify;
+
+// Whether a name a function uses is the global object's (`meansGlobal` of outer.mjs, which main.mjs puts
+// here).
+let isGlobalTo = (_fn, _name) => false;
+
+// Whether all `fn` does is give `JSON.stringify` of its first argument, JavaScript's own. Found out
+// without calling it: where `JSON` is one of the site's, a call more than 11ty makes may change what the
+// next ones give.
+function onlyGivesJson(fn) {
+  if (isPureFunction(fn) !== true || jsonReplaced()) return false;
+  const tokens = pureTokens(Function.prototype.toString.call(fn));
+  if (tokens === null || tokens.some((t) => t.t === "x")) return false;
+  // (A `return` with nothing after it on its line gives `undefined`.)
+  if (tokens.some((t, k) => t.nl && tokens[k - 1]?.v === "return")) return false;
+  const m = ONLY_JSON.exec(tokens.map((t) => `${t.v} `).join(""));
+  if (m === null) return false;
+  const param = m[1] ?? m[2] ?? m[3] ?? m[5] ?? m[6];
+  if (param !== (m[4] ?? m[7]) || param === "JSON" || !isGlobalTo(fn, "JSON")) return false;
+  jsonCounts = true;
+  return true;
+}
+
 // Whether the proof of `isPureFunction` holds for `Date`s among the arguments too.
 function takesDates(fn) {
   return isPureFunction(fn) === true && dateSafe.has(fn);

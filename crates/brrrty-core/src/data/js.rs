@@ -607,6 +607,9 @@ struct PureMemo {
     of_ctx: HashMap<FnHandle, Option<Vec<String>>>,
     /// The computed functions asked about that Brrrty can work out by itself.
     plain: HashMap<FnHandle, Option<Arc<super::plain::Body>>>,
+    /// Whether each proven function asked about only gives its argument as JSON (see
+    /// [`JsRuntime::only_gives_json`]).
+    only_json: HashMap<FnHandle, bool>,
     /// What calls gave while pages were tried with several `collections`
     /// (see [`brrrty_js::traps::TryGuard`]), with the arguments, which stay alive so that
     /// no other value takes their address.
@@ -640,6 +643,21 @@ fn given_before(gave: &mut VecDeque<Value>, v: Value, compared: bool) -> Value {
 /// `SafeString` it gives ([`This::safe_string`]), its arguments, and which of them are
 /// `SafeString`s.
 type PureCall = (FnHandle, Settle, &'static str, Vec<PlainArg>, Vec<usize>);
+
+/// `JSON.stringify` of the first of `args`, a text, a number, a boolean or `null`. `None` for any
+/// other, or where another argument isn't one of those.
+fn json_of(args: &[Value]) -> Option<String> {
+    let bare = |v: &Value| {
+        matches!(
+            v,
+            Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+        )
+    };
+    if !args.iter().all(bare) {
+        return None;
+    }
+    brrrty_js::json_of_bare(args.first()?)
+}
 
 /// What a call gave before, for the template that makes it again.
 fn given_again(d: &Decoded) -> Value {
@@ -1915,6 +1933,15 @@ impl Caller for JsCalls {
         } else {
             Purity::Unknown
         };
+        if matches!(purity, Purity::Proven | Purity::ProvenDates)
+            && safe.is_empty()
+            && let Some(text) = json_of(args)
+            && self.only_gives_json(f)
+        {
+            // As the call does when it takes its request.
+            drop(brrrty_js::functions::take_context());
+            return Ok(Value::String(text.into()));
+        }
         // A page tried in several orders has a limit on the calls of an unproven function, so
         // whether it is proven mustn't follow from how long calls took: it is asked for at once.
         let tried = !matches!(traps::trying(), None | Some(Trying::First));
@@ -2340,6 +2367,18 @@ impl JsCalls {
             .map_or(Purity::Unknown, |r| r.purity(f, false));
         // Another page may have had it proven since.
         *lock(&self.pure).known.entry(f).or_insert(purity)
+    }
+
+    /// See [`JsRuntime::only_gives_json`]. Asked once per function.
+    fn only_gives_json(&self, f: FnHandle) -> bool {
+        if let Some(known) = lock(&self.pure).only_json.get(&f) {
+            return *known;
+        }
+        let only = lock(&self.runtime)
+            .as_mut()
+            .is_some_and(|r| r.only_gives_json(f));
+        lock(&self.pure).only_json.insert(f, only);
+        only
     }
 
     /// See [`JsRuntime::proof_takes_safe_strings`].

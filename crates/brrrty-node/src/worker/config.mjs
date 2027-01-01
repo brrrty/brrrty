@@ -2879,10 +2879,10 @@ function configRecorder() {
       const grayMatterDefaults = {
         yaml: frontMatterYaml,
         json: {
-          parse: JSON.parse.bind(JSON),
+          parse: globalThis.JSON.parse.bind(globalThis.JSON),
           stringify(obj, o) {
             o = Object.assign({ replacer: null, space: 2 }, o);
-            return JSON.stringify(obj, o.replacer, o.space);
+            return globalThis.JSON.stringify(obj, o.replacer, o.space);
           },
         },
         javascript: { parse: unsupportedEngine("javascript") },

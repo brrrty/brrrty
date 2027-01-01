@@ -8,6 +8,7 @@ mod eleventy;
 mod eleventy_tables;
 pub mod follow;
 pub mod functions;
+mod json;
 mod loader;
 pub mod locale;
 mod number;
@@ -28,6 +29,7 @@ pub use eleventy::{
     console_format, eleventy_filters, eleventy_filters_with, slugify, url_filter_for,
     url_with_prefix,
 };
+pub use json::{json_of_bare, json_quote};
 pub use loader::{LoadError, Loader};
 pub use number::{
     is_js_whitespace, js_number_to_string, js_string_to_number, js_to_fixed, js_to_locale_string,

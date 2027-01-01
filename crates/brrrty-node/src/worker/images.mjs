@@ -264,7 +264,7 @@ function recordImageBuiltIns() {
       if (typeof d.value === "function") imageBuiltIns.push([o, k, d.value, undefined]);
     }
   }
-  for (const o of [Object, Array, String, Number, JSON, Math, Reflect, Promise, Buffer]) {
+  for (const o of [Object, Array, String, Number, globalThis.JSON, Math, Reflect, Promise, Buffer]) {
     for (const k of Reflect.ownKeys(o)) {
       const d = reflectOwnDescriptor(o, k);
       if (typeof d.value === "function") imageBuiltIns.push([o, k, d.value, undefined]);
