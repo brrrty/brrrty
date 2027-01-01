@@ -19824,6 +19824,88 @@ fn a_set_call_left_for_node_beats_an_earlier_literal_one() {
     }
 }
 
+/// An empty list is a list: 11ty then writes no pages. Which values mean no call depends on the
+/// 11ty version (brrrty/corpus `probes/formats-1708-*`). Each config is built as written and
+/// after `brrrty init`.
+#[test]
+fn an_empty_template_formats_list_builds_no_pages() {
+    if !has_node() {
+        return;
+    }
+    const RETURNED: &str = r#"templateFormats: ["md", "njk"], "#;
+    const ALL: &[&str] = &["a", "b", "c"];
+    const LIST: &[&str] = &["a", "b"];
+    // The calls, the returned list, and the pages 11ty 3 and 11ty 2 build.
+    let cases: &[(&str, &str, &[&str], &[&str])] = &[
+        ("c.setTemplateFormats([]);", RETURNED, &[], &[]),
+        ("c.setTemplateFormats([]);", "", &[], &[]),
+        ("c.setTemplateFormats([].concat([]));", "", &[], &[]),
+        ("c.setTemplateFormats(false);", RETURNED, LIST, &[]),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats(null);"#,
+            RETURNED,
+            LIST,
+            LIST,
+        ),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats();"#,
+            RETURNED,
+            LIST,
+            LIST,
+        ),
+        ("c.setTemplateFormats(null);", "", ALL, ALL),
+        (
+            r#"c.setTemplateFormats(["html"]); c.addPlugin((p) => p.setTemplateFormats(null));"#,
+            RETURNED,
+            &["c"],
+            LIST,
+        ),
+        ("", "templateFormats: [], ", &[], &[]),
+    ];
+    for (calls, returned, three, two) in cases {
+        for (version, built) in [("3.1.8", three), ("2.0.1", two)] {
+            for init in [false, true] {
+                // The filter keeps the config on Node after `init`.
+                let config = format!(
+                    "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+                );
+                let eleventy = format!(r#"{{ "name": "@11ty/eleventy", "version": "{version}" }}"#);
+                let package =
+                    format!(r#"{{ "devDependencies": {{ "@11ty/eleventy": "{version}" }} }}"#);
+                let files = [
+                    (".eleventy.js", config.as_str()),
+                    ("package.json", package.as_str()),
+                    ("node_modules/@11ty/eleventy/index.js", ""),
+                    (
+                        "node_modules/@11ty/eleventy/package.json",
+                        eleventy.as_str(),
+                    ),
+                    ("src/a.md", "a"),
+                    ("src/b.njk", "b"),
+                    ("src/c.html", "c"),
+                ];
+                let case = format!("{version}, init {init}: {calls} {returned}");
+                let (t, o) = if init {
+                    let t = site(&files);
+                    let o = run(t.path(), "init", &["-y"]);
+                    assert!(o.status.success(), "{case}: {}", text(&o));
+                    let o = run(t.path(), "build", &[]);
+                    (t, o)
+                } else {
+                    build_with(&files, &[])
+                };
+                assert!(o.status.success(), "{case}: {}", text(&o));
+                let pages: Vec<&str> = ALL
+                    .iter()
+                    .copied()
+                    .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
+                    .collect();
+                assert_eq!(&pages, built, "{case}: {}", text(&o));
+            }
+        }
+    }
+}
+
 /// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross
 /// to Brrrty, so a page that reads one is refused by name, not written with empty text (#1578).
 #[test]
