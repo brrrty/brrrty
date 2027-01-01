@@ -459,8 +459,9 @@ struct Rules {
     templates: Vec<PathBuf>,
     data: PathBuf,
     output: PathBuf,
-    /// The output folder the config names where a flag names another, unless the site is in it or
-    /// it is in the input.
+    /// The output folder the config names where a flag names another, unless the site is in it. In
+    /// the input (`_site` where that is `.`), only what is no source there counts as made
+    /// ([`Rules::is_source`]).
     own_output: Option<PathBuf>,
     /// The passthrough entries.
     copies: Vec<String>,
@@ -526,8 +527,9 @@ impl Rules {
         // This build doesn't write there, so what it has in common with the site's folders is
         // source.
         let apart = |own: &PathBuf| {
-            (templates.iter().chain([&data, &input]))
-                .all(|dir| !own.starts_with(dir) && !dir.starts_with(own))
+            let mut folders = templates.iter().chain([&data]);
+            folders.all(|dir| !own.starts_with(dir) && !dir.starts_with(own))
+                && !input.starts_with(own)
         };
         let own_output = (opts.configured_output.as_ref())
             .map(|own| normalize(&root.join(own)))
@@ -573,8 +575,24 @@ impl Rules {
     /// where plugins write whatever `--output` says. Not one there that the site's code loads.
     fn is_made(&self, file: &Path) -> bool {
         file.starts_with(&self.output)
-            || (self.own_output.as_ref()).is_some_and(|own| file.starts_with(own))
-                && !self.loaded.contains(file)
+            || (self.own_output.as_ref()).is_some_and(|own| {
+                file.starts_with(own) && !(own.starts_with(&self.input) && self.is_source(file))
+            }) && !self.loaded.contains(file)
+    }
+
+    /// Whether a file in the input can be the site's source by its name: a template, data, or what
+    /// says which packages there are.
+    fn is_source(&self, file: &Path) -> bool {
+        let Some(name) = file.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+            return true;
+        };
+        let mut extensions = (CODE.iter().chain(DATA).copied())
+            .chain(["md"])
+            .chain(self.extensions.iter().map(String::as_str));
+        name == "package.json"
+            || name.starts_with(".env")
+            || LOCKFILES.contains(&name.as_str())
+            || extensions.any(|e| name.ends_with(&format!(".{}", e.to_lowercase())))
     }
 
     /// Whether a file that isn't content can be one that only follows from the others when the site's
