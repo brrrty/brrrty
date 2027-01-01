@@ -2467,3 +2467,67 @@ fn an_object_read_through_kept_data_does_not_stop_a_reorder() {
     assert_eq!(page("a").as_deref(), Some("two,three,one"), "{out}");
     assert_eq!(page("z").as_deref(), Some("two,three,one"), "{out}");
 }
+
+/// A stand-in for how `@11ty/webc` 0.11 runs `webc:setup`: once, in a context whose globals are
+/// that render's data, which what the script declares keeps for good.
+const WEBC_SETUP: &str = r#"const vm = require("vm");
+class ModuleScript {
+  static async evaluateScriptAndReturnAllGlobals(code, filePath, data) {
+    return vm.runInContext(code, vm.createContext(data));
+  }
+}
+module.exports = { ModuleScript };
+"#;
+
+const SETUP_LIKE: &str = r#"c.addCollection("posts", (api) => api.getFilteredByTag("post"));
+  const { ModuleScript } = require("./node_modules/@11ty/webc/src/moduleScript.cjs");
+  let setup;
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: (text) => async (data) => {
+      setup ??= await ModuleScript.evaluateScriptAndReturnAllGlobals(
+        "({ first: links[0], titles: () => collections.posts.map((p) => p.data.title).join() })",
+        "x", { collections: data.collections, links: data.links });
+      if (text.startsWith("call")) return setup.titles();
+      if (text.startsWith("reverse")) data.collections.posts.reverse();
+      return data.collections.posts.map((p) => p.data.title).join() + " " + setup.first;
+    },
+  });"#;
+
+const SETUP_PATH: &str = "../node_modules/@11ty/webc/src/moduleScript.cjs";
+
+fn built_with_setup(last: &str) -> (impl Fn(&str) -> Option<String> + use<>, String) {
+    built(
+        SETUP_LIKE,
+        &[
+            (SETUP_PATH, WEBC_SETUP),
+            ("_data/links.json", "[\"x\"]"),
+            ("a.rev", "reverse"),
+            ("z.rev", last),
+        ],
+    )
+}
+
+/// The context of a `webc:setup` script that nothing reads again doesn't stop a reorder
+/// (brrrty#1679).
+#[test]
+fn a_reorder_is_followed_where_a_setup_context_holds_the_lists() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with_setup("read");
+    assert_eq!(page("a").as_deref(), Some("two,three,one x"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,three,one x"), "{out}");
+}
+
+/// A function of that script which reads the context later is still caught.
+#[test]
+fn a_list_a_setup_function_reads_later_is_not_followed() {
+    if !has_node() {
+        return;
+    }
+    let (page, out) = built_with_setup("call");
+    assert_eq!(page("a"), None, "{out}");
+    assert!(out.contains("changes the data it is given"), "{out}");
+}
