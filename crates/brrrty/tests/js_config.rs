@@ -19929,6 +19929,156 @@ fn what_is_kept_on_this_page_and_read_elsewhere_is_refused() {
     }
 }
 
+/// 11ty takes the last `setTemplateFormats` call, so a literal one `brrrty init` could port must
+/// not win over a later one that Node runs (the `null` case: brrrty/corpus
+/// `probes/formats-1708-null-after`).
+#[test]
+fn a_set_call_left_for_node_beats_an_earlier_literal_one() {
+    if !has_node() {
+        return;
+    }
+    // The later calls, and the page 11ty then builds.
+    for (later, built) in [
+        (
+            r#"c.setTemplateFormats(["htm"].concat("l").join(""));"#,
+            "c",
+        ),
+        (
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); } c.setTemplateFormats(["html"].join());"#,
+            "c",
+        ),
+        (
+            r#"if (process.cwd()) { c.setTemplateFormats(["html"]); }"#,
+            "c",
+        ),
+        (r#"c.setTemplateFormats(null);"#, "b"),
+    ] {
+        let config = format!(
+            "module.exports = function (c) {{\n  c.setTemplateFormats([\"md\"]);\n  {later}\n  return {{ templateFormats: [\"njk\"], dir: {{ input: \"src\" }} }};\n}};\n"
+        );
+        let t = site(&[
+            (".eleventy.js", config.as_str()),
+            ("src/a.md", "a"),
+            ("src/b.njk", "b"),
+            ("src/c.html", "c"),
+        ]);
+        let o = run(t.path(), "init", &["-y"]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{later}: {}", text(&o));
+        for page in ["a", "b", "c"] {
+            assert_eq!(
+                t.path().join(format!("_site/{page}/index.html")).exists(),
+                page == built,
+                "{later}: {page}: {}",
+                text(&o)
+            );
+        }
+    }
+}
+
+/// An empty list is a list: 11ty then writes no pages. Which values mean no call depends on the
+/// 11ty version (brrrty/corpus `probes/formats-1708-*`). Each config is built as written and
+/// after `brrrty init`.
+#[test]
+fn an_empty_template_formats_list_builds_no_pages() {
+    if !has_node() {
+        return;
+    }
+    const RETURNED: &str = r#"templateFormats: ["md", "njk"], "#;
+    const ALL: &[&str] = &["a", "b", "c"];
+    const LIST: &[&str] = &["a", "b"];
+    // The calls, the returned list, and the pages 11ty 3, 2 and 1 build.
+    type Pages = &'static [&'static str];
+    let cases: &[(&str, &str, [Pages; 3])] = &[
+        ("c.setTemplateFormats([]);", RETURNED, [&[], &[], &[]]),
+        ("c.setTemplateFormats([]);", "", [&[], &[], &[]]),
+        ("c.setTemplateFormats([].concat([]));", "", [&[], &[], &[]]),
+        // 1.x builds its defaults, not the returned list.
+        ("c.setTemplateFormats(null);", RETURNED, [LIST, LIST, ALL]),
+        ("c.setTemplateFormats(false);", RETURNED, [LIST, &[], ALL]),
+        ("c.setTemplateFormats(0);", RETURNED, [LIST, &[], ALL]),
+        (
+            "c.setTemplateFormats(undefined);",
+            RETURNED,
+            [LIST, LIST, LIST],
+        ),
+        (r#"c.setTemplateFormats("");"#, RETURNED, [LIST, &[], &[]]),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats(null);"#,
+            RETURNED,
+            [LIST, LIST, ALL],
+        ),
+        (
+            r#"c.setTemplateFormats(["html"]); c.setTemplateFormats();"#,
+            RETURNED,
+            [LIST, LIST, LIST],
+        ),
+        ("c.setTemplateFormats(null);", "", [ALL, ALL, ALL]),
+        (
+            r#"c.setTemplateFormats(["html"]); c.addPlugin((p) => p.setTemplateFormats(null));"#,
+            RETURNED,
+            [&["c"], LIST, ALL],
+        ),
+        ("", "templateFormats: [], ", [&[], &[], &[]]),
+        // Brrrty refuses a name with a dot, but not in a list that a call replaces.
+        (
+            r#"c.setTemplateFormats(["html"]);"#,
+            r#"templateFormats: [".jpg"], "#,
+            [&["c"], &["c"], &["c"]],
+        ),
+    ];
+    let check = |column: usize, version: &str, init: bool| {
+        for (calls, returned, built) in cases {
+            let built = built[column];
+            // The filter keeps the config on Node after `init`.
+            let config = format!(
+                "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
+            );
+            let eleventy = format!(r#"{{ "name": "@11ty/eleventy", "version": "{version}" }}"#);
+            let package =
+                format!(r#"{{ "devDependencies": {{ "@11ty/eleventy": "{version}" }} }}"#);
+            let files = [
+                (".eleventy.js", config.as_str()),
+                ("package.json", package.as_str()),
+                ("node_modules/@11ty/eleventy/index.js", ""),
+                (
+                    "node_modules/@11ty/eleventy/package.json",
+                    eleventy.as_str(),
+                ),
+                ("src/a.md", "a"),
+                ("src/b.njk", "b"),
+                ("src/c.html", "c"),
+            ];
+            let case = format!("{version}, init {init}: {calls} {returned}");
+            let (t, o) = if init {
+                let t = site(&files);
+                let o = run(t.path(), "init", &["-y"]);
+                assert!(o.status.success(), "{case}: {}", text(&o));
+                let o = run(t.path(), "build", &[]);
+                (t, o)
+            } else {
+                build_with(&files, &[])
+            };
+            assert!(o.status.success(), "{case}: {}", text(&o));
+            let pages: Vec<&str> = ALL
+                .iter()
+                .copied()
+                .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
+                .collect();
+            assert_eq!(pages, built, "{case}: {}", text(&o));
+        }
+    };
+    std::thread::scope(|s| {
+        for (column, version) in ["3.1.8", "2.0.1", "1.0.2"].into_iter().enumerate() {
+            for init in [false, true] {
+                let check = &check;
+                s.spawn(move || check(column, version, init));
+            }
+        }
+    });
+}
+
 /// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross
 /// to Brrrty, so a page that reads one is refused by name, not written with empty text (#1578).
 #[test]

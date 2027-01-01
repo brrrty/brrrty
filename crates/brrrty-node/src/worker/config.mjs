@@ -2920,14 +2920,15 @@ function configRecorder() {
   methods.setUseGitIgnore = (v) => {
     values.useGitIgnore = !!v;
   };
+  // Only records what the last call got: what it means depends on the 11ty version and on the
+  // returned list, which `brrrty init` may have moved to the Rhai config. `base_formats` in
+  // `js_config.rs` decides.
   methods.setTemplateFormats = (formats) => {
-    // 11ty 3 reads the list once the config function returns, before it runs the plugins (so a
-    // queued plugin's call changes nothing), and takes a falsy one for no call. 2.x and older
-    // read it after them.
-    const three = !(writeWrapper.major() < 3);
-    if (three && pluginsStarted) return;
-    if (three && !formats) delete values.templateFormats;
-    else values.templateFormats = formats;
+    // 11ty 3 reads the list once the config function returns, before it runs the plugins, so a
+    // queued plugin's call changes nothing. 2.x and older read it after them.
+    if (!(writeWrapper.major() < 3) && pluginsStarted) return;
+    if (Array.isArray(formats) || typeof formats === "string") values.templateFormats = { got: "list", list: formats };
+    else values.templateFormats = { got: formats === undefined ? "undefined" : formats === null ? "null" : formats ? "other" : "falsy" };
   };
   methods.addTemplateFormats = (formats) => {
     (values.templateFormatsAdded ||= []).push(...[].concat(formats));
