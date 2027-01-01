@@ -1269,14 +1269,21 @@ fn a_stopped_session_leaves_no_node_behind() {
 /// How long a killed process is given to be gone.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
-/// Whether there is no process `pid`, or none any more within `_within`.
-fn gone(pid: &str, _within: Duration) -> bool {
-    !Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
+/// Whether there is no process `pid`, or none any more within `within`.
+fn gone(pid: &str, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    loop {
+        let there = Command::new("kill")
+            .args(["-0", pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if !there || Instant::now() >= until {
+            return !there;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// A Node that is done is killed, and a thread waits for its end: it may still be there when the
