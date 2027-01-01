@@ -10,6 +10,15 @@ use ignore::gitignore::GitignoreBuilder;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+/// The matcher of one ignore line. 11ty globs with `caseSensitiveMatch: false`, so
+/// `README.md` ignores `readme.md`.
+fn line_glob(anchored: &str) -> Result<globset::Glob, globset::Error> {
+    GlobBuilder::new(anchored)
+        .literal_separator(true)
+        .case_insensitive(true)
+        .build()
+}
+
 #[derive(Debug)]
 struct Rule {
     /// Ignore file, relative to the root.
@@ -89,7 +98,7 @@ impl IgnoreRules {
                 if root.join(&anchored).is_dir() {
                     anchored.push_str("/**");
                 }
-                let glob = match GlobBuilder::new(&anchored).literal_separator(true).build() {
+                let glob = match line_glob(&anchored) {
                     Ok(g) => g,
                     Err(e) => {
                         warnings.push(
@@ -148,7 +157,7 @@ impl IgnoreRules {
             if anchored.is_empty() || anchored.starts_with("..") {
                 continue;
             }
-            match GlobBuilder::new(&anchored).literal_separator(true).build() {
+            match line_glob(&anchored) {
                 Ok(glob) => self.rules.push(Rule {
                     file: file.to_path_buf(),
                     dir: PathBuf::new(),
@@ -365,6 +374,21 @@ mod tests {
         let (t, r) = setup(&["gone", "src/gone"], "gone\n");
         assert!(ign(&t, &r, "gone"));
         assert!(!ign(&t, &r, "src/gone"));
+    }
+
+    /// 11ty globs with `caseSensitiveMatch: false`, ignore lines included: corpus probe run
+    /// 53074846178 (3.1.8; 2.0.1, 1.0.2 and 0.12.1 give the same).
+    #[test]
+    fn lines_match_whatever_the_case() {
+        let (t, mut r) = setup(
+            &["readme.md", "Sub/other.md", "Deep/page.md"],
+            "README.md\nsub\ndeep/Page.MD\n",
+        );
+        assert!(ign(&t, &r, "readme.md"));
+        assert!(ign(&t, &r, "Sub/other.md"));
+        assert!(ign(&t, &r, "Deep/page.md"));
+        r.add_config(Path::new("eleventy.config.js"), &["CHANGELOG.md".into()]);
+        assert!(ign(&t, &r, "changelog.md"));
     }
 
     #[test]

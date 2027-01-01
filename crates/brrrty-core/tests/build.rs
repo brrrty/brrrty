@@ -384,6 +384,97 @@ fn passthrough_copy_is_skipped_for_template_with_warning() {
     assert_eq!((r.written, r.copied), (1, 0));
 }
 
+/// Real 11ty 3.1.6 and later end with the copy here: corpus repeat run 53074799998 (3.1.8, 36 of
+/// 36 builds) and probe run 53086898304 (3.1.6, with 60 more pages too).
+#[test]
+fn a_static_html_page_in_a_copied_folder_keeps_the_copy() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let raw = "<p>{{ 'a' }}</p>\n";
+    write(root, "src/admin/index.html", raw);
+    let r = build(
+        &opts_with_passthrough(root, &["src/admin"]),
+        &MarkdownIt::new(),
+    );
+    assert!(!r.has_errors(), "{:?}", r.problems);
+    assert_eq!(read(root.join("_site/admin/index.html")), raw);
+    assert_eq!((r.written, r.copied), (1, 1));
+    let p = r
+        .problems
+        .iter()
+        .find(|p| p.code == codes::PASSTHROUGH_OVERRIDES_PAGE)
+        .unwrap();
+    assert_eq!(
+        p.message,
+        "passthrough file src/admin/index.html is copied over the page template src/admin/index.html renders"
+    );
+    assert_eq!(
+        p.help.as_deref(),
+        Some(
+            "11ty writes both and which one ends up in the output depends on timing. For an .html file with no front matter in a copied folder, 11ty 3.1.6 and later normally end with the copy, so Brrrty does too. Move the file out of the folder if you meant it to be rendered."
+        )
+    );
+}
+
+#[test]
+fn a_static_html_page_in_a_copied_folder_keeps_the_copy_from_11ty_3_1_6() {
+    let raw = "<p>{{ 'a' }}</p>\n";
+    for version in ["3.1.6", "3.1.7", "3.1.8"] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "src/admin/index.html", raw);
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            format!("{{\"version\":\"{version}\"}}"),
+        );
+        let r = build(
+            &opts_with_passthrough(root, &["src/admin"]),
+            &MarkdownIt::new(),
+        );
+        assert!(!r.has_errors(), "{version}: {:?}", r.problems);
+        assert_eq!(read(root.join("_site/admin/index.html")), raw, "{version}");
+        assert_eq!((r.written, r.copied), (1, 1), "{version}");
+    }
+}
+
+/// Before 3.1.6, 11ty 3 ends with the template on a site with 60 more pages, and mostly with the
+/// copy on one with 2: corpus probe runs 53086898310 (3.0.0) and 53086898292 (3.1.5). 2.x
+/// (53075417776) and 4.0.0-alpha.6 (53075547251) keep the template, and so does a single file
+/// copied (seen on a corpus site with 3.1.2).
+#[test]
+fn other_templates_still_win_over_their_own_passthrough_copy() {
+    let raw = "<p>{{ 'a' }}</p>\n";
+    let front = "---\ntitle: x\n---\n<p>{{ 'a' }}</p>\n";
+    for (case, body, entry, version) in [
+        ("front matter", front, "src/admin", None),
+        ("single file", raw, "src/admin/index.html", None),
+        ("11ty 2", raw, "src/admin", Some("2.0.1")),
+        ("11ty 3.1.5", raw, "src/admin", Some("3.1.5")),
+        ("11ty 3.0.0", raw, "src/admin", Some("3.0.0")),
+        ("11ty 4", raw, "src/admin", Some("4.0.0-alpha.6")),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "src/admin/index.html", body);
+        if let Some(v) = version {
+            write(
+                root,
+                "node_modules/@11ty/eleventy/package.json",
+                format!("{{\"version\":\"{v}\"}}"),
+            );
+        }
+        let r = build(&opts_with_passthrough(root, &[entry]), &MarkdownIt::new());
+        assert!(!r.has_errors(), "{case}: {:?}", r.problems);
+        assert_eq!(
+            read(root.join("_site/admin/index.html")),
+            "<p>a</p>\n",
+            "{case}"
+        );
+        assert_eq!((r.written, r.copied), (1, 0), "{case}");
+    }
+}
+
 #[test]
 fn passthrough_of_input_or_root_is_refused_clearly() {
     let t = tempfile::tempdir().unwrap();
@@ -412,8 +503,8 @@ fn duplicate_passthrough_entries_count_once_and_warn_once() {
     let o = opts_with_passthrough(root, &["src/games", "src/games", "src/games/a.html"]);
     let r = build(&o, &MarkdownIt::new());
     assert!(!r.has_errors(), "{:?}", r.problems);
-    // games/index.html is a page, so its passthrough copy is skipped; a.html is copied.
-    assert_eq!((r.written, r.copied), (2, 1));
+    // Both are static pages in a copied folder, so 11ty 3.1.6 and later end with their copies.
+    assert_eq!((r.written, r.copied), (2, 2));
     let warnings = r
         .problems
         .iter()

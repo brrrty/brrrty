@@ -6,14 +6,21 @@
 
 use brrrty_js::Value;
 
+/// The items of a collection that is an array, with or without other properties.
+fn items_of(collection: &Value) -> Option<&[Value]> {
+    match collection {
+        Value::Array(items) => Some(items),
+        Value::Refused(r) => r.list().map(|l| l.as_slice()),
+        // value-wildcard-ok: nothing else is a list.
+        _ => None,
+    }
+}
+
 /// The current page is the item whose `inputPath` is the page's, and whose
 /// `outputPath` or `url` is too (so paginated pages, which share an
 /// `inputPath`, are told apart).
 fn index_of(collection: &Value, page: &Value) -> Option<usize> {
-    let Value::Array(items) = collection else {
-        return None;
-    };
-    items.iter().position(|item| {
+    items_of(collection)?.iter().position(|item| {
         item.get("inputPath") == page.get("inputPath")
             && (item.get("outputPath") == page.get("outputPath")
                 || item.get("url") == page.get("url"))
@@ -31,7 +38,7 @@ fn page_of(args: &[Value]) -> Result<Value, String> {
 
 /// 11ty's `getCollectionItem(collection, page, modifier)`: the item `modifier` places from `page`'s.
 pub fn get(collection: &Value, page: &Value, modifier: i64) -> Value {
-    let Value::Array(items) = collection else {
+    let Some(items) = items_of(collection) else {
         return Value::Undefined;
     };
     index_of(collection, page)
@@ -44,7 +51,7 @@ pub fn get(collection: &Value, page: &Value, modifier: i64) -> Value {
 pub fn item(modifier: i64) -> brrrty_liquid::ArgsFilterFn {
     std::sync::Arc::new(move |input, args, _ctx| {
         let page = page_of(args)?;
-        let Value::Array(items) = input else {
+        let Some(items) = items_of(input) else {
             return Ok(Value::Undefined);
         };
         Ok(index_of(input, &page)

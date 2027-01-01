@@ -200,6 +200,9 @@ pub(crate) fn to_array(v: &Value) -> Arc<Vec<Value>> {
     match v {
         Value::Null | Value::Undefined => Arc::new(Vec::new()),
         Value::Array(a) => a.clone(),
+        Value::Refused(r) if r.list().is_some() => {
+            r.list().map_or_else(Default::default, Arc::clone)
+        }
         other => Arc::new(vec![other.clone()]),
     }
 }

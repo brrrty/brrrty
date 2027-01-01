@@ -719,6 +719,9 @@ pub(crate) fn swap_items(
             }
             out.map(|l| Value::Array(Arc::new(l)))
         }
+        Value::Refused(r) => r
+            .replace_held(|v| swap_items(v, swaps, seen))
+            .map(Value::Refused),
         _ => None,
     };
     if arc_keepalive {

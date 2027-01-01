@@ -46,7 +46,9 @@ pub enum Value {
 /// it. It reads as its text; JavaScript handed it back gets the object itself.
 ///
 /// One with `fields` is an instance of a class of the site's own that a filter returned: a
-/// template can read its fields and test it, and every other use is refused as above.
+/// template can read its fields and test it, and every other use is refused as above. One whose
+/// fields have a `list` is an array with other properties that a collection callback returned: a
+/// template can also loop over it and count it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refused {
     pub what: Arc<str>,
@@ -62,9 +64,56 @@ pub struct Fields {
     /// Every name it inherits from its prototypes (a method, a getter, `constructor`), whose
     /// values didn't cross.
     pub inherited: Vec<String>,
+    /// The items, when this is an array: `own` then has its properties that aren't indexes.
+    pub list: Option<Arc<Vec<Value>>>,
 }
 
 impl Refused {
+    /// The items of an array with other properties.
+    pub fn list(&self) -> Option<&Arc<Vec<Value>>> {
+        self.fields.as_ref()?.list.as_ref()
+    }
+
+    /// The values held by an array with other properties: its items, then its properties.
+    pub fn held(&self) -> impl Iterator<Item = &Value> {
+        let fields = self.fields.as_ref().filter(|f| f.list.is_some());
+        fields
+            .into_iter()
+            .flat_map(|f| f.list.iter().flat_map(|l| l.iter()).chain(f.own.values()))
+    }
+
+    /// This array with other properties, with what `new` gives in place of the values it holds.
+    /// `None` when it gives nothing for any of them.
+    pub fn replace_held(&self, mut new: impl FnMut(&Value) -> Option<Value>) -> Option<Refused> {
+        let fields = self.fields.as_ref()?;
+        let list = fields.list.as_ref()?;
+        let mut items: Option<Vec<Value>> = None;
+        for (i, v) in list.iter().enumerate() {
+            if let Some(v) = new(v) {
+                items.get_or_insert_with(|| list.to_vec())[i] = v;
+            }
+        }
+        let mut own: Option<IndexMap<String, Value>> = None;
+        for (k, v) in &fields.own {
+            if let Some(v) = new(v) {
+                own.get_or_insert_with(|| fields.own.clone())
+                    .insert(k.clone(), v);
+            }
+        }
+        if items.is_none() && own.is_none() {
+            return None;
+        }
+        Some(Refused {
+            what: self.what.clone(),
+            kept: self.kept,
+            fields: Some(Arc::new(Fields {
+                own: own.unwrap_or_else(|| fields.own.clone()),
+                inherited: fields.inherited.clone(),
+                list: Some(items.map_or_else(|| list.clone(), Arc::new)),
+            })),
+        })
+    }
+
     /// `key in object`, or `None` when only JavaScript can say.
     pub fn has(&self, key: &str) -> Option<bool> {
         let fields = self.fields.as_ref()?;
@@ -74,6 +123,14 @@ impl Refused {
     /// `object[key]`, or `None` when only JavaScript can say what it is.
     pub fn read(&self, key: &str) -> Option<Value> {
         let fields = self.fields.as_ref()?;
+        if let Some(list) = &fields.list {
+            if key == "length" {
+                return Some(Value::Number(list.len() as f64));
+            }
+            if let Some(i) = crate::array_index(key) {
+                return Some(list.get(i as usize).cloned().unwrap_or(Value::Undefined));
+            }
+        }
         match fields.own.get(key) {
             Some(v) => Some(v.clone()),
             None if fields.inherited.iter().any(|k| k == key) => None,

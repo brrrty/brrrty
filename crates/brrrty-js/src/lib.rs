@@ -340,6 +340,19 @@ impl EleventyVersion {
         (next(), next(), next()) >= (3, 1, 2)
     }
 
+    /// Whether 11ty ends with the copy of a static page in a copied folder, rather than with what
+    /// the template renders: 3.1.6 up to 4. On a site of ordinary size 3.0.0 to 3.1.5 end with the
+    /// template (probed on 3.0.0, 3.1.0, 3.1.2 and 3.1.5 to 3.1.8), as do 2.0.1 and 4.0.0-alpha.6.
+    pub fn copies_win_over_static_pages(&self) -> bool {
+        let mut parts = self
+            .coerced
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0));
+        let mut next = || parts.next().unwrap_or(0);
+        let version = (next(), next(), next());
+        ((3, 1, 6)..(4, 0, 0)).contains(&version)
+    }
+
     /// `process.env.ELEVENTY_VERSION`: the installed version as written.
     pub fn raw(&self) -> &str {
         &self.raw

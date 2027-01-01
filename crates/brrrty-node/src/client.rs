@@ -16,9 +16,10 @@ use brrrty_js::copies::{self, Original};
 use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars, VarsThis};
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
-    AddedMember, Begun, Contents, Decoded, ExprMode, FilterCall, Filters, Finished, FnHandle, Hook,
-    JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep, PathPart,
-    Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, ThisReads, Waited,
+    AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
+    FnHandle, Hook, JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep,
+    PathPart, Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, ThisReads,
+    Waited,
 };
 use brrrty_js::traps::{FollowWrites, LateReads};
 use serde_json::{Value as Json, json};
@@ -817,8 +818,8 @@ pub struct Worker {
     last_fixed: bool,
     /// The key of the text the worker has kept of what the last load gave.
     last_own: Option<u32>,
-    /// The data files with a function that waited (see [`JsRuntime::waited`]).
-    waited: HashSet<PathBuf>,
+    /// See [`JsRuntime::waited`].
+    waited: HashMap<PathBuf, DataWait>,
     /// See [`JsRuntime::made_anew`].
     made_anew: HashSet<PathBuf>,
     /// The lists and objects the workers keep (see [`crate::wire`]).
@@ -1574,7 +1575,7 @@ impl Worker {
             fixed: HashSet::new(),
             last_fixed: false,
             last_own: None,
-            waited: HashSet::new(),
+            waited: HashMap::new(),
             made_anew: HashSet::new(),
             table: Table::with_refs(refs),
             guards: Vec::new(),
@@ -2116,9 +2117,14 @@ impl Worker {
                     .and_then(|f| f.head.get("own").and_then(Json::as_u64))
                     .and_then(|key| u32::try_from(key).ok());
                 if let (Some(f), Some(path)) = (&frame, &req.path)
-                    && f.head.get("waited").is_some()
+                    && let Some(at) = f.head.get("waited").and_then(Json::as_str)
                 {
-                    self.waited.insert(PathBuf::from(path));
+                    let wait = match at {
+                        "load" => DataWait::Load,
+                        _ => DataWait::Call,
+                    };
+                    let most = self.waited.entry(PathBuf::from(path)).or_default();
+                    *most = wait.max(*most);
                 }
                 if let (Some(f), Some(path)) = (&frame, &req.path)
                     && f.head.get("anew").is_some()
@@ -4475,8 +4481,8 @@ impl JsRuntime for Worker {
         r
     }
 
-    fn waited(&self, file: &Path) -> bool {
-        self.waited.contains(file)
+    fn waited(&self, file: &Path) -> DataWait {
+        self.waited.get(file).copied().unwrap_or_default()
     }
 
     fn made_anew(&self, file: &Path) -> bool {

@@ -746,6 +746,11 @@ fn length(val: Val, ops: Ops) -> R<Val> {
     if let Val::V(Value::Map(m)) = &value {
         return Ok(Val::num(m.len() as f64));
     }
+    if let Val::V(Value::Refused(r)) = &value
+        && let Some(list) = r.list()
+    {
+        return Ok(Val::num(list.len() as f64));
+    }
     if is_object(&value) && !matches!(value, Val::Safe(_)) {
         let n = match &value {
             Val::Obj(o) => o.props.borrow().len(),
