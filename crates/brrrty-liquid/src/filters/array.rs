@@ -22,7 +22,8 @@ fn undefined() -> Value {
 
 // ---- reading properties -----------------------------------------------------------
 
-/// `context._getFromScope(item, path.split('.'), false)`.
+/// `context._getFromScope(item, path.split('.'), false)`, with the installed LiquidJS's
+/// `sizing`.
 fn read_path(item: &Value, path: &str, sizing: Sizing) -> Value {
     let mut v = Val::V(item.clone());
     for key in path.split('.') {

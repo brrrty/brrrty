@@ -278,7 +278,8 @@ pub(crate) fn enumerable_len(v: &Val) -> usize {
 }
 
 /// LiquidJS's `readProperty` with `ownPropertyOnly`: own properties only,
-/// negative array indexes, and `size`, `first` and `last`.
+/// negative array indexes, and `size` (by the installed LiquidJS's `sizing`), `first` and
+/// `last`.
 pub(crate) fn read_property(obj: &Val, key: &Value, sizing: Sizing) -> Val {
     let v = match obj {
         Val::V(v) => v,
@@ -387,7 +388,8 @@ pub(crate) fn own_property(v: &Value, key: &str) -> Option<Value> {
     }
 }
 
-/// LiquidJS's `readSize` for a value with no own `size`.
+/// LiquidJS's `readSize` for a value with no own `size`, which counts a string's code points
+/// or its UTF-16 units by `sizing`.
 pub(crate) fn size_of(v: &Value, sizing: Sizing) -> Value {
     match v {
         Value::Array(a) => Value::Number(a.len() as f64),
