@@ -13,7 +13,7 @@ use crate::parser::distance;
 use crate::render::{R, Renderer};
 use crate::{LiquidError, Template};
 
-pub use brrrty_js::Tz;
+pub use brrrty_js::{ExpTruthiness, Tz};
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
@@ -163,6 +163,10 @@ pub struct Engine {
     pub(crate) default_zone: Option<(String, &'static brrrty_js::tz::Zone)>,
     /// LiquidJS's `jsTruthy` option: conditions take what JavaScript takes as true.
     pub(crate) js_truthy: bool,
+    /// What the `*_exp` filters take as true, by LiquidJS version.
+    pub(crate) exp_truthiness: ExpTruthiness,
+    /// `first` and `last` give nothing for anything but an array.
+    pub(crate) first_last_need_an_array: bool,
     pub(crate) filters: HashMap<String, Filter>,
     /// Bytes a render may write in all, captures included.
     pub(crate) output_limit: usize,
@@ -189,6 +193,8 @@ impl Engine {
             timezone_offset: None,
             default_zone: None,
             js_truthy: false,
+            exp_truthiness: ExpTruthiness::default(),
+            first_last_need_an_array: false,
             filters,
             output_limit: OUTPUT_LIMIT,
             raw_blocks: HashMap::new(),
@@ -215,6 +221,18 @@ impl Engine {
     /// `null` and `undefined`.
     pub fn set_js_truthy(&mut self, on: bool) {
         self.js_truthy = on;
+    }
+
+    /// Sets which LiquidJS version's rule the `*_exp` filters follow. Unset, it is that of
+    /// 10.30.1.
+    pub fn set_exp_truthiness(&mut self, rule: ExpTruthiness) {
+        self.exp_truthiness = rule;
+    }
+
+    /// Has `first` and `last` give nothing for anything but an array, as LiquidJS 8.5.0 to
+    /// 10.19.0 do.
+    pub fn set_first_last_need_an_array(&mut self, on: bool) {
+        self.first_last_need_an_array = on;
     }
 
     pub fn options(&self) -> &EngineOptions {

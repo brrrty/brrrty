@@ -722,6 +722,8 @@ fn liquid_host(
         .into_iter()
         .map(|(n, _)| n.to_string())
         .chain(["inputPathToUrl".to_string(), "renderTransforms".to_string()])
+        // Refused when it is called, by name.
+        .chain(config.render_plugin.then(|| "renderContent".to_string()))
         .chain(
             crate::plugins::collection_item::filters()
                 .into_iter()
@@ -744,21 +746,13 @@ fn liquid_host(
     } else {
         &[]
     };
-    // Its filter is refused when it is called, by name.
-    let render_filter = config
-        .render_plugin
-        .then(|| "renderContent".to_string())
-        .into_iter();
     let list = |names: Vec<String>| {
         Value::Array(Arc::new(
             names.into_iter().map(|n| Value::String(n.into())).collect(),
         ))
     };
     let host: IndexMap<String, Value> = [
-        (
-            "filters",
-            list(elevens.chain(later).chain(render_filter).collect()),
-        ),
+        ("filters", list(elevens.chain(later).collect())),
         ("i18n", Value::Bool(config.i18n.is_some())),
         (
             "bundles",
@@ -955,6 +949,16 @@ fn js_template_data(d: &brrrty_js::runtime::Decoded, shown: &Path) -> Result<Dat
     })
 }
 
+/// A virtual template of an extension that takes its files' content from their module.
+fn unread_virtual_template(shown: &Path, ext: &str) -> Problem {
+    Problem::error(
+        codes::JS_TEMPLATE_INVALID,
+        format!("a virtual template (`addTemplate`) of the `{ext}` extension, which aliases `11ty.js` or imports its files: 11ty writes its content as it is, and Brrrty can't yet"),
+    )
+    .with_path(shown)
+    .with_help("put the template in a file")
+}
+
 /// The layout a page's data names, when it is a name.
 fn layout_name(data: &Data) -> Option<String> {
     match data.get("layout") {
@@ -980,6 +984,7 @@ fn load_js_templates(
     layouts: &Layouts<'_>,
     names: Vec<String>,
     js_fallback: &HashMap<PathBuf, String>,
+    virtuals: &HashMap<PathBuf, Virtual>,
 ) -> Option<(JsTemplates, crate::layout::JsLayouts)> {
     let any_js_layout = !layouts.js_files().is_empty();
     if !js.on() || (templates.is_empty() && !any_js_layout) {
@@ -1000,6 +1005,7 @@ fn load_js_templates(
                 ext,
                 false,
                 config.front_matter_excerpt.as_ref(),
+                virtuals.get(rel),
             ) {
                 Ok(Some((JsTemplateLoad::Loaded(t), _))) => Ok(JsTemplate {
                     id: t.id,
@@ -1014,6 +1020,16 @@ fn load_js_templates(
             continue;
         }
         let loaded = match config.custom_extension(rel) {
+            // 11ty writes the content of a virtual template of a `11ty.js` alias (or of an
+            // entry that imports its files) as it is. Text no engine would change is left to
+            // the render below; the rest is refused.
+            Some(c) if !c.reads_text && virtuals.contains_key(rel) => {
+                let content = &virtuals[rel].content;
+                if content.contains("{{") || content.contains("{%") {
+                    pages.insert(rel.clone(), Err(unread_virtual_template(&shown, &c.name)));
+                }
+                continue;
+            }
             Some(c) => {
                 match load_custom_page(
                     js,
@@ -1023,6 +1039,7 @@ fn load_js_templates(
                     &c.name,
                     false,
                     config.front_matter_excerpt.as_ref(),
+                    virtuals.get(rel),
                 ) {
                     Ok(Some((load, front))) => {
                         // The file's front matter is the template's data.
@@ -1105,6 +1122,7 @@ fn load_js_templates(
                         ext,
                         true,
                         config.front_matter_excerpt.as_ref(),
+                        None,
                     ) {
                         Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
                             js_template_data(&t.data, &shown).map(|own| {
@@ -1217,16 +1235,22 @@ fn read_custom_text(
     full: &Path,
     shown: &Path,
     excerpt: Option<&crate::options::FrontMatterExcerpt>,
+    virt: Option<&Virtual>,
 ) -> Result<(String, Data, String), Problem> {
-    let bytes = fs::read(full).map_err(|e| {
-        Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
-            .with_path(shown)
-    })?;
-    let text = String::from_utf8(bytes).map_err(|_| {
-        Problem::error(codes::TEMPLATE_NOT_UTF8, "file is not valid UTF-8")
-            .with_path(shown)
-            .with_help("save the file as UTF-8")
-    })?;
+    let text = match virt {
+        Some(v) => v.content.clone(),
+        None => {
+            let bytes = fs::read(full).map_err(|e| {
+                Problem::error(codes::TEMPLATE_UNREADABLE, format!("cannot read file: {e}"))
+                    .with_path(shown)
+            })?;
+            String::from_utf8(bytes).map_err(|_| {
+                Problem::error(codes::TEMPLATE_NOT_UTF8, "file is not valid UTF-8")
+                    .with_path(shown)
+                    .with_help("save the file as UTF-8")
+            })?
+        }
+    };
     let (mut front, body) =
         split_front_matter_js(&text, front_js, full).map_err(|p| p.with_path(shown))?;
     // 11ty reads a custom format through gray-matter too, so it compiles the excerpted body.
@@ -1239,8 +1263,10 @@ fn read_custom_text(
     Ok((text, front, body))
 }
 
-/// Read a file of a custom extension (`addExtension`), split its front matter off and load it
-/// in Node with the rest as its content. `Ok(None)`: Node is unavailable.
+/// Read a file of a custom extension (`addExtension`), or take a virtual template's content,
+/// split its front matter off and load it in Node with the rest as its content. `Ok(None)`:
+/// Node is unavailable.
+#[allow(clippy::too_many_arguments)]
 fn load_custom_page(
     js: &mut JsSession<'_>,
     front_js: &FrontJs,
@@ -1249,8 +1275,9 @@ fn load_custom_page(
     ext: &str,
     layout: bool,
     excerpt: Option<&crate::options::FrontMatterExcerpt>,
+    virt: Option<&Virtual>,
 ) -> Result<Option<(JsTemplateLoad, Data)>, Problem> {
-    let (_, front, body) = read_custom_text(front_js, full, shown, excerpt)?;
+    let (_, front, body) = read_custom_text(front_js, full, shown, excerpt, virt)?;
     match js.load_custom_template(full, shown, ext, &body, layout) {
         JsTemplateLoad::Unavailable => Ok(None),
         load => Ok(Some((load, front))),
@@ -2105,11 +2132,10 @@ fn load_page_inner(
     let custom_text = match (custom, over) {
         (Some(c), Some(over)) => {
             check_custom_override(c, over, &data, shared).map_err(|p| p.with_path(&shown))?;
-            Some(match virt {
-                Some(f) => (f.content.clone(), f.content.clone()),
-                None => read_custom_text(shared.front_js, &full, &shown, shared.excerpt)
+            Some(
+                read_custom_text(shared.front_js, &full, &shown, shared.excerpt, virt)
                     .map(|(text, _, body)| (text, body))?,
-            })
+            )
         }
         _ => None,
     };
@@ -4634,6 +4660,7 @@ fn build_once(
     ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
+    brrrty_js::functions::take_yaml_apart();
     brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
     let mut report = BuildReport {
         written: 0,
@@ -4831,12 +4858,14 @@ fn build_once(
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
     engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
+    engine.set_exp_truthiness(brrrty_js::liquidjs_exp_truthiness(&root));
     engine.set_default_zone(
         opts.config
             .date_time_zone
             .as_deref()
             .and_then(|name| brrrty_js::tz::Zone::named(name).map(|z| (name.to_string(), z))),
     );
+    engine.set_first_last_need_an_array(brrrty_js::liquidjs_first_last_need_an_array(&root));
     engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());
@@ -4867,6 +4896,13 @@ fn build_once(
     let i18n_map: crate::plugins::i18n::Shared = Default::default();
     for (name, f) in i18n_filters(opts.config.i18n.as_ref(), &i18n_map) {
         engine.register_args_filter(&name, f);
+    }
+    // 11ty's `RenderPlugin`, for Liquid here and Nunjucks below. Its tags reach the engines
+    // through `render_hook`, opened once the pipeline exists. Before the config's filters: one
+    // of them is here only when it was added after the plugin's of the same name, and replaces it.
+    let render_hook = crate::plugins::render::Hook::default();
+    if opts.config.render_plugin {
+        crate::plugins::render::register_liquid(&mut engine, &render_hook);
     }
     for f in &opts.config.js_filters {
         if f.engine != crate::options::FilterEngine::Nunjucks {
@@ -4965,11 +5001,8 @@ fn build_once(
     let root = opts.root_dir().unwrap_or_else(|_| opts.root.clone());
     nunjucks.set_escape_backslash(brrrty_js::nunjucks_escapes_backslash(&root));
     nunjucks.set_waits_everywhere(brrrty_js::eleventy_version(&root).nunjucks_waits_everywhere());
-    // 11ty's `RenderPlugin`. Its tags reach the engines through `render_hook`, opened below
-    // once the pipeline exists.
-    let render_hook = crate::plugins::render::Hook::default();
     if opts.config.render_plugin {
-        crate::plugins::render::register(&mut engine, &mut nunjucks, &render_hook);
+        crate::plugins::render::register_nunjucks(&mut nunjucks, &render_hook);
     }
     // Registered first: a later filter of the same name replaces it, as in 11ty.
     nunjucks.register_filter(
@@ -5534,7 +5567,13 @@ fn build_once(
             }
         }
         used_layouts.clone_from(&names);
-        // The Markdown pages a custom `markdownTemplateEngine` runs load in Node too.
+        // The Markdown pages a custom `markdownTemplateEngine` runs load in Node too, and so
+        // do the virtual templates (`addTemplate`) an extension compiles, after the files.
+        let virtual_pages = loadable.iter().filter(|rel| {
+            virtuals.get(*rel).is_some_and(|v| v.feed.is_none())
+                && (opts.config.custom_extension(rel).is_some()
+                    || pre_extension(&opts.config, rel).is_some())
+        });
         let to_load: Vec<PathBuf> = discovery
             .unsupported
             .iter()
@@ -5546,6 +5585,7 @@ fn build_once(
                     .filter(|t| pre_extension(&opts.config, t).is_some())
                     .cloned(),
             )
+            .chain(virtual_pages.cloned())
             .collect();
         load_js_templates(
             &mut js,
@@ -5557,6 +5597,7 @@ fn build_once(
             &layouts,
             names,
             &js_fallback,
+            &virtuals,
         )
     } else {
         None
@@ -9463,19 +9504,6 @@ fn first_transforms(
     // transformer (one posthtml pass: the bundle's pruning, then IdAttributePlugin),
     // then the config's transforms, in order.
     for t in transforms_at(config, TransformStage::First) {
-        if bundles.is_some_and(|b| b.has_placeholder(&html)) {
-            let mut f = TransformFail::new(
-                codes::JS_DATA_FUNCTION,
-                format!(
-                    "the config transform `{}` runs before 11ty swaps in `getBundle` code and would see 11ty's `/*__EleventyBundle:get:...*/` text, which Brrrty doesn't print yet, so Brrrty can't match 11ty here",
-                    t.name
-                ),
-            );
-            f.help = Some(
-                "This happens for an integer-named transform (like `addTransform(\"0\", ...)`) on a page, or a layout, that calls `getBundle`. Rename the transform to a non-numeric name to run it after the bundles are in.",
-            );
-            return Err(f);
-        }
         html = run_js(t, &html)?;
     }
     let is_html = extension == "html";
@@ -9546,14 +9574,14 @@ fn first_transforms(
         .js_truthy()
         .then(|| on.base_href.to_js_string());
     let page_url = page_string("url");
+    let prefix = config.path_prefix.as_deref().unwrap_or("/");
     let html_base = match &given {
         Some(base) => {
             config
                 .has_html_base()
-                .then_some((base.as_str(), "/", Some(page_url.as_str())))
+                .then_some((base.as_str(), prefix, Some(page_url.as_str())))
         }
         None => config.html_base.and_then(|plugin| {
-            let prefix = config.path_prefix.as_deref().unwrap_or("/");
             let href = plugin.href(prefix);
             (href != "/").then_some((href, prefix, None))
         }),

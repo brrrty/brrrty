@@ -2224,7 +2224,7 @@ fn markdown_run(
     let shown = shown.display().to_string();
     let plain = PlainCache::default();
     std::sync::Arc::new(
-        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>| {
+        move |source: &str, data: Option<&indexmap::IndexMap<String, Value>>, yaml: bool| {
             let fail = |why: String| {
                 format!(
                     "{}{why} (markdown-it from {shown})",
@@ -2252,6 +2252,7 @@ fn markdown_run(
                 Value::String(source.into()),
                 keys,
                 Value::Object(std::sync::Arc::new(values)),
+                Value::Bool(yaml),
             ];
             let started = std::time::Instant::now();
             let called = caller.call(runner, This::Value(&Value::Undefined), &args, Settle::Await);

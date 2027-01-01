@@ -2632,6 +2632,38 @@ fn the_render_plugin_in_the_js_config_runs_natively() {
     assert_eq!(html.trim(), "<p><em>hi</em></p>", "{s}");
 }
 
+/// 11ty 2's RenderPlugin adds no `renderContent` filter, so the config's own is the one there
+/// is, wherever it is added.
+#[test]
+fn on_11ty_2_the_configs_render_content_filter_isnt_replaced_by_the_plugins() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", ""),
+        (
+            "eleventy.config.js",
+            &format!(
+                "{RENDER_PLUGIN}module.exports = (c) => {{ c.addFilter(\"renderContent\", (s) => `SYNC:${{s}}`); c.addPlugin(eleventyRenderPlugin); return {{}}; }};\n"
+            ),
+        ),
+        ("l.liquid", "{{ \"*a*\" | renderContent: \"md\" }}"),
+        ("n.njk", "{{ \"*a*\" | renderContent(\"md\") }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for page in ["_site/l/index.html", "_site/n/index.html"] {
+        let html = fs::read_to_string(t.path().join(page)).expect(&s);
+        assert_eq!(html.trim(), "SYNC:*a*", "{page}\n{s}");
+    }
+}
+
 /// 11ty 3.1.8 keeps transforms in an object, so an integer-like name sorts ahead of the
 /// `@11ty/eleventy/html-transformer` one (which adds heading ids): transform `0` sees the
 /// page before the ids exist, a named one sees them.
@@ -6995,6 +7027,87 @@ module.exports = function (c) {
     let html = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
     assert!(html.contains("href=\"/blog/bundle/"), "{html}");
     assert!(html.contains("src=\"/blog/bundle/"), "{html}");
+}
+
+/// `renderTransforms` with a full base URL puts the config's `pathPrefix` on the URLs, as
+/// the HTML `<base>` plugin does in 11ty, whatever the plugin's own `baseHref` is. The
+/// expected files are real 11ty 3.1.8's.
+#[test]
+fn render_transforms_with_a_full_base_url_keeps_the_path_prefix() {
+    if !has_node() {
+        return;
+    }
+    let feed = r##"---
+permalink: /feed.xml
+---
+{% set h %}<a href="/a//b/">x</a><a href="r/">r</a>{% endset %}{{ h | renderTransforms({url:"/p/",outputPath:"_site/p/index.html",inputPath:"./src/p.md"}, "https://e.com/") | safe }}
+"##;
+    let more = r##"---
+permalink: /more.xml
+---
+{% set h %}<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href="">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">{% endset %}
+{% for base in ["https://e.com/", "https://e.com/sub/dir/", "https://e.com", "//e.com/", "/x/", "/", "x/"] %}{{ base }}
+{{ h | renderTransforms({url:"/p/q/",outputPath:"_site/p/q/index.html",inputPath:"./src/p.md"}, base) | safe }}
+{% endfor %}nourl
+{{ h | renderTransforms({outputPath:"_site/p/index.html",inputPath:"./src/p.md"}, "https://e.com/") | safe }}
+none
+{{ h | renderTransforms({url:"/p/q/",outputPath:"_site/p/index.html",inputPath:"./src/p.md"}) | safe }}
+"##;
+    let feed_out = r##"<a href="https://e.com/blog/a/b/">x</a><a href="https://e.com/blog/p/r/">r</a>
+"##;
+    let more_out = r##"
+https://e.com/
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+https://e.com/sub/dir/
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+https://e.com
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/p/r">2</a><a href="https://e.com/blog/p/q/#h">3</a><a href="https://e.com/blog/p/q/">4</a><a href="https://e.com/blog/p/q/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/p/q/b.png 2x">
+//e.com/
+<a href="/e.com/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/e.com/blog/z/">9</a><a href="/e.com/a b/é?x=a b#c d">10</a><img src="/e.com/i.png" srcset="/e.com/a.png 1x, b.png 2x">
+/x/
+<a href="/x/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/x/blog/z/">9</a><a href="/x/a b/é?x=a b#c d">10</a><img src="/x/i.png" srcset="/x/a.png 1x, b.png 2x">
+/
+<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">
+x/
+<a href="/x/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/x/blog/z/">9</a><a href="/x/a b/é?x=a b#c d">10</a><img src="/x/i.png" srcset="/x/a.png 1x, b.png 2x">
+nourl
+<a href="https://e.com/blog/a/">1</a><a href="https://e.com/blog/r">2</a><a href="https://e.com/blog/#h">3</a><a href="https://e.com/blog/?q=1">4</a><a href="https://e.com/blog/">5</a><a href="https://cdn.example/blog/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="https://e.com/blog/blog/z/">9</a><a href="https://e.com/blog/a%20b/%C3%A9?x=a%20b#c%20d">10</a><img src="https://e.com/blog/i.png" srcset="https://e.com/blog/a.png 1x, https://e.com/blog/b.png 2x">
+"##;
+    // Without a base, the plugin's own `baseHref` decides.
+    for (options, no_base) in [
+        (
+            "",
+            r##"<a href="/blog/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/blog/z/">9</a><a href="/blog/a b/é?x=a b#c d">10</a><img src="/blog/i.png" srcset="/blog/a.png 1x, b.png 2x">
+"##,
+        ),
+        (
+            ", { baseHref: \"\" }",
+            r##"<a href="/a/">1</a><a href="../r">2</a><a href="#h">3</a><a href="?q=1">4</a><a href=".">5</a><a href="//cdn.example/x">6</a><a href="https://o.com/y">7</a><a href="mailto:a@b.c">8</a><a href="/blog/z/">9</a><a href="/a b/é?x=a b#c d">10</a><img src="/i.png" srcset="/a.png 1x, b.png 2x">
+"##,
+        ),
+    ] {
+        for prefix in ["/blog/", "blog"] {
+            let config = format!(
+                "module.exports = (c) => {{\n  c.addPlugin(c.resolvePlugin(\"@11ty/eleventy/html-base-plugin\"){options});\n  return {{ pathPrefix: \"{prefix}\", dir: {{ input: \"src\" }} }};\n}};\n"
+            );
+            let t = site(&[
+                ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+                ("eleventy.config.js", &config),
+                ("src/f.njk", feed),
+                ("src/more.njk", more),
+            ]);
+            let o = run(t.path(), "build", &[]);
+            let s = text(&o);
+            assert!(o.status.success(), "{s}");
+            let read = |p: &str| fs::read_to_string(t.path().join(p)).unwrap();
+            assert_eq!(read("_site/feed.xml"), feed_out, "{options} {prefix}");
+            assert_eq!(
+                read("_site/more.xml"),
+                format!("{more_out}none\n{no_base}"),
+                "{options} {prefix}"
+            );
+        }
+    }
 }
 
 /// 11ty's `inputPathToUrl` filter returns the content map's URL, which is `page.url` and so
@@ -18743,4 +18856,317 @@ fn an_uppercase_add_extension_key_before_its_lowercase_twin_is_refused() {
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("differs only in case"), "{}", text(&o));
     assert!(!t.path().join("_site/a/index.html").exists());
+}
+
+/// Stands in for Prism's loader: YAML loads lazily and stays loaded, and Markdown's front matter
+/// keeps the YAML grammar there was when Markdown was loaded.
+const PRISM_LOADER: &str = r#"const Prism = require("../prism.js");
+module.exports = function load(names) {
+  for (const name of [names].flat()) {
+    delete Prism.languages[name];
+    if (name === "yaml") {
+      Prism.languages.yaml = {};
+      if (Prism.languages.markdown) load(["markdown"]);
+    } else if (name === "markdown") {
+      Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+    }
+  }
+};
+"#;
+
+/// What a front matter test adds to the site.
+#[derive(Clone, Copy, Default)]
+struct Extra {
+    /// At the end of the stand-in for Prism.
+    prism: &'static str,
+    /// In the config file, before its function.
+    config_file: &'static str,
+    /// In the config's function.
+    config_function: &'static str,
+}
+
+/// Builds `pages` with a stand-in for the syntax highlighting plugin, whose highlighter writes what
+/// Markdown's front matter is, in a markdown-it that the `md` filter shares. The `hl` filter uses
+/// Prism without the plugin.
+fn build_front_matter(
+    extra: Extra,
+    pages: &[(&str, &str)],
+    args: &[&str],
+) -> (tempfile::TempDir, Output) {
+    let plugin = r#"const Prism = require("prismjs");
+const load = require("prismjs/components/");
+module.exports = (c) => {
+  c.addLiquidTag("highlight", () => ({}));
+  c.addMarkdownHighlighter((code, language) => {
+    const name = language === "md" ? "markdown" : language;
+    Prism.first?.();
+    if (!Prism.languages[name]) load([name]);
+    if (name !== "markdown") return `<pre>${name}</pre>`;
+    const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
+    return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
+  });
+};
+"#;
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+const Prism = require("prismjs");
+const load = require("prismjs/components/");
+CONFIG_FILE
+module.exports = function (c) {
+  CONFIG_FUNCTION
+  c.addPlugin(highlight);
+  c.addFilter("hl", () => {
+    if (!Prism.languages.yaml) load(["yaml"]);
+    return "hl";
+  });
+  const md = {
+    set(options) { this.highlight = options.highlight; },
+    render(source) {
+      return source.replace(/^```(\w+)\n([\s\S]*?)^```$/gm, (_, language, code) => this.highlight(code, language));
+    },
+  };
+  c.setLibrary("md", md);
+  c.addFilter("md", (source) => md.render(source));
+  return { dir: { input: "src" } };
+};
+"#;
+    let config = config
+        .replace("CONFIG_FILE", extra.config_file)
+        .replace("CONFIG_FUNCTION", extra.config_function);
+    let prism = format!("exports.languages = {{}};\n{}", extra.prism);
+    let mut files = vec![
+        ("eleventy.config.js", config.as_str()),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "5.0.2", "main": ".eleventy.js" }"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
+            plugin,
+        ),
+        (
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
+        ),
+        ("node_modules/prismjs/prism.js", &prism),
+        ("node_modules/prismjs/components/index.js", PRISM_LOADER),
+        (
+            "node_modules/prismjs/components/prism-yaml.js",
+            "Prism.languages.yaml = {};",
+        ),
+    ];
+    files.extend_from_slice(pages);
+    build_with(&files, args)
+}
+
+const FRONT: &str = "```markdown\n---\na: 1\n---\n```\n";
+const YAML: &str = "```yaml\na: 1\n```\n";
+const FRONT_IN_FILTER: &str =
+    "{% capture c %}\n```markdown\n---\na: 1\n---\n```\n{% endcapture %}{{ c | md }}\n";
+const YAML_IN_FILTER: &str = "{% capture c %}\n```yaml\na: 1\n```\n{% endcapture %}{{ c | md }}\n";
+
+/// What each front matter in the page `page` is: `yaml` or `text`.
+fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("front-matter\">")
+        .skip(1)
+        .map(|rest| rest[..4].to_string())
+        .collect()
+}
+
+/// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
+/// 11ty renders earlier loaded it, whichever page Node highlighted first.
+#[test]
+fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
+    if !has_node() {
+        return;
+    }
+    // With and without YAML that Node highlighted for a later page already: it is there from the
+    // first render on, and was told with that page.
+    let later_first = r#"const { languages } = exports;
+exports.first = () => { languages.yaml ??= {}; };"#;
+    for prism in ["", later_first] {
+        let extra = Extra {
+            prism,
+            ..Extra::default()
+        };
+        let pages = [("src/a.md", FRONT), ("src/b.md", YAML), ("src/c.md", FRONT)];
+        let (t, o) = build_front_matter(extra, &pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, "a"), ["text"]);
+        assert_eq!(fronts(&t, "c"), ["yaml"]);
+    }
+}
+
+/// YAML between two Markdown fences of a page is there for the second one only.
+#[test]
+fn front_matter_in_the_library_s_markdown_is_settled_fence_by_fence() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{FRONT}\n{YAML}\n{FRONT}");
+    let (t, o) = build_front_matter(Extra::default(), &[("src/a.md", &page)], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
+}
+
+/// YAML that a filter highlights with the same library counts as loaded by the page that uses it.
+#[test]
+fn yaml_a_filter_highlights_is_loaded_for_the_library_s_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{YAML_IN_FILTER}\n{FRONT}");
+    let one = [("src/a.md", page.as_str())];
+    let later = [("src/a.md", page.as_str()), ("src/b.md", YAML)];
+    let earlier = [("src/a.md", YAML_IN_FILTER), ("src/b.md", FRONT)];
+    for (pages, page) in [(&one[..], "a"), (&later[..], "a"), (&earlier[..], "b")] {
+        let (t, o) = build_front_matter(Extra::default(), pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
+    }
+    // Before the page that loads it, it is text.
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT), ("src/b.md", YAML_IN_FILTER)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+}
+
+/// Front matter that a filter highlights follows the order Node renders in: where a page loads
+/// YAML, it is refused.
+#[test]
+fn front_matter_a_filter_highlights_is_refused_when_a_page_loads_yaml() {
+    if !has_node() {
+        return;
+    }
+    let both = format!("{FRONT_IN_FILTER}\n{FRONT}");
+    for pages in [
+        [
+            ("src/a.md", FRONT),
+            ("src/b.md", YAML),
+            ("src/c.md", FRONT_IN_FILTER),
+        ],
+        [
+            ("src/a.md", YAML),
+            ("src/b.md", FRONT),
+            ("src/c.md", both.as_str()),
+        ],
+    ] {
+        // The order check refuses it too, when Node happened to have YAML.
+        let (_t, o) = build_front_matter(Extra::default(), &pages, &[]);
+        assert!(!o.status.success(), "{}", text(&o));
+        let (_t, o) = build_front_matter(Extra::default(), &pages, &["--no-order-check"]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("outside the page's own Markdown"),
+            "{}",
+            text(&o)
+        );
+    }
+    // Nothing loads YAML: it is text in any order.
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT_IN_FILTER), ("src/b.md", FRONT)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+    assert_eq!(fronts(&t, "b"), ["text"]);
+}
+
+/// YAML counts as loaded by a page with Markdown that Brrrty's own renderer refuses.
+#[test]
+fn yaml_beside_markdown_brrrty_refuses_is_loaded_for_later_pages() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("[docs]: C:\\path\\\n\n{YAML}");
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", &first), ("src/b.md", FRONT)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "b"), ["yaml"]);
+}
+
+/// YAML that the config itself loads in Prism is there before any page, in the library's Markdown
+/// and in a filter.
+#[test]
+fn yaml_the_config_loads_in_prism_is_there_for_every_page() {
+    if !has_node() {
+        return;
+    }
+    let file = Extra {
+        config_file: r#"load(["yaml"]);"#,
+        ..Extra::default()
+    };
+    let function = Extra {
+        config_function: r#"load(["yaml"]);"#,
+        ..Extra::default()
+    };
+    let one = [("src/a.md", FRONT)];
+    let later = [("src/a.md", FRONT), ("src/b.md", YAML)];
+    let filter = [("src/a.md", FRONT_IN_FILTER), ("src/b.md", YAML)];
+    for extra in [file, function] {
+        for pages in [&one[..], &later, &filter] {
+            for args in [&[][..], &["--no-order-check"]] {
+                let (t, o) = build_front_matter(extra, pages, args);
+                assert!(o.status.success(), "{}", text(&o));
+                assert_eq!(fronts(&t, "a"), ["yaml"], "{pages:?}");
+            }
+        }
+    }
+}
+
+/// YAML that a filter loads in Prism without the plugin counts for the page that uses it.
+#[test]
+fn yaml_a_filter_loads_in_prism_itself_is_loaded_for_the_library_s_front_matter() {
+    if !has_node() {
+        return;
+    }
+    const OWN: &str = "{{ 'a: 1' | hl }}\n";
+    let page = format!("{OWN}\n{FRONT}");
+    let same = [("src/a.md", page.as_str())];
+    let earlier = [("src/a.md", OWN), ("src/b.md", FRONT)];
+    for (pages, page) in [(&same[..], "a"), (&earlier[..], "b")] {
+        let (t, o) = build_front_matter(Extra::default(), pages, &["--no-order-check"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
+    }
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT), ("src/b.md", OWN)],
+        &["--no-order-check"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+}
+
+/// A filter that finds YAML in Prism may be the first to load it in 11ty's order: front matter
+/// after it is refused, never text.
+#[test]
+fn front_matter_after_a_filter_that_found_yaml_in_prism_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // `before` stands for YAML that Node highlighted for another page already.
+    let extra = Extra {
+        prism: r#"const { languages } = exports;
+exports.before = () => { languages.yaml ??= {}; };"#,
+        config_function: r#"c.addFilter("found", () => {
+    Prism.before();
+    return Prism.languages.yaml ? "found" : "none";
+  });"#,
+        ..Extra::default()
+    };
+    let (_t, o) = build_front_matter(
+        extra,
+        &[("src/a.md", "{{ 'a' | found }}\n"), ("src/b.md", FRONT)],
+        &["--no-order-check"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("uses Prism's YAML"), "{}", text(&o));
 }
