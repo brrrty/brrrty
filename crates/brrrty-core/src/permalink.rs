@@ -65,8 +65,8 @@ fn allows_missing_extension(data: &Data) -> bool {
 }
 
 /// Resolve a rendered `permalink` value. `allow_missing`: a path without an
-/// extension is fine. `subdir` is a generated page's number,
-/// the folder 11ty adds to a default permalink.
+/// extension is fine. `subdir` is a generated page's number, the folder 11ty
+/// adds before the file name, of a default permalink or of a rendered one.
 fn resolve_value(
     rel: &Path,
     permalink: Option<&Value>,
@@ -87,7 +87,7 @@ fn resolve_value(
         .with_help("Did you mean `permalink: false`?")),
         Some(Value::Null) => Ok(default_permalink(rel)),
         Some(Value::String(s)) if s.is_empty() => Ok(default_permalink(rel)),
-        Some(Value::String(s)) => explicit_permalink(rel, s, allow_missing),
+        Some(Value::String(s)) => explicit_permalink(rel, s, subdir, allow_missing),
         // A map: `build` is the path; with none, nothing is written (probed).
         Some(Value::Object(o)) if o.is_empty() => Ok(default_permalink(rel)),
         Some(Value::Object(o)) => match o.get("build") {
@@ -95,7 +95,7 @@ fn resolve_value(
             Some(Value::String(s)) if s.is_empty() => {
                 Err(empty_permalink("`permalink.build`", rel))
             }
-            Some(Value::String(s)) => explicit_permalink(rel, s, allow_missing),
+            Some(Value::String(s)) => explicit_permalink(rel, s, subdir, allow_missing),
             Some(_) => Err(map_unsupported(rel)),
         },
         Some(other) => Err(Problem::error(
@@ -208,7 +208,12 @@ fn default_permalink(
     build(&segments, true)
 }
 
-fn explicit_permalink(rel: &Path, raw: &str, allow_missing: bool) -> Result<Permalink, Problem> {
+fn explicit_permalink(
+    rel: &Path,
+    raw: &str,
+    subdir: Option<usize>,
+    allow_missing: bool,
+) -> Result<Permalink, Problem> {
     let is_drive = |seg: &str| {
         let b = seg.as_bytes();
         b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
@@ -257,6 +262,11 @@ fn explicit_permalink(rel: &Path, raw: &str, allow_missing: bool) -> Result<Perm
         .with_help(
             "Add a file extension (like /dir/noext.html), end it with / to write an index.html, or set `eleventyAllowMissingExtension: true` to write the file as named.",
         ));
+    }
+    if let Some(n) = subdir {
+        // Before the file name, which for a folder is the `index.html` that `build` adds.
+        let at = segments.len() - usize::from(!trailing_slash);
+        segments.insert(at, n.to_string());
     }
     Ok(build(&segments, trailing_slash))
 }
@@ -558,7 +568,7 @@ impl Locator<'_> {
             }
             Permalink::Skip => (Value::Bool(false), Value::Bool(false)),
         };
-        let link = link(rendered.as_ref(), &permalink);
+        let link = link(rendered.as_ref(), &permalink, self.subdir);
         Ok(Located {
             permalink,
             url,
@@ -795,7 +805,7 @@ impl Locator<'_> {
 /// `"/"` plus 11ty's `toOutputPath()`: the permalink as written, with
 /// `index.html` after a final `/` and Node's path normalization, so `/a/`
 /// gives `//a/index.html` (probed). A default permalink is the output path.
-fn link(rendered: Option<&Value>, permalink: &Permalink) -> Option<String> {
+fn link(rendered: Option<&Value>, permalink: &Permalink, subdir: Option<usize>) -> Option<String> {
     let Permalink::Write { output_rel, .. } = permalink else {
         return None;
     };
@@ -807,9 +817,21 @@ fn link(rendered: Option<&Value>, permalink: &Permalink) -> Option<String> {
         },
         _ => None,
     };
-    let path = match build {
-        Some(s) if s.ends_with('/') => node_normalize(&format!("{s}index.html")),
-        Some(s) => node_normalize(s),
+    let spelled = build.map(|s| {
+        let path = if s.ends_with('/') {
+            node_normalize(&format!("{s}index.html"))
+        } else {
+            node_normalize(s)
+        };
+        match (subdir, path.rsplit_once('/')) {
+            (Some(n), Some((dir, name))) => format!("{dir}/{n}/{name}"),
+            (Some(n), None) => format!("{n}/{path}"),
+            (None, _) => path,
+        }
+    });
+    let path = match spelled {
+        Some(path) => path,
+        // `output_rel` already has the folder.
         None => output_rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -899,7 +921,7 @@ mod tests {
             url: String::new(),
             output_rel: out.into(),
         };
-        let l = |v: Option<Value>, out: &str| link(v.as_ref(), &w(out));
+        let l = |v: Option<Value>, out: &str| link(v.as_ref(), &w(out), None);
         assert_eq!(
             l(Some(s("/blog/")), "blog/index.html").unwrap(),
             "//blog/index.html"
@@ -918,7 +940,10 @@ mod tests {
         );
         assert_eq!(l(None, "list/1/index.html").unwrap(), "/list/1/index.html");
         assert_eq!(l(Some(s("")), "c/index.html").unwrap(), "/c/index.html");
-        assert_eq!(link(Some(&Value::Bool(false)), &Permalink::Skip), None);
+        assert_eq!(
+            link(Some(&Value::Bool(false)), &Permalink::Skip, None),
+            None
+        );
     }
 
     #[test]
