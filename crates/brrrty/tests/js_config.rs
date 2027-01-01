@@ -19835,36 +19835,43 @@ fn an_empty_template_formats_list_builds_no_pages() {
     const RETURNED: &str = r#"templateFormats: ["md", "njk"], "#;
     const ALL: &[&str] = &["a", "b", "c"];
     const LIST: &[&str] = &["a", "b"];
-    // The calls, the returned list, and the pages 11ty 3 and 11ty 2 build.
-    let cases: &[(&str, &str, &[&str], &[&str])] = &[
-        ("c.setTemplateFormats([]);", RETURNED, &[], &[]),
-        ("c.setTemplateFormats([]);", "", &[], &[]),
-        ("c.setTemplateFormats([].concat([]));", "", &[], &[]),
-        ("c.setTemplateFormats(false);", RETURNED, LIST, &[]),
+    // The calls, the returned list, and the pages 11ty 3, 2 and 1 build.
+    type Pages = &'static [&'static str];
+    let cases: &[(&str, &str, [Pages; 3])] = &[
+        ("c.setTemplateFormats([]);", RETURNED, [&[], &[], &[]]),
+        ("c.setTemplateFormats([]);", "", [&[], &[], &[]]),
+        ("c.setTemplateFormats([].concat([]));", "", [&[], &[], &[]]),
+        // 1.x builds its defaults, not the returned list.
+        ("c.setTemplateFormats(null);", RETURNED, [LIST, LIST, ALL]),
+        ("c.setTemplateFormats(false);", RETURNED, [LIST, &[], ALL]),
+        ("c.setTemplateFormats(0);", RETURNED, [LIST, &[], ALL]),
+        (
+            "c.setTemplateFormats(undefined);",
+            RETURNED,
+            [LIST, LIST, LIST],
+        ),
+        (r#"c.setTemplateFormats("");"#, RETURNED, [LIST, &[], &[]]),
         (
             r#"c.setTemplateFormats(["html"]); c.setTemplateFormats(null);"#,
             RETURNED,
-            LIST,
-            LIST,
+            [LIST, LIST, ALL],
         ),
         (
             r#"c.setTemplateFormats(["html"]); c.setTemplateFormats();"#,
             RETURNED,
-            LIST,
-            LIST,
+            [LIST, LIST, LIST],
         ),
-        ("c.setTemplateFormats(null);", "", ALL, ALL),
+        ("c.setTemplateFormats(null);", "", [ALL, ALL, ALL]),
         (
             r#"c.setTemplateFormats(["html"]); c.addPlugin((p) => p.setTemplateFormats(null));"#,
             RETURNED,
-            &["c"],
-            LIST,
+            [&["c"], LIST, ALL],
         ),
-        ("", "templateFormats: [], ", &[], &[]),
+        ("", "templateFormats: [], ", [&[], &[], &[]]),
     ];
-    let check = |version: &str, init: bool| {
-        for (calls, returned, three, two) in cases {
-            let built = if version == "2.0.1" { two } else { three };
+    let check = |column: usize, version: &str, init: bool| {
+        for (calls, returned, built) in cases {
+            let built = built[column];
             // The filter keeps the config on Node after `init`.
             let config = format!(
                 "module.exports = function (c) {{\n  c.addFilter(\"sh\", (s) => s + process.cwd());\n  {calls}\n  return {{ {returned}dir: {{ input: \"src\" }} }};\n}};\n"
@@ -19900,14 +19907,14 @@ fn an_empty_template_formats_list_builds_no_pages() {
                 .copied()
                 .filter(|p| t.path().join(format!("_site/{p}/index.html")).exists())
                 .collect();
-            assert_eq!(&pages, built, "{case}: {}", text(&o));
+            assert_eq!(pages, built, "{case}: {}", text(&o));
         }
     };
     std::thread::scope(|s| {
-        for version in ["3.1.8", "2.0.1"] {
+        for (column, version) in ["3.1.8", "2.0.1", "1.0.2"].into_iter().enumerate() {
             for init in [false, true] {
                 let check = &check;
-                s.spawn(move || check(version, init));
+                s.spawn(move || check(column, version, init));
             }
         }
     });
