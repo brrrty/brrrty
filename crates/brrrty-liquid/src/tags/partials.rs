@@ -45,7 +45,7 @@ fn empty_data() -> &'static Value {
 }
 
 /// The file name, as written: a quoted name, a quoted name with Liquid in
-/// it, or the string an unquoted name holds.
+/// it, or the string an unquoted name holds. `tag` is the tag that names it.
 pub(super) fn file_name(r: &mut Renderer<'_>, file: &FilePath, tag: &str) -> R<String> {
     let value = match file {
         FilePath::Name(name) => return non_empty(name.clone()),
@@ -97,7 +97,8 @@ fn with_extension(name: &str) -> String {
 }
 
 /// Loads and parses a partial. Returns the path the loader found and the
-/// parsed template, which is kept for the next use.
+/// parsed template, which is kept for the next use. For `include`, `render`
+/// and `layout`.
 pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
     let file = with_extension(name);
     let (path, source) = match r.loader.load_from(&file, &r.template) {
@@ -141,7 +142,7 @@ pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc
     Ok((path, t))
 }
 
-/// Renders a loaded partial into `out` in the current context.
+/// Renders a loaded partial or layout into `out` in the current context.
 pub(super) fn run(
     r: &mut Renderer<'_>,
     name: &str,

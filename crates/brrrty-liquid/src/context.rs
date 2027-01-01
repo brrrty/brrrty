@@ -263,13 +263,13 @@ pub(crate) struct Context<'a> {
     pub env: IndexMap<String, crate::Counter>,
     /// `cycle` positions by fingerprint.
     pub cycles: HashMap<String, usize>,
-    /// `offset: continue` positions by `continue-variable-collection`.
     /// LiquidJS's `blocks` register: what `layout` and `block` keep.
     pub blocks: HashMap<String, std::rc::Rc<crate::tags::layout::Stored>>,
     /// Its `blockMode` register: whether a `block` is stored or printed.
     pub store_blocks: bool,
     /// Its `blockStack` register: the block bodies being rendered.
     pub open_blocks: Vec<crate::tags::layout::Body>,
+    /// `offset: continue` positions by `continue-variable-collection`.
     pub continues: HashMap<String, Value>,
     /// Where `data` and `env` are LiquidJS's `environments`, the keys `data` lacks. `None` in a
     /// `{% render %}` partial, whose parameters Brrrty keeps with its `assign`s, and in an
