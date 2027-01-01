@@ -1,0 +1,294 @@
+//! What a proven filter gave is kept in the user's cache folder, so the next build doesn't call it
+//! again for the same arguments (#1766).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// How many different texts the page gives the filter.
+const TEXTS: usize = 400;
+
+fn has_node() -> bool {
+    let has = Command::new("node")
+        .args([
+            "-p",
+            "typeof require('node:module').registerHooks === 'function'",
+        ])
+        .output()
+        .is_ok_and(|o| o.stdout.starts_with(b"true"));
+    if !has {
+        assert!(std::env::var_os("CI").is_none(), "CI needs Node 22.15");
+        eprintln!("skipped: no Node with module hooks on PATH");
+    }
+    has
+}
+
+struct Site {
+    dir: tempfile::TempDir,
+    cache: tempfile::TempDir,
+}
+
+impl Site {
+    /// A site with the filter `mark`, which `config` defines, called once for each text.
+    fn new(config: &str) -> Site {
+        let site = Site {
+            dir: tempfile::tempdir().unwrap(),
+            cache: tempfile::tempdir().unwrap(),
+        };
+        site.config(config);
+        site.write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
+        site.write(
+            "index.njk",
+            &format!(
+                "{{% for i in range(0, {TEXTS}) %}}{{{{ ('a&' + i) | mark | safe }}}}\n{{% endfor %}}"
+            ),
+        );
+        site
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        fs::write(self.dir.path().join(rel), text).unwrap();
+    }
+
+    fn config(&self, before: &str) {
+        self.write(
+            "eleventy.config.js",
+            &format!("{before}\nmodule.exports = (c) => {{ c.addFilter('mark', mark); }};\n"),
+        );
+    }
+
+    fn build(&self) -> (usize, Vec<String>) {
+        self.build_with(&[])
+    }
+
+    /// How many calls went to Node, and the lines of the page.
+    fn build_with(&self, env: &[(&str, &str)]) -> (usize, Vec<String>) {
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(self.dir.path())
+            .arg("build")
+            .env("XDG_CACHE_HOME", self.cache.path())
+            .env("BRRRTY_JS_TRACE", "1")
+            .env("BRRRTY_JS_PROOF_MS", "0")
+            .env_remove("BRRRTY_NODE")
+            .envs(env.iter().copied())
+            .output()
+            .expect("run brrrty");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{err}");
+        let (_, end) = err
+            .split_once("the pages' calls ended")
+            .unwrap_or_else(|| panic!("{err}"));
+        let calls = end
+            .lines()
+            .find_map(|l| l.strip_prefix("note:   call: ")?.split(' ').next())
+            .map_or(0, |n| n.parse().unwrap());
+        let page = fs::read_to_string(self.dir.path().join("_site/index.html")).unwrap();
+        (calls, page.lines().map(str::to_string).collect())
+    }
+
+    fn kept(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.cache.path().join("brrrty/kept-calls"))
+            .map(|d| d.map(|f| f.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Build with `before` twice, which keeps what its filter gives, then with `after`: that page has to
+/// be the one a build without a cache writes.
+fn changes(before: &str, after: &str) {
+    let site = Site::new(before);
+    let (first, _) = site.build();
+    assert!(first >= TEXTS, "{first}");
+    let (again, was) = site.build();
+    assert!(again < 20, "kept nothing of {before}: {again}");
+    site.config(after);
+    let (_, now) = site.build();
+    let (_, fresh) = Site::new(after).build();
+    assert_eq!(now, fresh, "{after}");
+    assert_ne!(now, was, "{after}");
+}
+
+#[test]
+fn a_later_build_makes_no_call_an_earlier_one_made() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s.replace(/&/g, '&amp;');");
+    let (first, page) = site.build();
+    assert!(first >= TEXTS, "{first}");
+    assert_eq!(page[7], "a&amp;7");
+    let (second, again) = site.build();
+    assert!(second < 20, "{second} calls");
+    assert_eq!(again, page);
+
+    // Only what is new is asked for.
+    site.write(
+        "other.njk",
+        "---\npermalink: other.txt\n---\n{{ 'b&' | mark | safe }}",
+    );
+    let (third, _) = site.build();
+    assert!(third > second && third < second + 20, "{third} calls");
+    let other = || fs::read_to_string(site.dir.path().join("_site/other.txt")).unwrap();
+    assert_eq!(other(), "b&amp;");
+    let (fourth, _) = site.build();
+    assert_eq!((fourth, other().as_str()), (second, "b&amp;"));
+}
+
+#[test]
+fn every_kind_of_answer_comes_back_as_it_was() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new(
+        "const mark = (s) => { const n = Number(s.slice(2)); return n % 5 === 0 ? n / 2 : n % 5 === 1 ? n > 9 : n % 5 === 2 ? null : n % 5 === 3 ? s : ''; };",
+    );
+    site.write(
+        "index.njk",
+        &format!("{{% for i in range(0, {TEXTS}) %}}{{% set v = ('a&' + i) | mark %}}{{{{ v }}}} {{{{ v === null }}}} {{{{ v === '' }}}} {{{{ v === true }}}}\n{{% endfor %}}"),
+    );
+    let (_, page) = site.build();
+    let (second, again) = site.build();
+    assert!(second < 20, "{second} calls");
+    assert_eq!(again, page);
+}
+
+#[test]
+fn a_filter_that_changed_is_called_again() {
+    if !has_node() {
+        return;
+    }
+    changes(
+        "const mark = (s) => s + '!';",
+        "const mark = (s) => s + '?';",
+    );
+}
+
+#[test]
+fn what_a_filter_reads_from_around_it_counts() {
+    if !has_node() {
+        return;
+    }
+    for (before, after) in [
+        // A constant, by its value and its kind.
+        (
+            "const end = '1';\nconst mark = (s) => s + end;",
+            "const end = '2';\nconst mark = (s) => s + end;",
+        ),
+        (
+            "const one = 1;\nconst mark = (s) => s + (one + one);",
+            "const one = '1';\nconst mark = (s) => s + (one + one);",
+        ),
+        // A helper, and what that one reads.
+        (
+            "const end = () => '1';\nconst mark = (s) => s + end();",
+            "const end = () => '2';\nconst mark = (s) => s + end();",
+        ),
+        (
+            "const last = '1';\nconst end = () => last;\nconst mark = (s) => s + end();",
+            "const last = '2';\nconst end = () => last;\nconst mark = (s) => s + end();",
+        ),
+        // A table and a regex.
+        (
+            "const ends = { a: '1' };\nconst mark = (s) => s + ends.a;",
+            "const ends = { a: '2' };\nconst mark = (s) => s + ends.a;",
+        ),
+        (
+            "const has = /7$/;\nconst mark = (s) => s + (has.test(s) ? '!' : '');",
+            "const has = /8$/;\nconst mark = (s) => s + (has.test(s) ? '!' : '');",
+        ),
+    ] {
+        changes(before, after);
+    }
+}
+
+/// The filter's text is the same, and so is all that the proof looks at around it.
+#[test]
+fn a_built_in_by_a_name_of_the_sites_own_counts() {
+    if !has_node() {
+        return;
+    }
+    let filter = "const mark = (s) => s + String(1);";
+    let site = Site::new(&format!("const String = (n) => 'x' + n;\n{filter}"));
+    site.build();
+    site.build();
+    site.config(&format!("const String = (n) => 'y' + n;\n{filter}"));
+    assert_eq!(site.build().1[7], "a&7y1");
+    site.config(filter);
+    assert_eq!(site.build().1[7], "a&71");
+}
+
+#[test]
+fn a_member_the_site_adds_to_every_object_counts() {
+    if !has_node() {
+        return;
+    }
+    let filter = "const ends = { a: 1 };\nconst mark = (s) => s + ends[s];";
+    let site = Site::new(filter);
+    site.build();
+    site.build();
+    site.config(&format!("Object.prototype['a&7'] = 'mine';\n{filter}"));
+    assert_eq!(site.build().1[7], "a&7mine");
+}
+
+#[test]
+fn the_time_zone_counts() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => new Date(Number(s.slice(2)) * 36e5).getHours();");
+    let (_, utc) = site.build_with(&[("TZ", "UTC")]);
+    let (second, again) = site.build_with(&[("TZ", "UTC")]);
+    assert!(second < 20, "{second} calls");
+    assert_eq!((again[0].as_str(), &again), ("0", &utc));
+    let (_, tokyo) = site.build_with(&[("TZ", "Asia/Tokyo")]);
+    assert_eq!(tokyo[0], "9");
+}
+
+#[test]
+fn a_damaged_file_is_not_used() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s.replace(/&/g, '&amp;');");
+    let (_, page) = site.build();
+    let files = site.kept();
+    assert_eq!(files.len(), 1);
+    let whole = fs::read(&files[0]).unwrap();
+    let mut changed = whole.clone();
+    let middle = changed.len() / 2;
+    changed[middle] ^= 1;
+    for bytes in [
+        &changed[..],
+        &whole[..whole.len() - 1],
+        &vec![0; whole.len()],
+        &[],
+    ] {
+        fs::write(&files[0], bytes).unwrap();
+        let (calls, again) = site.build();
+        assert!(calls >= TEXTS, "{calls}");
+        assert_eq!(again, page);
+    }
+}
+
+#[test]
+fn a_few_calls_are_not_kept() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s + '!';");
+    site.write("index.njk", "{{ 'a' | mark }}\n");
+    site.build();
+    assert_eq!(site.kept(), Vec::<PathBuf>::new());
+}
+
+/// The cache is in the project only where `XDG_CACHE_HOME` says so.
+#[test]
+fn nothing_is_kept_in_the_project() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s + '!';");
+    let inside: &Path = &site.dir.path().join("cache");
+    site.build_with(&[("XDG_CACHE_HOME", inside.to_str().unwrap())]);
+    assert!(!inside.join("brrrty/kept-calls").exists());
+}
