@@ -1489,6 +1489,73 @@ fn a_virtual_template_of_a_javascript_alias_is_written_as_it_is() {
     }
 }
 
+/// A `templateEngineOverride` on a virtual template of a `11ty.js` alias renders its permalink
+/// too, wherever both come from, and `page.templateSyntax` is the extension's name when the
+/// override names no engine (11ty 3.1.8, brrrty/corpus `probes/1768b-*` and `probes/1725b-*`).
+#[test]
+fn an_overridden_virtual_alias_template_renders_its_permalink() {
+    if !has_node() {
+        return;
+    }
+    let config = r##"module.exports = function (c) {
+  c.addTemplateFormats("x");
+  c.addExtension("x", { key: "11ty.js" });
+  const overrides = { njk: "njk", liquid: "liquid", md: "md", njkmd: "njk,md", liquidmd: "liquid,md",
+    html: "html", js: "11ty.js", jsmd: "11ty.js,md", no: false, nul: null, empty: "" };
+  for (const [name, templateEngineOverride] of Object.entries(overrides)) {
+    c.addTemplate(name + ".x", "plain", { title: "D", templateEngineOverride, layout: "s.njk", permalink: "/" + name + "/{{ title }}.html" });
+  }
+  c.addTemplate("d/op.x", "plain", { title: "D" });
+  c.addTemplate("pg.x", "plain", { templateEngineOverride: "njk", list: [1, 2], pagination: { data: "list", size: 1, alias: "i" }, permalink: "/pg/{{ i }}.html" });
+  c.addTemplate("comment.x", "plain", { templateEngineOverride: "njk", permalink: "/comment/{# c #}x.html" });
+  c.addTemplate("none.x", "plain", { templateEngineOverride: "11ty.js", permalink: "" });
+  c.addTemplate("fn.x", "plain", { templateEngineOverride: "njk", permalink: () => "/fn/{{ title }}.html" });
+  return { templateFormats: ["md", "njk"], dir: { input: "src" } };
+};
+"##;
+    let t = site(&[
+        ("eleventy.config.js", config),
+        ("src/a.md", "md\n"),
+        (
+            "src/d/d.json",
+            r#"{"permalink":"/dir/{{ title }}.html","templateEngineOverride":"njk"}"#,
+        ),
+        (
+            "src/_includes/s.njk",
+            "{{ page.templateSyntax }}|{{ content | safe }}",
+        ),
+    ]);
+    let o = build(t.path());
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    let wrong: Vec<String> = [
+        ("njk/D.html", "njk|plain"),
+        ("liquid/D.html", "liquid|plain"),
+        ("md/D.html", "md|<p>plain</p>\n"),
+        ("njkmd/D.html", "njk,md|<p>plain</p>\n"),
+        ("liquidmd/D.html", "liquid,md|<p>plain</p>\n"),
+        ("html/{{ title }}.html", "|plain"),
+        ("js/{{ title }}.html", "11ty.js|plain"),
+        ("jsmd/D.html", "11ty.js,md|<p>plain</p>\n"),
+        ("no/{{ title }}.html", "x|plain"),
+        ("nul/{{ title }}.html", "x|plain"),
+        ("empty/{{ title }}.html", "x|plain"),
+        ("dir/D.html", "plain"),
+        ("comment/x.html", "plain"),
+        ("none/index.html", "plain"),
+        ("pg/1.html", "plain"),
+        ("pg/2.html", "plain"),
+        ("fn/{{ title }}.html", "plain"),
+    ]
+    .into_iter()
+    .filter_map(|(path, expected)| {
+        let got = fs::read_to_string(out.join(path)).ok();
+        (got.as_deref() != Some(expected)).then(|| format!("{path}: {got:?}, not {expected:?}"))
+    })
+    .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// With a `templateEngineOverride`, the first string 11ty renders decides the engine of the
 /// rest, so a computed string is refused, as on a file.
 #[test]
