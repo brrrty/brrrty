@@ -16515,6 +16515,46 @@ fn the_i18n_collection_item_filters_are_locale_aware_in_javascript() {
     }
 }
 
+/// A `getCollectionItem` filter that is locale aware asks Brrrty for the page's
+/// translations: called from a timer the render didn't wait for, the build ends
+/// naming it, as for other filters, and not with a `TypeError` from the worker.
+#[test]
+fn the_i18n_collection_item_filters_called_after_the_render_are_named() {
+    if !has_node() {
+        return;
+    }
+    for name in [
+        "getCollectionItem",
+        "getPreviousCollectionItem",
+        "getNextCollectionItem",
+    ] {
+        let late = format!(
+            "exports.render = function (d) {{ setTimeout(() => {{ this.{name}(d.collections.all); }}, 5); return \"x\"; }};\n"
+        );
+        // Pages that wait keep the build running until the timer fires.
+        let wait = "exports.render = async function () { await new Promise((r) => setTimeout(r, 20)); return \"w\"; };\n";
+        let t = plugin_filters_site(
+            r#"  c.addPlugin(I18nPlugin, { defaultLanguage: "en" });
+  c.addGlobalData("eleventyComputed.page.lang", () => (data) => data.page.url.split("/")[1]);"#,
+            &[
+                ("src/en/late.11ty.js", &late),
+                ("src/en/wait1.11ty.js", wait),
+                ("src/en/wait2.11ty.js", wait),
+            ],
+        );
+        let o = run(t.path(), "build", &[]);
+        let out = text(&o);
+        assert_eq!(o.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains(&format!(
+                "`this.{name}` is called in src/en/late.11ty.js after its render ended"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("TypeError"), "{out}");
+    }
+}
+
 /// Called on nothing, a filter that reads `this.page` throws in 11ty (same probe): the page is
 /// refused by the filter's name. One that never reaches `this` runs.
 #[test]
