@@ -4829,13 +4829,18 @@ fn build_once(
     } else {
         &["beforeSurvey"]
     };
-    if let Some((e, started)) = events
-        && let Err(why) = (e.run)(before, None, Some(started))
-    {
-        report
-            .problems
-            .push(Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."));
-        return finish(report, strict, start);
+    // The events with handlers that a survey didn't run, for doctor to name.
+    let mut unrun_handlers = None;
+    if let Some((e, started)) = events {
+        match (e.run)(before, None, Some(started)) {
+            Ok(unrun) => unrun_handlers = unrun.filter(|_| !writes),
+            Err(why) => {
+                report.problems.push(
+                    Problem::error(codes::CONFIG_ERROR, why).with_help("Nothing was written."),
+                );
+                return finish(report, strict, start);
+            }
+        }
     }
     let events = events.filter(|_| writes).map(|(e, _)| e);
 
@@ -8619,7 +8624,11 @@ fn build_once(
         }
         crate::scan::Scanner::new(&langs, template_engines, &root, &js_keys, &fm_delimiters)
             .add_findings(&mut templates);
-        report.survey = Some(crate::survey::Survey { templates, js_keys });
+        report.survey = Some(crate::survey::Survey {
+            templates,
+            js_keys,
+            unrun_handlers,
+        });
     }
     report
 }
