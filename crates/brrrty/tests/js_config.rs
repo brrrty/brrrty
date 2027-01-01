@@ -19273,3 +19273,78 @@ exports.before = () => { languages.yaml ??= {}; };"#,
     assert!(!o.status.success(), "{}", text(&o));
     assert!(text(&o).contains("uses Prism's YAML"), "{}", text(&o));
 }
+
+/// 11ty hands a template the object `addGlobalData` gave. A class instance or a Set can't cross
+/// to Brrrty, so a page that reads one is refused by name, not written with empty text (#1578).
+#[test]
+fn global_data_that_cannot_cross_is_refused_by_the_pages_that_read_it() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  class Store { constructor() { this.u = 1; } }
+  c.addGlobalData("store", () => new Store());
+  c.addGlobalData("bag", new Set([1]));
+  c.addGlobalData("nest.deep", () => ({ plain: "p", held: new Store() }));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.njk", "[{{ store.u }}|{{ store }}]"),
+        ("src/b.liquid", "[{{ store.u }}]"),
+        ("src/c.njk", "[{{ bag.size }}]"),
+        (
+            "src/d.11ty.js",
+            "module.exports = class { render(data) { return `[${data.store.u}]`; } };",
+        ),
+        ("src/e.njk", "[{{ nest.deep.held.u }}]"),
+        ("src/ok.njk", "[{{ nest.deep.plain }}]"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    let out = t.path().join("_site");
+    for page in ["a", "b", "c", "d", "e"] {
+        assert!(
+            !out.join(page).join("index.html").exists(),
+            "{page} was written\n{said}"
+        );
+    }
+    for name in ["store", "bag", "nest.deep.held"] {
+        assert!(said.contains(&format!("{name} (from ")), "{name}\n{said}");
+    }
+    assert_eq!(
+        fs::read_to_string(out.join("ok/index.html")).unwrap(),
+        "[p]",
+        "{said}"
+    );
+}
+
+/// A key that changes how pages are built can't be left to the pages that read it.
+#[test]
+fn global_data_that_cannot_cross_under_a_build_key_refuses_every_page() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = function (c) {
+  c.addGlobalData("tags", () => new Set(["x"]));
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        ("src/a.njk", "plain"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(said.contains("`tags`"), "{said}");
+    assert!(!t.path().join("_site/a/index.html").exists(), "{said}");
+}
