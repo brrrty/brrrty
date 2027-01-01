@@ -838,3 +838,24 @@ fn a_filter_that_replaces_safestring_stops_a_build_that_remembers_one() {
     assert!(!o.status.success(), "{out}");
     assert!(out.contains("replaces Nunjucks's `SafeString`"), "{out}");
 }
+
+/// A call the order check makes again waits its turn where a page's call before it still runs, and is
+/// then made the ordinary way. It has to say the same as the first one did, also of a filter whose
+/// text has the word `this`, if only in a comment.
+#[test]
+fn a_proven_filter_says_the_same_whichever_way_it_is_called() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"eleventyConfig.addFilter("plain", (s) => (s || "")
+    .replaceAll("&", "+") // There may be a better way to do this.
+    .replaceAll("<", "("));
+  eleventyConfig.addAsyncFilter("slow", async (s) => { await new Promise((r) => setTimeout(r, 2)); return s + "!"; });"#;
+    let body = "{{ \"x{i}\" | slow }} {{ \"a<{i}\" | safe | plain }}";
+    let t = escapes(more, &many_pages(100, body));
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let page = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    assert_eq!(page.trim(), "x7! a(7");
+}
