@@ -352,6 +352,94 @@ fn dynamic_beyond_env_prefix(step: &str) -> bool {
     w[i..].iter().any(|x| dynamic(x))
 }
 
+/// The `npm_config_*` variables npm itself sets for a script.
+const NPM_SETS: [&str; 11] = [
+    "cache",
+    "global_prefix",
+    "globalconfig",
+    "init_module",
+    "local_prefix",
+    "node_gyp",
+    "noproxy",
+    "npm_version",
+    "prefix",
+    "user_agent",
+    "userconfig",
+];
+
+/// `step` without the unquoted `$npm_config_*` words that expand to nothing: npm sets
+/// one only for an option it was given, so where nothing in the repository gives it,
+/// the shell drops the word.
+fn without_unset_npm_config(step: &str, root: &Path) -> String {
+    if !step.contains("npm_config_") {
+        return step.to_string();
+    }
+    let unset = |word: &str| {
+        // [`steps`] trims a step's last `}`.
+        word.strip_prefix("${")
+            .map(|w| w.strip_suffix('}').unwrap_or(w))
+            .or_else(|| word.strip_prefix('$'))
+            .and_then(|w| w.strip_prefix("npm_config_"))
+            .is_some_and(|name| {
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !NPM_SETS.contains(&name)
+                    && !may_set_npm_config(root, name)
+            })
+    };
+    let words: Vec<&str> = step.split_whitespace().collect();
+    let kept: Vec<&str> = words.iter().copied().filter(|w| !unset(w)).collect();
+    if kept.len() == words.len() {
+        step.to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+/// Whether a file of the repository may give npm the option `name`: its scripts, CI
+/// and host configs, `.npmrc` or `.env` files. It names the variable other than to
+/// read it, passes `--name` to npm or yarn, or has the key in `.npmrc`.
+fn may_set_npm_config(root: &Path, name: &str) -> bool {
+    // npm reads `--path-prefix` as `npm_config_path_prefix`.
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    let variable = format!("npm_config_{name}");
+    let flag = format!("__{name}");
+    let ends = |rest: &str| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let has = |text: &str, what: &str| {
+        text.match_indices(what)
+            .any(|(at, _)| ends(&text[at + what.len()..]))
+    };
+    ["", ".github/workflows", "scripts", "bin", "ci"]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(root.join(dir)).ok())
+        .flat_map(|entries| entries.flatten())
+        .any(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let read = matches!(file.as_str(), "package.json" | "vercel.json" | ".npmrc")
+                || matches!(file.as_str(), "Makefile" | "Dockerfile")
+                || file.starts_with(".env")
+                || [".sh", ".yml", ".yaml", ".toml"]
+                    .iter()
+                    .any(|e| file.ends_with(e));
+            let Some(text) = read.then(|| read_text(&entry.path())).flatten() else {
+                return false;
+            };
+            let text = text.to_ascii_lowercase();
+            let named = text.match_indices(&variable).any(|(at, _)| {
+                let before = &text[..at];
+                !before.ends_with('$')
+                    && !before.ends_with("${")
+                    && ends(&text[at + variable.len()..])
+            });
+            named
+                || text.lines().any(|line| {
+                    let line = line.replace('-', "_");
+                    (file == ".npmrc" && line.split('=').next().unwrap_or_default().trim() == name)
+                        || ((line.contains("npm ") || line.contains("yarn ")) && has(&line, &flag))
+                })
+        })
+}
+
 /// The variables an 11ty step sets to a command's output (`BUILD_DATE=$(date)`) that
 /// the site's config reads. The script's flags are still readable; Brrrty's build
 /// needs the same variables.
@@ -1631,6 +1719,11 @@ fn find_mode(pkg: &serde_json::Value, root: &Path, legacy: bool) -> Option<Cli> 
         let mut local_computed: Vec<String> = Vec::new();
         let mut local_js: Vec<(String, String, String, String, String)> = Vec::new();
         for (at, step) in steps(cmd).into_iter().enumerate() {
+            let step = if legacy {
+                step
+            } else {
+                without_unset_npm_config(&step, root)
+            };
             match classify(&step, scripts) {
                 // Command substitution or a variable in 11ty's own step: its flags can't
                 // be read.
