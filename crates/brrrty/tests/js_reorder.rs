@@ -2236,3 +2236,34 @@ fn a_length_a_call_changed_before_its_refused_read_of_collections_is_refused() {
         assert!(!out.contains("may have changed"), "{change}: {out}");
     }
 }
+
+/// A collection function that filters and sorts what it asks for gives a new list, which the
+/// config can't hold, so a page that reverses it is followed as in 11ty (brrrty#1679: a WebC
+/// page's `webc:for="p of $data.collections.posts.reverse()"`). Checked with 11ty 3.1.8.
+#[test]
+fn a_reorder_of_a_collection_that_is_filtered_and_sorted_is_followed() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"c.addCollection("posts", (api) => {
+    const posts = api
+      .getFilteredByTag("post")
+      .filter((p) => !p.data.draft)
+      .sort((a, b) => a.data.rank - b.data.rank);
+    return posts;
+  });
+  c.addTemplateFormats("rev");
+  c.addExtension("rev", {
+    outputFileExtension: "html",
+    compile: () => (data) => data.collections.posts.reverse().map((p) => p.data.title).join(),
+  });"#;
+    let (page, out) = built(
+        config,
+        &[
+            ("a.rev", "x"),
+            ("z.njk", "{{ collections.posts | titles }}"),
+        ],
+    );
+    assert_eq!(page("a").as_deref(), Some("two,one,three"), "{out}");
+    assert_eq!(page("z").as_deref(), Some("two,one,three"), "{out}");
+}
