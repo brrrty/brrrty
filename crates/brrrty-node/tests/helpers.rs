@@ -193,6 +193,70 @@ const CASES: &[(&str, bool)] = &[
     ),
     ("const T = ['a']; out((u) => T[u]);", false),
     ("const T = ['a']; out((u) => T[u - 1 + 'x']);", false),
+    // a regex that only tests, and keeps no place between two tests
+    ("const R = /^a+$/i; out((u) => R.test(u));", true),
+    (
+        "const R = /^a+$/; function d(u) { return R.test(u) ? 1 : 2; } out((u) => d(u));",
+        true,
+    ),
+    (
+        "const R = /a/; const other = (v) => R.test(v); out((u) => R.test(u));",
+        true,
+    ),
+    ("const R = /a/g; out((u) => R.test(u));", false),
+    ("const R = /a/y; out((u) => R.test(u));", false),
+    ("let R = /a/; out((u) => R.test(u));", false),
+    ("const R = new RegExp('a'); out((u) => R.test(u));", false),
+    ("const R = /a/; out((u) => R.lastIndex);", false),
+    ("const R = /a/; out((u) => R);", false),
+    (
+        "const R = /a/; const g = () => R.compile('b'); out((u) => R.test(u));",
+        false,
+    ),
+    (
+        "const R = /a/; R.test = () => Math.random(); out((u) => R.test(u));",
+        false,
+    ),
+    (
+        "const R = /a/; const g = { R }; out((u) => R.test(u));",
+        false,
+    ),
+    (
+        "const R = /a/; globalThis.kept = R; out((u) => R.test(u));",
+        false,
+    ),
+    // Nunjucks's `SafeString`, made anew in each call
+    (
+        "const { SafeString } = nj.runtime; out((u) => new SafeString(u));",
+        true,
+    ),
+    (
+        "const { runtime: r } = nj; out((u) => { if (!u) return new r.SafeString(''); return new r.SafeString(String(u)); });",
+        true,
+    ),
+    (
+        "const n = nj; out((u) => new n.runtime.SafeString(u));",
+        true,
+    ),
+    (
+        "let { SafeString } = nj.runtime; out((u) => new SafeString(u));",
+        false,
+    ),
+    ("const r = nj.runtime; out((u) => new r.Other(u));", false),
+    ("const r = nj.runtime; out((u) => r.SafeString(u));", false),
+    ("const r = nj.runtime; out((u) => r.SafeString);", false),
+    (
+        "const r = nj.runtime; out((u) => [new r.SafeString(u), r]);",
+        false,
+    ),
+    (
+        "const r = { get SafeString() { return nj.runtime.SafeString; } }; out((u) => new r.SafeString(u));",
+        false,
+    ),
+    (
+        "class SafeString { constructor(s) { SafeString.n = s; } } const S = SafeString; out((u) => new S(u));",
+        false,
+    ),
 ];
 
 /// The same, only as an ES module.
@@ -225,7 +289,7 @@ fn a_function_is_pure_with_its_helpers_and_tables_only_when_nothing_changes_them
     };
     let dir = tempfile::tempdir().unwrap();
     let mut script = format!(
-        "{START}{}\n{}\nouterHelpers = (fn, names) => helpersAround(fn, names);\nimport {{ createRequire }} from \"node:module\";\nconst require = createRequire(import.meta.url);\nlet given;\nglobalThis.out = (f) => {{ given = f; }};\nconst got = [];\n",
+        "{START}{}\n{}\nouterHelpers = (fn, names) => helpersAround(fn, names);\nimport {{ createRequire }} from \"node:module\";\nconst require = createRequire(import.meta.url);\nlet given;\nglobalThis.out = (f) => {{ given = f; }};\nglobalThis.nj = {{ runtime: {{ SafeString: function (v) {{ this.val = v; }}, Other: class {{}} }} }};\nnunjucksSafeString = () => globalThis.nj.runtime.SafeString;\nconst got = [];\n",
         include_str!("../src/worker/pure.mjs"),
         include_str!("../src/worker/outer.mjs")
     );

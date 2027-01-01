@@ -681,3 +681,119 @@ fn a_filter_called_a_few_times_is_not_proven_without_the_order_check() {
     let times = out.matches("note: the debugger was turned on").count();
     assert_eq!(times, 0, "{out}");
 }
+
+/// Nunjucks's own `SafeString`, as `nunjucks/src/runtime.js` defines it.
+const NUNJUCKS: &str = r#"function SafeString(val) {
+  if (typeof val !== "string") return val;
+  this.val = val;
+  this.length = val.length;
+}
+SafeString.prototype = Object.create(String.prototype, { length: { value: 0, writable: true, configurable: true } });
+SafeString.prototype.valueOf = function () { return this.val; };
+SafeString.prototype.toString = function () { return this.val; };
+module.exports = { runtime: { SafeString } };
+"#;
+
+/// An escape filter for feeds, and a date filter that looks at its argument with a regex from around
+/// it, as sites write them (#1766). `more` is code of the config.
+fn escapes(more: &str, pages: &[(String, String)]) -> tempfile::TempDir {
+    let config = format!(
+        r#"const {{ runtime }} = require("nunjucks");
+const DAY = /^\d{{4}}-\d{{2}}-\d{{2}}$/;
+module.exports = function (eleventyConfig) {{
+  eleventyConfig.addFilter("esc", (s) => {{
+    if (!s) return new runtime.SafeString("");
+    return new runtime.SafeString(String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"));
+  }});
+  eleventyConfig.addFilter("day", (d) => (DAY.test(d) ? new Date(`${{d}}T12:00:00Z`) : new Date(d)).toISOString());
+  {more}
+  return {{ dir: {{ input: "src" }} }};
+}};
+"#
+    );
+    let mut files = vec![
+        ("package.json".to_string(), "{}".to_string()),
+        (
+            "node_modules/nunjucks/index.js".to_string(),
+            NUNJUCKS.to_string(),
+        ),
+    ];
+    files.extend_from_slice(pages);
+    site(&config, &files)
+}
+
+/// A filter that gives a `SafeString` is remembered as one: a Nunjucks page doesn't escape it again,
+/// and a Liquid page, which has the same filter, gets its text.
+#[test]
+fn a_filter_that_gives_a_safestring_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let body = "{{ \"a<b&c\" | esc }} {{ \"<\" }} {{ \"2024-05-06\" | day }} {{ \"\" | esc }}p{i}";
+    let mut pages = many_pages(120, body);
+    for (i, (name, _)) in pages.iter_mut().enumerate() {
+        if i % 2 == 1 {
+            *name = name.replace(".njk", ".liquid");
+        }
+    }
+    let t = escapes("", &pages);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for i in 0..120 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        let lt = if i % 2 == 1 { "<" } else { "&lt;" };
+        let want = format!("a&lt;b&amp;c {lt} 2024-05-06T12:00:00.000Z p{i}");
+        assert_eq!(page.trim(), want, "p{i}");
+    }
+    for f in [0, 1] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 60, "{calls} calls of #{f}\n{out}");
+    }
+}
+
+/// Without the order check, as after an edit, such calls are answered at once, in a chain or not.
+#[test]
+fn a_filter_that_gives_a_safestring_is_proven_without_the_order_check() {
+    if !has_node() {
+        return;
+    }
+    let body = "{% for n in range(0, 40) %}{{ [\"{i}<\", n] | join | esc }};{% endfor %}";
+    let t = escapes("", &many_pages(300, body));
+    let o = command(t.path())
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    let at_once: u32 = out
+        .lines()
+        .find_map(|l| {
+            let l = l.strip_suffix(" calls of proven functions were answered at once")?;
+            l.strip_prefix("note: ")?.parse().ok()
+        })
+        .unwrap_or(0);
+    assert!(at_once >= 8000, "{at_once} of 12000 calls\n{out}");
+    let html = fs::read_to_string(t.path().join("_site/p7/index.html")).unwrap();
+    let all: String = (0..40).map(|n| format!("7&lt;{n};")).collect();
+    assert_eq!(html, all);
+}
+
+/// The class is Nunjucks's for good only while nothing puts another in its place.
+#[test]
+fn a_filter_that_replaces_safestring_stops_a_build_that_remembers_one() {
+    if !has_node() {
+        return;
+    }
+    let more = "eleventyConfig.addFilter(\"swap\", (s) => { runtime.SafeString = class extends runtime.SafeString {}; return s; });";
+    let mut pages = many_pages(
+        40,
+        "{% for n in range(0, 20) %}{{ \"a<b\" | esc }}{% endfor %}",
+    );
+    pages.push(("src/z.njk".to_string(), "{{ \"x\" | swap }}".to_string()));
+    let t = escapes(more, &pages);
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(out.contains("replaces Nunjucks's `SafeString`"), "{out}");
+}
