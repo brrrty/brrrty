@@ -116,7 +116,7 @@ const AFTER_MERGE = {
   // entry for a format 11ty has already does replace its engine.
   addExtension: ([extensions], late) => {
     if (late.event === "eleventy.config") return LIVE;
-    const names = [].concat(extensions).map((e) => String(e).toLowerCase());
+    const names = [].concat(extensions).map(String);
     // 11ty throws on an extension that was added before, and so does the method.
     if (names.some((name) => late.hasExtension(name))) return LIVE;
     return names.some((name) => BUILT_IN_FORMATS.has(name)) ? PARTLY : COPIED;
@@ -1252,9 +1252,13 @@ async function runPreprocessors(entries, given, content, inputPath, template) {
   return { skipped, content, data };
 }
 
-// The `addExtension` entries by extension, as 11ty's `extensionMap` has them; the worker
+// The `addExtension` entries by extension, as 11ty's `extensionMap` has them: keyed as written,
+// while file names are looked up in lowercase, so no file has a key with an uppercase letter
+// (`getExtensionsFromKey` and `removeTemplateExtension` still see it). The worker
 // compiles a custom template's file with its entry's `compile` (see `customInstance`).
 const customExtensions = new Map();
+// The entry for an extension Brrrty names: as written, else in lowercase.
+const customEntry = (ext) => customExtensions.get(String(ext)) ?? customExtensions.get(String(ext).toLowerCase());
 // The `addDataExtension` entries by extension (lowercase, no dot): `{ parser, read, encoding }`.
 // The worker parses a global data file of the extension with its entry (see `getDataValue`).
 const dataExtensions = new Map();
@@ -2656,8 +2660,9 @@ function configRecorder() {
   // template; `compile(content, inputPath)` makes its render function. The extension is
   // recorded as `{ name, output }`; an option Brrrty does not model is noted, not ignored.
   methods.addExtension = (fileExtension, options = {}) => {
+    const before = [...customExtensions.keys()];
     for (const extension of Array.isArray(fileExtension) ? fileExtension : [fileExtension]) {
-      if (customExtensions.has(String(extension).toLowerCase())) {
+      if (customExtensions.has(String(extension))) {
         throw new Error(`An attempt was made to override the "${extension}" template syntax twice (via the \`addExtension\` configuration API). A maximum of one override is currently supported.`);
       }
       const entry = Object.assign({ key: extension, extension }, options);
@@ -2665,7 +2670,23 @@ function configRecorder() {
       // An alias of the JavaScript template format runs the file as `11ty.js` does (its
       // `defaultRenderer`); an alias of any other format is not modelled.
       const jsAlias = ["11ty.js", "11ty.cjs", "11ty.mjs"].includes(String(entry.key).toLowerCase());
+      // 11ty lowercases a file's name but not the key, so an entry with an uppercase letter makes
+      // no file a template (its format, if listed, is copied). It still comes off a name written
+      // in its own case, and is an engine 11ty 2.x can be given by name, so Brrrty is told of it
+      // as written. With a `key` of its own, its `compile` is that other format's.
+      if (name !== String(extension)) {
+        if (entry.key !== entry.extension && !(jsAlias && typeof entry.compile !== "function")) {
+          notedAt("addExtension (an alias, option `key`)");
+          continue;
+        }
+        customExtensions.set(String(extension), entry);
+        (values.extensions ||= []).push({ name: String(extension), output: "html" });
+        continue;
+      }
       if (entry.key !== entry.extension && !jsAlias) notedAt("addExtension (an alias, option `key`)");
+      // The files are this entry's, but 11ty runs the `compile` of the first entry whose key
+      // is the same in lowercase, with this one's options. Keys of one call share both.
+      else if (before.some((key) => key.toLowerCase() === name)) notedAt(`addExtension ("${name}", after a key that differs only in case)`);
       else if (BUILT_IN_FORMATS.has(name)) notedAt(`addExtension ("${name}", a built-in format)`);
       else if (typeof entry.compile !== "function" && !jsAlias) notedAt("addExtension (without `compile`)");
       else {

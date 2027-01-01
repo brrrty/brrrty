@@ -741,10 +741,29 @@ pub fn apply(
                     let language = brrrty_core::TemplateLanguage::from_name(n);
                     if language.is_none() {
                         // An engine the config added with `addExtension` runs the page's source.
-                        custom = config
-                            .custom_extensions
-                            .iter()
-                            .position(|c| c.name.eq_ignore_ascii_case(n));
+                        // 11ty 3 lowercases the name it is given, not the keys. 2.x looks it up
+                        // as written, then runs the first entry with that key in any case.
+                        let n_lower = n.to_lowercase();
+                        let extensions = &config.custom_extensions;
+                        let find =
+                            |f: &dyn Fn(&str) -> bool| extensions.iter().position(|c| f(&c.name));
+                        custom = find(&|name| name == n_lower);
+                        let written = find(&|name| name.eq_ignore_ascii_case(n));
+                        if brrrty_js::eleventy_version(root).major() < 3
+                            && (custom.is_some() || find(&|name| *name == **n).is_some())
+                        {
+                            custom = written;
+                        }
+                        if let (None, Some(i)) = (custom, written) {
+                            return Err(vec![problem(
+                                format!(
+                                    "`{key}` is `{n}`, and its `addExtension` key is `{}`: 11ty doesn't find an engine through a key with uppercase letters here (write both in lowercase)",
+                                    extensions[i].name
+                                ),
+                                Some(&shown),
+                                None,
+                            )]);
+                        }
                         if custom.is_none() {
                             return Err(vec![problem(
                                 format!(
