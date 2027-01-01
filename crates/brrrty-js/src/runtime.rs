@@ -271,6 +271,8 @@ pub enum Op<'a> {
     /// The render `unit` ([`crate::functions::Unit::id`]) is over: refused when one of its calls
     /// changed what its page was given before.
     RenderOver { unit: u64 },
+    /// See [`crate::functions::Caller::this_over`].
+    ThisOver { id: u64 },
     /// [`JsRuntime::page_once`].
     PageOnce {
         data: &'a Value,
@@ -600,7 +602,7 @@ pub trait JsRuntime: Send {
                 }
                 results
             }
-            Op::RenderOver { unit: _ } => vec![JsResult::Ok(Decoded {
+            Op::RenderOver { unit: _ } | Op::ThisOver { id: _ } => vec![JsResult::Ok(Decoded {
                 value: Value::Null,
                 functions: Vec::new(),
                 refused: Vec::new(),

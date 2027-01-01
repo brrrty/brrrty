@@ -1331,6 +1331,7 @@ fn add_filters(
                                             guard,
                                             vars,
                                             kind,
+                                            shared: fctx.this.as_deref(),
                                         }),
                                         all,
                                         settle,
@@ -1360,6 +1361,9 @@ fn add_filters(
                     }),
                 };
                 stats.record(started.elapsed());
+                if let Some(this) = &fctx.this {
+                    this.note_call();
+                }
                 let safe = brrrty_js::functions::take_safe_result();
                 // Only Nunjucks keeps a `SafeString` safe; Liquid writes its text.
                 if safe && vars_this.is_some_and(|k| k != VarsThis::LiquidFilter) {

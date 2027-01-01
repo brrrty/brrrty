@@ -250,6 +250,7 @@ fn run_user(
             vars.handed(|vars| template_vars(vars, &name))
         }));
     }
+    env.this = Some(scope.tpl.context.this.clone());
     let input = values.first().cloned().unwrap_or(Value::Undefined);
     let rest = values.get(1..).unwrap_or(&[]);
     let out = f(&input, rest, &env).map_err(|m| {

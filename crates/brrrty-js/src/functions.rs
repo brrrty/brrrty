@@ -107,6 +107,60 @@ pub struct NunjucksThis<'a> {
     /// The template's variables, as `this.ctx` (a Liquid filter's `this.context.environments`).
     pub vars: Vars<'a>,
     pub kind: VarsThis,
+    /// For a Nunjucks filter, the other calls that have the same `this`.
+    pub shared: Option<&'a SharedThis>,
+}
+
+/// The one `this` that all filter calls of a Nunjucks `Context` have in 11ty: a property one of them
+/// sets is there for the next. Each `Context` has one of these, so calls of two never share.
+#[derive(Debug)]
+pub struct SharedThis {
+    id: u64,
+    /// A call set something on it, which the runtime keeps until this drops.
+    kept: AtomicBool,
+}
+
+impl Default for SharedThis {
+    fn default() -> SharedThis {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        SharedThis {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            kept: AtomicBool::new(false),
+        }
+    }
+}
+
+impl SharedThis {
+    /// What the runtime knows it by.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Note whether the call just made on this thread left something on it ([`mark_this_kept`]).
+    pub fn note_call(&self) {
+        if THIS_KEPT.take() {
+            self.kept.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for SharedThis {
+    fn drop(&mut self) {
+        if *self.kept.get_mut()
+            && let Some(caller) = installed()
+        {
+            caller.this_over(self.id);
+        }
+    }
+}
+
+thread_local! {
+    static THIS_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Note that the call just made on this thread left something on its [`SharedThis`].
+pub fn mark_this_kept() {
+    THIS_KEPT.set(true);
 }
 
 /// How a call's result is used.
@@ -163,6 +217,9 @@ pub trait Caller: Send + Sync {
     fn render_over(&self, _unit: u64) -> Result<(), String> {
         Ok(())
     }
+
+    /// No call has the [`SharedThis`] of this id any more.
+    fn this_over(&self, _id: u64) {}
 }
 
 /// Why [`Caller::call_chain`] stopped at a function.

@@ -10286,59 +10286,6 @@ function nunjucksContext(filter, ctx, augmented) {
   return out;
 }
 
-// The names the filter calls of each render added to their `this`, each with the function that did.
-// 11ty's filters of one render share a `this` (Nunjucks's `Context`), so a later call finds them;
-// here each call has its own. Where a call looks for one it hasn't set itself, it is refused: the
-// page would be written with no sign that it was gone. A render is a page's content or a layout.
-// 11ty has more `Context`s than that (an include has its own), so this may refuse where it needn't.
-const addedToThis = new Map();
-// The functions the config registered, each with its `kind` and `name`, to name one of them.
-let registered = [];
-function filterName(fn) {
-  const f = registered.find((f) => f.fn === fn);
-  return f === undefined ? describeFn(fn) : `the filter \`${f.name}\``;
-}
-
-// A filter's `this`, noting what is added to it and refusing a look for what an earlier call added.
-function trackedThis(target, scope, fn) {
-  const initial = new Set(Reflect.ownKeys(target));
-  const lost = (k) => {
-    const by = addedToThis.get(scope)?.get(k);
-    if (by !== undefined && !hasOwn.call(target, k)) {
-      throw refuse(
-        `reads \`this.${String(k)}\`, which ${filterName(by)} set on \`this\` in an earlier call: 11ty gives every filter call of a render the same \`this\`, Brrrty each call its own`,
-      );
-    }
-  };
-  const note = (k) => {
-    if (initial.has(k)) return;
-    let added = addedToThis.get(scope);
-    if (added === undefined) addedToThis.set(scope, (added = new Map()));
-    added.set(k, fn);
-  };
-  return new Proxy(target, {
-    get: (t, k, r) => (lost(k), Reflect.get(t, k, r)),
-    // Not through the proxy, which an assignment asks for the property first: writing isn't a look.
-    set: (t, k, v) => {
-      const done = Reflect.set(t, k, v);
-      if (done) note(k);
-      return done;
-    },
-    has: (t, k) => (lost(k), Reflect.has(t, k)),
-    getOwnPropertyDescriptor: (t, k) => (lost(k), Reflect.getOwnPropertyDescriptor(t, k)),
-    ownKeys: (t) => {
-      for (const k of addedToThis.get(scope)?.keys() ?? []) lost(k);
-      return Reflect.ownKeys(t);
-    },
-    defineProperty: (t, k, d) => {
-      const done = Reflect.defineProperty(t, k, d);
-      if (done) note(k);
-      return done;
-    },
-    deleteProperty: (t, k) => (addedToThis.get(scope)?.delete(k), Reflect.deleteProperty(t, k)),
-  });
-}
-
 // `this` in a Nunjucks filter or shortcode: `ctx` is the template's variables, read-only
 // (11ty's is a copy the function could write to, which Brrrty can't carry back), and a filter's
 // `this` has `getVariables()`, which gives the same object.
@@ -10447,14 +10394,47 @@ function liquidContext(environments) {
   );
 }
 
-function nunjucksThis(target, sent, set, njk, scope, fn) {
+// What the filter calls of each of Nunjucks's `Context`s left on their `this`, by its id: in 11ty the
+// `Context` itself is their `this`, so a later call finds what an earlier one set. Brrrty says when
+// a `Context` is gone (`thisOver`), in the build only: a replay makes one render's calls after
+// another's, so now and then it drops those of all renders but the one that runs.
+const keptContexts = new Map();
+let dropContextsAt = 1000;
+
+// The `this` of a filter call, which is the one the `Context`'s calls before it had.
+function filterContext(id, augmented) {
+  // The variables aren't on it: they are each call's own, and the proxy around it gives them.
+  const fresh = nunjucksContext(true, undefined, augmented);
+  const kept = keptContexts.get(id)?.context;
+  if (kept === undefined) return fresh;
+  // 11ty sets these at each call. The rest is as the calls left it.
+  for (const k of ["page", "eleventy"]) if (hasOwn.call(fresh, k)) Reflect.set(kept, k, fresh[k]);
+  return kept;
+}
+
+// Keep the `this` of the call that just ended, where it set something there. Whether it did.
+function keepThis(id, context, unit) {
+  if (keptContexts.has(id)) return true;
+  const own = Reflect.ownKeys(context);
+  if (own.every((k) => NJK_FILTER_KEYS.includes(k))) return false;
+  keptContexts.set(id, { context, unit });
+  if (REPLAY_ROLE && keptContexts.size > dropContextsAt) {
+    for (const [k, of] of keptContexts) if (of.unit !== unit) keptContexts.delete(k);
+    dropContextsAt = Math.max(1000, 2 * keptContexts.size);
+  }
+  return true;
+}
+
+function nunjucksThis(target, sent, set, njk, context) {
   const liquid = njk.kind === "liquid";
   const filter = njk.kind === "filter";
   // Where the variables are on `this`, and what a message calls them.
   const key = liquid ? "context" : "ctx";
   const named = liquid ? "this.context.environments" : "this.ctx";
-  const context = liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : nunjucksContext(filter, sent?.vars, target);
-  const base = guardedThis(filter ? trackedThis(context, scope, fn) : context, set);
+  const base = guardedThis(
+    liquid ? (sent === null ? target : { ...target, [key]: sent.vars }) : (context ?? nunjucksContext(filter, sent?.vars, target)),
+    set,
+  );
   // An old 11ty's shortcodes don't get the variables.
   if (!liquid && !hasOwn.call(base, "ctx")) return base;
   const withheld = new Map(njk.withheld);
@@ -11561,13 +11541,14 @@ function callFunction(req) {
   const njk = typeof req.njk === "string" ? NJK_WITHOUT_CTX[req.njk] : req.njk;
   if (njk !== undefined && njk.lazy && readsCtx(fn, njk.kind === "liquid")) return { refused: NEEDS_CTX };
   const own_this = () => pageOfThis(fromWire(req.this), req.paged);
+  const context = req.shared === undefined ? undefined : filterContext(req.shared, own_this());
   const thisArg =
     req.javascriptFunctions !== undefined
       ? sharedThis(withBundleShortcodes(filterFunctions(AS_CALLED)))
       : req.opaque !== undefined
       ? opaqueThis(req.opaque)
       : njk !== undefined
-        ? nunjucksThis(own_this(), req.ctx === undefined ? null : templateVars(req.ctx), set, njk, req.scope ?? `page ${S().thisPageName}`, fn)
+        ? nunjucksThis(context === undefined ? own_this() : null, req.ctx === undefined ? null : templateVars(req.ctx), set, njk, context)
         : req.guard !== undefined
         ? guardedThis(own_this(), set)
         : own_this();
@@ -11634,6 +11615,7 @@ function callFunction(req) {
     // Others may have run beside it.
     if (waited && follows) codeRan++;
     if (unsettled) r = { ...r, unsettled: true };
+    if (context !== undefined && keepThis(req.shared, context, req.unit)) r = { ...r, keptThis: true };
     if (unit === null) return callReply(r);
     if (given !== undefined) {
       const who = afterOwnCall(given, fn, waited);
@@ -12014,6 +11996,12 @@ function changesGivenWhy(who) {
   return `${who} changes a list or object that this page was given before, which the config keeps: in 11ty what the page has of it changes too, which Brrrty can't follow, so return a new value instead (to add, sort or reorder, do it on a copy: \`[...arr]\`)`;
 }
 
+// No filter call has this `this` any more.
+function thisOver(req) {
+  keptContexts.delete(req.shared);
+  return { okText: "null" };
+}
+
 // A render that was given something is over: what its last calls changed.
 function renderOver(req) {
   const given = givenByRender.get(req.unit);
@@ -12023,8 +12011,8 @@ function renderOver(req) {
 }
 
 function callReply(r) {
-  const { lent, took, resorted, outdated, mixed, changedGiven, noted, unsettled } = r;
-  const lists = { took, resorted, outdated, mixed, changedGiven, noted, unsettled };
+  const { lent, took, resorted, outdated, mixed, changedGiven, noted, unsettled, keptThis } = r;
+  const lists = { took, resorted, outdated, mixed, changedGiven, noted, unsettled, keptThis };
   if (r.refused !== undefined) return { refused: r.refused, impure: r.impure, dropShared: r.dropShared, wrote: r.wrote, ...lists };
   // Text, and asked for as it is (`raw`).
   if (r.okText === undefined) return { rawText: r.value, ...lists };
@@ -12137,6 +12125,8 @@ function quickReply(req) {
       return callFunction(req);
     case "renderOver":
       return renderOver(req);
+    case "thisOver":
+      return thisOver(req);
     case "pageOpen":
       return pageOpen(req);
     case "pageSet":
@@ -12506,7 +12496,6 @@ async function handle(req) {
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
-      if (reply && Array.isArray(reply.functions)) registered = reply.functions;
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -12520,6 +12509,8 @@ async function handle(req) {
       return callFunction(req);
     case "renderOver":
       return renderOver(req);
+    case "thisOver":
+      return thisOver(req);
     case "chain": {
       // A page's transforms one after another, as 11ty's `TransformsUtil.runAll` awaits them:
       // each is a call of its own (its `this`, its checks), and only the page's text between
@@ -12966,7 +12957,7 @@ let running = false;
 // A reply goes out as soon as its request is done, whatever came before it: Brrrty finds whose
 // it is by its id, and a page waiting for a quick call must not wait for the images of another.
 // The requests of one ticket run one after another, so their replies are in order.
-const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "placeOf", "renderOver"]);
+const OVERLAPS = new Set(["call", "chain", "pageCall", "pageVars", "render", "renderString", "pageOpen", "pageSet", "pageClose", "isPure", "placeOf", "renderOver", "thisOver"]);
 // Quick, no reply, and they leave what a running call reads alone: they don't wait.
 const LIGHT = new Set(["def", "held", "own", "link", "content"]);
 // The replay check runs the calls one after another, so each reads the clock and random values
@@ -13089,7 +13080,7 @@ async function runLine(req) {
 
 // A page's call of a filter or shortcode, or a step of a page with computed data, with nothing of
 // its ticket or its page before it to wait for.
-const QUICK = new Set(["call", "renderOver", "pageCall", "pageVars", "pageOpen", "pageSet"]);
+const QUICK = new Set(["call", "renderOver", "pageCall", "pageVars", "pageOpen", "pageSet", "thisOver"]);
 function isQuick(req) {
   return (
     !SERIAL && clockPhase === "calls" && again === null && ownTimers !== Infinity && defProblem === null &&
@@ -13337,7 +13328,7 @@ function threwReply(req, e) {
 // The state a request runs with, set up for it; `endRequest` ends it.
 function beginRequest(req, overlapped) {
   // Computed data, transforms and the like run the site's code too (a call says so itself).
-  if (req.op !== "call" && req.op !== "renderOver") codeRan++;
+  if (req.op !== "call" && req.op !== "renderOver" && req.op !== "thisOver") codeRan++;
   // A call's clock and random reads, recorded, or handed back on a replay.
   const calling = clockPhase === "calls";
   const s = overlapped ? freshState() : baseState;
@@ -13388,7 +13379,7 @@ function endRequest(req, run, reply) {
 
 function finishRequest(req, run, reply) {
   const { s, calling, overlapped, loadStart, savedFeed } = run;
-  if (req.op !== "call" && req.op !== "renderOver") codeRan++;
+  if (req.op !== "call" && req.op !== "renderOver" && req.op !== "thisOver") codeRan++;
   if (watcher !== null) checkWatcher();
   checkStackHook();
   if (again !== null) reply = askAgain();

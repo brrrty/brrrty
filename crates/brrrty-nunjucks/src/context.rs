@@ -340,6 +340,8 @@ pub(crate) struct Context {
     pub vars: RefCell<CtxVars>,
     pub blocks: RefCell<HashMap<String, Vec<BlockRef>>>,
     pub exported: RefCell<Vec<String>>,
+    /// The `this` of its JavaScript filters.
+    pub this: Arc<brrrty_js::functions::SharedThis>,
 }
 
 impl Context {
@@ -360,6 +362,7 @@ impl Context {
             vars: RefCell::new(vars),
             blocks: RefCell::new(blocks),
             exported: RefCell::new(Vec::new()),
+            this: Arc::default(),
         })
     }
 

@@ -2144,6 +2144,11 @@ impl Caller for JsCalls {
             .into_iter()
             .try_for_each(|r| self.called(r).map(|_| ()))
     }
+
+    fn this_over(&self, id: u64) {
+        // Nothing of a page hangs on the answer.
+        self.send_in_turn(Op::ThisOver { id }, None);
+    }
 }
 
 impl JsCalls {

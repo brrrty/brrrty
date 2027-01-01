@@ -165,6 +165,7 @@ fn logged(op: &str) -> bool {
             | "noted"
             | "unsureAfter"
             | "renderOver"
+            | "thisOver"
     )
 }
 
@@ -2620,6 +2621,12 @@ impl Worker {
                                 from,
                             });
                         }
+                        // A shortcode's `this` is its own in 11ty too.
+                        if n.kind == VarsThis::NunjucksFilter
+                            && let Some(shared) = n.shared
+                        {
+                            let _ = write!(text, ",\"shared\":{}", shared.id());
+                        }
                         guard = Some(n.guard);
                         match n.vars {
                             Vars::NotSent => {
@@ -2654,13 +2661,6 @@ impl Worker {
                     }
                 }
                 // Which of a pagination's pages `this.page` is: a collection has another object there.
-                // Which render a Nunjucks filter's call is in: 11ty gives each render's filter
-                // calls one `this` (see `trackedThis` in the worker).
-                if matches!(&this, This::Nunjucks(n) if n.kind.name() == "filter")
-                    && let Some(unit) = brrrty_js::functions::unit()
-                {
-                    let _ = write!(text, ",\"scope\":{}", unit.id);
-                }
                 if matches!(this, This::Nunjucks(_) | This::Guarded(..))
                     && let Some((_, Some(n))) = brrrty_js::functions::own_page()
                 {
@@ -2804,6 +2804,13 @@ impl Worker {
                 });
                 let req = Request::new("renderOver", text);
                 (vec![req], Shape::List, None, "what a page was given")
+            }
+            Op::ThisOver { id } => {
+                let text = op_text("thisOver", |t| {
+                    let _ = write!(t, ",\"shared\":{id}");
+                });
+                let req = Request::new("thisOver", text);
+                (vec![req], Shape::List, None, "a filter's `this`")
             }
             Op::Chain { fns, this, args } => {
                 let mut added = Added::default();
@@ -3438,6 +3445,9 @@ impl Worker {
         }
         if reply.get("noted").is_some() {
             brrrty_js::functions::note_given();
+        }
+        if reply.get("keptThis").is_some() {
+            brrrty_js::functions::mark_this_kept();
         }
         if reply.get("waits").is_some() {
             self.computed_waited = true;
@@ -6536,6 +6546,7 @@ mod guard_once {
             guard,
             vars: Vars::NotSent,
             kind: brrrty_js::functions::VarsThis::NunjucksFilter,
+            shared: None,
         };
         let old_guarded = text(This::Guarded(&base, &GUARD[..2])).len();
         text(This::Nunjucks(&nunjucks(GUARD)));
@@ -6589,6 +6600,7 @@ mod guard_once {
                 guard: &[],
                 vars: Vars::Sent(&vars),
                 kind: brrrty_js::functions::VarsThis::NunjucksFilter,
+                shared: None,
             };
             let args = [Value::String("site".into())];
             let JsResult::Ok(d) = w.call(get, This::Nunjucks(&this), &args, Settle::AsIs) else {
@@ -6641,6 +6653,7 @@ mod guard_once {
                 guard: &[],
                 vars: Vars::Sent(vars),
                 kind: brrrty_js::functions::VarsThis::NunjucksFilter,
+                shared: None,
             };
             let JsResult::Ok(d) = w.call(
                 get,

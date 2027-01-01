@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use brrrty_js::Value;
-use brrrty_js::runtime::{JsResult, JsRuntime, Settle, This};
+use brrrty_js::runtime::{Begun, JsResult, JsRuntime, Op, Settle, This};
 use brrrty_node::{NodeMissing, RunMode, Worker, find_node};
 
 mod watch;
@@ -721,6 +721,7 @@ fn a_nunjucks_function_gets_this_ctx_only_when_it_reads_it() {
             guard: &[],
             vars: vars.map_or(Vars::NotSent, Vars::Sent),
             kind: brrrty_js::functions::VarsThis::NunjucksFilter,
+            shared: None,
         };
         w.call(
             f,
@@ -772,6 +773,7 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
             guard: &[],
             vars: vars.map_or(Vars::NotSent, Vars::Sent),
             kind: brrrty_js::functions::VarsThis::NunjucksShortcode,
+            shared: None,
         };
         w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)
     };
@@ -784,6 +786,42 @@ fn a_function_that_reads_this_ctx_runs_its_body_once_per_call() {
     }
     assert_eq!(ok(call(Some(&vars))).value, Value::String("1:T".into()));
     assert_eq!(ok(call(Some(&vars))).value, Value::String("2:T".into()));
+}
+
+/// What a filter leaves on `this` is there for the calls with the same [`SharedThis`], until that
+/// is over: the worker doesn't hold what every render of a build left.
+#[test]
+fn what_is_left_on_this_goes_when_its_context_does() {
+    use brrrty_js::functions::{NunjucksThis, SharedThis, Vars};
+    let Some(node) = node() else { return };
+    let t = site(&[(
+        "n.js",
+        "module.exports = function () { this.n = (this.n || 0) + 1; return this.n; };",
+    )]);
+    let mut w = Worker::start(&node, t.path(), RunMode::Build).expect("starts");
+    let base = Value::from_json(&serde_json::json!({"page": {"url": "/"}}));
+    let f = ok(w.load(&t.path().join("n.js"), false)).functions[0].1;
+    let call = |w: &mut Worker, shared: &SharedThis| {
+        let this = NunjucksThis {
+            base: &base,
+            guard: &[],
+            vars: Vars::NotSent,
+            kind: brrrty_js::functions::VarsThis::NunjucksFilter,
+            shared: Some(shared),
+        };
+        ok(w.call(f, This::Nunjucks(&this), &[], Settle::AsIs)).value
+    };
+    let (a, b) = (SharedThis::default(), SharedThis::default());
+    assert_eq!(call(&mut w, &a), Value::Number(1.0));
+    assert_eq!(call(&mut w, &a), Value::Number(2.0));
+    assert_eq!(call(&mut w, &b), Value::Number(1.0));
+    let mut filters = |_: &str, _: &[Value]| Err("no filter is asked for".to_string());
+    if let Begun::Sent(sent) = w.begin(Op::ThisOver { id: a.id() }, &mut filters) {
+        let waited = sent.wait(&mut filters);
+        w.finish(waited);
+    }
+    assert_eq!(call(&mut w, &a), Value::Number(1.0));
+    assert_eq!(call(&mut w, &b), Value::Number(2.0));
 }
 
 #[test]

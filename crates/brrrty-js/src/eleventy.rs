@@ -144,6 +144,8 @@ pub struct FilterEnv {
     /// The template's variables, which a Nunjucks JavaScript filter or shortcode reads as
     /// `this.ctx`.
     pub vars: Option<VarsSource>,
+    /// Whose `this` a Nunjucks JavaScript filter has.
+    pub this: Option<std::sync::Arc<crate::functions::SharedThis>>,
     /// The keyword arguments of the call, in the order written. Nunjucks
     /// also passes them as a last object argument, with `__keywords: true`,
     /// which stays in the arguments a filter gets; this is the same data
@@ -165,6 +167,7 @@ impl FilterEnv {
             page: None,
             eleventy: None,
             vars: None,
+            this: None,
             kwargs: Vec::new(),
             input_safe: false,
             args_safe: Vec::new(),

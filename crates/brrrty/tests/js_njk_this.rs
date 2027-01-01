@@ -388,3 +388,26 @@ fn a_layout_that_runs_again_has_a_new_this() {
         &[("a", "1 a,b a"), ("b", "1 a,b b")],
     );
 }
+
+/// The order check makes a page's calls again, and keeps the page's `this` however many files it
+/// includes in between.
+#[test]
+fn a_page_with_many_includes_keeps_its_this() {
+    if !has_node() {
+        return;
+    }
+    writes(
+        &[
+            (
+                "src/_includes/c.njk",
+                "{% if 1 | count != 1 %}wrong{% endif %}",
+            ),
+            (
+                "src/a.njk",
+                "{{ 1 | count }}{% for i in range(1100) %}{% include 'c.njk' %}{% endfor %}{{ 1 | count }}",
+            ),
+            ("src/b.njk", "{{ 1 | count }}"),
+        ],
+        &[("a", "12"), ("b", "1")],
+    );
+}
