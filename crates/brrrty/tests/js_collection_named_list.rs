@@ -2,7 +2,7 @@
 //! picomatch), and a callback that returns an array with other properties.
 //!
 //! The expected bytes are what 11ty 3.1.8 wrote for these files
-//! (https://github.com/brrrty/corpus/actions/runs/53078529564).
+//! (https://github.com/brrrty/corpus/actions/runs/53082329965).
 
 use std::fs;
 use std::process::Command;
@@ -90,6 +90,22 @@ permalink: /njk2.txt
 {% set f = collections.reads | first %}{% set l = collections.reads | last %}{{ f.name }}{{ l.name }} {{ collections.reads | length }} {{ collections.reads["total"] }} {{ collections.reads["1"].name }}
 {% for r in collections.reads %}{{ loop.revindex }}{{ loop.last }};{% else %}none{% endfor %}
 {% for r in collections.reads["none"] %}x{% else %}none{% endfor %}
+"##,
+    ),
+    (
+        "list5.njk",
+        r##"---
+permalink: /items.txt
+---
+[{{ (collections.reads | getNextCollectionItem).name }}] [{{ (collections.reads | getPreviousCollectionItem).name }}] [{{ (collections.reads | getCollectionItem).name }}] [{{ collections.reads | getCollectionItemIndex }}]
+"##,
+    ),
+    (
+        "list6.liquid",
+        r##"---
+permalink: /items2.txt
+---
+{% assign n = collections.reads | getNextCollectionItem %}{% assign p = collections.reads | getPreviousCollectionItem %}[{{ n.name }}] [{{ p }}] [{{ collections.reads | getCollectionItemIndex }}]
 "##,
     ),
     (
@@ -224,6 +240,16 @@ contains=n
             r##"ab 2 2 b
 2false;1true;
 none
+"##,
+        ),
+        (
+            "items.txt",
+            r##"[] [] [] []
+"##,
+        ),
+        (
+            "items2.txt",
+            r##"[] [] []
 "##,
         ),
     ] {

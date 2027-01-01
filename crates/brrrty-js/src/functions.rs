@@ -989,6 +989,18 @@ fn find_map(v: &Value, objects: bool) -> bool {
 /// Filters that give a Map's result as 11ty does, in every engine.
 const FILTERS_FOR_MAPS: &[&str] = &["dump", "json", "jsonify", "default", "d", "length", "size"];
 
+/// The filters that only read the items or the count of an array with other properties.
+const FILTERS_FOR_NAMED_LISTS: &[&str] = &[
+    "length",
+    "size",
+    "first",
+    "last",
+    "getCollectionItem",
+    "getCollectionItemIndex",
+    "getPreviousCollectionItem",
+    "getNextCollectionItem",
+];
+
 /// [`check_filter_args`], where the engine adds `map_ok`: filters of its
 /// own that give a Map's result as 11ty does. A Map reaching any other
 /// filter is a trap: each would need its own probe against 11ty, and a
@@ -1021,7 +1033,7 @@ pub fn check_filter_args_live<'a>(
         printable |= matches!(v, Value::Printable(_));
         if let Value::Refused(what) = v
             // These only read an item or the count, which an array with other properties gives.
-            && !(what.list().is_some() && ["length", "size", "first", "last"].contains(&name))
+            && !(what.list().is_some() && FILTERS_FOR_NAMED_LISTS.contains(&name))
         {
             used_refused(what, &format!("passes to the `{name}` filter"));
         }
