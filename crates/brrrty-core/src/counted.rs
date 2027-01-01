@@ -119,9 +119,8 @@ fn walk(nodes: &[Node], found: &mut Found) {
                 walk(&f.else_body, found);
             }
             TagKind::Tablerow(t) => walk(&t.body, found),
-            TagKind::Capture { body, .. }
-            | TagKind::Block { body, .. }
-            | TagKind::Liquid { body } => walk(body, found),
+            TagKind::Capture { body, .. } | TagKind::Liquid { body } => walk(body, found),
+            TagKind::Block { body, .. } => walk(body, found),
             TagKind::Shortcode { body, .. } => walk(body.as_deref().unwrap_or_default(), found),
             // `render` counts in data of its own, and the text of the raw ones isn't Liquid here.
             TagKind::Render(_)
