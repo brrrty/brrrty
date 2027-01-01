@@ -362,7 +362,7 @@ fn the_diff_plugin_loads_as_each_version_does() {
         // The site's own markdown-it is checked by the same rule, and for changed grammars,
         // which a language from a template could be any of.
         let source = format!("```{language}/1\n-a\n```\n");
-        let library = p.library_markdown(&source, &[], Path::new("a.md"));
+        let library = p.library_markdown(&source, Path::new("a.md"));
         assert_eq!(
             library.is_err(),
             refused || other.starts_with("{{"),

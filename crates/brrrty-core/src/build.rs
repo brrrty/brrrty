@@ -4634,6 +4634,7 @@ fn build_once(
     ),
 ) -> BuildReport {
     brrrty_js::traps::clear_shared_writes();
+    brrrty_js::functions::take_yaml_apart();
     brrrty_js::traps::follow_item_keys(opts.config.js_liquid.is_some());
     let mut report = BuildReport {
         written: 0,

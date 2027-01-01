@@ -381,12 +381,13 @@ function makesImageFolder(fn) {
 const HIGHLIGHT_KEYS = ["lineSeparator", "alwaysWrapLineHighlights", "preAttributes", "codeAttributes", "trim", "templateFormats"];
 // The syntaxhighlight plugin versions Brrrty has its own copy of, by exact version (as
 // `Options::for_version` in `brrrty-core`): the options each reads, and whether it loads Prism's
-// diff plugin only at some `diff-` block, which makes `diff` code depend on page order.
+// diff plugin only at some `diff-` block, which makes `diff` code depend on page order, and whether
+// `diff-` is part of the language's name to it (it loads nothing for `diff-yaml`).
 const HIGHLIGHT_VERSIONS = {
   // 2.0 reads only `templateFormats`. Its Liquid tag writes its code empty with liquidjs 9 and
   // later (11ty 1.0 and later), which is what Brrrty's version does; with 11ty 0.x Brrrty
   // refuses the tag. Brrrty also has Prism 1.23.0's grammars, which 2.0 sites are locked to.
-  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, prism: /^1\.(?:23\.0$|29\.|30\.)/ },
+  "2.0.3": { reads: ["templateFormats"], lazyDiffPlugin: false, noDiffLanguages: true, prism: /^1\.(?:23\.0$|29\.|30\.)/ },
   // 2.0 and 3.2 allow Prism from 1.15 and 1.26; Brrrty's grammars are 1.30's, which 1.29 shares.
   "3.2.2": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true, prism: /^1\.(?:29|30)\./ },
   "4.2.0": { reads: HIGHLIGHT_KEYS, lazyDiffPlugin: true },
@@ -717,6 +718,75 @@ function fenceNames(source, name) {
   return false;
 }
 
+// Whether `PrismLoader` loads YAML for the language `name`: it is YAML or requires it.
+function yamlLoader({ prismRequire, versions, version }) {
+  let languages;
+  try {
+    ({ languages } = prismRequire("prismjs/components.json"));
+  } catch {
+    languages = { yaml: { alias: "yml" } };
+  }
+  const known = new Map();
+  for (const [id, { alias }] of Object.entries(languages)) for (const a of [alias ?? []].flat()) known.set(a, id);
+  const loads = (name) => {
+    const id = Object.hasOwn(languages, name) ? name : known.get(name);
+    return id === "yaml" || (id !== undefined && [languages[id].require ?? []].flat().some(loads));
+  };
+  const answers = new Map();
+  return (name) => {
+    if (!answers.has(name)) answers.set(name, loads(versions[version].noDiffLanguages ? name : name.replace(/^diff-/, "")));
+    return answers.get(name);
+  };
+}
+
+// The installed plugin's highlighter, `found`, with Markdown's front matter as 11ty's order of the
+// pages gives it. Prism highlights it as YAML when YAML was loaded before, which here follows the
+// order Node is asked in. In a page's Markdown the answer is known fence by fence (`rendering.yaml`,
+// then what the page's own fences load), and only that fence is given it: Prism stays as it was.
+//
+// What the running request loaded and needed goes back with its reply (`highlighted`), also for code
+// highlighted elsewhere, so each page's part in the order is known.
+function followFrontMatter(found, pkg, rendering) {
+  const { prismRequire } = pkg;
+  if (!prismRequire) return found;
+  const loadsYaml = yamlLoader(pkg);
+  let ownYaml;
+  // YAML's grammar without loading it, which would change what other code gets.
+  const yamlGrammar = () => {
+    if (ownYaml === undefined) {
+      const apart = { languages: {} };
+      new Function("Prism", fs.readFileSync(prismRequire.resolve("prismjs/components/prism-yaml.js"), "utf8"))(apart);
+      ownYaml = apart.languages.yaml;
+    }
+    return ownYaml;
+  };
+  return (code, language, ...rest) => {
+    const name = String(language ?? "").split("/")[0];
+    const did = (S().highlighted ??= { loaded: false });
+    if (loadsYaml(name)) did.loaded = true;
+    const html = found(code, language, ...rest);
+    // Prism escapes `<` in the code, so this is its own.
+    if (typeof html !== "string" || !html.includes('<span class="token front-matter')) return html;
+    const { languages } = prismRequire("prismjs");
+    const token = languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
+    if (!token) return html;
+    const had = token.inside;
+    if (!did.loaded && did.needs === undefined) {
+      did.needs = name;
+      did.yaml = had !== undefined;
+    }
+    if (!rendering.running) return html;
+    const yaml = did.loaded || rendering.yaml;
+    if (yaml === (had !== undefined)) return html;
+    token.inside = yaml ? (languages.yaml ?? yamlGrammar()) : undefined;
+    try {
+      return found(code, language, ...rest);
+    } finally {
+      token.inside = had;
+    }
+  };
+}
+
 // 11ty's `Markdown` engine for the config's markdown library: the instance `setLibrary("md", lib)`
 // gave, else `markdownIt({ html: true })` (the `markdown-it` that `@11ty/eleventy` resolves),
 // then `disable("code")` when it has one (not before 11ty 2.0), then each `amendLibrary("md", fn)` in the order
@@ -726,20 +796,7 @@ function fenceNames(source, name) {
 // does that as it reads the first `.md` template, before any page renders, so Brrrty asks for it
 // then (`markdownSetup`). Without a `.md` template (a page that only names `md` in its
 // `templateEngineOverride`) the first render does it, in 11ty too.
-// Markdown's front matter is highlighted as YAML when the installed Prism had YAML loaded as it
-// loaded Markdown, which follows the order pages render in here, not 11ty's. `yaml` is what 11ty's
-// order gives.
-function setFrontMatterYaml(prismRequire, yaml) {
-  const { languages } = prismRequire("prismjs");
-  const load = prismRequire("prismjs/components/");
-  // YAML first: loading it after Markdown loads Markdown again, with its hooks a second time.
-  if (yaml && !languages.yaml) load(["yaml"]);
-  if (!languages.markdown) load(["markdown"]);
-  const token = languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
-  if (token) token.inside = yaml ? languages.yaml : undefined;
-}
-
-function markdownRunner(library, amendments, findHighlighter, rendering, prismRequire) {
+function markdownRunner(library, amendments, findHighlighter, rendering) {
   let lib;
   let failed = null;
   const make = () => {
@@ -775,7 +832,6 @@ function markdownRunner(library, amendments, findHighlighter, rendering, prismRe
   };
   const run = (source, dataKeys, values, yaml) => {
     ready();
-    if (yaml !== undefined && prismRequire()) setFrontMatterYaml(prismRequire(), yaml);
     // 11ty gives the library the page's whole data. Brrrty passes every plain top-level key
     // (`values`) except `collections`, in one render. A read of a key the page's data has
     // (`dataKeys`) that wasn't passed (a function, a collection) would be undefined here (a silent
@@ -827,6 +883,7 @@ function markdownRunner(library, amendments, findHighlighter, rendering, prismRe
     try {
       rendering.source = source;
       rendering.running = true;
+      rendering.yaml = yaml === true;
       html = lib.render(source, env);
     } catch (e) {
       if (unread.size === 0) throw e;
@@ -1476,7 +1533,7 @@ function configRecorder() {
         if (pkg.native === "syntaxhighlight") {
           highlighterSource = (stub) => fn(stub, options);
           lazyDiffPlugin = pkg.versions[pkg.version].lazyDiffPlugin;
-          prismRequire = pkg.prismRequire;
+          highlighterPackage = pkg;
           // Its `addJavaScriptFunction("highlight", ...)`, in order with the config's functions.
           functions.push({ kind: "nativeHighlight", name: namespaced("highlight") });
         }
@@ -1588,8 +1645,8 @@ function configRecorder() {
   // depends on page order. Brrrty checks the fences of the Markdown (`library_markdown`); `diff`
   // code a library highlights from anywhere else is refused.
   let lazyDiffPlugin = false;
-  // The `require` that loads the `prismjs` the installed plugin does.
-  let prismRequire;
+  // The installed plugin, with the `require` that loads its `prismjs` (see `packageOf`).
+  let highlighterPackage;
   // A plugin's own `addMarkdownHighlighter(fn)` call (a plugin that runs, not one Brrrty ports).
   let markdownHighlighter;
   methods.addMarkdownHighlighter = (fn) => {
@@ -1597,7 +1654,8 @@ function configRecorder() {
   };
   // `elsewhere`: the plugin's highlighter ran outside of a page's Markdown, in a filter that shares
   // the library, say. That changes its Prism where Brrrty doesn't see it.
-  const rendering = { source: "", running: false, elsewhere: false };
+  // `yaml`: whether a page 11ty renders before the one in hand loaded YAML.
+  const rendering = { source: "", running: false, elsewhere: false, yaml: false };
   // The last one given, as 11ty's `eleventyConfig.markdownHighlighter` holds it.
   const findHighlighter = () => markdownHighlighter || pluginHighlighter();
   const pluginHighlighter = () => {
@@ -1608,6 +1666,7 @@ function configRecorder() {
     });
     highlighterSource(stub);
     if (!found) return found;
+    found = followFrontMatter(found, highlighterPackage, rendering);
     return (code, language, ...rest) => {
       if (!rendering.running) rendering.elsewhere = true;
       if (!lazyDiffPlugin) return found(code, language, ...rest);
@@ -1650,7 +1709,7 @@ function configRecorder() {
     else liquidTags[same] = tag;
   };
   let markdownRun;
-  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering, () => prismRequire));
+  const runMarkdown = () => (markdownRun ??= markdownRunner(markdownLibrary, markdownAmendments, findHighlighter, rendering));
   // 11ty's `addNunjucksGlobal(name, value)`: a Nunjucks global in every Nunjucks template. A
   // function stays in this runtime as a handle; templates call it as they call a function in data.
   methods.addNunjucksGlobal = (name, value) => {

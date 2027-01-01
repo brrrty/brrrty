@@ -1105,24 +1105,6 @@ impl Pipeline<'_> {
         })
     }
 
-    /// The fenced code blocks of `source` (language, code and line), as far as Brrrty's Markdown
-    /// library reads it.
-    fn code_blocks(&self, source: &str) -> Vec<(String, String, usize)> {
-        let mut blocks = Vec::new();
-        if source.contains("```") || source.contains("~~~") {
-            // What it refuses is still the site's library's to render.
-            let _ = crate::contain::catch(|| {
-                let mut keep = |fence: &brrrty_markdown::Fence<'_>| {
-                    let block = (fence.language.into(), fence.content.into(), fence.line);
-                    blocks.push(block);
-                    None
-                };
-                self.markdown.try_render_highlighted(source, &mut keep)
-            });
-        }
-        blocks
-    }
-
     /// Renders Markdown, turning a panic in the Markdown library into a Problem for this page.
     /// `line` is the line `source` starts after in `file`, when it is the file's own text.
     pub(crate) fn render_markdown(
@@ -1152,14 +1134,16 @@ impl Pipeline<'_> {
                 .with_path(file)
                 .with_help("call `eleventyConfig.addPlugin(syntaxHighlight)` in the 11ty config (and drop `add_plugin(\"syntaxhighlight\")` from brrrty.config.rhai), or remove the plugin"));
             }
-            let mut yaml = None;
-            if let Some(plugin) = self.highlight {
-                let blocks = self.code_blocks(source);
-                yaml = plugin
-                    .library_markdown(source, &blocks, file)
-                    .map_err(|(language, e)| highlight_problem(e, &language, file, None))?;
-            }
-            return (js.run)(source, data, yaml).map_err(|why| {
+            let problem = |(language, e): (String, _)| highlight_problem(e, &language, file, None);
+            let yaml = match self.highlight {
+                Some(plugin) => plugin.library_markdown(source, file).map_err(problem)?,
+                None => false,
+            };
+            let following = brrrty_js::functions::HighlightedGuard::start();
+            let html = (js.run)(source, data, yaml);
+            let highlighted = brrrty_js::functions::take_highlighted();
+            drop(following);
+            let html = html.map_err(|why| {
                 let why = why
                     .strip_prefix(brrrty_js::REFUSAL_PREFIX)
                     .unwrap_or(&why)
@@ -1170,7 +1154,13 @@ impl Pipeline<'_> {
                 )
                 .with_path(file)
                 .with_help("11ty stops the build when its Markdown library throws; fix the library or the Markdown it chokes on")
-            });
+            })?;
+            if let Some(plugin) = self.highlight {
+                plugin
+                    .library_rendered(&highlighted, file)
+                    .map_err(problem)?;
+            }
+            return Ok(html);
         }
         // `Err(Ok(why))` is a construct the Markdown library refuses; `Err(Err(p))` a highlight
         // problem or a renderer rule that failed.

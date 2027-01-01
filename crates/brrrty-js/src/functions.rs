@@ -358,6 +358,64 @@ pub fn unsettled() -> usize {
     UNSETTLED.with(std::cell::Cell::get)
 }
 
+/// What one call into Node had the syntax highlighting plugin's own highlighter do, in the site's
+/// markdown-it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Highlighted {
+    /// It loaded YAML in Prism.
+    pub loaded_yaml: bool,
+    /// The language of the first code with Markdown's front matter that came before any YAML of the
+    /// call's own, and whether Prism had YAML for it.
+    pub front_matter: Option<(String, bool)>,
+}
+
+thread_local! {
+    static HIGHLIGHTED: RefCell<Option<Vec<Highlighted>>> = const { RefCell::new(None) };
+}
+
+/// A call that no [`HighlightedGuard`] follows loaded YAML.
+static YAML_APART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Note what the call that just returned highlighted.
+pub fn note_highlighted(h: Highlighted) {
+    HIGHLIGHTED.with(|n| match n.borrow_mut().as_mut() {
+        Some(list) => list.push(h),
+        None if h.loaded_yaml => YAML_APART.store(true, Ordering::Relaxed),
+        None => {}
+    });
+}
+
+/// Whether a call outside every [`HighlightedGuard`] loaded YAML since this was last asked.
+pub fn take_yaml_apart() -> bool {
+    YAML_APART.swap(false, Ordering::Relaxed)
+}
+
+/// Keeps what this thread's calls highlight, for [`take_highlighted`], until it is dropped.
+pub struct HighlightedGuard(Option<Vec<Highlighted>>);
+
+impl HighlightedGuard {
+    pub fn start() -> Self {
+        Self(HIGHLIGHTED.with(|n| n.borrow_mut().replace(Vec::new())))
+    }
+}
+
+impl Drop for HighlightedGuard {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        HIGHLIGHTED.with(|n| *n.borrow_mut() = before);
+    }
+}
+
+/// What the calls since the last [`HighlightedGuard::start`] or the last time this was asked did.
+pub fn take_highlighted() -> Vec<Highlighted> {
+    HIGHLIGHTED.with(|n| {
+        n.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
+}
+
 /// Whether the last call returned a `SafeString`'s text; clears the mark.
 pub fn take_safe_result() -> bool {
     SAFE_RESULT.with(|s| s.take())

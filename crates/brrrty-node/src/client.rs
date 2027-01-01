@@ -2324,6 +2324,14 @@ impl Worker {
             if frame.head.get("unsettled").is_some() {
                 brrrty_js::functions::note_unsettled();
             }
+            if let Some(h) = frame.head.get("highlighted") {
+                let is = |key: &str| h.get(key).and_then(Json::as_bool) == Some(true);
+                brrrty_js::functions::note_highlighted(brrrty_js::functions::Highlighted {
+                    loaded_yaml: is("loaded"),
+                    front_matter: (h.get("needs").and_then(Json::as_str))
+                        .map(|language| (language.to_string(), is("yaml"))),
+                });
+            }
             let moved = frame.head.get("reordered").cloned();
             let lent = LentReply::of(&frame);
             let mut r = self.interpret(frame, &what);

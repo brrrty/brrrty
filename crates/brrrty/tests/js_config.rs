@@ -18754,7 +18754,11 @@ exports.load = load;
 /// Builds `pages` with a stand-in for the syntax highlighting plugin, whose highlighter writes what
 /// Markdown's front matter is, in a markdown-it that the `md` filter shares. `start` is run by the
 /// stand-in for Prism.
-fn build_front_matter(start: &str, pages: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+fn build_front_matter(
+    start: &str,
+    pages: &[(&str, &str)],
+    args: &[&str],
+) -> (tempfile::TempDir, Output) {
     let plugin = r#"const Prism = require("prismjs");
 const load = require("prismjs/components/");
 module.exports = (c) => {
@@ -18808,7 +18812,7 @@ module.exports = function (c) {
         ),
     ];
     files.extend_from_slice(pages);
-    build_with(&files, &[])
+    build_with(&files, args)
 }
 
 const FRONT: &str = "```markdown\n---\na: 1\n---\n```\n";
@@ -18836,7 +18840,7 @@ fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
     // With and without a later page's YAML highlighted in Node already.
     for start in ["", "load([\"yaml\"]);"] {
         let pages = [("src/a.md", FRONT), ("src/b.md", YAML), ("src/c.md", FRONT)];
-        let (t, o) = build_front_matter(start, &pages);
+        let (t, o) = build_front_matter(start, &pages, &[]);
         assert!(o.status.success(), "{}", text(&o));
         assert_eq!(fronts(&t, "a"), ["text"]);
         assert_eq!(fronts(&t, "c"), ["yaml"]);
@@ -18850,7 +18854,7 @@ fn front_matter_in_the_library_s_markdown_is_settled_fence_by_fence() {
         return;
     }
     let page = format!("{FRONT}\n{YAML}\n{FRONT}");
-    let (t, o) = build_front_matter("", &[("src/a.md", &page)]);
+    let (t, o) = build_front_matter("", &[("src/a.md", &page)], &[]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
 }
@@ -18866,12 +18870,16 @@ fn yaml_a_filter_highlights_is_loaded_for_the_library_s_front_matter() {
     let later = [("src/a.md", page.as_str()), ("src/b.md", YAML)];
     let earlier = [("src/a.md", YAML_IN_FILTER), ("src/b.md", FRONT)];
     for (pages, page) in [(&one[..], "a"), (&later[..], "a"), (&earlier[..], "b")] {
-        let (t, o) = build_front_matter("", pages);
+        let (t, o) = build_front_matter("", pages, &[]);
         assert!(o.status.success(), "{}", text(&o));
         assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
     }
     // Before the page that loads it, it is text.
-    let (t, o) = build_front_matter("", &[("src/a.md", FRONT), ("src/b.md", YAML_IN_FILTER)]);
+    let (t, o) = build_front_matter(
+        "",
+        &[("src/a.md", FRONT), ("src/b.md", YAML_IN_FILTER)],
+        &[],
+    );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "a"), ["text"]);
 }
@@ -18896,7 +18904,10 @@ fn front_matter_a_filter_highlights_is_refused_when_a_page_loads_yaml() {
             ("src/c.md", both.as_str()),
         ],
     ] {
-        let (_t, o) = build_front_matter("", &pages);
+        // The order check refuses it too, when Node happened to have YAML.
+        let (_t, o) = build_front_matter("", &pages, &[]);
+        assert!(!o.status.success(), "{}", text(&o));
+        let (_t, o) = build_front_matter("", &pages, &["--no-order-check"]);
         assert!(!o.status.success(), "{}", text(&o));
         assert!(
             text(&o).contains("outside the page's own Markdown"),
@@ -18905,7 +18916,11 @@ fn front_matter_a_filter_highlights_is_refused_when_a_page_loads_yaml() {
         );
     }
     // Nothing loads YAML: it is text in any order.
-    let (t, o) = build_front_matter("", &[("src/a.md", FRONT_IN_FILTER), ("src/b.md", FRONT)]);
+    let (t, o) = build_front_matter(
+        "",
+        &[("src/a.md", FRONT_IN_FILTER), ("src/b.md", FRONT)],
+        &[],
+    );
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "a"), ["text"]);
     assert_eq!(fronts(&t, "b"), ["text"]);
@@ -18918,7 +18933,7 @@ fn yaml_beside_markdown_brrrty_refuses_is_loaded_for_later_pages() {
         return;
     }
     let first = format!("[docs]: C:\\path\\\n\n{YAML}");
-    let (t, o) = build_front_matter("", &[("src/a.md", &first), ("src/b.md", FRONT)]);
+    let (t, o) = build_front_matter("", &[("src/a.md", &first), ("src/b.md", FRONT)], &[]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "b"), ["yaml"]);
 }

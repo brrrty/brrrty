@@ -37,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brrrty_js::Value;
+use brrrty_js::functions::{Highlighted, HighlightedGuard};
 use brrrty_prism::grammar::{GrammarId, Grammars, grammars, grammars_1_23};
 use brrrty_prism::{AllLoaded, Languages, Refusal};
 
@@ -416,20 +417,16 @@ impl SyntaxHighlight {
     /// pages turn out to have rendered in 11ty's order. It also notes what each fence changes for
     /// other pages.
     ///
-    /// `blocks` are the code blocks of `source` (language, code and line). Gives what
-    /// [`Page::library_fences`] does for them.
-    pub fn library_markdown(
-        &self,
-        source: &str,
-        blocks: &[(String, String, usize)],
-        file: &Path,
-    ) -> Result<Option<bool>, (String, Error)> {
+    /// Gives whether YAML is loaded for front matter in `source`, until `source` loads it itself
+    /// (see [`Self::library_rendered`]).
+    pub fn library_markdown(&self, source: &str, file: &Path) -> Result<bool, (String, Error)> {
         let mut page = self.page();
         page.at(file, 0);
         // Its templates have run, so no tag takes a line break any more.
         let fences = scan::fences(source, false);
+        let yaml = !page.no_yaml();
         if fences.is_empty() {
-            return Ok(None);
+            return Ok(yaml);
         }
         let mut refused = None;
         for (_, info) in fences {
@@ -440,7 +437,6 @@ impl SyntaxHighlight {
                 refused = page.unchanged_grammar(language).map_err(named).err();
             }
         }
-        let yaml = self.page().library_fences(blocks, file)?;
         let place = self.library.fetch_add(1, Ordering::Relaxed);
         RECORD.with(|r| match r.borrow_mut().as_mut() {
             Some(rec) => {
@@ -449,6 +445,34 @@ impl SyntaxHighlight {
             }
             None => refused.map_or(Ok(yaml), Err),
         })
+    }
+
+    /// Records what the site's own markdown-it `highlighted` in the Markdown that
+    /// [`Self::library_markdown`] let through, as highlighting it here does.
+    pub fn library_rendered(
+        &self,
+        highlighted: &[Highlighted],
+        file: &Path,
+    ) -> Result<(), (String, Error)> {
+        for h in highlighted {
+            if let Some((language, _)) = &h.front_matter {
+                let mut page = self.page();
+                page.at(file, 0);
+                page.fence = Some(language.clone());
+                page.front_matter(page.no_yaml())
+                    .map_err(|e| (language.clone(), e))?;
+            }
+            if h.loaded_yaml {
+                RECORD.with(|r| match r.borrow_mut().as_mut() {
+                    Some(rec) => {
+                        rec.loaded_yaml = true;
+                        rec.node_yaml = true;
+                    }
+                    None => self.yaml.note(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether some page changes a grammar, as far as is known.
@@ -857,6 +881,7 @@ impl Page<'_> {
     /// Whether this page's front matter in Markdown is text: 11ty renders it with no YAML loaded
     /// before it (see [`Record`]).
     fn no_yaml(&self) -> bool {
+        follow_node();
         !self.state.keys.contains("yaml")
             && RECORD.with(|r| {
                 r.borrow()
@@ -910,46 +935,6 @@ impl Page<'_> {
             return Err(Error::Unsupported(YAML_ORDER.into()));
         }
         Ok(())
-    }
-
-    /// What the installed plugin's own highlighter, in the site's markdown-it, is to do with
-    /// front matter in the Markdown of `blocks` (language, code and line): `true` highlights it
-    /// as YAML, `false` writes it as text, `None` when there is none. Records what the blocks
-    /// load and need, as highlighting them here does.
-    fn library_fences(
-        &mut self,
-        blocks: &[(String, String, usize)],
-        file: &Path,
-    ) -> Result<Option<bool>, (String, Error)> {
-        let mut yaml = None;
-        for (info, code, line) in blocks {
-            let language = info.split('/').next().unwrap_or("");
-            // What Brrrty doesn't have is the installed Prism's to highlight.
-            let Ok(Some(grammar)) = self.loader(language) else {
-                continue;
-            };
-            let no_yaml = self.no_yaml();
-            let mut state = self.state.clone();
-            state.no_yaml = no_yaml;
-            let Ok(html) = brrrty_prism::highlight(code, grammar, language, &mut state) else {
-                continue;
-            };
-            if !html.contains("token front-matter") {
-                continue;
-            }
-            if !self.state.keys.contains("yaml") {
-                self.at(file, *line);
-                self.fence = Some(language.to_string());
-                self.front_matter(no_yaml)
-                    .map_err(|e| (language.to_string(), e))?;
-            }
-            // The library renders the whole page in one call, told once.
-            if yaml.replace(!no_yaml).is_some_and(|was| was == no_yaml) {
-                let why = "it loads YAML between two fences of Markdown with front matter, which the markdown-it library from your 11ty config can't be told";
-                return Err((language.to_string(), Error::Unsupported(why.into())));
-            }
-        }
-        Ok(yaml)
     }
 
     /// The code highlighted in `language`, or as it is (not escaped) for
@@ -1075,10 +1060,31 @@ pub(crate) struct Record {
     pub needs_yaml: Option<NeedsYaml>,
     /// The page loaded YAML.
     pub loaded_yaml: bool,
+    /// It did in the installed Prism, in Node.
+    pub node_yaml: bool,
+    /// The language of the first code with Markdown's front matter that the config highlighted
+    /// outside the page's own Markdown (in a filter) before the page loaded YAML there, and whether
+    /// Prism had YAML for it. That follows the order Node is asked in.
+    pub apart: Option<(String, bool)>,
     /// What the page is rendered with.
     pub before: YamlBefore,
     /// Each time the site's own markdown-it was given Markdown with fences.
     pub library: Vec<LibraryRender>,
+}
+
+/// Adds to the record what the page's calls into Node highlighted since.
+fn follow_node() {
+    for h in brrrty_js::functions::take_highlighted() {
+        RECORD.with(|r| {
+            let mut r = r.borrow_mut();
+            let Some(rec) = r.as_mut() else { return };
+            if !rec.node_yaml && rec.apart.is_none() {
+                rec.apart = h.front_matter;
+            }
+            rec.loaded_yaml |= h.loaded_yaml;
+            rec.node_yaml |= h.loaded_yaml;
+        });
+    }
 }
 
 /// The site's own markdown-it was given Markdown with fences.
@@ -1128,7 +1134,15 @@ impl YamlLoads {
 
     /// The build moves on to `stage`.
     pub fn enter(&self, stage: Stage) {
+        self.follow_node();
         self.lock().0 = stage;
+    }
+
+    /// What the config highlighted in Node with no page's content being rendered.
+    fn follow_node(&self) {
+        if brrrty_js::functions::take_yaml_apart() {
+            self.note();
+        }
     }
 
     fn note(&self) {
@@ -1140,6 +1154,7 @@ impl YamlLoads {
     /// What the loads here mean for every page's content; `None` when nothing here
     /// says, so only the pages' own loads count.
     pub fn before_content(&self) -> Option<YamlBefore> {
+        self.follow_node();
         let l = self.lock();
         if l.1.contains(&Stage::Data) {
             return Some(YamlBefore::Yes);
@@ -1159,20 +1174,28 @@ pub(crate) type NeedsYaml = (Option<(PathBuf, usize)>, Option<String>);
 
 /// Records what highlighting needs and loads on this thread until
 /// [`Recording::finish`].
-pub(crate) struct Recording(Option<Record>);
+pub(crate) struct Recording {
+    previous: Option<Record>,
+    _following: HighlightedGuard,
+}
 
 impl Recording {
     pub fn start(before: YamlBefore) -> Recording {
-        Recording(RECORD.with(|r| {
+        let previous = RECORD.with(|r| {
             r.borrow_mut().replace(Record {
                 before,
                 ..Record::default()
             })
-        }))
+        });
+        Recording {
+            previous,
+            _following: HighlightedGuard::start(),
+        }
     }
 
     pub fn finish(mut self) -> Record {
-        let previous = self.0.take();
+        follow_node();
+        let previous = self.previous.take();
         RECORD
             .with(|r| std::mem::replace(&mut *r.borrow_mut(), previous))
             .unwrap_or_default()
@@ -1181,7 +1204,7 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        let previous = self.0.take();
+        let previous = self.previous.take();
         RECORD.with(|r| *r.borrow_mut() = previous);
     }
 }
@@ -1189,6 +1212,10 @@ impl Drop for Recording {
 /// The problem for a fence whose front matter 11ty highlights as YAML only
 /// when a page it rendered earlier loaded YAML.
 pub(crate) const YAML_ORDER: &str = "it has Markdown with front matter, which 11ty highlights as YAML only when a page it rendered earlier loaded YAML";
+
+/// The problem for such code that the config highlights outside a page's Markdown: see
+/// [`Record::apart`].
+pub(crate) const YAML_ORDER_APART: &str = "your 11ty config highlights it outside the page's own Markdown (in a filter that uses the same markdown-it library, say), and it has front matter, which 11ty highlights as YAML only when a page it rendered earlier loaded YAML";
 
 /// Whether `key` is an array index, which JavaScript lists before other
 /// keys, in numeric order.

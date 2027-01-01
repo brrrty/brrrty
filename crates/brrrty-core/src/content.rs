@@ -27,7 +27,9 @@ use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
 
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
-use crate::plugins::syntaxhighlight::{Record, Recording, Stage, SyntaxHighlight, YamlBefore};
+use crate::plugins::syntaxhighlight::{
+    Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
+};
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
 use crate::reorders::{Given, Seen, Turns, View};
@@ -568,6 +570,7 @@ pub(crate) fn render_all(
         if flipped.is_empty() {
             if let Some(plugin) = highlight {
                 contents.refuse_changed_grammars(with, plugin, &order, pages);
+                contents.refuse_front_matter_apart(elsewhere.as_ref(), pages);
             }
             contents.refuse_second_renders(pages);
             contents.refuse_second_counts(pages, with.surely_before);
@@ -1182,6 +1185,40 @@ impl Contents {
         let gone = refused.iter().map(|(i, _)| *i).collect();
         for (i, p) in refused {
             self.states[i] = State::Failed(p);
+        }
+        self.refuse_readers(gone);
+    }
+
+    /// Refuses the pages whose front matter in Markdown the config highlighted outside their own
+    /// Markdown, in a filter, where it follows the order Node was asked in: unless no page loads
+    /// YAML, or it was loaded before any page's content (`elsewhere`).
+    fn refuse_front_matter_apart(
+        &mut self,
+        elsewhere: Option<&YamlBefore>,
+        pages: &[ContentPage<'_>],
+    ) {
+        let loaded = self
+            .states
+            .iter()
+            .any(|s| matches!(s, State::Done { highlight, .. } if highlight.loaded_yaml));
+        let sure = |yaml: bool| match elsewhere {
+            Some(YamlBefore::Yes) => yaml,
+            Some(_) => false,
+            None => !loaded && !yaml,
+        };
+        let mut gone = Vec::new();
+        for (i, page) in pages.iter().enumerate() {
+            let State::Done { highlight, .. } = &self.states[i] else {
+                continue;
+            };
+            let Some((language, _)) = highlight.apart.as_ref().filter(|(_, yaml)| !sure(*yaml))
+            else {
+                continue;
+            };
+            let e = Error::Unsupported(YAML_ORDER_APART.into());
+            let p = highlight_problem(e, language, page.job.shown, None);
+            self.states[i] = State::Failed(p);
+            gone.push(i);
         }
         self.refuse_readers(gone);
     }

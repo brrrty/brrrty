@@ -1140,12 +1140,12 @@ pub struct JsMarkdown {
 
 /// `(markdown source, the page's data, yaml) -> html`: the library's `render(source, env)`, `env`
 /// being the page's data (the values the library reads are passed, plain ones only). `yaml` says
-/// whether Prism has YAML loaded for Markdown's front matter (`None`: the source has none).
+/// whether a page 11ty renders before this one loaded YAML in Prism.
 pub type MarkdownFn = std::sync::Arc<
     dyn Fn(
             &str,
             Option<&indexmap::IndexMap<String, brrrty_js::Value>>,
-            Option<bool>,
+            bool,
         ) -> Result<String, String>
         + Send
         + Sync,
