@@ -9764,7 +9764,7 @@ function watchWebcCache() {
 }
 
 // `scope`'s render is over: where WebC's cache holds one of its wrappers, in the data or among a
-// component's props (`webc.attributes`), it gets the one every render shares.
+// component's props (`webc.attributes`), reading it gives the one every render shares.
 function releaseWebcData(scope) {
   const release = (object) => {
     if (!isObject(object)) return;
@@ -9772,7 +9772,8 @@ function releaseWebcData(scope) {
       const d = Reflect.getOwnPropertyDescriptor(object, k);
       if (!d || !isObject(d.value)) continue;
       const of = sharedWrappers.get(d.value);
-      if (of !== undefined && scope.wrappers.get(of) === d.value) object[k] = watch(of);
+      // Made only if read: making it hands the list out again.
+      if (of !== undefined && scope.wrappers.get(of) === d.value) Reflect.defineProperty(object, k, { get: () => watch(of), enumerable: d.enumerable, configurable: true });
     }
   };
   for (const { data } of webcContexts) {
