@@ -4608,9 +4608,14 @@ const realSetImmediate = setImmediate;
 // there are none while no render reorders a list, then one after each of the next renders, and then
 // only as the renders grow by an eighth. What is kept to the end is found by the last look, before the
 // replay check. What is kept for less is found by the look it is there for, or when it is read (`late`).
+//
+// A look costs far more than its collection: V8 drops compiled code that names an object, or a shape
+// of one, that the collection took, and compiles it again (parsing took twice as long). So where the
+// build leaves the order check out (`configChecked`) there is only the last one: the same code passed
+// the others in the build that ran it.
 const EVERY_RENDER = 16;
 function lookIsDue() {
-  if (firstReorder === null) return false;
+  if (firstReorder === null || configChecked !== null) return false;
   const renders = scopesEnded - firstReorder;
   const since = scopesEnded - scopesLooked;
   return since > 0 && (renders <= EVERY_RENDER || since * 8 >= renders);
