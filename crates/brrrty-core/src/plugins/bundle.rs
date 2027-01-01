@@ -858,10 +858,21 @@ impl Bundles {
                 "`{name}` is not a bundle the config adds (`addBundle`)"
             ));
         }
-        let code = match args.first() {
-            Some(Value::String(s)) => s.to_string(),
-            Some(Value::Undefined) | Some(Value::Null) | None => String::new(),
-            Some(other) => other.to_js_string(),
+        // 11ty's `CodeManager.addToPage`: an array (a webc render's CSS and JS) is a list of
+        // entries, each trimmed and de-duplicated by itself.
+        let codes = match args.first() {
+            Some(Value::Array(entries)) => entries
+                .iter()
+                .map(|entry| match entry {
+                    Value::String(s) => Ok(s.trim().to_string()),
+                    _ => Err(format!(
+                        "`{name}` gets an array with an entry that isn't a string; 11ty stops with `TypeError: entry.trim is not a function`"
+                    )),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(Value::String(s)) if !s.is_empty() => vec![s.trim().to_string()],
+            Some(Value::String(_) | Value::Undefined | Value::Null) | None => Vec::new(),
+            Some(other) => vec![other.to_js_string().trim().to_string()],
         };
         let bucket = bucket(args.get(1..2).unwrap_or(&[]), true, name)?;
         let Some(Value::String(url)) = args.get(2) else {
@@ -869,7 +880,10 @@ impl Bundles {
                 "`{name}` needs the page's URL as its third argument"
             ));
         };
-        self.add_tag(url, name, &bucket, &code);
+        // No entries at all doesn't make the page's bucket.
+        if let (false, Some(lists)) = (codes.is_empty(), self.open(name, Source::Tag)) {
+            lists.add_all(url, buckets(&bucket), &codes);
+        }
         Ok(())
     }
 
