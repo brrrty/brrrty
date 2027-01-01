@@ -8908,6 +8908,10 @@ let filterNames = [];
 // The JS config's own filters (name -> function), which run right here with
 // the template as `this`, as 11ty's `augmentFunction` does.
 let nodeFilters = new Map();
+// The names the bundle plugin has among them, and its `getBundle` and `getBundleFileUrl`
+// (`templateSetup`).
+let bundleThis = new Set();
+let bundleGets = {};
 
 // `EleventyImport(inputPath, isEsm ? "esm" : "cjs", { cacheBust: true })`:
 // the engine isn't cacheable, so each template's URL is busted, and the
@@ -9596,6 +9600,17 @@ function filterFunctions(who, brrrtys = false) {
       };
       continue;
     }
+    // A template's `this` has the bundle plugin's functions. Others who take this table add them
+    // themselves (`withBundleShortcodes`).
+    if (name === "getBundle" || name === "getBundleFileUrl") {
+      if (inst && typeof bundleGets[name] === "function") {
+        out[name] = bundleGets[name];
+        continue;
+      }
+    } else if (bundleThis.has(name)) {
+      if (inst) out[name] = bundleTag(name, inst);
+      continue;
+    }
     // 11ty's own `url`, `slug` and `slugify` (see twins.mjs): nothing crosses to Brrrty.
     const twin = twins.get(name);
     if (twin !== undefined) {
@@ -9626,6 +9641,17 @@ function filterFunctions(who, brrrtys = false) {
     }
   }
   return out;
+}
+
+// A bundle's paired shortcode on a template's `this`, as 11ty's: `css(code, bucket, url)` adds
+// the code to the page at `url`, by default `this.page`'s.
+function bundleTag(name, inst) {
+  return function (code, bucket, url) {
+    const to = url || (this?.page ?? inst.page)?.url;
+    // `permalink: false`: no page reads it.
+    if (to === false) return "";
+    return askFilter(`bundleThis:${name}`, [code, bucket, to]);
+  };
 }
 
 // The function as 11ty registered it: `this` is what it is called on, so a call on an object
@@ -12838,6 +12864,8 @@ async function handle(req) {
       hostFilters = null; // a config-time `getFilter` call may have cached the table before this
       nodeFilters = new Map((req.node || []).map(([n, h]) => [String(n), getHandle(h)]));
       setTwins((req.twins || []).map(String), String(req.pathPrefix ?? "/"));
+      bundleThis = new Set((req.bundles || []).map(String));
+      bundleGets = customConfig?.getShortcodes?.() ?? {};
       return { ok: null };
     }
     case "markdownSetup":
