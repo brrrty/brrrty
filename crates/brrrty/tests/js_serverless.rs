@@ -97,14 +97,18 @@ fn a_sites_own_handlers_still_refuse() {
     }
 }
 
-/// A `redirects` function of the site's own may write anything, output files among it.
+/// A `redirects` function takes the plugin's URL map, which Brrrty doesn't make: it isn't run, and
+/// the warning says so (Duosmium/duosmium's writes `netlify.toml`).
 #[test]
-fn a_redirects_function_still_refuses() {
-    let Some((ok, out, index, _)) = build(&add_plugin("{ name: \"f\", redirects: () => {} }"))
-    else {
+fn a_redirects_function_is_not_run_and_the_warning_says_so() {
+    let options = "{ name: \"f\", redirects: () => { throw new Error(\"ran\"); } }";
+    let Some((ok, out, index, _)) = build(&add_plugin(options)) else {
         return;
     };
-    assert!(!ok && index.is_none(), "{out}");
-    assert!(out.contains("on(eleventy.serverlessUrlMap)"), "{out}");
-    assert!(!out.contains("on(eleventy.env)"), "{out}");
+    assert!(ok, "{out}");
+    assert_eq!(index.as_deref(), Some("<p>hi</p>"), "{out}");
+    assert!(
+        out.contains("doesn't run your `redirects` function"),
+        "{out}"
+    );
 }
