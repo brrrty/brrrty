@@ -2,7 +2,7 @@
 
 mod branch;
 mod iteration;
-mod layout;
+pub(crate) mod layout;
 mod partials;
 mod variable;
 
@@ -69,7 +69,7 @@ pub(crate) fn render(r: &mut Renderer<'_>, tag: &Tag, out: &mut String) -> R<()>
         }
         TagKind::Liquid { body } => r.render_nodes(body, out),
         TagKind::Layout(l) => layout::layout(r, l, out),
-        TagKind::Block { body, .. } => layout::block(r, body, out),
+        TagKind::Block { name, body } => layout::block(r, name, body, out),
         TagKind::Include(i) => partials::include(r, i, out),
         TagKind::Render(rn) => partials::render(r, rn, out),
     }

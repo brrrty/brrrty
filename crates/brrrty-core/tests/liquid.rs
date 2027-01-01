@@ -539,29 +539,75 @@ fn errors_in_layouts_point_at_the_layout() {
     );
 }
 
-/// Ruling 4: LiquidJS's own `{% layout %}` tag stays unsupported.
+fn copy_tree(from: &Path, root: &Path, rel: &str) {
+    for e in fs::read_dir(from.join(rel)).unwrap() {
+        let e = e.unwrap();
+        let name = format!("{rel}{}", e.file_name().to_str().unwrap());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(from, root, &format!("{name}/"));
+        } else {
+            write(root, &format!("src/{name}"), fs::read(e.path()).unwrap());
+        }
+    }
+}
+
+/// `{% layout "file" %}` and `{% block %}`, against what 11ty 3.1.8 wrote for
+/// the same files (brrrty/corpus runs 53120805769 and 53121200175).
 #[test]
-fn the_liquid_layout_tag_is_a_page_error() {
+fn liquid_layout_and_block_tags_match_11ty() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/liquid-layout");
     let t = tempfile::tempdir().unwrap();
     let root = t.path();
-    write(root, "src/_includes/l.liquid", "L{{ content }}");
-    write(
-        root,
-        "src/p.liquid",
-        "---\nt: 1\n---\n{% layout \"l\" %}x\n",
-    );
-    write(root, "src/ok.liquid", "{% layout none %}fine");
+    copy_tree(&fixture.join("site"), root, "");
     let r = run(root);
-    let p = only_error(&r);
-    assert_eq!(p.code, codes::LIQUID_RENDER);
-    assert_eq!(p.path.as_deref(), Some(Path::new("src/p.liquid")));
-    assert_eq!((p.line, p.column), (Some(4), Some(1)));
-    assert_eq!(
-        p.message,
-        "the `{% layout %}` tag with a file isn't supported"
-    );
-    assert!(p.help.as_deref().unwrap().contains("layout: name"));
-    assert_eq!(read(root, "ok/index.html"), "fine");
+    assert_clean(&r);
+    let mut pages: Vec<_> = fs::read_dir(fixture.join("expected/pages"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    pages.sort();
+    assert_eq!(pages.len(), 31);
+    for page in pages {
+        let rel = format!("pages/{page}/index.html");
+        let want = fs::read_to_string(fixture.join("expected").join(&rel)).unwrap();
+        assert_eq!(read(root, &rel), want, "{page}");
+    }
+}
+
+#[test]
+fn liquid_layout_mistakes_are_page_errors() {
+    for (page, message) in [
+        (
+            "{% layout \"gone\" %}",
+            "layout file not found: \"gone.liquid\"",
+        ),
+        ("{% layout \"self\" %}", "layout cycle: self -> self"),
+        // The same tag again, as its own `block.super`.
+        (
+            "{% layout \"one\" %}{% for i in (1..2) %}{% block b %}{{ block.super }}{% endblock %}{% endfor %}",
+            "block tag cannot be nested",
+        ),
+        // LiquidJS keeps blocks in a plain object, where this name is taken.
+        (
+            "{% block constructor %}x{% endblock %}",
+            "a `{% block %}` named `constructor` isn't supported",
+        ),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "src/_includes/self.liquid", "{% layout \"self\" %}");
+        write(
+            root,
+            "src/_includes/one.liquid",
+            "<{% block b %}{% endblock %}>",
+        );
+        write(root, "src/p.liquid", page);
+        let r = run(root);
+        let p = only_error(&r);
+        assert_eq!(p.code, codes::LIQUID_RENDER, "{page}");
+        // An error inside a layout also names the page.
+        assert!(p.message.starts_with(message), "{}", p.message);
+    }
 }
 
 /// Ruling 1: the loader serves only files inside `_includes` and the input

@@ -1,4 +1,4 @@
-//! `include` and `render`.
+//! `include` and `render`, and how `layout` loads and runs its file.
 //!
 //! LiquidJS's behavior, as 11ty runs it:
 //!
@@ -11,7 +11,8 @@
 //! - **`include`** renders the partial in the caller's context. Its
 //!   arguments are a new innermost scope, so they shadow variables and
 //!   vanish afterwards, but `assign` in the partial reaches the caller.
-//!   `with value` sets a variable named after the file as written.
+//!   `with value` sets a variable named after the file as written. Stored
+//!   blocks don't reach the partial, and its own don't reach the caller.
 //! - **`render`** renders the partial in a new context: no caller
 //!   variables, no data, fresh `cycle` and `increment` state. Arguments,
 //!   `with value as alias` and `for list as alias` are all it sees.
@@ -44,8 +45,8 @@ fn empty_data() -> &'static Value {
 }
 
 /// The file name, as written: a quoted name, a quoted name with Liquid in
-/// it, or the string an unquoted name holds.
-fn file_name(r: &mut Renderer<'_>, file: &FilePath, tag: &str) -> R<String> {
+/// it, or the string an unquoted name holds. `tag` is the tag that names it.
+pub(super) fn file_name(r: &mut Renderer<'_>, file: &FilePath, tag: &str) -> R<String> {
     let value = match file {
         FilePath::Name(name) => return non_empty(name.clone()),
         FilePath::Template(nodes) => {
@@ -96,8 +97,9 @@ fn with_extension(name: &str) -> String {
 }
 
 /// Loads and parses a partial. Returns the path the loader found and the
-/// parsed template, which is kept for the next use.
-fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
+/// parsed template, which is kept for the next use. For `include`, `render`
+/// and `layout`.
+pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
     let file = with_extension(name);
     let (path, source) = match r.loader.load_from(&file, &r.template) {
         Ok(found) => found,
@@ -140,8 +142,8 @@ fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)
     Ok((path, t))
 }
 
-/// Renders a loaded partial into `out` in the current context.
-fn run(
+/// Renders a loaded partial or layout into `out` in the current context.
+pub(super) fn run(
     r: &mut Renderer<'_>,
     name: &str,
     path: String,
@@ -154,7 +156,10 @@ fn run(
     }
     r.stack.push((path, name.to_string()));
     let saved = std::mem::replace(&mut r.template, Rc::from(t.name.as_str()));
+    r.loads += 1;
+    let load = std::mem::replace(&mut r.load, r.loads);
     let result = r.render_nodes(&t.nodes, out);
+    r.load = load;
     r.template = saved;
     r.stack.pop();
     result
@@ -167,12 +172,16 @@ fn too_deep(r: &Renderer<'_>, name: &str, path: &str, tag: &str) -> RenderErr {
         Some(at) => {
             let mut chain: Vec<&str> = r.stack[at..].iter().map(|(_, n)| n.as_str()).collect();
             chain.push(name);
+            let (kind, does) = match tag {
+                "layout" => ("layout", "a layout that names itself".to_string()),
+                _ => ("include", format!("a partial that {tag}s itself")),
+            };
             RenderErr::new(
                 ErrorKind::Render,
-                format!("include cycle: {}", chain.join(" -> ")),
+                format!("{kind} cycle: {}", chain.join(" -> ")),
             )
             .with_help(format!(
-                "a partial that {tag}s itself, directly or through others, needs a condition that stops it before {MAX_DEPTH} levels"
+                "{does}, directly or through others, needs a condition that stops it before {MAX_DEPTH} levels"
             ))
         }
         None => RenderErr::new(
@@ -191,9 +200,14 @@ pub(super) fn include(r: &mut Renderer<'_>, inc: &Include, out: &mut String) -> 
         scope.insert(name.clone(), v);
     }
     let (path, t) = load(r, &name, "include")?;
+    // The partial has blocks of its own, and prints them.
+    let blocks = std::mem::take(&mut r.ctx.blocks);
+    let store = std::mem::replace(&mut r.ctx.store_blocks, false);
     r.ctx.scopes.push(scope);
     let result = run(r, &name, path, &t, "include", out);
     r.ctx.scopes.pop();
+    r.ctx.blocks = blocks;
+    r.ctx.store_blocks = store;
     result
 }
 
