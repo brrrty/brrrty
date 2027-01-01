@@ -1514,6 +1514,19 @@ impl Worker {
                     .ok();
             }
         }
+        // What parsing the config's files found, for the next build. The build's own worker
+        // writes it, so it alone is told where.
+        cmd.env_remove("BRRRTY_PARSE_MEMO");
+        if replay.is_none()
+            && let Some(file) =
+                walk_memo::file_of(walk_memo::cache_folder(root, "parse-memo").as_deref(), root)
+        {
+            cmd.env("BRRRTY_PARSE_MEMO", file);
+            cmd.env(
+                "BRRRTY_PARSE_MEMO_STAMP",
+                walk_memo::stamp(node).to_string(),
+            );
+        }
         let (mut child, frames, stderr, answers) = spawn(cmd).map_err(cannot)?;
         let pid = child.id();
         live(pid, true);
