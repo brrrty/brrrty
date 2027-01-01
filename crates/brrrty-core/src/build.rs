@@ -4569,6 +4569,16 @@ pub fn build(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildRepor
     build_with(opts, markdown, Mode::default())
 }
 
+/// [`build`], for a process that ends after it. The pages' data isn't freed: with a large computed
+/// value on every page that takes over a second, and the end of the process does it at once.
+pub fn build_last(opts: &BuildOptions, markdown: &dyn MarkdownRenderer) -> BuildReport {
+    let mode = Mode {
+        last: true,
+        ..Mode::default()
+    };
+    build_with(opts, markdown, mode)
+}
+
 /// Build the site described by `opts` the way `brrrty doctor` looks at it:
 /// the report is what [`build`] reports, plus a [`crate::Survey`] of every
 /// refusal per template, including the ones a plain build stops before
@@ -4581,6 +4591,7 @@ pub fn survey(opts: &BuildOptions, markdown: &dyn MarkdownRenderer, dry_run: boo
         Mode {
             survey: true,
             dry_run,
+            last: false,
         },
     )
 }
@@ -8837,6 +8848,19 @@ fn build_once(
             templates,
             js_keys,
             unrun_handlers,
+        });
+    }
+    // One that may be made again in this process makes room for the next.
+    if mode.last && !report.has_errors() && !rerun.load(std::sync::atomic::Ordering::SeqCst) {
+        // A list or object that is still held is never freed, nor is what it holds.
+        for p in &prepared {
+            std::mem::forget(p.data.clone());
+        }
+        std::mem::forget((page_collections.clone(), page_items.clone()));
+        remade.never_free();
+        crate::trace::note(|| {
+            let pages = prepared.len();
+            format!("the data of {pages} pages is left for the process to end with")
         });
     }
     report
