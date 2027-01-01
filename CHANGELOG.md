@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.217 - 2027-01-01
+
+- Changes output: sites that use 11ty's serverless plugin now build, where every page was refused. The function bundle and redirects aren't fully written, and Brrrty warns about it (#1648, #1749).
+- Changes output: `this.page` in a filter or shortcode is now the page's own `page` object, so footnotes, counters and caches kept on it work. A write that a template or another page would show is refused, where it was lost with no error. A paginated page no longer finds a collection item by `this.page`, as in 11ty (#1117, #1633, #1745).
+- Changes output: a page that prints what an async data function returns now writes `[object Promise]`, as 11ty does, where it was refused (#1649, #1748).
+- Changes output: CSS and JavaScript that the WebC plugin hands to a bundle now go in entry by entry. Before, they were joined with commas, so a transform rejected the CSS or the page was written wrong with no error (#1678, #1750).
+- Changes output: a collection callback that makes a map of pages with `reduce` and no initial value is now built, where it was refused (#1696, #1736).
+- Changes output: a config glob with one name in braces, such as `{eats}`, and an array with extra properties that templates read are now built, where both were refused (#1674, #1735).
+- Changes output: `truncate` and `truncatewords` now follow the LiquidJS you have installed, where text could differ with no error. With none installed, the newest rules apply (#1695, #1737).
+- Changes output: an `addExtension` key with uppercase letters no longer compiles files that 11ty only copies (#1344, #1719).
+- Changes output: ignore files and `ignores.add` now match whatever the case, as in 11ty. From 11ty 3.1.6 to 3.x, a static HTML page in a copied folder now ends up as the copy (#1672, #1733).
+- Changes output: pages from a JavaScript data file that waits are no longer added in the wrong order with no error. Output that shows an order Brrrty can't know is now refused, including some that was written right before (#1498, #1731).
+- Changes output: in Nunjucks before 4.0.0-alpha.9, async filters and shortcodes inside `switch` now fail or are refused, where Brrrty wrote output that 11ty doesn't (#1551, #1741).
+- `brrrty doctor` no longer counts a page as blocked when it may only need a file that an `eleventy.before` handler makes. It is listed as "may build" (#1625, #1743).
+- A passthrough copy of a folder that holds the output folder now warns that the output folder is left out (#1583, #1742).
+
 ## 0.2.216 - 2026-12-31
 
 - Changes output: beside a `.11ty.js` template, more collection callbacks that use `getAll()` are now built instead of refused, where Brrrty can show they keep nothing and their result is the same in every order. One test site now has 2,553 files identical, up from 1,043. Some newly written pages differ where the site's LiquidJS is older and they use `truncate` or `truncatewords` (#1673, #1681).
