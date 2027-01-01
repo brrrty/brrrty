@@ -820,15 +820,18 @@ function watchYaml(pkg) {
     }
   };
   // Loading YAML makes Prism load Markdown again if it is there, which adds its hooks once more, and
-  // each of them writes the class of a code block in Markdown. `again`: the hooks added so.
-  // `hooksBefore`: those there before the load, until the next look at them.
+  // each of them writes the class of a code block in Markdown. `again`: the hooks added so, which
+  // are there a second time. Another language that was loaded since has new ones, and keeps them.
+  // `hooksBefore`: the lists before the load, until the next look at them.
   const again = new Set();
   let hooksBefore;
   const hooks = () => Object.entries(Prism.hooks?.all ?? {});
   const settleHooks = () => {
     if (hooksBefore === undefined) return;
-    for (const [, list] of hooks()) {
-      for (const hook of list) if (!hooksBefore.has(hook)) again.add(hook);
+    for (const [name, list] of hooks()) {
+      const before = hooksBefore.get(name) ?? [];
+      const sources = new Set(before.map(String));
+      for (const hook of list) if (!before.includes(hook) && sources.has(String(hook))) again.add(hook);
     }
     hooksBefore = undefined;
   };
@@ -861,7 +864,7 @@ function watchYaml(pkg) {
   };
   const put = (key, value) => {
     if (!watch.fixed && !watch.starting && Object.hasOwn(languages, "markdown")) {
-      hooksBefore ??= new Set(hooks().flatMap(([, list]) => list));
+      hooksBefore ??= new Map(hooks().map(([name, list]) => [name, [...list]]));
     }
     // On the object itself, for code that holds it from before.
     const get = () => {
