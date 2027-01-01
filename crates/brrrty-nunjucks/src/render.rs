@@ -208,6 +208,8 @@ pub(crate) struct Renderer<'a> {
     pub in_sync_arm: bool,
     /// The file or block that runs was loaded from such a body.
     pub loaded_in_sync_arm: bool,
+    /// In a `switch`'s value or cases, in the function that has the `switch`.
+    pub in_case: bool,
     /// What cut the function being run, when something has (see `sync_calls`).
     pub cut: Option<CutBy>,
     /// Why the page is refused once it waits for something: a cut function would by then have
@@ -278,6 +280,7 @@ impl<'a> Renderer<'a> {
             lexical: Lexical::default(),
             in_sync_arm: false,
             loaded_in_sync_arm: false,
+            in_case: false,
             cut: None,
             sets_later: None,
         }
@@ -662,6 +665,26 @@ impl<'a> Renderer<'a> {
         scope: &Rc<Scope>,
         out: &mut String,
     ) -> R<()> {
+        let outer = std::mem::replace(&mut self.in_case, true);
+        let ran = self.cases(expr, cases, scope, out);
+        self.in_case = outer;
+        if ran? {
+            return Ok(());
+        }
+        if let Some(d) = default {
+            self.exec(d, scope, out)?;
+        }
+        Ok(())
+    }
+
+    /// Runs the cases of a `switch`; whether one of them left it.
+    fn cases(
+        &mut self,
+        expr: &E,
+        cases: &[(E, Vec<Stmt>, bool)],
+        scope: &Rc<Scope>,
+        out: &mut String,
+    ) -> R<bool> {
         let v = self.eval(expr, scope)?;
         let mut start = None;
         for (i, (cond, _, _)) in cases.iter().enumerate() {
@@ -675,14 +698,11 @@ impl<'a> Renderer<'a> {
             for (_, body, breaks) in &cases[i..] {
                 self.exec(body, scope, out)?;
                 if *breaks {
-                    return Ok(());
+                    return Ok(true);
                 }
             }
         }
-        if let Some(d) = default {
-            self.exec(d, scope, out)?;
-        }
-        Ok(())
+        Ok(false)
     }
 
     /// Appends `s`, keeping the whole render under the output limit.
