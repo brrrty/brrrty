@@ -28,7 +28,7 @@ use brrrty_js::traps::{self, Content, ContentSource, Outcome, Reads, Reorder};
 use crate::any_order::{self, Attempt, Names, Places};
 use crate::plugins::bundle::{Bundles, Render};
 use crate::plugins::syntaxhighlight::{
-    Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
+    CLASS_TWICE, Error, Record, Recording, Stage, SyntaxHighlight, YAML_ORDER_APART, YamlBefore,
 };
 use crate::problem::{Problem, codes};
 use crate::render::{Engines, Job, Output, Pipeline, highlight_problem};
@@ -571,6 +571,7 @@ pub(crate) fn render_all(
             if let Some(plugin) = highlight {
                 contents.refuse_changed_grammars(with, plugin, &order, pages);
                 contents.refuse_front_matter_apart(elsewhere.as_ref(), pages);
+                contents.refuse_classes_twice(&order, elsewhere.as_ref(), pages);
             }
             contents.refuse_second_renders(pages);
             contents.refuse_second_counts(pages, with.surely_before);
@@ -1227,6 +1228,78 @@ impl Contents {
             let p = highlight_problem(e, language, page.job.shown, None);
             self.states[i] = State::Failed(p);
             gone.push(i);
+        }
+        self.refuse_readers(gone);
+    }
+
+    /// Refuses the pages with a code block in Markdown that 11ty may write the class of twice: YAML
+    /// was loaded before it, and Markdown before that YAML. `order` is the pages in 11ty's order,
+    /// where a JavaScript template may come anywhere.
+    fn refuse_classes_twice(
+        &mut self,
+        order: &[usize],
+        elsewhere: Option<&YamlBefore>,
+        pages: &[ContentPage<'_>],
+    ) {
+        // Loaded before any page's content, so before Markdown.
+        if elsewhere == Some(&YamlBefore::Yes) {
+            return;
+        }
+        let js = |i: usize| {
+            matches!(
+                pages[i].job.engines,
+                Engines::Js(_) | Engines::JsMarkdown(_)
+            )
+        };
+        let mut place = vec![usize::MAX; pages.len()];
+        for (at, &i) in order.iter().enumerate() {
+            place[i] = at;
+        }
+        let may_before = |a: usize, b: usize| {
+            place[a] < place[b] || (pages[a].template != pages[b].template && (js(a) || js(b)))
+        };
+        let surely_before = |a: usize, b: usize| {
+            place[a] < place[b] && (pages[a].template == pages[b].template || (!js(a) && !js(b)))
+        };
+        let record = |i: usize| match &self.states[i] {
+            State::Done { highlight, .. } => Some(highlight),
+            _ => None,
+        };
+        let yaml: Vec<usize> = (order.iter().copied())
+            .filter(|&i| record(i).is_some_and(|r| r.loaded_yaml || r.maybe_yaml))
+            .collect();
+        // The pages that may load Markdown before any YAML is there.
+        let markdown: Vec<usize> = (order.iter().copied())
+            .filter(|&m| record(m).is_some_and(|r| r.blocks.markdown))
+            .filter(|&m| !yaml.iter().any(|&y| y != m && surely_before(y, m)))
+            .collect();
+        // Whether YAML that page `y` loads may follow Markdown.
+        let after_markdown = |y: usize| markdown.iter().any(|&m| m == y || may_before(m, y));
+        let mut gone = Vec::new();
+        for &i in order {
+            let Some(blocks) = record(i).map(|r| &r.blocks) else {
+                continue;
+            };
+            if !blocks.early && !blocks.late {
+                continue;
+            }
+            let twice = yaml.iter().any(|&y| {
+                let before = if y == i {
+                    blocks.late
+                } else {
+                    may_before(y, i)
+                };
+                before && (blocks.markdown_first || after_markdown(y))
+            }) || (matches!(elsewhere, Some(YamlBefore::Unknown(_)))
+                && (blocks.markdown_first || !markdown.is_empty()));
+            if twice {
+                gone.push(i);
+            }
+        }
+        for &i in &gone {
+            let e = Error::Unsupported(CLASS_TWICE.into());
+            let p = highlight_problem(e, "markdown", pages[i].job.shown, None);
+            self.states[i] = State::Failed(p);
         }
         self.refuse_readers(gone);
     }

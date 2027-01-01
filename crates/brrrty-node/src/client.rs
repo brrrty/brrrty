@@ -2347,6 +2347,10 @@ impl Worker {
                     asked_yaml: is("asked"),
                     front_matter: (h.get("needs").and_then(Json::as_str))
                         .map(|language| (language.to_string(), is("yaml"))),
+                    markdown: is("markdown"),
+                    markdown_first: is("markdownFirst"),
+                    block: is("block"),
+                    block_late: is("blockLate"),
                 });
             }
             let moved = frame.head.get("reordered").cloned();

@@ -734,19 +734,19 @@ function fenceNames(source, name) {
   return false;
 }
 
-// Whether `PrismLoader` loads YAML for the language `name`: it is YAML or requires it.
-function yamlLoader({ prismRequire, versions, version }) {
+// Whether `PrismLoader` loads the language `wanted` for the language `name`: it is it or requires it.
+function loaderOf(wanted, { prismRequire, versions, version }) {
   let languages;
   try {
     ({ languages } = prismRequire("prismjs/components.json"));
   } catch {
-    languages = { yaml: { alias: "yml" } };
+    languages = { yaml: { alias: "yml" }, markdown: { alias: "md" } };
   }
   const known = new Map();
   for (const [id, { alias }] of Object.entries(languages)) for (const a of [alias ?? []].flat()) known.set(a, id);
   const loads = (name) => {
     const id = Object.hasOwn(languages, name) ? name : known.get(name);
-    return id === "yaml" || (id !== undefined && [languages[id].require ?? []].flat().some(loads));
+    return id === wanted || (id !== undefined && [languages[id].require ?? []].flat().some(loads));
   };
   const answers = new Map();
   return (name) => {
@@ -793,7 +793,7 @@ function watchYaml(pkg) {
     return undefined;
   }
   const { languages } = Prism;
-  const loadsYaml = yamlLoader(pkg);
+  const loadsYaml = loaderOf("yaml", pkg);
   const isYaml = (key) => typeof key === "string" && loadsYaml(key);
   const frontMatter = () => languages.markdown?.["front-matter-block"]?.inside?.["front-matter"];
   const watch = {
@@ -803,6 +803,9 @@ function watchYaml(pkg) {
     // `starting`: the plugin itself runs, which 11ty does as it loads the config.
     starting: false,
     loadsYaml,
+    loadsMarkdown: loaderOf("markdown", pkg),
+    // Markdown was there before any page, so YAML that a page loads adds its hooks again.
+    markdownFirst: languages.markdown !== undefined,
     frontMatter,
     yaml: () => quietly(() => languages.yaml),
     // Whether front matter gets that YAML: not if Markdown was loaded first, without the loader.
@@ -909,7 +912,13 @@ function followFrontMatter(found, { prismRequire }, rendering, watching) {
     const name = String(language ?? "").split("/")[0];
     const did = highlighted();
     if (watch.loadsYaml(name)) did.loaded = true;
+    if (watch.loadsMarkdown(name) && !did.loaded) did.markdown = true;
     const html = highlight();
+    // A code block in a language, in Markdown: Brrrty settles how often its class is written.
+    if (typeof html === "string" && html.includes('<span class="token code-block language-')) {
+      did[did.loaded ? "blockLate" : "block"] = true;
+      if (watch.markdownFirst) did.markdown = did.markdownFirst = true;
+    }
     // Prism escapes `<` in the code, so this is its own.
     if (typeof html !== "string" || !html.includes('<span class="token front-matter')) return html;
     const token = watch.frontMatter();

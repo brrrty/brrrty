@@ -375,6 +375,14 @@ pub struct Highlighted {
     /// The language of the first code with Markdown's front matter that came before any YAML of the
     /// call's own, and whether Prism had YAML for it.
     pub front_matter: Option<(String, bool)>,
+    /// It loaded Markdown in Prism before any YAML of the call's own, and whether that was there
+    /// before any page.
+    pub markdown: bool,
+    pub markdown_first: bool,
+    /// It highlighted a code block in a language, in Markdown: before, and after, any YAML of the
+    /// call's own.
+    pub block: bool,
+    pub block_late: bool,
 }
 
 thread_local! {

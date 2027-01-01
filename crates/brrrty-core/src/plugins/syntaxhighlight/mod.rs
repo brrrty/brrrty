@@ -453,8 +453,19 @@ impl SyntaxHighlight {
         &self,
         highlighted: &[Highlighted],
         file: &Path,
-    ) -> Result<(), (String, Error)> {
+    ) -> Result<bool, (String, Error)> {
+        let mut blocks = false;
         for h in highlighted {
+            RECORD.with(|r| {
+                if let Some(rec) = r.borrow_mut().as_mut() {
+                    rec.follow_blocks(h);
+                    // Code blocks in filters stay as Node wrote them.
+                    let late = h.block_late || (h.block && rec.loaded_yaml);
+                    rec.blocks.late |= late;
+                    rec.blocks.early |= h.block && !rec.loaded_yaml;
+                    blocks |= h.block || h.block_late;
+                }
+            });
             if let Some((language, _)) = &h.front_matter {
                 let mut page = self.page();
                 page.at(file, 0);
@@ -478,7 +489,7 @@ impl SyntaxHighlight {
                 });
             }
         }
-        Ok(())
+        Ok(blocks)
     }
 
     /// Whether some page changes a grammar, as far as is known.
@@ -808,6 +819,16 @@ impl Page<'_> {
                     "Brrrty doesn't have Prism's `{aliased}` grammar yet"
                 )));
             }
+            if g.keys_after_loading(&aliased)
+                .is_some_and(|k| k.iter().any(|k| k == "markdown"))
+                || aliased == "markdown"
+            {
+                RECORD.with(|r| {
+                    if let Some(rec) = r.borrow_mut().as_mut() {
+                        rec.blocks.markdown |= !rec.loaded_yaml;
+                    }
+                });
+            }
             self.state.keys.insert(aliased.clone());
             if let Some(keys) = g.keys_after_loading(&aliased) {
                 self.state.keys.extend(keys.iter().cloned());
@@ -1079,6 +1100,22 @@ pub(crate) struct Record {
     pub before: YamlBefore,
     /// Each time the site's own markdown-it was given Markdown with fences.
     pub library: Vec<LibraryRender>,
+    /// What decides how often 11ty writes the class of a code block in Markdown.
+    pub blocks: CodeBlocks,
+}
+
+/// Prism adds Markdown's hooks again when YAML is loaded after Markdown, and a code block in
+/// Markdown then has its language class twice: which pages that is follows 11ty's order.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct CodeBlocks {
+    /// The page loaded Markdown while it had not loaded YAML itself.
+    pub markdown: bool,
+    /// The config had loaded Markdown before any page.
+    pub markdown_first: bool,
+    /// The site's markdown-it gave the page a code block in a language, before it loaded YAML.
+    pub early: bool,
+    /// The same, after it loaded YAML itself.
+    pub late: bool,
 }
 
 /// Adds to the record what the page's calls into Node highlighted since.
@@ -1087,6 +1124,7 @@ fn follow_node() {
         RECORD.with(|r| {
             let mut r = r.borrow_mut();
             let Some(rec) = r.as_mut() else { return };
+            rec.follow_blocks(&h);
             if !rec.node_yaml && rec.apart.is_none() {
                 rec.apart = h.front_matter;
             }
@@ -1094,6 +1132,14 @@ fn follow_node() {
             rec.loaded_yaml |= h.loaded_yaml;
             rec.node_yaml |= h.loaded_yaml;
         });
+    }
+}
+
+impl Record {
+    /// Takes what a call into Node did with Markdown, before what it loaded.
+    fn follow_blocks(&mut self, h: &brrrty_js::functions::Highlighted) {
+        self.blocks.markdown |= h.markdown && !self.loaded_yaml;
+        self.blocks.markdown_first |= h.markdown_first;
     }
 }
 
@@ -1217,6 +1263,30 @@ impl Drop for Recording {
         let previous = self.previous.take();
         RECORD.with(|r| *r.borrow_mut() = previous);
     }
+}
+
+/// The problem for a page whose code blocks in Markdown 11ty may write with the class twice.
+pub(crate) const CLASS_TWICE: &str = "it has Markdown with a fenced code block in a language, and 11ty writes its language class twice when a page it rendered earlier loaded YAML after Markdown";
+
+/// `html` with each Markdown code block's language class once, as before Prism added its hooks
+/// again.
+pub fn class_once(html: &str) -> String {
+    const OPEN: &str = "<span class=\"token code-block ";
+    let mut parts = html.split(OPEN);
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        out.push_str(OPEN);
+        let (classes, rest) = part.split_at(part.find('"').unwrap_or(0));
+        let mut seen: Vec<&str> = Vec::new();
+        for class in classes.split(' ') {
+            if !seen.contains(&class) {
+                seen.push(class);
+            }
+        }
+        out.push_str(&seen.join(" "));
+        out.push_str(rest);
+    }
+    out
 }
 
 /// The problem for a fence whose front matter 11ty highlights as YAML only

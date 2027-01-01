@@ -123,6 +123,25 @@ fn markdown_front_matter_needs_yaml_loaded() {
     assert!(preloaded.page().markdown(code, "md").is_ok());
 }
 
+/// Markdown that a tag or filter loads counts for the site's markdown-it too: YAML loaded after it
+/// adds its hooks again.
+#[test]
+fn markdown_loaded_before_a_page_s_yaml_is_recorded() {
+    let p = plugin();
+    let first = |languages: &[&str]| {
+        let recording = Recording::start(YamlBefore::Yes);
+        let mut page = p.page();
+        for language in languages {
+            page.markdown("a\n", language).unwrap();
+        }
+        recording.finish().blocks.markdown
+    };
+    assert!(first(&["md"]));
+    assert!(first(&["markdown", "yaml"]));
+    assert!(!first(&["yaml", "md"]));
+    assert!(!first(&["js"]));
+}
+
 /// Every YAML load is recorded: in the page whose content loads it, else with the stage.
 #[test]
 fn yaml_loaded_outside_a_page_s_content_is_kept_with_its_stage() {
