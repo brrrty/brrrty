@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use rayon::prelude::*;
 
 use crate::minimatch;
-use crate::options::{BuildOptions, root_relative};
+use crate::options::{BuildOptions, custom_entry, root_relative};
 use crate::problem::{Problem, codes};
 
 /// The outcome of copying passthrough entries next to rendered pages.
@@ -109,6 +109,10 @@ struct Copier<'a> {
     /// The output folder, which is `out` unless the build writes elsewhere.
     output: &'a Path,
     pages: &'a HashMap<PathBuf, PathBuf>,
+    /// Page destinations the copy wins (see [`copy_wins`]).
+    yields: HashSet<PathBuf>,
+    /// Destinations of files found inside a copied folder.
+    nested: HashSet<PathBuf>,
     /// Every `(source file, destination)` pair found while walking, in walk order.
     plan: Vec<(PathBuf, PathBuf)>,
     copied: usize,
@@ -119,7 +123,8 @@ struct Copier<'a> {
 
 /// Copies every `opts.passthrough` entry into the output folder. A passthrough file whose
 /// destination is in `pages` (absolute output path -> template input path) is not copied: the
-/// rendered template stays and a `passthrough-overrides-page` warning is reported.
+/// rendered template stays and a `passthrough-overrides-page` warning is reported. The
+/// exception is [`copy_wins`], where the file is copied over the page, with the same warning.
 ///
 /// `copies` are the files `templateFormats` copies by extension, relative to the input folder
 /// as discovery found them; each goes to the same path in the output.
@@ -156,6 +161,8 @@ pub(crate) fn copy_passthrough_avoiding(
         out: &out,
         output: &output,
         pages,
+        yields: HashSet::new(),
+        nested: HashSet::new(),
         plan: Vec::new(),
         copied: 0,
         unchanged: 0,
@@ -313,13 +320,26 @@ pub(crate) fn copy_passthrough_avoiding(
             &mut c,
         );
     }
+    // 11ty 3.1.6 and later write a static page before a folder's copy is done. Older ones and the
+    // 4.0 alpha keep the template on a site of ordinary size (corpus probe runs 53086898304 for
+    // 3.1.6, 53086898292 for 3.1.5, 53075417776 for 2.0.1 and 53075547251 for 4.0.0-alpha.6).
+    if brrrty_js::eleventy_version(&root).copies_win_over_static_pages() {
+        c.yields = c
+            .plan
+            .iter()
+            .filter(|(source, dest)| {
+                c.nested.contains(dest) && copy_wins(opts, c.root, source, c.pages.get(dest))
+            })
+            .map(|(_, dest)| dest.clone())
+            .collect();
+    }
     if dry_run {
-        // A file that would land on a page's path is not copied.
+        // A file that would land on a page's path is not copied, unless it wins.
         let dests: HashSet<&PathBuf> = c
             .plan
             .iter()
             .map(|(_, d)| d)
-            .filter(|d| !c.pages.contains_key(*d))
+            .filter(|d| !c.pages.contains_key(*d) || c.yields.contains(*d))
             .collect();
         c.copied = dests.len();
     } else {
@@ -331,6 +351,27 @@ pub(crate) fn copy_passthrough_avoiding(
         files: c.files,
         problems: c.problems,
     }
+}
+
+/// Whether 11ty 3.1.6 and later end with the copy of `source`, a file of a copied folder, where `page` is
+/// the template that writes the same path: when `source` is that template, an `.html` file with
+/// nothing to render it through. 11ty writes both at once, and such a page is written first.
+/// With front matter, a single file copied or a custom extension, the template is left to win:
+/// there 11ty's winner varies more, or is the template.
+fn copy_wins(opts: &BuildOptions, root: &Path, source: &Path, page: Option<&PathBuf>) -> bool {
+    let Some(page) = page else { return false };
+    let html = source
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html"));
+    let custom = source.file_name().is_some_and(|n| {
+        custom_entry(&n.to_string_lossy(), &opts.config.custom_extensions).is_some()
+    });
+    html && !custom
+        && root_relative(root, source) == *page
+        && fs::read(source).is_ok_and(|b| {
+            let text = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b);
+            !text.starts_with(b"---")
+        })
 }
 
 /// Where the entry at `source`, `clean` relative to the project, is copied to.
@@ -616,6 +657,9 @@ fn collect_entry(
         return;
     }
     if filter.is_none_or(|f| f.allows(inside)) {
+        if !inside.as_os_str().is_empty() {
+            c.nested.insert(dest.to_path_buf());
+        }
         c.plan.push((source.to_path_buf(), dest.to_path_buf()));
     }
 }
@@ -702,18 +746,18 @@ fn copy_planned(c: &mut Copier) {
     // the file system) depend on which runs first: they run one at a time, in
     // walk order, as every job once did. The rest run in parallel. Results are
     // folded in walk order to keep the report stable.
-    let (root, out, pages) = (c.root, c.out, c.pages);
+    let (root, out, pages, yields) = (c.root, c.out, c.pages, &c.yields);
     let tangled = tangled_jobs(&jobs);
     let mut outcomes: Vec<Option<Copied>> = jobs
         .iter()
         .zip(&tangled)
-        .map(|((source, dest), &t)| t.then(|| copy_file(source, dest, root, out, pages)))
+        .map(|((source, dest), &t)| t.then(|| copy_file(source, dest, root, out, pages, yields)))
         .collect();
     let free: Vec<(usize, Copied)> = crate::io_threads::install(|| {
         jobs.par_iter()
             .enumerate()
             .filter(|&(i, _)| !tangled[i])
-            .map(|(i, (source, dest))| (i, copy_file(source, dest, root, out, pages)))
+            .map(|(i, (source, dest))| (i, copy_file(source, dest, root, out, pages, yields)))
             .collect()
     });
     for (i, outcome) in free {
@@ -797,6 +841,7 @@ fn copy_file(
     root: &Path,
     out: &Path,
     pages: &HashMap<PathBuf, PathBuf>,
+    yields: &HashSet<PathBuf>,
 ) -> Copied {
     let mut done = Copied {
         placed: None,
@@ -816,8 +861,9 @@ fn copy_file(
         }
     };
     // 11ty writes both at once and the last to finish wins, so the result varies by version and
-    // timing. Brrrty always keeps the rendered template, which is what 11ty gives when the
-    // template is slower to render (layouts, transforms).
+    // timing. Brrrty keeps the rendered template, which is what 11ty gives when the template is
+    // slower to render (layouts, transforms), except where [`copy_wins`].
+    let wins = yields.contains(dest);
     if let Some(page) = pages.get(dest) {
         // The same bytes on the same path is not worth a warning.
         let identical = matches!(
@@ -825,28 +871,39 @@ fn copy_file(
             (Ok(a), Ok(b)) if a == b
         );
         if !identical {
-            done.problems.push(
-                Problem::warning(
-                    codes::PASSTHROUGH_OVERRIDES_PAGE,
+            let (source, page_name) = (root_relative(root, source), page.display());
+            let source = source.display();
+            let (message, help) = if wins {
+                (
                     format!(
-                        "passthrough file {} is not copied: template {} writes the same output path",
-                        root_relative(root, source).display(),
-                        page.display()
+                        "passthrough file {source} is copied over the page template {page_name} renders"
                     ),
+                    "11ty writes both and which one ends up in the output depends on timing. For an .html file with no front matter in a copied folder, 11ty 3.1.6 and later normally end with the copy, so Brrrty does too. Move the file out of the folder if you meant it to be rendered.",
                 )
-                .with_path(page)
-                .with_help(
+            } else {
+                (
+                    format!(
+                        "passthrough file {source} is not copied: template {page_name} writes the same output path"
+                    ),
                     "11ty writes both and which one ends up in the output depends on timing. Brrrty always keeps the rendered template, which is what 11ty gives when the template takes longer to render. Move the file out of the passthrough folder if you meant it to be copied as is.",
-                ),
+                )
+            };
+            done.problems.push(
+                Problem::warning(codes::PASSTHROUGH_OVERRIDES_PAGE, message)
+                    .with_path(page)
+                    .with_help(help),
             );
         }
-        return done;
+        if !wins {
+            return done;
+        }
     }
     let placed = (
         root_relative(root, source),
         dest.strip_prefix(out).unwrap_or(dest).to_path_buf(),
     );
-    if is_up_to_date(&meta, dest) {
+    // A page just written there is replaced whatever its size and time say.
+    if !wins && is_up_to_date(&meta, dest) {
         done.placed = Some((placed, false));
         return done;
     }
