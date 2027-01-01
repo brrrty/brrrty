@@ -285,6 +285,98 @@ fn a_function_that_throws_on_what_was_read_from_a_refused_value_names_the_value(
 }
 
 #[test]
+fn a_page_that_prints_what_an_async_data_function_returns_writes_object_promise() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/h.js",
+            "module.exports = { f: async (n) => 'x' + n, late: (n) => new Promise((r) => setTimeout(() => r(n), 20)) };",
+        ),
+        ("src/index.njk", "<img src=\"{{ h.f(1) }}\">"),
+        (
+            "src/more.njk",
+            "{% set p = h.f(2) %}{{ p }}|{{ h.late(3) | safe }}|{{ h['f'](4) }}",
+        ),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let read = |p: &str| std::fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("index.html"), "<img src=\"[object Promise]\">");
+    assert_eq!(
+        read("more/index.html"),
+        "[object Promise]|[object Promise]|[object Promise]"
+    );
+}
+
+#[test]
+fn an_async_data_function_that_rejects_still_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", ON),
+        (
+            "src/_data/h.js",
+            "module.exports = { now: async () => { throw new Error('no luck'); }, late: () => new Promise((_, no) => setTimeout(() => no(new Error('too late')), 20)) };",
+        ),
+        ("src/now.njk", "{{ h.now() }}"),
+        ("src/later.njk", "{{ h.late() }}"),
+    ]);
+    let o = build(t.path(), &[], &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let out = text(&o);
+    assert!(out.contains("threw Error: no luck"), "{out}");
+    assert!(out.contains("threw Error: too late"), "{out}");
+}
+
+#[test]
+fn any_other_use_of_what_an_async_data_function_returns_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let pages = [
+        ("test", "{% if h.f() %}y{% endif %}"),
+        ("property", "{{ h.f().then }}"),
+        ("filter", "{{ h.f() | upper }}"),
+        ("length", "{{ h.f() | length }}"),
+        ("loop", "{% for x in h.f() %}{{ x }}{% endfor %}"),
+        ("compare", "{{ h.f() == h.f() }}"),
+        ("argument", "{{ h.g(h.f()) }}"),
+        ("thenable", "{{ h.then() }}"),
+        ("own", "{{ h.own() }}"),
+    ];
+    let mut files = vec![
+        ("brrrty.config.rhai".to_string(), ON),
+        (
+            "src/_data/h.js".to_string(),
+            "module.exports = { f: async () => 'a', g: (x) => typeof x, then: () => ({ then: (r) => r(1) }), own: () => { const p = Promise.resolve(1); p.toString = () => 'mine'; return p; } };",
+        ),
+    ];
+    for (name, page) in pages {
+        files.push((format!("src/{name}.njk"), page));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), *c)).collect();
+    let t = site(&files);
+    let o = build(t.path(), &[], &[]);
+    let out = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    for (name, _) in pages {
+        assert!(
+            out.lines()
+                .any(|l| l.contains(&format!("src/{name}.njk:"))),
+            "{name}: {out}"
+        );
+        assert!(
+            !t.path().join(format!("_site/{name}/index.html")).exists(),
+            "{name}: {out}"
+        );
+    }
+}
+
+#[test]
 fn a_data_file_that_exits_stops_the_build_with_its_status() {
     if !has_node() {
         return;
