@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use brrrty_js::Value;
+use brrrty_js::runtime::DataWait;
 
 use super::cascade::{clean_tags, frozen_keys};
 use super::global::read_json;
@@ -72,7 +73,7 @@ pub(crate) struct DirDataIndex {
     /// an object.
     pub warnings: Vec<Problem>,
     /// See [`DirDataIndex::waits`].
-    waiting: HashSet<PathBuf>,
+    waiting: HashMap<PathBuf, DataWait>,
     /// The files that give each template lists and objects of its own, which it has here in common
     /// with the others.
     anew: HashSet<PathBuf>,
@@ -129,9 +130,6 @@ impl DirDataIndex {
                 if is_custom(shown, formats.data) {
                     if js.on() {
                         let r = js.load(&full, shown, true);
-                        if js.waited(&full) {
-                            index.waiting.insert(shown.clone());
-                        }
                         let template = input_rel.join(rel);
                         match runs.iter_mut().find(|(f, _)| f == shown) {
                             Some((_, list)) => list.push((template, r)),
@@ -151,9 +149,7 @@ impl DirDataIndex {
                 }
                 if rhai::is_js(&shown.to_string_lossy()) && js.on() {
                     let r = js.load(&full, shown, true);
-                    if js.waited(&full) {
-                        index.waiting.insert(shown.clone());
-                    }
+                    index.waiting.insert(shown.clone(), js.waited(&full));
                     let template = input_rel.join(rel);
                     match runs.iter_mut().find(|(f, _)| f == shown) {
                         Some((_, list)) => list.push((template, r)),
@@ -209,10 +205,10 @@ impl DirDataIndex {
         matches!(self.files.get(file), Some(LocalFile::JsRan(..)))
     }
 
-    /// Whether `file` waits for something (a timer, the disk) as it loads, or exports a function
-    /// that does: 11ty adds its templates when that is done, after those that wait for less.
-    pub fn waits(&self, file: &Path) -> bool {
-        self.waiting.contains(file)
+    /// Where the JavaScript file `file` waits for something: 11ty adds its templates when that is
+    /// done, after those that wait for less.
+    pub fn waits(&self, file: &Path) -> DataWait {
+        self.waiting.get(file).copied().unwrap_or_default()
     }
 
     /// The data of each file that ran in Node, with whether 11ty has each template's lists and

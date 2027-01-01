@@ -1752,6 +1752,31 @@ function resolveFrom(file, name, conditions) {
   return nodeModule._resolveFilename(name, parent, false, conditions);
 }
 
+// The same for an `import` of a package on a Node whose `require.resolve` takes no conditions: what
+// its `exports` names for the path as written. Throws for a pattern (`./*`) only `import` may use.
+function resolveImport(file, name) {
+  const [, pkg, rest] = /^((?:@[^/]+\/)?[^/]+)(.*)$/.exec(name) ?? [];
+  const folder = (nodeModule._nodeModulePaths(path.dirname(file)) ?? [])
+    .map((at) => path.join(at, pkg ?? ""))
+    .find((at) => fs.existsSync(path.join(at, "package.json")));
+  if (pkg !== undefined && folder !== undefined) {
+    const { exports } = JSON.parse(readFileRaw(path.join(folder, "package.json"), "utf8"));
+    const paths = isObject(exports) && !Array.isArray(exports) && Object.keys(exports).some((k) => k.startsWith("."));
+    const pick = (to) => {
+      if (!isObject(to) || Array.isArray(to)) return to;
+      for (const [condition, then] of Object.entries(to)) {
+        if (!["node", "import", "node-addons", "default"].includes(condition)) continue;
+        const found = pick(then);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    const found = pick(paths ? exports[`.${rest}`] : rest === "" ? exports : undefined);
+    if (typeof found === "string") return path.join(folder, found);
+  }
+  return resolveFrom(file, name, undefined);
+}
+
 // Go through the files the config is sure to load, in the order they load, until one rules out
 // freezing. `sloppy` is asked about each that isn't strict as written: what it loads. `each`, where
 // given, is told of every file first.
@@ -8598,12 +8623,6 @@ async function waits(promise) {
   return !settled;
 }
 
-// What an `addDataExtension` parser gave, noting whether it waited.
-async function parsed(value, state) {
-  if (typeof value?.then === "function") state.waited = await waits(value);
-  return value;
-}
-
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
@@ -8647,24 +8666,27 @@ async function getDataValue(absolutePath, call, state) {
   if (custom) {
     // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
     // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
-    if (!custom.read) return await parsed(custom.parser(absolutePath, absolutePath), state);
+    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
     let contents = fs.readFileSync(absolutePath, custom.encoding);
     if (typeof contents === "string") {
       contents = contents.trim();
       if (!contents) return {};
     }
-    return await parsed(custom.parser(contents, absolutePath), state);
+    return await custom.parser(contents, absolutePath);
   }
-  // A top-level `await` of a timer, the disk or the network, in the file or in one it imports.
   const imported = dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
-  if (await waits(imported)) state.waited = true;
+  // Before 22.12 or so, Node itself reads any module's file without blocking, so there has to be a
+  // top-level `await` too, in the file or in one it imports.
+  if ((await waits(imported)) && importTime(absolutePath, MOST_IMPORTED_BY_DATA, resolveImport) === "outside") {
+    state.waited = "load";
+  }
   let value = await imported;
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
     value = value(argument || {});
     if (value !== null && typeof value === "object" && typeof value.then === "function") {
-      state.waited ||= await waits(value);
+      if (await waits(value)) state.waited = "call";
     }
     value = await value;
     state.changed = argumentPrint() !== argumentText;
@@ -9212,15 +9234,17 @@ function topImports(file) {
 // What importing the script `file` waits for (`LoadTime` in brrrty-js): undefined for the file
 // alone, "longer" for modules it imports, "outside" where one of them may wait for a timer, the
 // disk or the network, or can't be told not to. `require()` and `import()` in a function don't count.
+// `resolve` finds a package's file where Node can't be asked for the one `import` loads.
 const MOST_IMPORTED = 200;
-function importTime(file) {
+const MOST_IMPORTED_BY_DATA = 2000;
+function importTime(file, most = MOST_IMPORTED, resolve = undefined) {
   const conditions = importConditions();
   const seen = new Set([file]);
   let imports = false;
   try {
     // Files added on the way are looked at too.
     for (const at of seen) {
-      if (seen.size > MOST_IMPORTED) return "outside";
+      if (seen.size > most) return "outside";
       const ext = path.extname(at);
       if (ext === ".json") continue;
       if (ext !== ".js" && ext !== ".cjs" && ext !== ".mjs") return "outside";
@@ -9229,7 +9253,11 @@ function importTime(file) {
       for (const name of names) {
         imports = true;
         if (nodeModule.isBuiltin(name)) continue;
-        if (conditions === undefined && !name.startsWith(".")) return "outside";
+        if (conditions === undefined && !name.startsWith(".")) {
+          if (resolve === undefined) return "outside";
+          seen.add(resolve(at, name));
+          continue;
+        }
         seen.add(resolveFrom(at, name, conditions));
       }
     }
@@ -11960,7 +11988,7 @@ async function handle(req) {
       // What the module itself exports, with no getter in it, is the
       // same every time: Brrrty needn't ask again.
       const fixed = !state.called && !encodedLive ? { fixed: true } : {};
-      if (state.waited) fixed.waited = true;
+      if (state.waited) fixed.waited = state.waited;
       if (state.called && madeAnew(req.path, root, parts)) fixed.anew = true;
       const key = `${req.call ? "call" : "raw"}:${req.path}`;
       if (lastSent.get(key) === text) return { same: true, ...fixed };

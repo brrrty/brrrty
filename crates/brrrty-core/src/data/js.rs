@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use brrrty_js::by_address::{ByAddress, LARGE, address};
 use brrrty_js::functions::{Caller, ChainStop, Settle, This, Turn, VarsThis, in_turn};
 use brrrty_js::runtime::{
-    Begun, Contents, Decoded, Finished, Hook, JsError, JsResult, JsRuntime, LoadedTemplate, Op,
-    PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId, ThisReads, path_text,
+    Begun, Contents, DataWait, Decoded, Finished, Hook, JsError, JsResult, JsRuntime,
+    LoadedTemplate, Op, PageId, PageStep, PathPart, Purity, Refusal, RuntimeFailure, TemplateId,
+    ThisReads, path_text,
 };
 use brrrty_js::traps::{Asked, Noted, Trying};
 use brrrty_js::{FnHandle, Value, traps};
@@ -219,9 +220,9 @@ impl<'a> JsSession<'a> {
     }
 
     /// See [`JsRuntime::waited`].
-    pub fn waited(&mut self, full: &Path) -> bool {
+    pub fn waited(&mut self, full: &Path) -> DataWait {
         let full = full.canonicalize().unwrap_or_else(|_| full.to_path_buf());
-        self.runtime().is_some_and(|rt| rt.waited(&full))
+        self.runtime().map_or(DataWait::None, |rt| rt.waited(&full))
     }
 
     /// See [`JsRuntime::made_anew`].

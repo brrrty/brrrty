@@ -223,6 +223,20 @@ pub enum LoadTime {
     Outside,
 }
 
+/// Where a JavaScript data file waits for more than other promises: for a timer, the disk or the
+/// network. That decides which of its templates 11ty holds up together. In order of how little is
+/// then known of their places, so a file that does both has the greater.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DataWait {
+    /// Nowhere.
+    #[default]
+    None,
+    /// As it loads (a top-level `await`), which it does once: all its templates wait as long.
+    Load,
+    /// In the function it exports, which 11ty calls for each template: each waits for its own call.
+    Call,
+}
+
 /// What `render_string` renders: a string or, for a permalink call on a page with no permalink,
 /// what 11ty gives the extension's `compileOptions.permalink` then.
 #[derive(Debug, Clone, Copy)]
@@ -410,11 +424,9 @@ pub trait JsRuntime: Send {
     /// Import `file` (absolute) as 11ty does; when `call` and the export is
     /// a function, call it with the argument and await it.
     fn load(&mut self, file: &Path, call: bool) -> JsResult<Decoded>;
-    /// Whether importing `file`, or a call of the function it exports (or of its parser), gave a
-    /// promise that waited for more than other promises (a timer, the disk), in any
-    /// [`JsRuntime::load`] so far.
-    fn waited(&self, _file: &Path) -> bool {
-        false
+    /// What the data file `file` waited for in any [`JsRuntime::load`] so far.
+    fn waited(&self, _file: &Path) -> DataWait {
+        DataWait::None
     }
     /// Whether the function `file` exports gave other lists and objects on a second
     /// [`JsRuntime::load`], equal or not.

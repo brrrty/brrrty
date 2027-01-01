@@ -55,7 +55,7 @@ use crate::shared_writes::Rendering;
 use crate::survey::{Log, Mode};
 use crate::templates::Langs;
 use brrrty_js::functions::{Turn, Turns, UnitGuard};
-use brrrty_js::runtime::LoadTime;
+use brrrty_js::runtime::{DataWait, LoadTime};
 use brrrty_js::traps::{self, FollowWrites, LateReads, Outcome, Writer};
 
 /// What a build did.
@@ -455,11 +455,16 @@ struct OrderUnknown {
 
 impl OrderUnknown {
     fn of(templates: &[Templ], data: &DirDataIndex) -> OrderUnknown {
-        let waiting = templates
-            .iter()
-            .flat_map(|t| &t.js_data)
-            .find(|f| data.waits(f))
-            .map(|f| slash_path(f));
+        // A file that waits as it loads holds all its templates up together: that moves none of them
+        // where it covers every template.
+        let mut waiting: Vec<&PathBuf> = templates.iter().flat_map(|t| &t.js_data).collect();
+        waiting.retain(|f| data.waits(f) != DataWait::None);
+        waiting.sort();
+        waiting.dedup();
+        let moves = |f: &&PathBuf| {
+            data.waits(f) == DataWait::Call || !templates.iter().all(|t| t.js_data.contains(f))
+        };
+        let waiting = waiting.into_iter().find(moves).map(|f| slash_path(f));
         let clash = js_data_clash(templates);
         let why = |unplaced: Vec<&str>| {
             // Name what the site has: a `.11ty.js` template, or else the extension whose pages
@@ -526,7 +531,8 @@ fn load_site(
     files.sort();
     files.dedup();
     let set = |(i, t): (usize, &Templ)| {
-        if t.order.unplaced.is_some() || t.js_data.iter().any(|f| data.waits(f)) {
+        let alone = |f: &PathBuf| data.waits(f) == DataWait::Call;
+        if t.order.unplaced.is_some() || t.js_data.iter().any(alone) {
             SetOf::Alone(i)
         } else if t.js_data.is_empty() {
             SetOf::NoFiles
