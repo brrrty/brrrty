@@ -779,6 +779,49 @@ fn a_filter_that_gives_a_safestring_is_proven_without_the_order_check() {
     assert_eq!(html, all);
 }
 
+/// A `SafeString` a filter is handed is an argument like its text, but not the same one.
+#[test]
+fn a_filter_given_a_safestring_is_called_once_per_distinct_input() {
+    if !has_node() {
+        return;
+    }
+    let more = "eleventyConfig.addFilter(\"kind\", (s) => typeof s);";
+    let body = "{{ \"<&\" | esc | esc }} {{ \"<\" | safe | esc }} {{ \"<\" | esc }} {{ \"<\" | safe | kind }} {{ \"<\" | kind }}p{i}";
+    let t = escapes(more, &many_pages(120, body));
+    let o = build(t.path());
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    for i in 0..120 {
+        let page = fs::read_to_string(t.path().join(format!("_site/p{i}/index.html"))).unwrap();
+        let want = format!("&amp;lt;&amp;amp; &lt; &lt; object string p{i}").replace(" p", "p");
+        assert_eq!(page.trim(), want, "p{i}");
+    }
+    for f in [0, 2] {
+        let calls = calls_of(&out, f);
+        assert!(calls < 80, "{calls} calls of #{f}\n{out}");
+    }
+}
+
+/// A method the site puts on Nunjucks's `SafeString` is its own code, and may keep count.
+#[test]
+fn a_filter_given_a_safestring_with_a_method_of_the_sites_runs_once_per_call() {
+    if !has_node() {
+        return;
+    }
+    let more = "let n = 0;\n  runtime.SafeString.prototype.trim = function () { return this.val + ++n; };\n  eleventyConfig.addFilter(\"cut\", (s) => s.trim());";
+    let body = "{% for n in range(0, 30) %}{{ \"a\" | safe | cut }};{% endfor %}";
+    let t = escapes(more, &many_pages(1, body));
+    let o = command(t.path())
+        .env("BRRRTY_JS_PROOF_MS", "0")
+        .arg("--no-order-check")
+        .output()
+        .expect("run brrrty");
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/p0/index.html")).unwrap();
+    let all: String = (1..=30).map(|n| format!("a{n};")).collect();
+    assert_eq!(html, all);
+}
+
 /// The class is Nunjucks's for good only while nothing puts another in its place.
 #[test]
 fn a_filter_that_replaces_safestring_stops_a_build_that_remembers_one() {
