@@ -4863,6 +4863,7 @@ fn build_once(
             .as_deref()
             .and_then(|name| brrrty_js::tz::Zone::named(name).map(|z| (name.to_string(), z))),
     );
+    engine.set_first_last_need_an_array(brrrty_js::liquidjs_first_last_need_an_array(&root));
     engine.register_eleventy_filters_with(opts.config.path_prefix.as_deref());
     for s in &opts.config.js_liquid_shortcodes {
         engine.register_shortcode(&s.name, s.paired, s.run.clone());

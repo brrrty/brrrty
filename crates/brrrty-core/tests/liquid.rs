@@ -928,3 +928,47 @@ fn layout_content_keys_win_over_page_data_and_underscore_before_11ty_2() {
         assert_eq!(read(root, "fm/index.html"), expected, "11ty {version}");
     }
 }
+
+/// LiquidJS 8.5.0 to 10.19.0 give nothing for `first` and `last` of anything but an array;
+/// older and newer ones read a string, or an object with a `length`, like an array. The
+/// version is the one installed where 11ty finds it. Probed on real 11ty (brrrty#1431).
+#[test]
+fn first_and_last_of_a_non_array_follow_the_installed_liquidjs() {
+    const CHARACTERS: &str = "[j][t] [x][y] [1][2] [a][b]\n";
+    const NOTHING: &str = "[][] [][] [1][2] [][]\n";
+    for (version, expected) in [
+        (None, CHARACTERS),
+        (Some("8.4.0"), CHARACTERS),
+        (Some("8.5.0"), NOTHING),
+        (Some("10.8.3"), NOTHING),
+        (Some("10.19.0"), NOTHING),
+        (Some("10.20.0"), CHARACTERS),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(
+            root,
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1"}"#,
+        );
+        if let Some(v) = version {
+            write(
+                root,
+                "node_modules/liquidjs/package.json",
+                format!(r#"{{"name":"liquidjs","version":"{v}"}}"#),
+            );
+        }
+        write(
+            root,
+            "src/index.liquid",
+            "---\nlist: [1, 2]\no: { length: 2, '0': a, '1': b }\n---\n\
+             [{{ \"just text\" | first }}][{{ \"just text\" | last }}] \
+             [{{ 'xy' | first }}][{{ 'xy' | last }}] \
+             [{{ list | first }}][{{ list | last }}] \
+             [{{ o | first }}][{{ o | last }}]\n",
+        );
+        let r = run(root);
+        assert_clean(&r);
+        assert_eq!(read(root, "index.html"), expected, "liquidjs {version:?}");
+    }
+}
