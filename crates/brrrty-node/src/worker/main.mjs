@@ -5422,7 +5422,10 @@ function rootView(data, same, plain = false, item = false, scope = null) {
   handler.top = handler;
   const p = (plain ? plainObject(data, handler) : null) ?? view(data, handler);
   if (writesTracked) viewHandlers.set(p, handler);
-  return scope === null ? p : scope.gave(p, data);
+  // Not among what the scope looks for after the render: 11ty makes this object new for every
+  // page, so code that only keeps it (the helpers eleventy-plugin-webc sets) can't tell. A list
+  // read through it later is caught then.
+  return p;
 }
 
 // A function a Nunjucks or Liquid template calls gets its arguments from
