@@ -18749,17 +18749,12 @@ const load = (names) => {
 };
 exports.languages = languages;
 exports.load = load;
-// As if Node had already highlighted a later page's YAML.
-load(["yaml"]);
 "#;
 
-/// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
-/// 11ty renders earlier loaded it, whichever page Node highlighted first.
-#[test]
-fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
-    if !has_node() {
-        return;
-    }
+/// Builds `pages` with a stand-in for the syntax highlighting plugin, whose highlighter writes what
+/// Markdown's front matter is, in a markdown-it that the `md` filter shares. `start` is run by the
+/// stand-in for Prism.
+fn build_front_matter(start: &str, pages: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
     let plugin = r#"const Prism = require("prismjs");
 const load = require("prismjs/components/");
 module.exports = (c) => {
@@ -18769,52 +18764,161 @@ module.exports = (c) => {
     if (!Prism.languages[name]) load([name]);
     if (name !== "markdown") return `<pre>${name}</pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
-    return `<pre>${yaml ? "yaml" : "text"}</pre>`;
+    return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
   });
 };
 "#;
     let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
 module.exports = function (c) {
   c.addPlugin(highlight);
-  c.setLibrary("md", {
+  const md = {
     set(options) { this.highlight = options.highlight; },
     render(source) {
-      return [...source.matchAll(/^```(\w+)\n([\s\S]*?)^```$/gm)].map((m) => this.highlight(m[2], m[1])).join("");
+      return source.replace(/^```(\w+)\n([\s\S]*?)^```$/gm, (_, language, code) => this.highlight(code, language));
     },
-  });
+  };
+  c.setLibrary("md", md);
+  c.addFilter("md", (source) => md.render(source));
   return { dir: { input: "src" } };
 };
 "#;
-    let front = "```markdown\n---\na: 1\n---\n```\n";
-    let yaml = "```yaml\na: 1\n```\n";
-    let (t, o) = build_with(
-        &[
-            ("eleventy.config.js", config),
-            (
-                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
-                r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "5.0.2", "main": ".eleventy.js" }"#,
-            ),
-            (
-                "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
-                plugin,
-            ),
-            (
-                PRISM_PACKAGE,
-                r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
-            ),
-            ("node_modules/prismjs/prism.js", PRISM_STUB),
-            (
-                "node_modules/prismjs/components/index.js",
-                r#"module.exports = require("../prism.js").load;"#,
-            ),
-            ("src/a.md", front),
-            ("src/b.md", yaml),
-            ("src/c.md", front),
-        ],
-        &[],
-    );
+    let prism = format!("{PRISM_STUB}{start}");
+    let mut files = vec![
+        ("eleventy.config.js", config),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "5.0.2", "main": ".eleventy.js" }"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
+            plugin,
+        ),
+        (
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
+        ),
+        ("node_modules/prismjs/prism.js", &prism),
+        (
+            "node_modules/prismjs/components/index.js",
+            r#"module.exports = require("../prism.js").load;"#,
+        ),
+        (
+            "node_modules/prismjs/components/prism-yaml.js",
+            "Prism.languages.yaml = {};",
+        ),
+    ];
+    files.extend_from_slice(pages);
+    build_with(&files, &[])
+}
+
+const FRONT: &str = "```markdown\n---\na: 1\n---\n```\n";
+const YAML: &str = "```yaml\na: 1\n```\n";
+const FRONT_IN_FILTER: &str =
+    "{% capture c %}\n```markdown\n---\na: 1\n---\n```\n{% endcapture %}{{ c | md }}\n";
+const YAML_IN_FILTER: &str = "{% capture c %}\n```yaml\na: 1\n```\n{% endcapture %}{{ c | md }}\n";
+
+/// What each front matter in the page `page` is: `yaml` or `text`.
+fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("front-matter\">")
+        .skip(1)
+        .map(|rest| rest[..4].to_string())
+        .collect()
+}
+
+/// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
+/// 11ty renders earlier loaded it, whichever page Node highlighted first.
+#[test]
+fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
+    if !has_node() {
+        return;
+    }
+    // With and without a later page's YAML highlighted in Node already.
+    for start in ["", "load([\"yaml\"]);"] {
+        let pages = [("src/a.md", FRONT), ("src/b.md", YAML), ("src/c.md", FRONT)];
+        let (t, o) = build_front_matter(start, &pages);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, "a"), ["text"]);
+        assert_eq!(fronts(&t, "c"), ["yaml"]);
+    }
+}
+
+/// YAML between two Markdown fences of a page is there for the second one only.
+#[test]
+fn front_matter_in_the_library_s_markdown_is_settled_fence_by_fence() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{FRONT}\n{YAML}\n{FRONT}");
+    let (t, o) = build_front_matter("", &[("src/a.md", &page)]);
     assert!(o.status.success(), "{}", text(&o));
-    let read = |page: &str| fs::read_to_string(t.path().join(format!("_site/{page}/index.html")));
-    assert_eq!(read("a").unwrap(), "<pre>text</pre>");
-    assert_eq!(read("c").unwrap(), "<pre>yaml</pre>");
+    assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
+}
+
+/// YAML that a filter highlights with the same library counts as loaded by the page that uses it.
+#[test]
+fn yaml_a_filter_highlights_is_loaded_for_the_library_s_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{YAML_IN_FILTER}\n{FRONT}");
+    let one = [("src/a.md", page.as_str())];
+    let later = [("src/a.md", page.as_str()), ("src/b.md", YAML)];
+    let earlier = [("src/a.md", YAML_IN_FILTER), ("src/b.md", FRONT)];
+    for (pages, page) in [(&one[..], "a"), (&later[..], "a"), (&earlier[..], "b")] {
+        let (t, o) = build_front_matter("", pages);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
+    }
+    // Before the page that loads it, it is text.
+    let (t, o) = build_front_matter("", &[("src/a.md", FRONT), ("src/b.md", YAML_IN_FILTER)]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+}
+
+/// Front matter that a filter highlights follows the order Node renders in: where a page loads
+/// YAML, it is refused.
+#[test]
+fn front_matter_a_filter_highlights_is_refused_when_a_page_loads_yaml() {
+    if !has_node() {
+        return;
+    }
+    let both = format!("{FRONT_IN_FILTER}\n{FRONT}");
+    for pages in [
+        [
+            ("src/a.md", FRONT),
+            ("src/b.md", YAML),
+            ("src/c.md", FRONT_IN_FILTER),
+        ],
+        [
+            ("src/a.md", YAML),
+            ("src/b.md", FRONT),
+            ("src/c.md", both.as_str()),
+        ],
+    ] {
+        let (_t, o) = build_front_matter("", &pages);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("outside the page's own Markdown"),
+            "{}",
+            text(&o)
+        );
+    }
+    // Nothing loads YAML: it is text in any order.
+    let (t, o) = build_front_matter("", &[("src/a.md", FRONT_IN_FILTER), ("src/b.md", FRONT)]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+    assert_eq!(fronts(&t, "b"), ["text"]);
+}
+
+/// YAML counts as loaded by a page with Markdown that Brrrty's own renderer refuses.
+#[test]
+fn yaml_beside_markdown_brrrty_refuses_is_loaded_for_later_pages() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("[docs]: C:\\path\\\n\n{YAML}");
+    let (t, o) = build_front_matter("", &[("src/a.md", &first), ("src/b.md", FRONT)]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "b"), ["yaml"]);
 }
