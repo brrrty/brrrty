@@ -2970,9 +2970,9 @@ function configRecorder() {
   methods.addBundle = (name, o) => {
     name = String(name);
     const v1 = o?.v1 === true;
-    // Where 11ty's `javascriptFunctions` gets the name's paired shortcode: bundle 3 adds it only
-    // at a name's first call.
-    if (v1 || !bundle3.has(name)) onThis(name);
+    // 11ty's `javascriptFunctions` gets the name's paired shortcode at every call, a name's first
+    // or not, so it replaces a config function of that name added in between.
+    onThis(name);
     if (v1) {
       // The native 1.x plugin body: its own lists and `getBundle`.
       bundle1.set(name, bundleOptionsRead(name, { ...o, transforms: undefined }));

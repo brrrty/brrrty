@@ -909,12 +909,19 @@ impl Bundles {
 
     /// [`add_from_js`](Self::add_from_js) for a `.11ty.js` template's `this.css` and the like.
     /// Only for the page being rendered, as [`add_to_page`](Self::add_to_page): 11ty's `this.page`
-    /// on a paginated template stays the first page's, which may be written by now.
+    /// on a paginated template stays the first page's, which may be written by now. An `Err` is the
+    /// whole refusal, as the site's author reads it.
     pub fn add_from_this(&self, name: &str, args: &[Value]) -> Result<(), String> {
         if let Some(Value::String(url)) = args.get(2) {
             on_current_page(&format!("this.{name}"), url)?;
         }
+        if let Some(Value::Array(_)) = args.get(1) {
+            return Err(format!(
+                "calls `this.{name}` with a list of buckets, which Brrrty doesn't support yet: call it once for each bucket, or join their names with commas"
+            ));
+        }
         self.add_from_js(name, args)
+            .map_err(|why| format!("calls `this.{name}`, which Brrrty can't follow here: {why}"))
     }
 
     /// `getBundleManagers()[name].addToPage(url, code, bucket)` called from the site's

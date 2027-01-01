@@ -883,21 +883,11 @@ fn js_filters(
         }),
     );
     // The bundles' paired shortcodes, which `javascriptFunctions` holds as `css`, `js`, ...: the
-    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`.
+    // worker asks for them as `bundle:<name>`, and for `addToPage` as `addToPage:<name>`. A
+    // template's `this.css` is `bundleThis:<name>`, answered below with its own refusals.
     let managers = bundles.clone();
     if let Some(b) = bundles {
         for name in b.names() {
-            let (own, own_name) = (b.clone(), name.clone());
-            table.insert(
-                format!("bundleThis:{name}"),
-                Arc::new(move |input, args| {
-                    let all: Vec<Value> = std::iter::once(input.clone())
-                        .chain(args.iter().cloned())
-                        .collect();
-                    own.add_from_this(&own_name, &all)
-                        .map(|()| Value::String("".into()))
-                }),
-            );
             let (b, n) = (b.clone(), name.clone());
             table.insert(
                 format!("bundle:{name}"),
@@ -934,6 +924,14 @@ fn js_filters(
             return match &managers {
                 Some(b) => b.add_to_page(bundle, args).map(|()| Value::Undefined),
                 None => Err("calls `addToPage`, and no bundle is added".to_string()),
+            };
+        }
+        if let Some(bundle) = name.strip_prefix(brrrty_js::runtime::BUNDLE_THIS) {
+            return match &managers {
+                Some(b) => b
+                    .add_from_this(bundle, args)
+                    .map(|()| Value::String("".into())),
+                None => Err(format!("calls `this.{bundle}`, and no bundle is added")),
             };
         }
         let Some(f) = table.get(name) else {
