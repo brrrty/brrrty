@@ -19277,6 +19277,9 @@ module.exports = function load(names) {
       Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
       // Like Prism's, each load adds its hooks.
       (Prism.hooks.all["after-tokenize"] ??= []).push(() => "code-block");
+    } else if (name === "php") {
+      Prism.languages.php = {};
+      (Prism.hooks.all["before-tokenize"] ??= []).push(() => "php");
     }
   }
 };
@@ -19309,6 +19312,7 @@ module.exports = (c) => {
     const name = language === "md" ? "markdown" : language;
     Prism.first?.();
     if (!Prism.languages[name]) load([name]);
+    if (name === "php") return `<pre>php hooks: ${(Prism.hooks.all["before-tokenize"] ?? []).length}</pre>`;
     if (name !== "markdown") return `<pre>${name}</pre>`;
     const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
     // A code block in a language, in Markdown: each of its hooks adds the class.
@@ -19464,20 +19468,64 @@ fn a_code_block_before_yaml_keeps_one_class_when_its_page_is_rendered_again() {
     assert_eq!(classes(&t, "a"), [1, 2]);
 }
 
+/// Markdown is there from the config on, and a page that starts with `WAIT` goes on only after the
+/// `load` filter of another page has loaded its languages, so Node always highlights it after that.
+/// Where Node renders the pages one by one (the order check), it goes on by itself.
+const LOAD_FIRST: Extra = Extra {
+    prism: "",
+    config_file: "",
+    config_function: r#"load(["markdown"]);
+  let done;
+  const loaded = new Promise((resolve) => { done = resolve; });
+  c.addAsyncFilter("wait", async () => {
+    await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    return "";
+  });
+  c.addFilter("load", (names) => {
+    for (const name of names.split(" ")) if (!Prism.languages[name]) load([name]);
+    done();
+    return names;
+  });"#,
+};
+const WAIT: &str = "{{ 1 | wait }}\n\n";
+
 /// YAML that a filter loads in Prism itself makes it load Markdown again too.
 #[test]
 fn a_code_block_before_yaml_from_a_filter_keeps_one_class_when_rendered_again() {
     if !has_node() {
         return;
     }
+    let first = format!("{WAIT}{FRONT_AND_CODE}");
     let pages = [
-        ("src/a.md", FRONT_AND_CODE),
-        ("src/b.md", "{{ 'a: 1' | hl }}\n"),
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml' | load }}\n"),
     ];
-    let (t, o) = build_front_matter(Extra::default(), &pages, &["--no-order-check"]);
+    let (t, o) = build_front_matter(LOAD_FIRST, &pages, &["--no-order-check"]);
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "a"), ["text"]);
     assert_eq!(classes(&t, "a"), [1]);
+}
+
+/// A language that a filter loads after YAML keeps its own hooks on a page that is rendered again:
+/// only what loading Markdown again added is left out.
+#[test]
+fn a_language_loaded_after_yaml_keeps_its_hooks_when_a_page_before_it_is_rendered_again() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("{WAIT}{FRONT_AND_CODE}\n```php\n<?php\n```\n");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml php' | load }}\n"),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(LOAD_FIRST, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, "a"), ["text"], "{args:?}");
+        assert_eq!(classes(&t, "a"), [1], "{args:?}");
+        let html = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert!(html.contains("php hooks: 1"), "{args:?}: {html}");
+    }
 }
 
 /// YAML between two Markdown fences of a page is there for the second one only.
