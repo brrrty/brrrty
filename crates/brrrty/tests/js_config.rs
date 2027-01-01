@@ -11407,6 +11407,36 @@ fn early_get_filter_returns_functions_for_the_3x_built_ins() {
     );
 }
 
+/// What an early `getFilter` returns for a collection item filter, and what a Liquid template
+/// calls by that name, find the neighbour.
+#[test]
+fn early_and_liquid_collection_item_filters_find_the_neighbour() {
+    if !has_node() {
+        return;
+    }
+    let (t, o) = build_with(
+        &[
+            (
+                "eleventy.config.js",
+                "module.exports = function (c) {\n  const next = c.getFilter(\"getNextCollectionItem\");\n  c.addFilter(\"nextUrl\", function (list) { return next.call(this, list)?.url; });\n  return { dir: { input: \"src\" } };\n};\n",
+            ),
+            (
+                "src/a.njk",
+                "---\ntags: p\n---\n{{ collections.p | nextUrl }}",
+            ),
+            (
+                "src/b.liquid",
+                "---\ntags: p\n---\n{% assign prev = collections.p | getPreviousCollectionItem %}{{ prev.url }}",
+            ),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let read = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
+    assert_eq!(read("a/index.html"), "/b/");
+    assert_eq!(read("b/index.html"), "/a/");
+}
+
 #[test]
 fn a_collection_that_cannot_hold_an_undated_page_still_builds() {
     if !has_node() {

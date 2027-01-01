@@ -9507,15 +9507,16 @@ function callerPage(self, { inst }) {
 }
 
 // Ask Brrrty to run one of its filters, as 11ty's own would run in
-// JavaScript, and wait for the result. `caller` is its `callerPage`.
-function askFilter(name, args, caller = {}) {
+// JavaScript, and wait for the result. `caller` is its `callerPage`. `called` is what the
+// site's code called, where that isn't `name`. A call left behind by its render gets nothing.
+function askFilter(name, args, caller = {}, called = name) {
   const ctx = requestContext.getStore();
   if (!ctx || !activeIds.has(ctx.id)) {
     // Its answer would be counted against another request: say so at the
     // end of the build instead, naming where it came from.
     if (strayFilter === null) {
       const where = ctx && typeof ctx.template === "number" && templates[ctx.template] ? ` in ${relFile(templates[ctx.template].file)}` : "";
-      strayFilter = `\`this.${name}\` is called${where} after its render ended (from a timer or a promise it didn't wait for), where Brrrty can't tell which page it belongs to`;
+      strayFilter = `\`this.${called}\` is called${where} after its render ended (from a timer or a promise it didn't wait for), where Brrrty can't tell which page it belongs to`;
     }
     return;
   }
@@ -9605,7 +9606,7 @@ function filterFunctions(who, brrrtys = false) {
     if (modifier !== undefined) {
       // 11ty's own, run here: the items stay the worker's objects (the
       // same one each call returns, nothing sent to Brrrty and back).
-      out[name] = collectionItemFilter(modifier, who);
+      out[name] = collectionItemFilter(name, who);
       continue;
     }
     out[name] =
@@ -9674,13 +9675,14 @@ function withBundleShortcodes(fns) {
   return fns;
 }
 
-function collectionItemFilter(modifier, who) {
+function collectionItemFilter(name, who) {
   const { inst } = who;
+  const modifier = COLLECTION_ITEM_FILTERS[name];
   return function (collection, page, langCode) {
     const ctx = this || {};
     if (inst && !("page" in ctx) && inst.page !== undefined) ctx.page = inst.page;
     if (modifier === null) return collectionItemIndex(collection, page || ctx.page);
-    if (i18nAdded) return localeCollectionItem(ctx, who, collection, page, langCode, modifier);
+    if (i18nAdded) return localeCollectionItem(ctx, who, name, collection, page, langCode);
     return collectionItem(collection, page || ctx.page, modifier);
   };
 }
@@ -9697,15 +9699,18 @@ function collectionItem(collection, page, modifier) {
 // looked up in `collections.all` of the `this` it is called on, not in the collection given. A
 // JavaScript template's `this` has none, so 11ty finds nothing there. `locale_page` is Brrrty's,
 // which reads the content map.
-function localeCollectionItem(self, who, collection, pageOverride, langCode, modifier) {
+function localeCollectionItem(self, who, name, collection, pageOverride, langCode) {
+  const modifier = COLLECTION_ITEM_FILTERS[name];
   const lang = langCode || self.page.lang;
   if (!lang) return collectionItem(collection, pageOverride || self.page, modifier);
   const localePage = (page, to) => {
     const { url, inputPath, filePathStem } = page;
-    return askFilter("locale_page", [{ url, inputPath, filePathStem }, to], callerPage(self, who));
+    return askFilter("locale_page", [{ url, inputPath, filePathStem }, to], callerPage(self, who), name);
   };
   const own = pageOverride || self.page;
   const root = localePage(own);
+  // The render has ended: `askFilter` has noted it, and the build is about to stop.
+  if (root === undefined) return;
   // Unresolved is the page itself, whose `outputPath` also tells paginated pages apart.
   const item = collectionItem(collection, "__locale_page_resolved" in root ? root : own, modifier);
   if (!item) return;
@@ -10338,7 +10343,7 @@ function builtInFilter(name) {
   if (name === "slug") return twinSlug;
   if (name === "slugify") return twinSlugify;
   const modifier = COLLECTION_ITEM_FILTERS[name];
-  if (modifier !== undefined) return collectionItemFilter(modifier, AS_CALLED);
+  if (modifier !== undefined) return collectionItemFilter(name, AS_CALLED);
   return function (...args) {
     if (name === "renderTransforms") return askRenderTransforms(this, args, AS_CALLED);
     return askFilter(name, args, callerPage(this, AS_CALLED));
