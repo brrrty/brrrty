@@ -188,66 +188,203 @@ fn using_a_part_brrrty_lacks_refuses_naming_the_function() {
 
 const WRITES: &str = r#"module.exports = function (c) {
   c.addFilter("sets", function () { const had = "mine" in this; this.mine = 1; return String(had); });
-  c.addFilter("keeps", function (v) { this.held = v; return this.held; });
   c.addFilter("reads", function () { return String(this.mine); });
-  c.addFilter("lists", function () { return Object.keys(this).length > 0; });
+  c.addFilter("lists", function () { return Object.keys(this).includes("mine") + "" + ("mine" in { ...this }); });
+  c.addFilter("drops", function () { return String(delete this.mine); });
+  c.addFilter("count", function () { this.n = (this.n || 0) + 1; return this.n; });
+  c.addFilter("ifNot", function (v) { if (!this.fmt) this.fmt = new Intl.NumberFormat("en-US"); return this.fmt.format(v); });
+  c.addFilter("or", function (v) { this.opts = this.opts || { seen: [] }; this.opts.seen.push(v); return this.opts.seen.join("+"); });
+  c.addFilter("nullish", function (v) { this.sum ??= new Map(); this.sum.set(v, 1); return this.sum.size; });
+  c.addFilter("created", function (v) {
+    const o = Object.create(this);
+    o.label = v;
+    return [Object.keys(o).join(), "label" in this].join("/");
+  });
+  c.addFilter("vars", function () { return [this.ctx.who, this.getVariables().who, this.page.url].join(); });
+  c.addFilter("contents", function (items) { return items.map((i) => i.content.trim()).join(); });
+  c.addNunjucksAsyncFilter("later", function (v, cb) {
+    setTimeout(() => { this.late = (this.late || 0) + v; cb(null, this.late); }, 1);
+  });
   c.addNunjucksShortcode("setsS", function () { const had = "mine" in this; this.mine = 1; return String(had); });
   return { dir: { input: "src" } };
 };
 "#;
 
-fn build_writes(files: &[(&str, &str)]) -> (tempfile::TempDir, bool, String) {
+/// Build `files` with [`WRITES`], and check what each page is.
+fn writes(files: &[(&str, &str)], pages: &[(&str, &str)]) {
     let mut all = vec![(".eleventy.js", WRITES)];
     all.extend_from_slice(files);
-    build("3.1.8", &all)
+    let (t, ok, said) = build("3.1.8", &all);
+    assert!(ok, "{files:?}\n{said}");
+    for (page, text) in pages {
+        let wrote = std::fs::read_to_string(t.path().join(format!("_site/{page}/index.html")));
+        assert_eq!(wrote.unwrap().trim(), *text, "{page}: {files:?}\n{said}");
+    }
 }
 
-/// 11ty gives every filter call of a render the same `this`, so a property one sets there is for
-/// the next. Brrrty gives each call its own: a call that would find it is refused (brrrty#1700).
+/// 11ty gives every filter call of a Nunjucks `Context` the same `this`, so a property one sets
+/// there is for the next (brrrty#1700).
 #[test]
-fn a_property_a_filter_sets_on_this_is_not_silently_lost() {
+fn a_property_a_filter_sets_on_this_is_there_for_the_next() {
     if !has_node() {
         return;
     }
-    for files in [
-        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | sets }}")][..],
-        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | reads }}")],
-        &[("src/a.njk", "{{ 1 | sets }} {{ 1 | lists }}")],
-        // In a permalink, which isn't the page's content.
+    for (template, text) in [
+        ("{{ 1 | sets }} {{ 1 | sets }}", "false true"),
+        (
+            "{{ 1 | reads }} {{ 1 | sets }} {{ 1 | reads }}",
+            "undefined false 1",
+        ),
+        (
+            "{{ 1 | lists }} {{ 1 | sets }} {{ 1 | lists }}",
+            "falsefalse false truetrue",
+        ),
+        (
+            "{{ 1 | sets }} {{ 1 | drops }} {{ 1 | sets }}",
+            "false true false",
+        ),
+        ("{% for i in [1, 2, 3] %}{{ i | count }}{% endfor %}", "123"),
+        ("{{ 2 | later }} {{ 3 | later }}", "2 5"),
+        // A macro has the `Context` of the file it is written in, and so has a block.
+        (
+            "{% macro m() %}{{ 1 | count }}{% endmacro %}{{ m() }}{{ 1 | count }}{{ m() }}",
+            "123",
+        ),
+        (
+            "{% block b %}{{ 1 | count }}{% endblock %}{{ 1 | count }}",
+            "12",
+        ),
+        // The template's variables are those of each call.
+        (
+            "{% set who = 'a' %}{{ 1 | sets }} {{ 1 | vars }}{% set who = 'b' %} {{ 1 | vars }}",
+            "false a,a,/a/ b,b,/a/",
+        ),
+        // A shortcode's `this` is its own.
+        (
+            "{{ 1 | sets }} {% setsS %} {% setsS %}",
+            "false false false",
+        ),
+    ] {
+        writes(&[("src/a.njk", template)], &[("a", text)]);
+    }
+    writes(
         &[(
             "src/a.njk",
             "---\npermalink: \"/{{ 1 | sets }}{{ 1 | sets }}/\"\n---\nx",
         )],
-    ] {
-        let (t, ok, said) = build_writes(files);
-        assert!(!ok, "{files:?}\n{said}");
-        assert!(said.contains("`this.mine`"), "{files:?}\n{said}");
-        assert!(said.contains("filter `sets` set"), "{files:?}\n{said}");
-        assert!(
-            !t.path().join("_site/a/index.html").exists(),
-            "{files:?}\n{said}"
-        );
-    }
+        &[("falsetrue", "x")],
+    );
 }
 
-/// Where no call could find what an earlier one set, the build is as it was: a call reads what it
-/// set itself, another page and a layout have another `this` in 11ty too, and so has a shortcode.
+/// What a filter keeps on `this` to make it once.
 #[test]
-fn a_write_to_this_no_other_call_sees_builds() {
+fn a_cache_on_this_is_kept() {
     if !has_node() {
         return;
     }
-    let (t, ok, said) = build_writes(&[
-        ("src/_includes/l.njk", "{{ 1 | sets }}|{{ content | safe }}"),
-        (
+    for (template, text) in [
+        ("{{ 1000 | ifNot }} {{ 2000 | ifNot }}", "1,000 2,000"),
+        ("{{ 1 | or }} {{ 2 | or }}", "1 1+2"),
+        ("{{ 1 | nullish }} {{ 2 | nullish }}", "1 2"),
+    ] {
+        writes(&[("src/a.njk", template)], &[("a", text)]);
+    }
+}
+
+/// An object made from `this` gets what is set on it, and `this` doesn't.
+#[test]
+fn an_object_made_from_this_keeps_its_own_properties() {
+    if !has_node() {
+        return;
+    }
+    writes(
+        &[("src/a.njk", "{{ 'x' | created }} {{ 'y' | created }}")],
+        &[("a", "label/false label/false")],
+    );
+}
+
+/// Each render, included or imported file, layout and computed string has a `Context` of its own.
+#[test]
+fn another_context_has_another_this() {
+    if !has_node() {
+        return;
+    }
+    let sets = ("src/_includes/c.njk", "{{ 1 | sets }}");
+    writes(
+        &[
+            sets,
+            (
+                "src/a.njk",
+                "{{ 1 | sets }}{% for i in [1, 2, 3] %}{% include 'c.njk' %}{% endfor %}{{ 1 | sets }}",
+            ),
+        ],
+        &[("a", "falsefalsefalsefalsetrue")],
+    );
+    // A macro's is that of its file, each time it is called, and each import runs the file again.
+    writes(
+        &[
+            (
+                "src/_includes/m.njk",
+                "{% macro m() %}{{ 1 | count }}{% endmacro %}",
+            ),
+            (
+                "src/a.njk",
+                "{% import 'm.njk' as x %}{% import 'm.njk' as y %}{{ x.m() }}{{ x.m() }}{{ y.m() }}{{ 1 | count }}",
+            ),
+        ],
+        &[("a", "1211")],
+    );
+    // `extends` keeps the page's.
+    writes(
+        &[
+            (
+                "src/_includes/b.njk",
+                "{{ 1 | count }}{% block b %}{% endblock %}{{ 1 | count }}",
+            ),
+            (
+                "src/a.njk",
+                "{% extends 'b.njk' %}{% block b %}{{ 1 | count }}{% endblock %}",
+            ),
+        ],
+        &[("a", "123")],
+    );
+    writes(
+        &[
+            (
+                "src/_includes/outer.njk",
+                "{{ 1 | sets }}|{{ content | safe }}",
+            ),
+            (
+                "src/_includes/inner.njk",
+                "---\nlayout: outer.njk\n---\n{{ 1 | sets }}|{{ content | safe }}",
+            ),
+            ("src/a.njk", "---\nlayout: inner.njk\n---\n{{ 1 | sets }}"),
+            ("src/b.njk", "{{ 1 | sets }}"),
+        ],
+        &[("a", "false|false|false"), ("b", "false")],
+    );
+    writes(
+        &[(
             "src/a.njk",
-            "---\nlayout: l.njk\n---\n{{ 1 | sets }} {{ 2 | keeps }} {{ 3 | keeps }} {% setsS %} {% setsS %}",
-        ),
-        ("src/b.njk", "{{ 1 | lists }} {{ 1 | sets }}"),
-        ("src/c.njk", "{{ 1 | reads }}"),
-    ]);
-    assert!(ok, "{said}");
-    let read = |p: &str| std::fs::read_to_string(t.path().join(format!("_site/{p}/index.html")));
-    assert_eq!(read("a").unwrap(), "false|false 2 3 false false", "{said}");
-    assert_eq!(read("c").unwrap(), "undefined", "{said}");
+            "---\neleventyComputed:\n  one: \"{{ 1 | sets }}\"\n  two: \"{{ 1 | sets }}\"\n---\n{{ one }}{{ two }}{{ 1 | sets }}",
+        )],
+        &[("a", "falsefalsefalse")],
+    );
+}
+
+/// A layout that runs a second time, as it read content that wasn't there yet, starts over.
+#[test]
+fn a_layout_that_runs_again_has_a_new_this() {
+    if !has_node() {
+        return;
+    }
+    let layout = "{{ 1 | count }} {{ collections.p | contents }} {{ content | safe }}";
+    writes(
+        &[
+            ("src/_includes/l.njk", layout),
+            ("src/a.njk", "---\nlayout: l.njk\ntags: p\n---\na"),
+            ("src/b.njk", "---\nlayout: l.njk\ntags: p\n---\nb"),
+        ],
+        &[("a", "1 a,b a"), ("b", "1 a,b b")],
+    );
 }
