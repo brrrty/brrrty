@@ -227,3 +227,105 @@ module.exports = (c) => { c.addPlugin(b); };
         "getBundle:function getBundleFileUrl:function inputPathToUrl:undefined",
     );
 }
+
+const BUNDLE_PAGE: &str = r#"module.exports = class {
+  data() { return { permalink: "a.txt" }; }
+  render() {
+    const names = Object.keys(this).filter((k) => k !== "page" && k !== "eleventy");
+    const self = this;
+    const said = [this.css("a{b:c}"), self.css("d{e:f}"), this.css("g{h:i}", "x")];
+    return [names.join(" "), typeof this.css, JSON.stringify(said), this.getBundle("css"), this.getBundle("css", "x")].join("\n");
+  }
+};
+"#;
+
+const BUNDLE_WRITES: &str = "function\n[\"\",\"\",\"\"]\na{b:c}\nd{e:f}\ng{h:i}";
+
+fn bundle_plugin_files<'a>(page: &'a str, config: &'a str) -> [(&'a str, &'a str); 4] {
+    [
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/package.json",
+            r#"{"name":"@11ty/eleventy-plugin-bundle","version":"1.0.5","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-bundle/index.js",
+            "module.exports = function () {};\n",
+        ),
+        (".eleventy.js", config),
+        ("a.11ty.js", page),
+    ]
+}
+
+/// brrrty#1680: a bundle's paired shortcode is on a `.11ty.js` template's `this`, where 11ty
+/// registered it (corpus `probes/1680-order`).
+#[test]
+fn a_bundles_shortcode_is_on_a_javascript_templates_this() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  c.addFilter("a", (x) => x);
+  c.addShortcode("early", () => "mine");
+  c.addBundle("css");
+  c.addShortcode("b", () => "b");
+  c.addBundle("early");
+  c.addBundle("late");
+  c.addShortcode("late", () => "mine");
+  c.addBundle("css");
+};
+"#;
+    let (t, ok, said) = build(
+        "3.1.8",
+        &[(".eleventy.js", config), ("a.11ty.js", BUNDLE_PAGE)],
+    );
+    assert!(ok, "{said}");
+    let (.., names, _, _) = cases().pop().unwrap();
+    assert_eq!(
+        read(t.path(), "a.txt", &said),
+        format!("{names} a early css b late\n{BUNDLE_WRITES}")
+    );
+}
+
+/// On 2.x plugins run after the config function, and the plugin's `getBundle` follows its
+/// bundles (corpus `probes/1680-order-v2`).
+#[test]
+fn the_bundle_plugins_shortcodes_are_on_this_on_2x() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"const b = require("@11ty/eleventy-plugin-bundle");
+module.exports = (c) => {
+  c.addFilter("a", (x) => x);
+  c.addPlugin(b);
+  c.addShortcode("b", () => "b");
+  c.addPlugin((c2) => { c2.addShortcode("after", () => ""); });
+};
+"#;
+    let (t, ok, said) = build("2.0.1", &bundle_plugin_files(BUNDLE_PAGE, config));
+    assert!(ok, "{said}");
+    let names = cases().swap_remove(3).1;
+    assert_eq!(
+        read(t.path(), "a.txt", &said),
+        format!("{names} a b css js html getBundle getBundleFileUrl after\n{BUNDLE_WRITES}")
+    );
+}
+
+/// 11ty's `this.page` on a paginated template stays the first page's, so its other pages add to
+/// the first page's bundle. Brrrty can't do that, and says so without blaming 11ty.
+#[test]
+fn a_later_page_adding_to_the_first_pages_bundle_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => { c.addBundle("css"); };"#;
+    let page = r#"module.exports = {
+  data: { pagination: { data: "l", size: 1, alias: "n" }, l: [1, 2], permalink: (d) => `p${d.n}.txt` },
+  render() { this.css("a{}"); return ""; },
+};
+"#;
+    let (_t, ok, said) = build("3.1.8", &[(".eleventy.js", config), ("a.11ty.js", page)]);
+    assert!(!ok, "{said}");
+    assert!(said.contains("`this.css`"), "{said}");
+    assert!(said.contains("/p1.txt"), "{said}");
+    assert!(!said.contains("11ty stops"), "{said}");
+}
