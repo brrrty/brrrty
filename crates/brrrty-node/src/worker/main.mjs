@@ -43,6 +43,13 @@ if (process.env.BRRRTY_COMPILE_CACHE) {
   delete process.env.BRRRTY_COMPILE_CACHE;
 }
 
+// Where what parsing the config's files found is kept for the next build, and the Brrrty and Node
+// it is of (see `found`). Out of the environment before any of the site's code runs.
+const memoFile = process.env.BRRRTY_PARSE_MEMO;
+const memoStamp = process.env.BRRRTY_PARSE_MEMO_STAMP;
+delete process.env.BRRRTY_PARSE_MEMO;
+delete process.env.BRRRTY_PARSE_MEMO_STAMP;
+
 // What one request keeps while it runs. A request that suspends at an `await` leaves the next
 // one to start (see `handleLine`), so what each reads and writes is its own: the base state
 // serves every request that runs alone, and the worker's own code outside any.
@@ -1480,19 +1487,91 @@ outputFolder = () => resolvedConfig("directories").output;
 
 const SCRIPT = { ecmaVersion: "latest", sourceType: "script", allowReturnOutsideFunction: true, allowHashBang: true };
 
-// Sloppy CommonJS source as strict, from its syntax tree: the text and what was
-// put in, or null when it must stay as written.
-function strictText(source, ast) {
+// --- What parsing a file found, kept from one build to the next. ---
+//
+// Parsing the config's files is a good part of loading a config with plugins, and they seldom
+// change. Each entry is by the hash of the file's whole text, and has what has been asked of it:
+// - `e`: `strictEdits`, and `c`: whether V8 then compiles it;
+// - `r`: `sureLoads`, and `f`: `sureFunction`.
+const memoFs = {
+  read: fs.readFileSync,
+  write: fs.writeFileSync,
+  rename: fs.renameSync,
+  mkdir: fs.mkdirSync,
+};
+let keptFound = null;
+const usedFound = new Map();
+let foundNew = false;
+
+// The entry of a file with this text, parsed as a module or a script.
+function found(source, module = false) {
+  const key = (module ? "m" : "s") + nodeCrypto.createHash("sha1").update(source).digest("base64");
+  let entry = usedFound.get(key);
+  if (entry !== undefined) return entry;
+  if (keptFound === null) {
+    keptFound = {};
+    try {
+      const kept = JSON.parse(memoFs.read(memoFile, "utf8"));
+      if (kept?.stamp === memoStamp && isObject(kept.files)) keptFound = kept.files;
+    } catch {
+      // None yet, or not one that can be read.
+    }
+  }
+  entry = Object.hasOwn(keptFound, key) && fits(keptFound[key], source) ? keptFound[key] : {};
+  usedFound.set(key, entry);
+  return entry;
+}
+
+// Whether a kept entry can be of `source`: every place it says has a `this` is one.
+function fits(entry, source) {
+  if (!isObject(entry)) return false;
+  const { e, r } = entry;
+  if (r !== undefined && !(Array.isArray(r) && r.every((name) => typeof name === "string"))) return false;
+  return e === undefined || e === null || (Array.isArray(e) && e.every((at) => Number.isInteger(at) && source.startsWith("this", at)));
+}
+
+// Keep the entries of the files this build looked at, if one has something new.
+function keepFound() {
+  if (!foundNew || memoFile === undefined) return;
+  foundNew = false;
   try {
-    const edits = strictEdits(ast);
-    if (edits === null) return null;
+    memoFs.mkdir(path.dirname(memoFile), { recursive: true });
+    const partial = `${memoFile}.${process.pid}`;
+    memoFs.write(partial, JSON.stringify({ stamp: memoStamp, files: Object.fromEntries(usedFound) }));
+    memoFs.rename(partial, memoFile);
+  } catch {
+    // The next build parses again.
+  }
+}
+
+// `entry[field]`, made the first time.
+function keptOr(entry, field, make) {
+  if (entry[field] === undefined) {
+    entry[field] = make();
+    foundNew = true;
+  }
+  return entry[field];
+}
+
+// Sloppy CommonJS source as strict, from its syntax tree (`parse` gives it): the text and what was
+// put in, or null when it must stay as written. Throws when it doesn't parse.
+function strictText(source, parse) {
+  const entry = found(source);
+  if (entry.c === false) return null;
+  const edits = keptOr(entry, "e", () => strictEdits(parse()));
+  if (edits === null) return null;
+  try {
     const strict = withUseStrict(source, edits);
     // It must still be a program to V8, as Node wraps it. Acorn isn't asked too: that parses
     // the whole file again.
-    const at = strict.indexOf('"use strict";');
-    new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+    keptOr(entry, "c", () => {
+      const at = strict.indexOf('"use strict";');
+      new VmScript(`${strict.slice(0, at)}(function (exports, require, module, __filename, __dirname) {${strict.slice(at)}\n})`);
+      return true;
+    });
     return { strict, edits };
   } catch {
+    keptOr(entry, "c", () => false);
     return null;
   }
 }
@@ -1510,7 +1589,7 @@ function asStrict(source, file) {
   try {
     const known = lookedAt.get(file);
     lookedAt.delete(file);
-    const made = known !== undefined && known.source === source ? known.made : strictText(source, acorn.parse(source, SCRIPT));
+    const made = known !== undefined && known.source === source ? known.made : strictText(source, () => acorn.parse(source, SCRIPT));
     if (made === null) return null;
     const { strict, edits } = made;
     if (typeof file === "string") {
@@ -1640,8 +1719,8 @@ function isSure(step) {
     const { source, module, parsed } = s.from;
     if (parsed) continue;
     try {
-      const tree = acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT);
-      if (!sureLoads(tree).includes(s.name)) return false;
+      const loads = keptOr(found(source, module), "r", () => sureLoads(acornParser().parse(source, module ? { ...SCRIPT, sourceType: "module" } : SCRIPT)));
+      if (!loads.includes(s.name)) return false;
     } catch {
       return false;
     }
@@ -1723,21 +1802,22 @@ function lookAhead(config) {
   const noteMaker = (step, source) => {
     if (MAKES_FUNCTION.test(source) && !(source.length > LARGE && PACKAGE_FILE.test(step.file))) makers.push(step);
   };
+  const loadsOf = (file, source) => keptOr(found(source), "r", () => sureLoads(treeOf(file, source)));
   followLoads(config, textOf, (step, source) => {
     const names = sloppyRequires(source);
     if (!MAY_DIFFER.test(source)) return names;
     if (tooLarge(source, step.file)) return rulesOut(step, "is too large to look through for code that strict mode changes");
-    const ast = treeOf(step.file, source);
-    if (strictEdits(ast) === null) return rulesOut(step);
+    if (keptOr(found(source), "e", () => strictEdits(treeOf(step.file, source))) === null) return rulesOut(step);
     step.parsed = true;
-    return sureLoads(ast);
+    return loadsOf(step.file, source);
   }, noteMaker);
   // A file that makes a function from text makes the build walk too, and only one whose text has
   // `Function(` can: those are parsed before the rest.
   for (const step of makers) {
     if (unprovable !== null) break;
     try {
-      if (sureFunction(treeOf(step.file, step.source, step.module)) && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
+      const makes = keptOr(found(step.source, step.module), "f", () => sureFunction(treeOf(step.file, step.source, step.module)));
+      if (makes && isSure(step)) cantVouch(FUNCTION_FROM_TEXT);
     } catch {
       // It doesn't parse.
     }
@@ -1745,12 +1825,11 @@ function lookAhead(config) {
   if (unprovable === null) {
     followLoads(config, textOf, (step, source) => {
       if (tooLarge(source, step.file)) return [];
-      const ast = treeOf(step.file, source);
-      const made = strictText(source, ast);
+      const made = strictText(source, () => treeOf(step.file, source));
       if (made === null) return rulesOut(step);
       lookedAt.set(step.file, { source, made });
       step.parsed = true;
-      return sureLoads(ast);
+      return loadsOf(step.file, source);
     });
   }
   if (unprovable === null) return;
@@ -12659,6 +12738,7 @@ async function handle(req) {
       keepsState = req.keepsState === true;
       const reply = await loadConfig(req.path, req.cli);
       lookedAt.clear();
+      keepFound();
       // Every file runs as written, so the watcher has nothing to see, and its limit on errors
       // must not send the build back (see `hasBeforeWork`).
       if (beforeWork && strictified.size === 0) {

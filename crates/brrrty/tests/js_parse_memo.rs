@@ -24,8 +24,8 @@ fn has_node() -> bool {
 /// Not in strict mode, and with a `this` that needs a check.
 const LIB: &str = r#"const tail = require("./tail.js");
 module.exports = function (s) {
-  const self = () => this;
-  return s.toUpperCase() + tail + (self() === undefined ? "?" : "");
+  const box = { me() { return this; } };
+  return s.toUpperCase() + tail + (box.me() === box ? "?" : "");
 };
 "#;
 
@@ -70,7 +70,10 @@ fn build(dir: &Path, cache: &Path) -> (usize, String) {
         .and_then(|(_, rest)| rest.split_once(" parses"))
         .and_then(|(n, _)| n.parse().ok())
         .unwrap_or_else(|| panic!("{line}"));
-    (parses, fs::read_to_string(dir.join("_site/index.html")).unwrap())
+    (
+        parses,
+        fs::read_to_string(dir.join("_site/index.html")).unwrap(),
+    )
 }
 
 #[test]
@@ -108,7 +111,11 @@ fn a_kept_result_that_doesnt_fit_the_file_is_left_alone() {
     };
     for text in ["{", "null", "{\"stamp\":1}"] {
         fs::write(kept, text).unwrap();
-        assert_eq!(build(t.path(), cache.path()), (first, page.clone()), "{text}");
+        assert_eq!(
+            build(t.path(), cache.path()),
+            (first, page.clone()),
+            "{text}"
+        );
     }
     // Places that aren't where the file has `this`.
     let text = fs::read_to_string(kept).unwrap();
