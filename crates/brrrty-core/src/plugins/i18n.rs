@@ -357,7 +357,7 @@ impl LocaleMap {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The `locale_links` filter: the other pages in the group of `url`.
+    /// The `locale_links` filter: the entries in the group of `url` whose URL it isn't.
     pub fn locale_links(&self, url: &Value) -> Value {
         // 11ty compares with `!==`: the string "false" of an entry isn't the value `false`.
         let same = |e: &Entry| matches!(url, Value::String(u) if **u == *e.url);
