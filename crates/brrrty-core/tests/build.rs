@@ -1521,3 +1521,41 @@ fn a_leading_slash_layout_name_resolves_inside_the_layouts_folder() {
             .any(|p| p.message.contains("outside the input folder"))
     );
 }
+
+// 11ty 3.1.8 also copies the pages it has written into the output folder so far.
+#[test]
+fn passthrough_of_a_folder_holding_the_output_folder_says_it_is_left_out() {
+    let t = tempfile::tempdir().unwrap();
+    let root = &t.path().canonicalize().unwrap();
+    write(root, "src/a.md", "a\n");
+    write(root, "a.txt", "a");
+    write(root, "public/b.txt", "b");
+    let absolute = root.to_str().unwrap();
+    for (from, to) in [(".", Some("all")), (absolute, Some("all")), (absolute, None)] {
+        let mut o = opts(root);
+        o.config.passthrough = vec![
+            brrrty_core::PassthroughEntry {
+                from: from.to_string(),
+                to: to.map(str::to_string),
+                filter: None,
+            },
+            // A folder beside the output folder says nothing.
+            brrrty_core::PassthroughEntry {
+                from: "public".to_string(),
+                to: None,
+                filter: None,
+            },
+        ];
+        let r = build(&o, &MarkdownIt::new());
+        assert!(!r.has_errors(), "{from} {to:?}: {:?}", r.problems);
+        let messages: Vec<_> = r.problems.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [format!(
+                "passthrough path {from} holds the output folder _site, which is left out of the copy"
+            )],
+            "{from} {to:?}"
+        );
+        assert_eq!(r.problems[0].code, "passthrough-holds-output");
+    }
+}
