@@ -435,7 +435,9 @@ pub struct ConfigOptions {
 /// templates its `compile` makes render functions for, written with the output extension.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomExtension {
-    /// The extension, lowercase and without its dot.
+    /// The extension as the config wrote it, without its dot. File names are lowercased to
+    /// find an engine, so an entry with an uppercase letter is no file's: it only comes off a
+    /// name written the same way ([`crate::page::stem`]), as in 11ty.
     pub name: String,
     /// `outputFileExtension` (`html` when the entry has none), without its dot.
     pub output: String,
@@ -1126,7 +1128,7 @@ impl std::fmt::Debug for JsEvents {
 /// The markdown-it library the JS config set or amended.
 #[derive(Clone)]
 pub struct JsMarkdown {
-    /// `run(source, page)`: the library's `render(source, { page })`.
+    /// `run(source, page, yaml)`: the library's `render(source, { page })`.
     pub run: MarkdownFn,
     /// Whether something else than `run` had the plugin's highlighter highlight code so far (a
     /// filter that shares the library), or why that can't be told.
@@ -1138,10 +1140,15 @@ pub struct JsMarkdown {
     pub rhai_highlight_unused: bool,
 }
 
-/// `(markdown source, the page's data) -> html`: the library's `render(source, env)`, `env` being
-/// the page's data (the values the library reads are passed, plain ones only).
+/// `(markdown source, the page's data, yaml) -> html`: the library's `render(source, env)`, `env`
+/// being the page's data (the values the library reads are passed, plain ones only). `yaml` says
+/// whether a page 11ty renders before this one loaded YAML in Prism.
 pub type MarkdownFn = std::sync::Arc<
-    dyn Fn(&str, Option<&indexmap::IndexMap<String, brrrty_js::Value>>) -> Result<String, String>
+    dyn Fn(
+            &str,
+            Option<&indexmap::IndexMap<String, brrrty_js::Value>>,
+            bool,
+        ) -> Result<String, String>
         + Send
         + Sync,
 >;

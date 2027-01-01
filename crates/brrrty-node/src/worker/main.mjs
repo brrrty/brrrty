@@ -55,6 +55,8 @@ function freshState() {
     mentionedMade: false,
     // A collection's callback may keep what it is given, so it wasn't tried (see `keepsNothing`).
     unproven: false,
+    // What the request did in the syntax highlighting plugin's Prism (see `highlighted`).
+    highlighted: null,
     stateFree: false,
     // The request is a posthtml pass that runs eleventy-img's transform and nothing else.
     imagePass: false,
@@ -8798,7 +8800,7 @@ async function loadTemplate(req) {
     const inst = customInstance(req.custom.ext, req.path, req.custom.content, req.layout === true);
     const root = Object.assign({}, await customExtraData(req.custom.ext, req.path));
     const wire = encodeTemplateData(root, req.path);
-    const entry = customExtensions.get(String(req.custom.ext).toLowerCase());
+    const entry = customEntry(req.custom.ext);
     templates.push({ inst, file: req.path, layout: req.layout === true, pageSet: false, ownLists: !isJsAlias(entry) });
     return { template: templates.length - 1, okText: JSON.stringify(wire) };
   }
@@ -8889,7 +8891,7 @@ function standInFor(name, what, keys, error, absent = []) {
 // `true` or a list of keys: those keys (`data` for `true`) of the instance
 // `getInstanceFromInputPath` makes, read as `getJavaScriptData` reads them.
 async function customExtraData(ext, inputPath) {
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   if (entry.getData === false) return;
   if (!("getData" in entry)) {
     // An alias of `11ty.js` takes the data the aliased engine reads from the file.
@@ -8986,7 +8988,7 @@ let keepsState = false;
 // found a function that keeps state, every render is 11ty's.
 function customInstance(ext, inputPath, content, layout = false, file = false) {
   noteRan(content, relFile(inputPath));
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   let compiled;
   let inner;
   let innerTrapped = false;
@@ -9057,7 +9059,7 @@ function customInstance(ext, inputPath, content, layout = false, file = false) {
 // `inputPath` (`./a.vto`, relative to the project), and it and the function it returns run with
 // `this` = the config's JavaScript functions; a Buffer result is a string.
 async function renderPermalinkValue(ext, file, value, data) {
-  const entry = customExtensions.get(String(ext).toLowerCase());
+  const entry = customEntry(ext);
   await runCustomInit(entry);
   const text = (r) => (Buffer.isBuffer(r) ? r.toString() : r);
   const inputPath = eleventyInputPath(file);
@@ -13017,6 +13019,7 @@ function beginRequest(req, overlapped) {
   s.inFunction = false;
   s.mentionedMade = false;
   s.unproven = req.unproven === true;
+  s.highlighted = null;
   s.stateFree = false;
   s.imagePass = false;
   s.imageOnly = false;
@@ -13071,6 +13074,7 @@ function finishRequest(req, run, reply) {
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   if (s.unproven) reply.unproven = true;
+  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
   let clock = null;
   if (calling) {
     s.clockFeed = null;

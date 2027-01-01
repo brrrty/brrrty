@@ -2632,6 +2632,38 @@ fn the_render_plugin_in_the_js_config_runs_natively() {
     assert_eq!(html.trim(), "<p><em>hi</em></p>", "{s}");
 }
 
+/// 11ty 2's RenderPlugin adds no `renderContent` filter, so the config's own is the one there
+/// is, wherever it is added.
+#[test]
+fn on_11ty_2_the_configs_render_content_filter_isnt_replaced_by_the_plugins() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            "node_modules/@11ty/eleventy/package.json",
+            r#"{"name":"@11ty/eleventy","version":"2.0.1","main":"index.js"}"#,
+        ),
+        ("node_modules/@11ty/eleventy/index.js", ""),
+        (
+            "eleventy.config.js",
+            &format!(
+                "{RENDER_PLUGIN}module.exports = (c) => {{ c.addFilter(\"renderContent\", (s) => `SYNC:${{s}}`); c.addPlugin(eleventyRenderPlugin); return {{}}; }};\n"
+            ),
+        ),
+        ("l.liquid", "{{ \"*a*\" | renderContent: \"md\" }}"),
+        ("n.njk", "{{ \"*a*\" | renderContent(\"md\") }}"),
+    ]);
+    let o = run(t.path(), "build", &[]);
+    let s = text(&o);
+    assert!(o.status.success(), "{s}");
+    for page in ["_site/l/index.html", "_site/n/index.html"] {
+        let html = fs::read_to_string(t.path().join(page)).expect(&s);
+        assert_eq!(html.trim(), "SYNC:*a*", "{page}\n{s}");
+    }
+}
+
 /// 11ty 3.1.8 keeps transforms in an object, so an integer-like name sorts ahead of the
 /// `@11ty/eleventy/html-transformer` one (which adds heading ids): transform `0` sees the
 /// page before the ids exist, a named one sees them.
@@ -18732,4 +18764,512 @@ fn init_ports_a_plugins_set_template_formats_only_before_11ty_3() {
             "{range}: {rhai}"
         );
     }
+}
+
+/// A site with one `addExtension` entry per `(key, tag)`, each writing its tag and the file's
+/// text, over `files` and a Markdown page.
+fn case_of_keys_site(formats: &str, keys: &[(&str, &str)], files: &[&str]) -> tempfile::TempDir {
+    let entries: String = keys
+        .iter()
+        .map(|(key, tag)| {
+            format!("  c.addExtension(\"{key}\", {{ compile: (s) => () => \"{tag} \" + s }});\n")
+        })
+        .collect();
+    let cfg = format!(
+        "export default function (c) {{\n  c.addTemplateFormats({formats});\n{entries}  return {{ templateFormats: [\"md\"] }};\n}}\n"
+    );
+    let bodies: Vec<String> = files.iter().map(|f| format!("body {f}\n")).collect();
+    let mut all = vec![
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        ("eleventy.config.mjs", cfg.as_str()),
+        ("z.md", "md\n"),
+    ];
+    all.extend(files.iter().zip(&bodies).map(|(f, b)| (*f, b.as_str())));
+    site(&all)
+}
+
+/// 11ty 3.1.8 lowercases template format names and file names but not `addExtension` keys, so
+/// no file is a template through a key with an uppercase letter: its listed format is copied.
+#[test]
+fn an_uppercase_add_extension_key_makes_no_file_a_template() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site(
+        "[\"TXT\", \"Foo\"]",
+        &[("TXT", "txt"), ("Foo", "foo"), ("MD", "md"), ("Baz", "baz")],
+        &["a.TXT", "b.txt", "c.Foo", "d.foo", "e.FOO", "f.Baz"],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    let out = t.path().join("_site");
+    for name in ["a.TXT", "b.txt", "c.Foo", "d.foo", "e.FOO"] {
+        assert_eq!(
+            fs::read_to_string(out.join(name)).unwrap(),
+            format!("body {name}\n")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(out.join("z/index.html")).unwrap(),
+        "<p>md</p>\n"
+    );
+    for page in ["a", "b", "c", "d", "e", "f", "f.Baz"] {
+        assert!(!out.join(page).join("index.html").exists(), "{page}");
+    }
+    // `Baz` is in no format list, so 11ty neither renders nor copies it.
+    assert!(!out.join("f.Baz").exists());
+}
+
+/// With the lowercase key added first, 11ty runs its `compile`, whatever comes after.
+#[test]
+fn a_lowercase_add_extension_key_first_wins_over_an_uppercase_one() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site(
+        "\"txt\"",
+        &[("txt", "lower"), ("TXT", "upper")],
+        &["a.TXT", "b.txt"],
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, name) in [("a", "a.TXT"), ("b", "b.txt")] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+            format!("lower body {name}\n")
+        );
+    }
+}
+
+/// With the uppercase key added first, 11ty takes the files through the lowercase key but runs
+/// the uppercase one's `compile`, with the other's options. Brrrty doesn't, and says so.
+#[test]
+fn an_uppercase_add_extension_key_before_its_lowercase_twin_is_refused() {
+    if !has_node() {
+        return;
+    }
+    let t = case_of_keys_site("\"txt\"", &[("TXT", "upper"), ("txt", "lower")], &["a.txt"]);
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("differs only in case"), "{}", text(&o));
+    assert!(!t.path().join("_site/a/index.html").exists());
+}
+
+/// A site whose `addExtension` calls are `calls`, returning `returned` beside its formats, with
+/// 11ty `version` installed.
+fn key_option_site(calls: &str, returned: &str, version: &str) -> tempfile::TempDir {
+    let cfg = format!(
+        "module.exports = function (c) {{\n  const compile = (s) => () => \"custom \" + s;\n  c.addTemplateFormats(\"txt\");\n  {calls}\n  return {{ {returned} templateFormats: [\"md\"] }};\n}};\n"
+    );
+    let package = format!("{{\"name\":\"@11ty/eleventy\",\"version\":\"{version}\"}}");
+    site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.set_js_data(\"node\");\n",
+        ),
+        (".eleventy.js", cfg.as_str()),
+        (ELEVENTY_PACKAGE, package.as_str()),
+        ("z.md", "md\n"),
+        ("a.TXT", "upper\n"),
+        ("b.txt", "lower\n"),
+    ])
+}
+
+/// An uppercase extension with a `key` of its own still does something in 11ty: 2.0.1 renders
+/// every `.md` page with the first one's `compile`, and 3.1.8 fails on the second.
+#[test]
+fn an_uppercase_extension_with_another_key_is_refused() {
+    if !has_node() {
+        return;
+    }
+    for (calls, version) in [
+        (
+            "c.addExtension(\"FOO\", { key: \"md\", compile });",
+            "2.0.1",
+        ),
+        (
+            "c.addExtension(\"TXT\", { key: \"txt\", compile });",
+            "3.1.8",
+        ),
+        (
+            "c.addExtension(\"FOO\", { key: \"11ty.js\", compile });",
+            "3.1.8",
+        ),
+    ] {
+        let t = key_option_site(calls, "", version);
+        let o = run(t.path(), "build", &[]);
+        assert!(!o.status.success(), "{calls}: {}", text(&o));
+        assert!(
+            text(&o).contains("addExtension (an alias, option `key`)"),
+            "{calls}: {}",
+            text(&o)
+        );
+        assert!(!t.path().join("_site/z/index.html").exists(), "{calls}");
+    }
+    // Nothing is compiled through it here, so 11ty builds the site as if it weren't there.
+    let t = key_option_site(
+        "c.addExtension(\"FOO\", { key: \"11ty.js\" });",
+        "",
+        "3.1.8",
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+/// 11ty 2.x looks `markdownTemplateEngine` up as written, so an uppercase key's `compile` runs.
+/// 3.x lowercases it, finds no engine and crashes: the refusal says the letters are why.
+#[test]
+fn an_uppercase_key_as_the_markdown_engine_runs_only_before_11ty_3() {
+    if !has_node() {
+        return;
+    }
+    let calls = "c.addExtension(\"TXT\", { compile });";
+    let t = key_option_site(calls, "markdownTemplateEngine: \"TXT\",", "2.0.1");
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/z/index.html")).unwrap(),
+        "<p>custom md</p>\n"
+    );
+    let t = key_option_site(calls, "markdownTemplateEngine: \"TXT\",", "3.1.8");
+    let o = run(t.path(), "build", &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("uppercase letters"), "{}", text(&o));
+}
+
+/// Keys from one call share their options, so there is nothing for 11ty to mix.
+#[test]
+fn keys_that_differ_only_in_case_in_one_call_build() {
+    if !has_node() {
+        return;
+    }
+    let t = key_option_site(
+        "c.addExtension([\"TXT\", \"txt\"], { compile });",
+        "",
+        "3.1.8",
+    );
+    let o = run(t.path(), "build", &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    for (page, body) in [("a", "upper"), ("b", "lower")] {
+        assert_eq!(
+            fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap(),
+            format!("custom {body}\n")
+        );
+    }
+}
+
+/// Stands in for Prism's loader: YAML loads lazily and stays loaded, and Markdown's front matter
+/// keeps the YAML grammar there was when Markdown was loaded.
+const PRISM_LOADER: &str = r#"const Prism = require("../prism.js");
+module.exports = function load(names) {
+  for (const name of [names].flat()) {
+    delete Prism.languages[name];
+    if (name === "yaml") {
+      Prism.languages.yaml = {};
+      if (Prism.languages.markdown) load(["markdown"]);
+    } else if (name === "markdown") {
+      Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+    }
+  }
+};
+"#;
+
+/// What a front matter test adds to the site.
+#[derive(Clone, Copy, Default)]
+struct Extra {
+    /// At the end of the stand-in for Prism.
+    prism: &'static str,
+    /// In the config file, before its function.
+    config_file: &'static str,
+    /// In the config's function.
+    config_function: &'static str,
+}
+
+/// Builds `pages` with a stand-in for the syntax highlighting plugin, whose highlighter writes what
+/// Markdown's front matter is, in a markdown-it that the `md` filter shares. The `hl` filter uses
+/// Prism without the plugin.
+fn build_front_matter(
+    extra: Extra,
+    pages: &[(&str, &str)],
+    args: &[&str],
+) -> (tempfile::TempDir, Output) {
+    let plugin = r#"const Prism = require("prismjs");
+const load = require("prismjs/components/");
+module.exports = (c) => {
+  c.addLiquidTag("highlight", () => ({}));
+  c.addMarkdownHighlighter((code, language) => {
+    const name = language === "md" ? "markdown" : language;
+    Prism.first?.();
+    if (!Prism.languages[name]) load([name]);
+    if (name !== "markdown") return `<pre>${name}</pre>`;
+    const yaml = Prism.languages.markdown["front-matter-block"].inside["front-matter"].inside;
+    return `<pre><span class="token front-matter">${yaml ? "yaml" : "text"}</span></pre>`;
+  });
+};
+"#;
+    let config = r#"const highlight = require("@11ty/eleventy-plugin-syntaxhighlight");
+const Prism = require("prismjs");
+const load = require("prismjs/components/");
+CONFIG_FILE
+module.exports = function (c) {
+  CONFIG_FUNCTION
+  c.addPlugin(highlight);
+  c.addFilter("hl", () => {
+    if (!Prism.languages.yaml) load(["yaml"]);
+    return "hl";
+  });
+  const md = {
+    set(options) { this.highlight = options.highlight; },
+    render(source) {
+      return source.replace(/^```(\w+)\n([\s\S]*?)^```$/gm, (_, language, code) => this.highlight(code, language));
+    },
+  };
+  c.setLibrary("md", md);
+  c.addFilter("md", (source) => md.render(source));
+  return { dir: { input: "src" } };
+};
+"#;
+    let config = config
+        .replace("CONFIG_FILE", extra.config_file)
+        .replace("CONFIG_FUNCTION", extra.config_function);
+    let prism = format!("exports.languages = {{}};\n{}", extra.prism);
+    let mut files = vec![
+        ("eleventy.config.js", config.as_str()),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json",
+            r#"{ "name": "@11ty/eleventy-plugin-syntaxhighlight", "version": "5.0.2", "main": ".eleventy.js" }"#,
+        ),
+        (
+            "node_modules/@11ty/eleventy-plugin-syntaxhighlight/.eleventy.js",
+            plugin,
+        ),
+        (
+            PRISM_PACKAGE,
+            r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
+        ),
+        ("node_modules/prismjs/prism.js", &prism),
+        ("node_modules/prismjs/components/index.js", PRISM_LOADER),
+        (
+            "node_modules/prismjs/components/prism-yaml.js",
+            "Prism.languages.yaml = {};",
+        ),
+    ];
+    files.extend_from_slice(pages);
+    build_with(&files, args)
+}
+
+const FRONT: &str = "```markdown\n---\na: 1\n---\n```\n";
+const YAML: &str = "```yaml\na: 1\n```\n";
+const FRONT_IN_FILTER: &str =
+    "{% capture c %}\n```markdown\n---\na: 1\n---\n```\n{% endcapture %}{{ c | md }}\n";
+const YAML_IN_FILTER: &str = "{% capture c %}\n```yaml\na: 1\n```\n{% endcapture %}{{ c | md }}\n";
+
+/// What each front matter in the page `page` is: `yaml` or `text`.
+fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
+    let html = fs::read_to_string(t.path().join(format!("_site/{page}/index.html"))).unwrap();
+    html.split("front-matter\">")
+        .skip(1)
+        .map(|rest| rest[..4].to_string())
+        .collect()
+}
+
+/// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
+/// 11ty renders earlier loaded it, whichever page Node highlighted first.
+#[test]
+fn front_matter_in_the_library_s_markdown_fence_follows_11ty_s_page_order() {
+    if !has_node() {
+        return;
+    }
+    // With and without YAML that Node highlighted for a later page already: it is there from the
+    // first render on, and was told with that page.
+    let later_first = r#"const { languages } = exports;
+exports.first = () => { languages.yaml ??= {}; };"#;
+    for prism in ["", later_first] {
+        let extra = Extra {
+            prism,
+            ..Extra::default()
+        };
+        let pages = [("src/a.md", FRONT), ("src/b.md", YAML), ("src/c.md", FRONT)];
+        let (t, o) = build_front_matter(extra, &pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, "a"), ["text"]);
+        assert_eq!(fronts(&t, "c"), ["yaml"]);
+    }
+}
+
+/// YAML between two Markdown fences of a page is there for the second one only.
+#[test]
+fn front_matter_in_the_library_s_markdown_is_settled_fence_by_fence() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{FRONT}\n{YAML}\n{FRONT}");
+    let (t, o) = build_front_matter(Extra::default(), &[("src/a.md", &page)], &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
+}
+
+/// YAML that a filter highlights with the same library counts as loaded by the page that uses it.
+#[test]
+fn yaml_a_filter_highlights_is_loaded_for_the_library_s_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let page = format!("{YAML_IN_FILTER}\n{FRONT}");
+    let one = [("src/a.md", page.as_str())];
+    let later = [("src/a.md", page.as_str()), ("src/b.md", YAML)];
+    let earlier = [("src/a.md", YAML_IN_FILTER), ("src/b.md", FRONT)];
+    for (pages, page) in [(&one[..], "a"), (&later[..], "a"), (&earlier[..], "b")] {
+        let (t, o) = build_front_matter(Extra::default(), pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
+    }
+    // Before the page that loads it, it is text.
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT), ("src/b.md", YAML_IN_FILTER)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+}
+
+/// Front matter that a filter highlights follows the order Node renders in: where a page loads
+/// YAML, it is refused.
+#[test]
+fn front_matter_a_filter_highlights_is_refused_when_a_page_loads_yaml() {
+    if !has_node() {
+        return;
+    }
+    let both = format!("{FRONT_IN_FILTER}\n{FRONT}");
+    for pages in [
+        [
+            ("src/a.md", FRONT),
+            ("src/b.md", YAML),
+            ("src/c.md", FRONT_IN_FILTER),
+        ],
+        [
+            ("src/a.md", YAML),
+            ("src/b.md", FRONT),
+            ("src/c.md", both.as_str()),
+        ],
+    ] {
+        // The order check refuses it too, when Node happened to have YAML.
+        let (_t, o) = build_front_matter(Extra::default(), &pages, &[]);
+        assert!(!o.status.success(), "{}", text(&o));
+        let (_t, o) = build_front_matter(Extra::default(), &pages, &["--no-order-check"]);
+        assert!(!o.status.success(), "{}", text(&o));
+        assert!(
+            text(&o).contains("outside the page's own Markdown"),
+            "{}",
+            text(&o)
+        );
+    }
+    // Nothing loads YAML: it is text in any order.
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT_IN_FILTER), ("src/b.md", FRONT)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+    assert_eq!(fronts(&t, "b"), ["text"]);
+}
+
+/// YAML counts as loaded by a page with Markdown that Brrrty's own renderer refuses.
+#[test]
+fn yaml_beside_markdown_brrrty_refuses_is_loaded_for_later_pages() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("[docs]: C:\\path\\\n\n{YAML}");
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", &first), ("src/b.md", FRONT)],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "b"), ["yaml"]);
+}
+
+/// YAML that the config itself loads in Prism is there before any page, in the library's Markdown
+/// and in a filter.
+#[test]
+fn yaml_the_config_loads_in_prism_is_there_for_every_page() {
+    if !has_node() {
+        return;
+    }
+    let file = Extra {
+        config_file: r#"load(["yaml"]);"#,
+        ..Extra::default()
+    };
+    let function = Extra {
+        config_function: r#"load(["yaml"]);"#,
+        ..Extra::default()
+    };
+    let one = [("src/a.md", FRONT)];
+    let later = [("src/a.md", FRONT), ("src/b.md", YAML)];
+    let filter = [("src/a.md", FRONT_IN_FILTER), ("src/b.md", YAML)];
+    for extra in [file, function] {
+        for pages in [&one[..], &later, &filter] {
+            for args in [&[][..], &["--no-order-check"]] {
+                let (t, o) = build_front_matter(extra, pages, args);
+                assert!(o.status.success(), "{}", text(&o));
+                assert_eq!(fronts(&t, "a"), ["yaml"], "{pages:?}");
+            }
+        }
+    }
+}
+
+/// YAML that a filter loads in Prism without the plugin counts for the page that uses it.
+#[test]
+fn yaml_a_filter_loads_in_prism_itself_is_loaded_for_the_library_s_front_matter() {
+    if !has_node() {
+        return;
+    }
+    const OWN: &str = "{{ 'a: 1' | hl }}\n";
+    let page = format!("{OWN}\n{FRONT}");
+    let same = [("src/a.md", page.as_str())];
+    let earlier = [("src/a.md", OWN), ("src/b.md", FRONT)];
+    for (pages, page) in [(&same[..], "a"), (&earlier[..], "b")] {
+        let (t, o) = build_front_matter(Extra::default(), pages, &["--no-order-check"]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(fronts(&t, page), ["yaml"], "{pages:?}");
+    }
+    let (t, o) = build_front_matter(
+        Extra::default(),
+        &[("src/a.md", FRONT), ("src/b.md", OWN)],
+        &["--no-order-check"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fronts(&t, "a"), ["text"]);
+}
+
+/// A filter that finds YAML in Prism may be the first to load it in 11ty's order: front matter
+/// after it is refused, never text.
+#[test]
+fn front_matter_after_a_filter_that_found_yaml_in_prism_is_refused() {
+    if !has_node() {
+        return;
+    }
+    // `before` stands for YAML that Node highlighted for another page already.
+    let extra = Extra {
+        prism: r#"const { languages } = exports;
+exports.before = () => { languages.yaml ??= {}; };"#,
+        config_function: r#"c.addFilter("found", () => {
+    Prism.before();
+    return Prism.languages.yaml ? "found" : "none";
+  });"#,
+        ..Extra::default()
+    };
+    let (_t, o) = build_front_matter(
+        extra,
+        &[("src/a.md", "{{ 'a' | found }}\n"), ("src/b.md", FRONT)],
+        &["--no-order-check"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("uses Prism's YAML"), "{}", text(&o));
 }
