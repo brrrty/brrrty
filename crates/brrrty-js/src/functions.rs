@@ -49,6 +49,18 @@ pub enum This<'a> {
     Opaque(&'static str),
 }
 
+impl This<'_> {
+    /// What a `SafeString` the function returns becomes, as a request to Node names it: a Nunjucks
+    /// template keeps it safe, Liquid writes its text, any other caller refuses it.
+    pub fn safe_string(&self) -> &'static str {
+        match self {
+            This::Nunjucks(n) if n.kind != VarsThis::LiquidFilter => "keep",
+            This::Nunjucks(_) | This::Guarded(..) => "text",
+            This::Value(_) | This::Opaque(_) | This::JavascriptFunctions => "refuse",
+        }
+    }
+}
+
 /// What a refusal says when a function read `this.ctx` and none was sent.
 pub const NEEDS_CTX: &str = "\u{1}needs-ctx";
 
