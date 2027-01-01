@@ -2146,6 +2146,7 @@ impl Worker {
                 .map(|f| std::mem::take(&mut f.body))
                 .unwrap_or_default();
             let clock = frame.as_mut().and_then(|f| f.clock.take());
+            let timed = clock.is_some();
             if let (Some(nth), Some(drew)) = (req.nth, &clock) {
                 let f = req.handle.map_or(u64::MAX, u64::from);
                 brrrty_js::traps::note_drawn(req.op, f, nth, drew);
@@ -2337,7 +2338,8 @@ impl Worker {
                     frame.head.get("moves").cloned(),
                 )
             });
-            if frame.head.get("unsettled").is_some() {
+            // (A proven function that uses Luxon may give the time now.)
+            if timed || frame.head.get("unsettled").is_some() {
                 brrrty_js::functions::note_unsettled();
             }
             if let Some(h) = frame.head.get("highlighted") {
