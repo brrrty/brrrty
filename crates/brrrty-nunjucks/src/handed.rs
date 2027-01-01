@@ -72,6 +72,17 @@ pub(crate) fn made(v: &Val) -> Option<Made> {
     Some(Made { id, parts })
 }
 
+/// [`made`] for an argument: `None` too for a list or object written in the call itself (`x | f([1])`).
+/// Nothing else has it, so the template can't change it or hand it over again.
+pub(crate) fn made_argument(v: &Val) -> Option<Made> {
+    let named = match v {
+        Val::Arr(a) => Rc::strong_count(a) > 1,
+        Val::Obj(o) => Rc::strong_count(o) > 1,
+        Val::V(_) | Val::Safe(_) | Val::Func(_) | Val::Re(_) => return None,
+    };
+    made(v).filter(|made| named || !made.parts.is_empty())
+}
+
 #[derive(Default)]
 pub(crate) struct Handed {
     held: RefCell<HashMap<usize, Val>>,
@@ -104,7 +115,7 @@ impl Handed {
         for v in &todo {
             self.held.borrow_mut().remove(&address(v).unwrap_or(0));
         }
-        todo.extend(args.iter().cloned());
+        todo.extend(args.iter().filter(|a| made_argument(a).is_some()).cloned());
         if context.this.holds_vars() {
             todo.extend(context.vars.borrow().own().values().cloned());
         }

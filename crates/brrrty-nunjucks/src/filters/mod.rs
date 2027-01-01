@@ -344,7 +344,7 @@ fn filter_this(
     Ok(brrrty_js::functions::FilterThis {
         this: context.this.clone(),
         args: (args.iter().enumerate())
-            .filter_map(|(i, a)| Some((i, crate::handed::made(a)?)))
+            .filter_map(|(i, a)| Some((i, crate::handed::made_argument(a)?)))
             .collect(),
         changed,
     })
