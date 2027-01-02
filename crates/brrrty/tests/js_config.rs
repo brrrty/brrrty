@@ -20059,15 +20059,21 @@ fn a_code_block_after_yaml_has_its_class_once_when_node_loads_markdown_first() {
     await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3000))]);
     return "";
   });
-  c.addFilter("go", () => { setTimeout(done, 200); return ""; });"#,
+  c.addFilter("go", () => { setTimeout(done, 200); return ""; });
+  c.addAsyncFilter("pause", async () => {
+    await loaded;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return "";
+  });"#,
         ..Extra::default()
     };
     let first = format!("{WAIT}{YAML}");
     let second = format!("{{{{ 1 | go }}}}\n\n{CODE}");
+    let third = format!("{{{{ 1 | pause }}}}\n\n{CODE}");
     let pages = [
         ("src/a.md", first.as_str()),
         ("src/b.md", second.as_str()),
-        ("src/c.md", CODE),
+        ("src/c.md", third.as_str()),
     ];
     for args in [&[][..], &["--no-order-check"]] {
         let (t, o) = build_front_matter(late, &pages, args);
