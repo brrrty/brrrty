@@ -117,4 +117,76 @@ mod tests {
         assert!(uses_name(b"lastItems lastItem", "lastItem"));
         assert!(!uses_name(b"{{ lastItems + $lastItem }}", "lastItem"));
     }
+
+    /// (The first of two that overlap may be no word of its own where the second is.)
+    #[test]
+    fn a_name_need_not_be_an_identifier() {
+        assert!(uses_name(b"xa-a-a", "a-a"));
+        assert!(!uses_name(b"xa-a", "a-a"));
+        assert!(uses_name("le caf\u{e9}".as_bytes(), "caf\u{e9}"));
+        assert!(!uses_name(b"anything", ""));
+    }
+
+    fn members(names: &[&str]) -> Vec<AddedMember> {
+        names
+            .iter()
+            .map(|n| AddedMember {
+                name: n.to_string(),
+                label: format!("Array.prototype.{n}"),
+            })
+            .collect()
+    }
+
+    /// The message names the first member added that a template uses, and the first by name of the
+    /// templates that use it. A template comes before any file.
+    #[test]
+    fn the_first_name_used_is_told() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("a.js"), "x.one()").unwrap();
+        std::fs::write(root.path().join("b.js"), "x.three(x.two)").unwrap();
+        let reads = [PathBuf::from("b.js"), PathBuf::from("a.js")];
+        let texts = TemplateTexts::default();
+        let why = |added: &[&str], texts: &TemplateTexts| {
+            who_names(Some(texts), root.path(), &members(added), &reads)
+        };
+        let told = |why: Option<String>, name: &str, from: &str| {
+            let why = why.unwrap();
+            assert!(
+                why.contains(&format!("adds `Array.prototype.{name}`")),
+                "{why}"
+            );
+            assert!(
+                why.contains(&format!("and {from} uses the name `{name}`")),
+                "{why}"
+            );
+        };
+        assert_eq!(why(&["four", "tw", ""], &texts), None);
+        told(why(&["one", "two", "three"], &texts), "two", "b.js");
+        texts.note("z.njk", "{{ three }} {{ two }}");
+        texts.note("y.njk", "{{ three }}");
+        texts.note("x.njk", "{{ two }}s");
+        told(why(&["one", "two", "three"], &texts), "two", "x.njk");
+        told(why(&["one", "three", "two"], &texts), "three", "y.njk");
+    }
+
+    /// A package such as Sass adds hundreds, and the files the site's code read may be large.
+    #[test]
+    fn many_names_are_looked_for_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let text: String = (0..60_000).map(|i| format!("word{i} ")).collect();
+        std::fs::write(root.path().join("a.js"), text).unwrap();
+        let reads = [PathBuf::from("a.js")];
+        let quickest = |names: usize| {
+            let names: Vec<String> = (0..names).map(|i| format!("wor{i}")).collect();
+            let added = members(&names.iter().map(|n| &**n).collect::<Vec<_>>());
+            let took = |_| {
+                let start = std::time::Instant::now();
+                assert_eq!(who_names(None, root.path(), &added, &reads), None);
+                start.elapsed()
+            };
+            (0..3).map(took).min().unwrap()
+        };
+        let (one, many) = (quickest(1), quickest(300));
+        assert!(many < one * 60, "{many:?}, and {one:?} for one name");
+    }
 }
