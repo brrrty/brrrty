@@ -523,6 +523,23 @@ fn an_edit_to_content_uses_the_kept_answers() {
     assert_eq!(again, page);
 }
 
+/// A date on every page is a new call each time, which the order check makes too. The first build after
+/// an edit needn't make them all again.
+#[test]
+fn the_first_edit_uses_the_answers_of_calls_made_once() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const END = '!';\nconst mark = (s) => s + END;");
+    let proof = [("BRRRTY_JS_PROOF_MS", "1")];
+    let (first, page) = site.build_with(&proof);
+    assert!(first >= TEXTS, "{first}");
+    site.write("post.md", "---\npermalink: post.txt\n---\none");
+    let (second, again) = site.build_with(&proof);
+    assert!(second < TEXTS / 2, "{second} calls");
+    assert_eq!(again, page);
+}
+
 /// Answers belong to the order check's record they were made with. Another build's, or those of a build
 /// whose record is gone, are not used.
 #[test]
