@@ -2180,7 +2180,7 @@ function configRecorder() {
     const before = Array.from(known, (list) => [list, list.slice()]);
     let moved = false;
     try {
-      const gave = read();
+      const gave = read(before);
       return { gave, moved: before.some(([list, order]) => !sameOrder(list, order)) };
     } finally {
       for (const [list, order] of before) {
@@ -2208,6 +2208,8 @@ function configRecorder() {
   const listsIn = (value) => {
     const lists = new Map();
     let getters = false;
+    // The objects that have one.
+    const holders = new WeakSet();
     const seen = new Set();
     const todo = [value];
     while (todo.length) {
@@ -2229,11 +2231,14 @@ function configRecorder() {
         for (const k of Object.keys(v)) {
           const d = ownDescriptor(v, k);
           if (d && "value" in d) todo.push(d.value);
-          else if (d && d.get && !standIn && !trapGetters.has(d.get)) getters = true;
+          else if (d && d.get && !standIn && !trapGetters.has(d.get)) {
+            getters = true;
+            holders.add(v);
+          }
         }
       }
     }
-    return { lists, getters };
+    return { lists, getters, holders };
   };
   // The earlier collections whose lists were sorted since they were returned, or that have
   // getters, as `[name, value]`.
@@ -2307,7 +2312,22 @@ function configRecorder() {
     let sent = null;
     let threw = null;
     try {
-      sent = leavingNoTrace(() => atOneTime(encode));
+      sent = leavingNoTrace((before) => {
+        // A getter that reverses its list is back after two reads, as Nunjucks makes them, but not
+        // after the one of any other template.
+        const orders = new Map(before);
+        readOnceProbe = (holder, got) => {
+          const order = orders.get(got);
+          if (order === undefined || sameOrder(got, order)) return null;
+          const other = read.find(([, was]) => was.holders.has(holder))?.[0] ?? name;
+          return `getter of collection \`${other}\` reorders a list each time it is read (only Nunjucks reads it twice: reorder a copy instead, \`[...list]\`)`;
+        };
+        try {
+          return atOneTime(encode);
+        } finally {
+          readOnceProbe = null;
+        }
+      });
       if (!sent.moved && !sent.gave.includes(REFUSED_PART)) return sent.gave;
     } catch (e) {
       threw = e;

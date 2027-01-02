@@ -18997,6 +18997,10 @@ fn js_collection_getter_a_later_callback_leaves_alone_builds() {
 /// Builds `src/p/A.md` to `D.md` and one page `/out.txt` that prints `body`, with the collections
 /// that `calls` adds.
 fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
+    built_with_getters_in("src/out.njk", calls, body)
+}
+
+fn built_with_getters_in(template: &str, calls: &str, body: &str) -> (Option<String>, String) {
     let config = format!(
         r#"module.exports = (c) => {{
   let g, n = 0;
@@ -19015,7 +19019,7 @@ fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
             ("src/p/B.md", &dated("B", "2024-01-02")),
             ("src/p/C.md", &dated("C", "2024-01-03")),
             ("src/p/D.md", &dated("D", "2024-01-04")),
-            ("src/out.njk", &page),
+            (template, &page),
         ],
         &[],
     );
@@ -19050,6 +19054,33 @@ fn js_collection_getter_that_reorders_its_list_leaves_no_trace_of_brrrtys_reads(
         let (page, out) = built_with_getters(calls, body);
         assert_eq!(page.as_deref(), Some(want), "{body}: {out}");
     }
+}
+
+/// Nunjucks reads a getter twice, so a list it reverses is back; Liquid reads it once and shows it
+/// reversed, which Brrrty's one value of it can't: the page is refused. Expected from 11ty 3.1.8
+/// (probe `coll-getter-traces`).
+#[test]
+fn js_collection_getter_that_reverses_its_list_is_refused_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get newest() { return g.reverse(); } }; });"#;
+    let newest = "{% for p in collections.d1.newest %}{{ p.data.title }}{% endfor %}";
+    let posts = "{% for p in collections.d1.posts %}{{ p.data.title }}{% endfor %}";
+    let (page, out) = built_with_getters(calls, &format!("{newest}{posts}"));
+    assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
+    let (page, out) = built_with_getters_in("src/out.liquid", calls, &format!("{newest}{posts}"));
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+    // Nunjucks reads it twice however it gets there.
+    let (page, out) = built_with_getters(
+        calls,
+        "{% set d = collections.d1 %}{{ d.newest | t }}{{ collections['d1']['newest'] | t }}",
+    );
+    assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
+    // A page that only reads the list itself is as it was.
+    let (page, out) = built_with_getters_in("src/out.liquid", calls, posts);
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
 }
 
 /// One that moves its list on at each read gives each page something else, by how often pages read
