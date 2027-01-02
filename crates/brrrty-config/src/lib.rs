@@ -145,6 +145,7 @@ pub mod markers;
 mod npm_range;
 mod object;
 mod plugins;
+pub use eleventy_js::preloads;
 pub use highlight::syntax_highlight_js;
 pub use plugins::feed_js;
 pub mod rss_version;

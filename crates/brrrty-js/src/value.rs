@@ -56,6 +56,9 @@ pub struct Refused {
     pub fields: Option<Arc<Fields>>,
     /// What JavaScript can be handed for it when it isn't kept.
     pub stands_for: Option<StandsFor>,
+    /// For a getter's value that only a second read gives back (the getter reverses its list
+    /// each time): that value, which Nunjucks gets, as it reads a property twice.
+    pub read_twice: Option<Arc<Value>>,
 }
 
 /// What kind of object a [`Value::Refused`] is in 11ty, when that is certain: JavaScript is then
@@ -95,6 +98,7 @@ impl Refused {
             kept: None,
             fields: None,
             stands_for: None,
+            read_twice: None,
         }
     }
 
@@ -160,6 +164,7 @@ impl Refused {
                 list: Some(items.map_or_else(|| list.clone(), Arc::new)),
             })),
             stands_for: self.stands_for,
+            read_twice: None,
         })
     }
 
@@ -209,6 +214,7 @@ impl<T: Into<Arc<str>>> From<T> for Refused {
             kept: None,
             fields: None,
             stands_for: None,
+            read_twice: None,
         }
     }
 }

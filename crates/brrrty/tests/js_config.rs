@@ -5722,7 +5722,7 @@ fn webc_expressions_call_the_bundle_plugins_helpers() {
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert!(!out.contains('\u{E000}'), "{out}");
+    assert_eq!(out, "<p></p><u></u>");
 }
 
 /// A WebC page's `<style>` and `<script>` go to the page's bundles (the plugin hands the render's
@@ -5751,7 +5751,7 @@ fn webc_styles_and_scripts_go_into_the_pages_bundles() {
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert!(!out.contains('\u{E000}'), "{out}");
+    assert!(!out.contains("/*__EleventyBundle:"), "{out}");
     assert!(out.contains("b{color:blue}"), "{out}");
     assert!(out.contains("p{color:red}"), "{out}");
     assert!(out.contains("alert(1)"), "{out}");
@@ -7049,8 +7049,8 @@ module.exports = function (c) {
     }
 }
 
-/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) is in place before the
-/// HTML `<base>` callback runs, so it carries the prefix like a bundle without a selector.
+/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) carries the prefix like
+/// a bundle without a selector: the HTML `<base>` callback puts it on the placeholder.
 #[test]
 fn html_base_path_prefix_covers_a_delayed_bundles_file_url() {
     if !has_node() {
@@ -18999,6 +18999,10 @@ fn js_collection_getter_a_later_callback_leaves_alone_builds() {
 /// Builds `src/p/A.md` to `D.md` and one page `/out.txt` that prints `body`, with the collections
 /// that `calls` adds.
 fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
+    built_with_getters_in("src/out.njk", calls, body)
+}
+
+fn built_with_getters_in(template: &str, calls: &str, body: &str) -> (Option<String>, String) {
     let config = format!(
         r#"module.exports = (c) => {{
   let g, n = 0;
@@ -19017,7 +19021,7 @@ fn built_with_getters(calls: &str, body: &str) -> (Option<String>, String) {
             ("src/p/B.md", &dated("B", "2024-01-02")),
             ("src/p/C.md", &dated("C", "2024-01-03")),
             ("src/p/D.md", &dated("D", "2024-01-04")),
-            ("src/out.njk", &page),
+            (template, &page),
         ],
         &[],
     );
@@ -19052,6 +19056,33 @@ fn js_collection_getter_that_reorders_its_list_leaves_no_trace_of_brrrtys_reads(
         let (page, out) = built_with_getters(calls, body);
         assert_eq!(page.as_deref(), Some(want), "{body}: {out}");
     }
+}
+
+/// Nunjucks reads a getter twice, so a list it reverses is back; Liquid reads it once and shows it
+/// reversed, which Brrrty's one value of it can't: the page is refused. Expected from 11ty 3.1.8
+/// (probe `coll-getter-traces`).
+#[test]
+fn js_collection_getter_that_reverses_its_list_is_refused_in_liquid() {
+    if !has_node() {
+        return;
+    }
+    let calls = r#"c.addCollection("d1", (col) => { g = col.getFilteredByGlob("src/p/*.md"); return { posts: g, get newest() { return g.reverse(); } }; });"#;
+    let newest = "{% for p in collections.d1.newest %}{{ p.data.title }}{% endfor %}";
+    let posts = "{% for p in collections.d1.posts %}{{ p.data.title }}{% endfor %}";
+    let (page, out) = built_with_getters(calls, &format!("{newest}{posts}"));
+    assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
+    let (page, out) = built_with_getters_in("src/out.liquid", calls, &format!("{newest}{posts}"));
+    assert_eq!(page, None, "{out}");
+    assert!(out.contains("collection `d1`"), "{out}");
+    // Nunjucks reads it twice however it gets there.
+    let (page, out) = built_with_getters(
+        calls,
+        "{% set d = collections.d1 %}{{ d.newest | t }}{{ collections['d1']['newest'] | t }}",
+    );
+    assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
+    // A page that only reads the list itself is as it was.
+    let (page, out) = built_with_getters_in("src/out.liquid", calls, posts);
+    assert_eq!(page.as_deref(), Some("ABCD"), "{out}");
 }
 
 /// One that moves its list on at each read gives each page something else, by how often pages read
@@ -21811,5 +21842,38 @@ fn a_virtual_page_is_read_by_the_configs_yaml_parser() {
                 "{how} {data}: {out}"
             );
         }
+    }
+}
+
+/// 11ty 3.1.8 and 4.0.0-alpha.10 date a handful of undated virtual templates in the same
+/// millisecond, so collections list them by path, not in the order they were added.
+#[test]
+fn undated_virtual_templates_are_listed_by_path_in_every_build() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        (
+            ".eleventy.js",
+            r#"module.exports = function (c) {
+  for (const n of ["h8", "g7", "f6", "e5", "d4", "c3", "b2", "a1"]) c.addTemplate(n + ".md", n, {});
+  return { dir: { input: "src" } };
+};
+"#,
+        ),
+        (
+            "src/list.njk",
+            "---\neleventyExcludeFromCollections: true\n---\n{% for p in collections.all %}{{ p.url }}{% endfor %}",
+        ),
+    ]);
+    for build in 0..10 {
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/list/index.html")).unwrap(),
+            "/a1//b2//c3//d4//e5//f6//g7//h8/",
+            "build {build}"
+        );
     }
 }

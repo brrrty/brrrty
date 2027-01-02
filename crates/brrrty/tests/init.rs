@@ -1133,6 +1133,49 @@ fn the_environment_the_config_reads_is_carried_into_build_and_start() {
     assert_eq!(read(dir.path(), "_site/index.html"), "E=[prod]");
 }
 
+/// brrrty#1664: with `name:11ty` taken, the advice names the whole new script, settings
+/// and other steps included.
+#[test]
+fn a_taken_11ty_name_keeps_settings_and_steps_in_the_advice() {
+    for (build, start, want_build, want_start) in [
+        (
+            "ELEVENTY_ENV=prod eleventy",
+            "eleventy --serve",
+            "ELEVENTY_ENV=prod brrrty build",
+            "brrrty serve",
+        ),
+        (
+            "npm run css && ELEVENTY_ENV=prod eleventy",
+            "eleventy --serve",
+            "npm run css && ELEVENTY_ENV=prod brrrty build",
+            "brrrty serve",
+        ),
+        (
+            "TZ=Asia/Tokyo eleventy",
+            "npm run css && eleventy --serve",
+            "TZ=Asia/Tokyo brrrty build",
+            "npm run css && TZ=Asia/Tokyo brrrty serve",
+        ),
+    ] {
+        let package = serde_json::json!({
+            "scripts": {
+                "build": build, "build:11ty": "eleventy",
+                "start": start, "start:11ty": "eleventy --serve",
+            },
+            "devDependencies": { "@11ty/eleventy": "^3.1.6" },
+        })
+        .to_string();
+        let dir = site(&[("package.json", &package), ("index.md", "# Hi\n")]);
+        let out = run_in(dir.path(), &["init", "--yes"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let text = stdout(&out);
+        for (name, want) in [("build", want_build), ("start", want_start)] {
+            let line = format!("Change scripts.{name} to \"{want}\" when you're ready.");
+            assert!(text.contains(&line), "{line}\n{text}");
+        }
+    }
+}
+
 /// Each script keeps its own settings; `start` without a `TZ` gets `build`'s, and a
 /// preload, which is marked for porting, isn't carried.
 #[test]
@@ -1158,6 +1201,12 @@ fn each_script_keeps_its_own_environment() {
         ),
         (
             "NODE_OPTIONS=--require=./patch.cjs A=1 eleventy",
+            "eleventy --serve",
+            "A=1 brrrty build",
+            "brrrty serve",
+        ),
+        (
+            "NODE_OPTIONS=-r=./patch.cjs A=1 eleventy",
             "eleventy --serve",
             "A=1 brrrty build",
             "brrrty serve",
