@@ -146,7 +146,11 @@ fn build_feed(name: &str, body: &str) -> Result<String, String> {
         "  return { dir",
         "  c.addShortcode(\"caughtItems\", (items) => items.map((p) => p.url + \"=\" + read(p)).join(\"\"));\n  return { dir",
     );
-    let (t, ok, log) = build_site(&config, "---\npermalink: false\n---\n", &[(name, &text)]);
+    let (t, ok, log) = build_site(
+        &config,
+        "---\npermalink: false\neleventyExcludeFromCollections: true\n---\n",
+        &[(name, &text)],
+    );
     if !ok {
         assert!(!t.path().join("_site/feed.txt").exists(), "{log}");
         return Err(log);
@@ -236,6 +240,16 @@ fn a_javascript_template_with_a_catch_around_something_else_is_written() {
   }
 };"#,
         "no/posts/p1/<p>post 1</p>\n/posts/p2/<p>post 2</p>\n/hub/<p>hub</p>\n",
+    );
+}
+
+#[test]
+fn content_another_liquid_filter_reads_without_a_catch_is_written() {
+    // The second filter's error has 11ty render the page again.
+    written(
+        "src/two.liquid",
+        "{% for p in collections.all %}{{ p | helperContent }}{{ p | commentContent }}{% endfor %}",
+        "<p>post 1</p>\n<p>post 1</p>\n<p>post 2</p>\n<p>post 2</p>\n<p>hub</p>\n<p>hub</p>\n",
     );
 }
 
