@@ -909,6 +909,46 @@ fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
     }
 }
 
+/// The same with JavaScript's own `Date`. One that gives the time now only for some calls is still called
+/// once for each of the others.
+#[test]
+fn a_filter_that_reads_the_clock_without_luxon_is_answered_at_once_too() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = function (eleventyConfig) {
+  eleventyConfig.addFilter("old", (date, n) => Math.floor((Date.now() - new Date(date).getTime()) / 1e14) + "!" + n);
+  eleventyConfig.addFilter("year", (date) => (date === "now" ? new Date() : new Date(date)).getFullYear());
+  return { dir: { input: "src" } };
+};
+"#;
+    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 200) %}{{ page.date | old(n) }} {{ \"1999-05-05\" | year }}\n{% endfor %}{{ \"now\" | year > 2000 }}";
+    let t = site(config, &[("src/p.njk".into(), body.into())]);
+    for check in [true, false] {
+        let mut c = command(t.path());
+        c.env("BRRRTY_JS_PROOF_MS", "0");
+        if !check {
+            c.arg("--no-order-check");
+        }
+        let o = c.output().expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+        let mut want: Vec<String> = (0..200).map(|n| format!("0!{n} 1999")).collect();
+        want.push("true".into());
+        assert_eq!(page.trim(), want.join("\n"));
+        let at_once = out.lines().find_map(|l| {
+            let n = l.strip_prefix("note: ")?;
+            let n = n.strip_suffix(" calls of proven functions were answered at once")?;
+            n.parse::<u32>().ok()
+        });
+        let at_once = at_once.unwrap_or(0);
+        assert!(check || at_once >= 180, "{at_once} at once\n{out}");
+        assert!(calls_of(&out, 0) >= 200, "{out}");
+        assert!(calls_of(&out, 1) < 10, "{out}");
+    }
+}
+
 /// Luxon's settings are no argument. Set before the pages they are the same for every call; where
 /// the site's own code names them they may change, and nothing is remembered.
 #[test]

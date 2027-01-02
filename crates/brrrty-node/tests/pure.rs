@@ -25,8 +25,15 @@ const CASES: &[(&str, bool)] = &[
     ("(u) => { total += 1; return u; }", false),
     ("function (u) { return this.page.url + u; }", false),
     ("(u) => Math.random() + u", false),
-    ("(u) => Date.now() + u", false),
-    ("(u) => new Date().getTime() + u", false),
+    // the time now, which shows at the call
+    ("(u) => Date.now() + u", true),
+    ("(u) => new Date().getTime() + u", true),
+    ("() => new Date().getFullYear()", true),
+    ("(u) => Date() + u", false),
+    ("(u) => new Date + u", false),
+    ("(u) => { const now = Date.now; return now() + u; }", false),
+    ("(u) => [u].map(Date.now)", false),
+    ("(u, a) => new Date(...a).getTime() + u", false),
     ("(u) => { String.prototype.x = 1; return u; }", false),
     ("(u) => { Math.foo = 1; return u; }", false),
     ("(u) => /a/.test(u) ? RegExp.$1 : u", false),
@@ -141,7 +148,7 @@ const CASES: &[(&str, bool)] = &[
     ("(u) => u.map((x, sep = \", \") => x + sep)", true),
     ("(p, n = seen) => p", false),
     ("(p, n = count++) => p", false),
-    ("(p, n = Date.now()) => p", false),
+    ("(p, n = Date.now()) => p", true),
     ("(p, n = -seen) => p", false),
     ("(p, n = 1 + seen) => p", false),
     ("(p, n = null ?? seen) => p", false),
@@ -276,7 +283,7 @@ const CASES: &[(&str, bool)] = &[
         "(v) => new Intl.DateTimeFormat(\"en\", { month: \"long\" }).format(new Date(v))",
         true,
     ),
-    ("(v) => new Date() - v", false),
+    ("(v) => new Date() - v", true),
     ("(v) => new Date - v", false),
     ("(v) => new Date(...v).getTime()", false),
     ("(v) => Date(v)", false),
@@ -519,6 +526,32 @@ fn a_function_of_dates_is_not_pure_once_the_site_changes_dates() {
         };
         assert_eq!(got, serde_json::json!(false), "{change}");
     }
+}
+
+/// Such a function is marked, as what one call gives isn't what the next does.
+#[test]
+fn a_function_that_tells_the_time_is_known_to() {
+    let Some(got) = run(r#"
+const ask = (f) => [isPureFunction(f), mayReadClock.has(f)];
+console.log(JSON.stringify([
+  ask((d) => new Date(d).getFullYear()),
+  ask(() => new Date().getFullYear()),
+  ask((d) => Date.now() - Date.parse(d)),
+]));
+"#)
+    else {
+        return;
+    };
+    assert_eq!(
+        got,
+        serde_json::json!([[true, false], [true, true], [true, true]])
+    );
+    let Some(got) = run(
+        "Date.now = () => ++n;\nlet n = 0;\nconsole.log(JSON.stringify(isPureFunction(() => Date.now())));",
+    ) else {
+        return;
+    };
+    assert_eq!(got, serde_json::json!(false));
 }
 
 /// A method the site added to a built-in prototype, or a built-in it replaced, is the site's own
