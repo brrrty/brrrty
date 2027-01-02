@@ -443,6 +443,9 @@ const indexes = {
 const lstatRaw = fs.lstatSync.bind(fs);
 const statFollowed = fs.statSync.bind(fs);
 const realpathRaw = fs.realpathSync.bind(fs);
+const readdirRaw = fs.readdirSync.bind(fs);
+const openRaw = fs.openSync.bind(fs);
+const writeRaw = fs.writeSync.bind(fs);
 const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 // The whole path of what a call of `fs` was given; `null` for a descriptor, or what is no path.
 function pathGiven(p) {
@@ -945,6 +948,157 @@ for (const name of ["open", "openSync", "glob", "globSync"]) {
 for (const name of ["readFile", "readdir", "stat", "lstat", "opendir", "access", "open", "glob"]) {
   wrap(fs.promises, name);
 }
+
+// --- What the site's code writes, under `brrrty serve`. ---
+
+// A file a build's own code writes in the input folder is no edit: the rebuild it started would
+// write it again, without end (brrrty#1099). So each write is noted in the log `serve` names, which
+// tells from it whether the build changed anything (see `written.rs`). What is there before a
+// path's first write: `["before", file, size, sha256]`, or `["before", folder]`; nothing when it is
+// missing. After each write, once it is done: `["file", path, mtimeNs, size]`, `["folder", path]` or
+// `["gone", path]`; a later save by someone else moves the time or the size. What another program
+// writes isn't noted.
+function noteWrites(log) {
+  const sha256 = ((make) => (bytes) => make("sha256").update(bytes).digest("hex"))(nodeCrypto.createHash);
+  const fd = openRaw(log, "a");
+  const note = (line) => {
+    try {
+      writeRaw(fd, `${JSON.stringify(line)}\n`);
+    } catch {
+      // `serve` has stopped.
+    }
+  };
+  // `file` and everything under it; none when it isn't there.
+  const under = (file) => {
+    try {
+      if (!lstatRaw(file).isDirectory()) return [file];
+      return [file, ...readdirRaw(file).flatMap((name) => under(path.join(file, name)))];
+    } catch {
+      return [];
+    }
+  };
+  // The `stat` of a path to note: a file or a folder, else `null`. What is neither (a terminal, a
+  // pipe) can't be an edit, and reading it may wait forever. All that is noted or read passes here.
+  const notable = (file) => {
+    try {
+      const now = statFollowed(file, { bigint: true });
+      return now.isFile() || now.isDirectory() ? now : null;
+    } catch {
+      return null;
+    }
+  };
+  // The paths noted before their first write here. Only the first counts.
+  const seen = new Set();
+  const before = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const was = notable(file);
+    if (was === null) return;
+    if (was.isDirectory()) return note(["before", file]);
+    try {
+      const bytes = readFileRaw(file);
+      note(["before", file, String(bytes.length), sha256(bytes)]);
+    } catch {
+      // It can't be read: whatever is written counts as another text.
+      note(["before", file, "", ""]);
+    }
+  };
+  const written = (file) => {
+    const now = notable(file);
+    // It may be gone again.
+    if (now === null) return;
+    note(now.isDirectory() ? ["folder", file] : ["file", file, String(now.mtimeNs), String(now.size)]);
+  };
+  // Each looks before the call and gives what notes it after one that went well.
+  const at = (i) => (args) => {
+    const file = pathGiven(args[i]);
+    if (file !== null) before(file);
+    return () => file !== null && written(file);
+  };
+  const tree = (i) => (args) => {
+    const file = pathGiven(args[i]);
+    if (file !== null) under(file).forEach(before);
+    return () => file !== null && under(file).forEach(written);
+  };
+  const removes = (args) => {
+    const file = pathGiven(args[0]);
+    const gone = file === null ? [] : under(file);
+    gone.forEach(before);
+    return () => gone.forEach((p) => note(["gone", p]));
+  };
+  const renames = (args) => {
+    const removed = removes(args);
+    const appeared = tree(1)(args);
+    return () => {
+      removed();
+      appeared();
+    };
+  };
+  const makes = (args) => {
+    const missing = [];
+    for (let p = pathGiven(args[0]); p !== null && !statFollowed(p, { throwIfNoEntry: false }); p = path.dirname(p)) {
+      missing.push(p);
+    }
+    return () => missing.forEach(written);
+  };
+  const around = (obj, name, look) => {
+    const real = obj[name];
+    if (typeof real !== "function") return;
+    let made;
+    if (name.endsWith("Sync")) {
+      made = function (...args) {
+        const done = look(args);
+        const result = real.apply(this, args);
+        done();
+        return result;
+      };
+    } else if (obj === fs.promises) {
+      made = function (...args) {
+        const done = look(args);
+        const result = real.apply(this, args);
+        return result.then((got) => {
+          done();
+          return got;
+        });
+      };
+    } else {
+      made = function (...args) {
+        const cb = args[args.length - 1];
+        const done = typeof cb === "function" ? look(args) : null;
+        if (done !== null) {
+          args[args.length - 1] = function (e, ...got) {
+            if (!e) done();
+            return cb.call(this, e, ...got);
+          };
+        }
+        return real.apply(this, args);
+      };
+    }
+    obj[name] = Object.defineProperties(made, Object.getOwnPropertyDescriptors(real));
+  };
+  const calls = [
+    [at(0), ["writeFile", "appendFile", "truncate"]],
+    [at(1), ["symlink", "link", "copyFile"]],
+    [tree(1), ["cp"]],
+    [renames, ["rename"]],
+    [removes, ["unlink", "rm", "rmdir"]],
+    [makes, ["mkdir"]],
+  ];
+  for (const [look, names] of calls) {
+    for (const n of names) {
+      for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) around(obj, name, look);
+    }
+  }
+  const stream = fs.createWriteStream;
+  fs.createWriteStream = Object.defineProperties(function (...args) {
+    const done = at(0)(args);
+    const made = stream.apply(this, args);
+    made.once("close", done);
+    return made;
+  }, Object.getOwnPropertyDescriptors(stream));
+}
+if (process.env.BRRRTY_WRITE_LOG) noteWrites(process.env.BRRRTY_WRITE_LOG);
+delete process.env.BRRRTY_WRITE_LOG;
 nodeModule.syncBuiltinESMExports();
 
 const requireHere = createRequire(path.join(root, "brrrty-worker.js"));
