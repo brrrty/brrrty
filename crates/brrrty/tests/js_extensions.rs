@@ -3141,3 +3141,45 @@ fn before_11ty_3_an_11ty_js_alias_uses_the_permalink_as_written() {
         "x"
     );
 }
+
+/// Only a page's own extension may give no render function for a permalink. 11ty's Markdown and
+/// HTML engines call what the `markdownTemplateEngine` or `htmlTemplateEngine` returned, so
+/// there the build stops, on every version (probed for Markdown on 2.0.1 and 3.1.8).
+#[test]
+fn a_template_engine_returning_nothing_for_a_permalink_stops_the_build() {
+    if !has_node() {
+        return;
+    }
+    for (engine, page) in [
+        ("markdownTemplateEngine", "src/a.md"),
+        ("htmlTemplateEngine", "src/a.html"),
+    ] {
+        let config = format!(
+            r#"module.exports = (c) => {{
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", {{ compile: (input) => input.startsWith("/") ? undefined : () => input }});
+  return {{ dir: {{ input: "src" }}, {engine}: "foo" }};
+}};
+"#
+        );
+        for version in ["2.0.1", "3.1.8"] {
+            let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+            for permalink in ["/one/index.html", "{ build: /one/index.html }"] {
+                let source = format!("---\npermalink: {permalink}\n---\nbody\n");
+                let t = site(&[
+                    ("eleventy.config.js", &config),
+                    ("node_modules/@11ty/eleventy/package.json", &package),
+                    (page, &source),
+                ]);
+                let o = build(t.path());
+                let case = format!("{version} {page} {permalink}: {}", text(&o));
+                assert!(!o.status.success(), "{case}");
+                assert!(
+                    text(&o).contains("the custom template engine's permalink rendered undefined"),
+                    "{case}"
+                );
+                assert!(!t.path().join("_site/a/index.html").exists(), "{case}");
+            }
+        }
+    }
+}
