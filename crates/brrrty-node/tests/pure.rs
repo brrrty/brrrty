@@ -148,7 +148,7 @@ const CASES: &[(&str, bool)] = &[
     ("(u) => u.map((x, sep = \", \") => x + sep)", true),
     ("(p, n = seen) => p", false),
     ("(p, n = count++) => p", false),
-    ("(p, n = Date.now()) => p", true),
+    ("(p, n = Date.now()) => p", false),
     ("(p, n = -seen) => p", false),
     ("(p, n = 1 + seen) => p", false),
     ("(p, n = null ?? seen) => p", false),

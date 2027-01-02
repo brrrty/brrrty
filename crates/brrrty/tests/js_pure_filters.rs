@@ -916,7 +916,7 @@ fn a_filter_that_reads_the_clock_without_luxon_is_answered_at_once_too() {
     if !has_node() {
         return;
     }
-    let config = r#"module.exports = function (eleventyConfig) {
+    let config = r#"export default function (eleventyConfig) {
   eleventyConfig.addFilter("old", (date, n) => Math.floor((Date.now() - new Date(date).getTime()) / 1e14) + "!" + n);
   eleventyConfig.addFilter("year", (date) => (date === "now" ? new Date() : new Date(date)).getFullYear());
   return { dir: { input: "src" } };

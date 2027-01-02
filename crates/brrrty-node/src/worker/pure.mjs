@@ -12,7 +12,7 @@
 // - Luxon's `DateTime`, only to call its methods and read its formats. One that gives the time now shows
 //   at the call (see `mayReadClock`);
 // - its own name, only to call itself;
-// - a built-in below, only in the forms listed there.
+// - a built-in below, only in the forms listed there. The time now shows at the call too.
 // A table, a helper, its own name and a built-in are the same object in every call, so any other use of them (a member of its own
 // name, a built-in under another name) could reach state a call before left there. For the same
 // reason it writes only to its locals and to members of an object or array it made itself: any
@@ -48,7 +48,8 @@ const PURE_GLOBALS = new Map([
   ["Infinity", { value: true }],
 ]);
 
-// `Date` and `Intl` are allowed only as `datesFrom` says: most of their forms can read the clock.
+// `Date` and `Intl` are allowed only as `datesFrom` says: of the forms that can read the clock, those
+// where the call shows it.
 const DATE_MEMBERS = ["UTC", "parse"];
 // Without a date these give the time it is now.
 const FORMATS_A_DATE = new Set(["format", "formatToParts"]);
@@ -702,6 +703,8 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
   };
   // Whether the `Date` or `Intl` at `k` is used in a form that never reads the clock:
   // `new Date(value)`, `Date.UTC(...)`, `value instanceof Date`, `new Intl.DateTimeFormat(...)`.
+  // `new Date()` and `Date.now()` do, which shows at the call (see `mayReadClock`). Only who asks with
+  // `outer` looks at that.
   const datesFrom = (k) => {
     const is = (at, v) => tokens[at] !== undefined && tokens[at].t === "p" && tokens[at].v === v;
     const before = tokens[k - 1] && tokens[k - 1].t === "id" && !isMember(tokens, k - 1) ? tokens[k - 1].v : "";
@@ -709,10 +712,12 @@ function analyzePure(fn, src = undefined, member = undefined, group = {}, outer 
     if (tokens[k].v === "Intl") return before === "new" && named === "DateTimeFormat" && isBuiltIn(Intl.DateTimeFormat);
     if (!isBuiltIn(Date)) return false;
     if (before === "instanceof") return ![".", "?.", "[", "("].some((v) => is(k + 1, v)) && !Object.hasOwn(Date, Symbol.hasInstance);
+    if (before !== "new" && named === "now" && outer !== undefined && isBuiltIn(Date.now)) return (group.tellsTime = true);
     if (before !== "new") return DATE_MEMBERS.includes(named) && isNative(Date[named]);
     if (!is(k + 1, "(")) return false;
     // With no argument, which `...none` can be too, it is the time now.
     const close = pureClose(tokens, k + 1);
+    if (close === k + 2 && outer !== undefined) return (group.tellsTime = true);
     return close > k + 2 && !tokens.slice(k + 2, close).some((t) => t.t === "p" && t.v === "...");
   };
   // Whether the method at `k` is called with what is a date for certain: `new Date(...)`, or a name
@@ -963,6 +968,9 @@ let luxonPrint = () => null;
 // The functions of `pureCache` whose calls may read the clock. Such a call's result isn't remembered.
 const mayReadClock = new WeakSet();
 
+// Those of them that use Luxon.
+const usesLuxon = new WeakSet();
+
 // The filters the site registered with `{ brrrtyPure: true }`, as they are called.
 const declaredPure = new WeakSet();
 
@@ -1048,8 +1056,11 @@ function isPureFunction(fn, prove = false) {
         parts.push([one, helpers.holds ?? []]);
       }
       if (known && prove) provenLate.add(fn);
+      // What it keeps from files would be from the first time it was called.
+      if (group.tellsTime && keeps.length > 0) known = false;
+      if (known && (group.usesLuxon || group.tellsTime)) mayReadClock.add(fn);
       if (known && group.usesLuxon) {
-        mayReadClock.add(fn);
+        usesLuxon.add(fn);
         luxonCounts = true;
       }
       if (known && keeps.length > 0) {
@@ -1142,8 +1153,8 @@ function printOf(fn, dated) {
     if (tokens === null || hidesBuiltIn(one, new Set(tokens.filter((t) => t.t === "id" && t.v in globalThis).map((t) => t.v)))) return null;
     print.push([text, holds.map(([name, held]) => [name, typeof held === "function" ? at.get(held) : held])]);
   }
-  // (`mayReadClock`: it uses Luxon. What a call gives that did read the clock isn't kept.)
-  const luxon = mayReadClock.has(fn) ? luxonPrint() : "";
+  // (What a call gives that did read the clock isn't kept.)
+  const luxon = usesLuxon.has(fn) ? luxonPrint() : "";
   if (luxon === null) return null;
   // (One that builds dates itself counts since its proof.)
   if (dated) timeZoneCounts = true;
