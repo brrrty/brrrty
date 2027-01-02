@@ -2,6 +2,9 @@
 //! 10.31.0 the `size` filter reads a value as `.size` does, and from 10.31.1 a string's size,
 //! `capitalize` and `replace` with an empty pattern work on whole code points. Expected pages
 //! are what each version's `src/filters` and `src/util/underscore.ts` give.
+//!
+//! `split` too (#1778): from 10.31.0 a single space splits on runs of ASCII whitespace and an
+//! empty separator splits by code point.
 
 use std::fs;
 use std::process::Command;
@@ -26,10 +29,26 @@ empty: ""
 [{{ mixed | replace: "", "-" }}][{{ empty | replace: "", "-" }}][{{ mixed | replace: "", "" }}]
 "#;
 
-/// What a site with this LiquidJS installed, or none, writes for `PAGE`.
+const SPLIT: &str = r#"---
+permalink: /a.txt
+spaced: " a  b "
+flower: "a🌻"
+mixed: "\t a\n\u000b\f\rb\u00a0c  "
+spaces: " \t "
+---
+{{ spaced | split: " " | join: "," }}
+{{ flower | split: "" | join: "," }}
+[{{ mixed | split: " " | join: "," }}][{{ spaces | split: " " | size }}][{{ spaced | split: "  " | join: "," }}]
+"#;
+
 fn build(liquidjs: Option<&str>) -> String {
+    build_page(PAGE, liquidjs)
+}
+
+/// What a site with this LiquidJS installed, or none, writes for `page`.
+fn build_page(page: &str, liquidjs: Option<&str>) -> String {
     let t = tempfile::tempdir().unwrap();
-    let mut files = vec![("src/a.liquid", PAGE.to_owned())];
+    let mut files = vec![("src/a.liquid", page.to_owned())];
     if let Some(v) = liquidjs {
         files.push((
             "node_modules/@11ty/eleventy/package.json",
@@ -80,6 +99,28 @@ fn from_liquidjs_10_31_1_or_with_none_code_points_stay_whole() {
         assert_eq!(
             build(v),
             "2|5|1|0|5|0|0|2\n1|1|1,2\n𐐀x\n[-a-🌻-][-][a🌻]\n",
+            "{v:?}"
+        );
+    }
+}
+
+#[test]
+fn before_liquidjs_10_31_0_split_is_javascripts() {
+    for v in ["9.43.0", "10.30.1"] {
+        assert_eq!(
+            build_page(SPLIT, Some(v)),
+            ",a,,b\na,\u{FFFD},\u{FFFD}\n[\t,a\n\u{b}\u{c}\rb\u{a0}c][2][ a,b ]\n",
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn from_liquidjs_10_31_0_or_with_none_split_follows_ruby() {
+    for v in [Some("10.31.0"), Some("10.31.2"), None] {
+        assert_eq!(
+            build_page(SPLIT, v),
+            "a,b\na,🌻\n[a,b\u{a0}c][0][ a,b ]\n",
             "{v:?}"
         );
     }
