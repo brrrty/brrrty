@@ -1,15 +1,12 @@
 //! Renders a parsed template, as LiquidJS's `Render.renderTemplates` and
 //! the tag `render` methods do.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use brrrty_js::Value;
 
-use crate::ast::{
-    BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span, Template,
-};
+use crate::ast::{BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span};
 use crate::context::{Context, Val};
 use crate::engine::{Engine, Filter, FilterCtx, Loader, Rendered, Tz};
 use crate::error::{ErrorKind, LiquidError};
@@ -83,9 +80,6 @@ pub(crate) struct Renderer<'a> {
     pub template: Rc<str>,
     pub loader: &'a dyn Loader,
     pub ctx: Context<'a>,
-    /// Parsed partials by the path the loader resolved, so a partial in a
-    /// loop is parsed once.
-    pub partials: HashMap<String, Rc<Template>>,
     /// Which load of a partial or layout `template` is, and how many there
     /// have been. LiquidJS, as 11ty runs it, parses a file each time it is
     /// named, so a `block` tag in it is another tag each time.
@@ -112,7 +106,6 @@ impl<'a> Renderer<'a> {
                 ctx.environments_lack = Some(lacks.into());
                 ctx
             },
-            partials: HashMap::new(),
             load: 0,
             loads: 0,
             stack: Vec::new(),
