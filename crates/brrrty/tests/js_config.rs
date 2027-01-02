@@ -13965,10 +13965,12 @@ fn transforms_get_the_moved_path_before_eleventy_3() {
 };
 "#;
     let moved = "<p>Body</p> <p>a</p> <!--min-->[./_site/2020/a/index.html,./_site/2020/a/index.html,./_site/2020/a]";
+    // Before 3.0.0-alpha.6 `outputPath` has no `./` (probed on 2.0.1, corpus `probe/1721`).
+    let bare = moved.replace("./_site", "_site");
     let kept = "<p>Body</p>\n<p>a</p>\n[./_site/2020/a,./_site/2020/a,./_site/2020/a]";
     for (version, expected) in [
-        ("1.0.2", moved),
-        ("2.0.1", moved),
+        ("1.0.2", bare.as_str()),
+        ("2.0.1", bare.as_str()),
         ("3.0.0-alpha.10", moved),
         ("3.0.0-alpha.11", kept),
         ("3.0.0", kept),
