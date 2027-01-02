@@ -593,6 +593,11 @@ impl SyntaxHighlight {
         page.paired(content, language, &numbers.join(" "))
     }
 
+    /// Whether [`SyntaxHighlight::liquid_tag`] leaves out code that `body` holds.
+    pub fn liquid_tag_drops(&self, body: &str) -> bool {
+        self.options.liquid_tag == LiquidTag::Empty && !js_trim(body).is_empty()
+    }
+
     /// `LiquidHighlightTag`'s `render`: `{% highlight js 1,3 %}`. The body is trimmed.
     pub fn liquid_tag(&self, args: &str, body: &str) -> Result<String, Error> {
         let body = match self.options.liquid_tag {

@@ -107,7 +107,16 @@ pub type RawShortcodeFn =
 
 /// A raw block tag's renderer: `(arguments, body) -> output`, each as
 /// written in the template. An `Err` becomes a render error at the tag.
-pub type RawBlockFn = Arc<dyn Fn(&str, &str) -> Result<String, TagError> + Send + Sync>;
+pub type RawBlockFn = Arc<dyn Fn(TagAt<'_>, &str, &str) -> Result<String, TagError> + Send + Sync>;
+
+/// Where a raw block tag that is rendering was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagAt<'a> {
+    /// The template's name, as errors give it.
+    pub template: &'a str,
+    /// 1-based, in the text that was parsed.
+    pub line: usize,
+}
 
 /// Why a raw block tag can't render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,7 +291,7 @@ impl Engine {
     }
 
     /// Adds the block tag `name`: `{% name args %}body{% endname %}`. Its
-    /// body is not parsed as Liquid; `f` gets the arguments and the body as
+    /// body is not parsed as Liquid; `f` gets where the tag is, its arguments and its body as
     /// written (every token up to the first `endname`, so a `{% raw %}`
     /// inside keeps its tags). Templates parsed before this don't have it.
     pub fn register_raw_block(&mut self, name: &str, f: RawBlockFn) {
