@@ -556,7 +556,7 @@ fn names_brrrty(s: &str) -> bool {
 
 /// Preloads among node's own arguments (`--require ./x.cjs`, `-r x`,
 /// `--import=x`), and in a `NODE_OPTIONS` value.
-pub(crate) fn preloads(words: &[String]) -> Vec<String> {
+pub fn preloads(words: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < words.len() {
