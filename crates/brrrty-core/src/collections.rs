@@ -597,7 +597,7 @@ impl Page {
     pub fn new(
         data: &Data,
         number: Option<usize>,
-        unpreprocessed: Option<&str>,
+        read_source: Option<&str>,
         front: &Arc<Data>,
         rule: ExcludeRule,
     ) -> Page {
@@ -622,7 +622,10 @@ impl Page {
         let mut item_data = data.clone();
         item_data.insert("collections".to_string(), Value::Undefined);
         item.insert("template".to_string(), Value::Undefined);
-        item.insert("rawInput".to_string(), field("rawInput"));
+        // Before 11ty 3.0.0-alpha.5 neither `page` nor an item has it.
+        if page.contains_key("rawInput") {
+            item.insert("rawInput".to_string(), field("rawInput"));
+        }
         match number {
             Some(n) => {
                 item.insert("pageNumber".to_string(), Value::Number(n as f64));
@@ -646,7 +649,7 @@ impl Page {
         item.insert("url".to_string(), field("url"));
         item.insert("templateContent".to_string(), Value::Undefined);
         item.insert("content".to_string(), Value::Undefined);
-        if let Some(raw) = unpreprocessed {
+        if let Some(raw) = read_source {
             // Not a 11ty key: the worker reads it for `template.read()` and drops it.
             item.insert(
                 brrrty_js::traps::UNPREPROCESSED.to_string(),

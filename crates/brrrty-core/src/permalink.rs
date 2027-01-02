@@ -393,7 +393,12 @@ pub(crate) fn moved_to(
     output_path: &str,
     allow_missing: bool,
 ) -> Result<PathBuf, Problem> {
-    let rel = output_path.strip_prefix(output_shown).map(Path::new);
+    // Before 3.0.0-alpha.6 `output_shown` has no `./`, and a function may still write one.
+    let named = match output_path.strip_prefix("./") {
+        Some(bare) if !output_shown.starts_with("./") => bare,
+        _ => output_path,
+    };
+    let rel = named.strip_prefix(output_shown).map(Path::new);
     let Some(rel) = rel.filter(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
     else {
         return Err(Problem::error(
@@ -1195,5 +1200,21 @@ mod tests {
             assert_eq!(e.help.as_deref(), Some(help), "{bad}");
         }
         assert!(r("/a:b/x.html".into()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::*;
+
+    /// Before 11ty 3.0.0-alpha.6 `outputPath` has no `./`, and a function may set either form.
+    #[test]
+    fn a_moved_page_may_keep_the_dot_where_output_paths_have_none() {
+        for path in ["_site/x.html", "./_site/x.html"] {
+            let to = moved_to(Path::new("a.md"), "_site/", path, false).unwrap();
+            assert_eq!(to, Path::new("x.html"), "{path}");
+        }
+        let to = moved_to(Path::new("a.md"), "./_site/", "./_site/x.html", false).unwrap();
+        assert_eq!(to, Path::new("x.html"));
     }
 }

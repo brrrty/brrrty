@@ -155,9 +155,10 @@ struct Source {
     /// The canonical file; `None` for a virtual template.
     real: Option<PathBuf>,
     body: String,
-    /// The body before any preprocessor changed it, when one did: what 11ty's
-    /// `template.read()` gives (`page.rawInput` is the preprocessed text).
-    unpreprocessed: Option<String>,
+    /// What an item's `template.read()` gives when `rawInput` doesn't: the body before any
+    /// preprocessor changed it, when one did (`page.rawInput` is the preprocessed text), and the
+    /// body of a page with no `rawInput` at all.
+    read_source: Option<String>,
     /// The page's own front matter, as `template.frontMatter.data` gives it.
     raw_front: Arc<IndexMap<String, Value>>,
     /// The keys of the data that come from the page's own front matter and from nowhere else, so
@@ -351,7 +352,7 @@ impl Prepared {
             return Page::new(
                 &self.data,
                 self.page_number,
-                self.source.unpreprocessed.as_deref(),
+                self.source.read_source.as_deref(),
                 &self.source.raw_front,
                 self.source.excludes,
             );
@@ -366,7 +367,7 @@ impl Prepared {
         Page::new(
             &data,
             self.page_number,
-            self.source.unpreprocessed.as_deref(),
+            self.source.read_source.as_deref(),
             &self.source.raw_front,
             self.source.excludes,
         )
@@ -604,6 +605,10 @@ struct Shared<'a> {
     computed_hides: bool,
     /// Whether an `index` page's `fileSlug` drops its folder's date, as the site's 11ty does.
     strips_folder_date_from_slug: bool,
+    /// `EleventyVersion::sets_page_date_first` for the site.
+    sets_page_date_first: bool,
+    /// `EleventyVersion::page_has_raw_input` for the site.
+    page_has_raw_input: bool,
     /// Whether the site's 11ty renders a computed array in place.
     computed_arrays_in_place: bool,
     langs: &'a Langs<'a>,
@@ -1691,7 +1696,13 @@ fn globals(opts: &BuildOptions, root: &Path, input_rel: &Path) -> (Data, String)
     let mut g = Data::new();
     g.insert("eleventy".to_string(), Value::from_json(&eleventy));
     g.insert("pkg".to_string(), Value::from_json(&pkg));
-    (g, output_shown)
+    // Before 11ty 3.0.0-alpha.6 every `outputPath` went through Node's `path.normalize`,
+    // which drops the `./`; `directories` is 3.x's, and keeps it.
+    let output_paths_under = match output_shown.strip_prefix("./") {
+        Some(bare) if !eleventy_version.output_paths_start_with_dot() => bare.to_string(),
+        _ => output_shown,
+    };
+    (g, output_paths_under)
 }
 
 /// What 11ty hands an exported data function: the config's global data, then
@@ -1980,7 +1991,8 @@ impl PageDate {
 
 /// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
-/// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
+/// callbacks see `page` without it. Before 3.0.0-alpha.15 `date` comes first (`addPageDate`,
+/// 2.0.1 `src/Template.js:413`). The one place these keys are built, so no caller drops one.
 fn add_page_keys(
     shared: &Shared<'_>,
     data: &Data,
@@ -1994,6 +2006,10 @@ fn add_page_keys(
         _ => IndexMap::new(),
     };
     let string = |s: String| Value::String(s.into());
+    let date_first = shared.sets_page_date_first;
+    if let Some(date) = date.filter(|_| date_first) {
+        page.insert("date".into(), date.value());
+    }
     page.insert("inputPath".into(), string(input_name.to_string()));
     let custom = shared.custom_extensions;
     let slug = file_slug_of(rel, custom, shared.strips_folder_date_from_slug);
@@ -2005,7 +2021,7 @@ fn add_page_keys(
     let output_ext = page_output_ext(shared, rel);
     page.insert("outputFileExtension".into(), string(output_ext.into()));
     page.insert("templateSyntax".into(), string(syntax.to_string()));
-    if let Some(date) = date {
+    if let Some(date) = date.filter(|_| !date_first) {
         page.insert("date".into(), date.value());
     }
     page
@@ -2591,17 +2607,18 @@ fn load_page_inner(
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
-    let string = |s: String| Value::String(s.into());
     let mut page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date));
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
-    page.insert(
-        "rawInput".into(),
-        match js {
-            Some(_) if !js_replaced => Value::Undefined,
-            _ => string(body.to_string()),
-        },
-    );
+    if shared.page_has_raw_input {
+        page.insert(
+            "rawInput".into(),
+            match js {
+                Some(_) if !js_replaced => Value::Undefined,
+                _ => Value::String(body.into()),
+            },
+        );
+    }
     // 11ty renders a computed string with the page's own engine: the extension's `compile`.
     let extension = js
         .is_some()
@@ -2693,7 +2710,11 @@ fn load_page_inner(
         shown: shown.clone(),
         real: virt.is_none().then(|| full.clone()),
         body: js_text.unwrap_or(body).to_string(),
-        unpreprocessed: unpreprocessed.map(str::to_string),
+        read_source: unpreprocessed
+            // With no `rawInput` to read it from (before 11ty 3.0.0-alpha.5), the item's
+            // `template.read()` takes the body from here.
+            .or_else(|| (!shared.page_has_raw_input && js.is_none()).then_some(body))
+            .map(str::to_string),
         raw_front,
         own_keys,
         front_alone,
@@ -6210,6 +6231,8 @@ fn build_once(
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
             .strips_folder_date_from_slug(),
+        sets_page_date_first: brrrty_js::eleventy_version(&root).sets_page_date_first(),
+        page_has_raw_input: brrrty_js::eleventy_version(&root).page_has_raw_input(),
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),

@@ -262,6 +262,25 @@ impl EleventyVersion {
         self.major() >= 2 && canary.is_none_or(|n| n >= 12)
     }
 
+    /// Whether `page.date` is set before `page.inputPath`, not after `page.templateSyntax`:
+    /// before 3.0.0-alpha.15 (read in `src/Template.js`; output probed on 2.0.1, alpha.14,
+    /// alpha.15 and 3.1.8).
+    pub fn sets_page_date_first(&self) -> bool {
+        self.major() < 3 || self.prerelease("3.0.0-alpha.").is_some_and(|n| n < 15)
+    }
+
+    /// Whether `page` has `rawInput`: from 3.0.0-alpha.5 (read in `src/Template.js`; output
+    /// probed on 2.0.1, alpha.1 and alpha.5).
+    pub fn page_has_raw_input(&self) -> bool {
+        self.major() >= 3 && self.prerelease("3.0.0-alpha.").is_none_or(|n| n >= 5)
+    }
+
+    /// Whether `outputPath` starts with `./` for an output folder in the project: from
+    /// 3.0.0-alpha.6 (probed on 2.0.1 and 3.0.0-alpha.1, .5, .6 and .7).
+    pub fn output_paths_start_with_dot(&self) -> bool {
+        self.major() >= 3 && self.prerelease("3.0.0-alpha.").is_none_or(|n| n >= 6)
+    }
+
     /// Whether transforms and the HTML pass go by an item's own `outputPath`, which a collection
     /// callback may have set, rather than by `page.outputPath`: up to 3.0.0-alpha.10 (probed on
     /// 1.0.2, 2.0.1 and 3.0.0-alpha.1, .10, .11, .12 and .13).
@@ -589,6 +608,26 @@ mod eleventy_version_tests {
                 classic,
                 "{raw}"
             );
+        }
+    }
+
+    #[test]
+    fn knows_how_each_version_builds_page() {
+        for (raw, date_first, raw_input, dot) in [
+            ("1.0.2", true, false, false),
+            ("2.0.1", true, false, false),
+            ("3.0.0-alpha.4", true, false, false),
+            ("3.0.0-alpha.5", true, true, false),
+            ("3.0.0-alpha.6", true, true, true),
+            ("3.0.0-alpha.14", true, true, true),
+            ("3.0.0-alpha.15", false, true, true),
+            ("3.0.0-beta.1", false, true, true),
+            ("3.1.8", false, true, true),
+        ] {
+            let v = EleventyVersion::new(raw);
+            assert_eq!(v.sets_page_date_first(), date_first, "{raw}");
+            assert_eq!(v.page_has_raw_input(), raw_input, "{raw}");
+            assert_eq!(v.output_paths_start_with_dot(), dot, "{raw}");
         }
     }
 
