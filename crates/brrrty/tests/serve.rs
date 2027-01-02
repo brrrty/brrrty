@@ -1551,3 +1551,88 @@ export default function (config) {
         live.no_rebuild();
     });
 }
+
+/// Serve `site()` with a config that runs `js` as it loads, in a process of its own, as a hang
+/// would keep this one from ending, and check that it builds, and builds again on a save.
+#[cfg(unix)]
+fn serves_with_a_config_that_runs(root: &Path, js: &str) {
+    write(root, "package.json", "{\"type\":\"module\"}");
+    // Outside the project, or writing it would start rebuilds.
+    let outside = tempfile::tempdir().unwrap();
+    let pid = outside.path().join("pid");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        &format!(
+            "import fs from \"node:fs\";\nexport default function () {{\n  fs.writeFileSync({pid:?}, String(process.pid));\n  {js}\n}}\n"
+        ),
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["serve_child_process", "--exact", "--test-threads=1"])
+        .env(CHILD_ENV, root)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let index = |want: &str| read(root, "_site/index.html").as_deref() == Some(want);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wait_for("the first build", || index("<main><p>v0</p>\n</main>"));
+        // The watcher starts with the session: save again until it has seen one.
+        wait_for("an edit to reach the output folder", || {
+            write(root, "src/index.md", &page_md("v1"));
+            std::thread::sleep(QUIET);
+            index("<main><p>v1</p>\n</main>")
+        });
+    }));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // A Node that hangs in a read doesn't see that its parent is gone.
+    if let Ok(pid) = fs::read_to_string(&pid) {
+        let _ = Command::new("kill")
+            .args(["-9", &pid])
+            .stderr(Stdio::null())
+            .status();
+    }
+    if let Err(p) = outcome {
+        std::panic::resume_unwind(p);
+    }
+}
+
+/// A terminal or pipe the site's code writes to is never read to see what was in it: that read
+/// may wait forever (#1099).
+#[cfg(unix)]
+#[test]
+fn a_config_that_writes_to_stderr_is_served() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    serves_with_a_config_that_runs(
+        t.path(),
+        "fs.writeFileSync(\"/dev/stderr\", \"hello\\n\");\n  fs.appendFileSync(\"/dev/stderr\", \"again\\n\");",
+    );
+}
+
+/// The same for a named pipe.
+#[cfg(unix)]
+#[test]
+fn a_config_that_writes_to_a_named_pipe_is_served() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let outside = tempfile::tempdir().unwrap();
+    let pipe = outside.path().join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // Opened for reading too, so that the write needs no other reader.
+    serves_with_a_config_that_runs(
+        t.path(),
+        &format!("fs.openSync({pipe:?}, \"r+\");\n  fs.writeFileSync({pipe:?}, \"hello\");"),
+    );
+}
