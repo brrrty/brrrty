@@ -6478,10 +6478,10 @@ fn html_template_engine_can_be_a_custom_extension() {
     );
 }
 
-/// A `.html` layout would run through the custom engine, which Brrrty doesn't run there:
-/// refused, not read as plain text.
+/// A `.html` layout runs through the custom engine's `compile` too (probed with 11ty 3.1.8,
+/// corpus `probes/w1770-custom`).
 #[test]
-fn custom_html_engine_refuses_a_html_layout() {
+fn custom_html_engine_runs_a_html_layout_through_compile() {
     if !has_node() {
         return;
     }
@@ -6489,9 +6489,11 @@ fn custom_html_engine_refuses_a_html_layout() {
         ("a.md", "---\nlayout: l.html\n---\nbody\n"),
         ("_includes/l.html", "wrap {{ content }}"),
     ]);
-    let out = text(&o);
-    assert!(!t.path().join("_site/a/index.html").exists(), "{out}");
-    assert!(out.contains("htmlTemplateEngine"), "{out}");
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+        "WRAP {{ CONTENT }}"
+    );
 }
 
 /// 11ty runs `compile` on every `.html` permalink, plain or not: so does Brrrty.
@@ -17001,6 +17003,55 @@ fn a_webc_layout_is_compiled_by_the_extension_added_for_webc() {
             format!("<body><h1>card</h1><main>{main}</main></body>\n"),
             "{out}"
         );
+    }
+}
+
+/// brrrty#1770: `webc` as `htmlTemplateEngine` or `markdownTemplateEngine` is the extension the
+/// plugin added, so `.html` pages and layouts and `.md` pages get the site's components too.
+#[test]
+fn webc_as_an_html_or_markdown_engine_is_the_extension_added_for_webc() {
+    if !has_node() {
+        return;
+    }
+    for rhai in [
+        "config.set_js_config(\"node\");\n",
+        "config.set_js_config(\"node\");\n#{ dir: #{ input: \"src\" }, htmlTemplateEngine: \"webc\", markdownTemplateEngine: \"webc\" }\n",
+    ] {
+        let t = site(&[
+            ("brrrty.config.rhai", rhai),
+            (
+                "eleventy.config.js",
+                "module.exports = (c) => {\n  c.addTemplateFormats('webc');\n  c.addExtension('webc', {\n    outputFileExtension: 'html',\n    compile: async (input) => async (data) => input.replace('<x-card></x-card>', '<h1>card</h1>').replace('CONTENT', () => data.content),\n  });\n  return { dir: { input: 'src' }, htmlTemplateEngine: 'webc', markdownTemplateEngine: 'webc' };\n};\n",
+            ),
+            (
+                "src/_includes/base.html",
+                "<body><x-card></x-card><main>CONTENT</main></body>\n",
+            ),
+            (
+                "src/_includes/post.html",
+                "---\nlayout: base.html\n---\n<article>CONTENT</article>\n",
+            ),
+            (
+                "src/a.html",
+                "---\nlayout: base.html\n---\n<x-card></x-card>\n",
+            ),
+            (
+                "src/b.md",
+                "---\nlayout: post.html\n---\n<x-card></x-card>\n",
+            ),
+        ]);
+        let o = run(t.path(), "build", &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        for (out, main) in [
+            ("a/index.html", "<h1>card</h1>\n"),
+            ("b/index.html", "<article><h1>card</h1>\n</article>\n"),
+        ] {
+            assert_eq!(
+                fs::read_to_string(t.path().join("_site").join(out)).unwrap(),
+                format!("<body><h1>card</h1><main>{main}</main></body>\n"),
+                "{out}"
+            );
+        }
     }
 }
 

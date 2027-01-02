@@ -1142,9 +1142,17 @@ fn load_js_templates(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let is_js = crate::page::without_js_extension(&file_name).is_some();
-            let custom = config
+            let own = config
                 .custom_extension(Path::new(&file_name.to_lowercase()))
                 .map(|c| c.name.clone());
+            // An `.html` layout under a custom `htmlTemplateEngine`: its `compile` runs, but
+            // the layout's data is its front matter alone, as for a page.
+            let pre = layouts
+                .custom_html(&file_name)
+                .filter(|_| own.is_none())
+                .map(|i| config.custom_extensions[i].name.clone());
+            let is_pre = pre.is_some();
+            let custom = own.or(pre);
             // A virtual one is never loaded in Node: the lookup refuses those languages.
             if layouts.is_virtual(&full) || (!is_js && custom.is_none()) {
                 // Another language's layout names the next by its front matter.
@@ -1164,6 +1172,11 @@ fn load_js_templates(
                         config.front_matter_excerpt.as_ref(),
                         None,
                     ) {
+                        Ok(Some((JsTemplateLoad::Loaded(t), front))) if is_pre => Ok(JsLayout {
+                            id: t.id,
+                            data: front,
+                            load: t.load,
+                        }),
                         Ok(Some((JsTemplateLoad::Loaded(t), front))) => {
                             js_template_data(&t.data, &shown).map(|own| {
                                 let mut data = front;

@@ -214,6 +214,14 @@ impl<'a> Layouts<'a> {
             .is_some_and(|ext| self.custom.iter().any(|c| c == ext))
     }
 
+    /// The custom `htmlTemplateEngine`'s index, when `name` is an HTML file it runs on.
+    pub fn custom_html(&self, name: &str) -> Option<usize> {
+        match self.config.html {
+            FormatEngine::Custom(i) if name.to_lowercase().ends_with(".html") => Some(i),
+            FormatEngine::Custom(_) | FormatEngine::Lang(_) | FormatEngine::Off => None,
+        }
+    }
+
     /// Applies the front matter excerpt option to layouts.
     pub fn set_excerpt(&mut self, excerpt: Option<crate::options::FrontMatterExcerpt>) {
         self.excerpt = excerpt;
@@ -238,6 +246,7 @@ impl<'a> Layouts<'a> {
                         let name = name.to_string_lossy();
                         if crate::page::without_js_extension(&name).is_some()
                             || self.is_custom(&name)
+                            || self.custom_html(&name).is_some()
                         {
                             out.push(path);
                         }
@@ -512,7 +521,8 @@ impl<'a> Layouts<'a> {
         let in_node = [".11ty.js", ".11ty.cjs", ".11ty.mjs", ".webc"]
             .iter()
             .any(|x| lower.ends_with(x))
-            || self.is_custom(&lower);
+            || self.is_custom(&lower)
+            || self.custom_html(&lower).is_some();
         if virt.is_some() && in_node {
             return Err(file(
                 codes::LAYOUT_UNSUPPORTED,
@@ -526,6 +536,7 @@ impl<'a> Layouts<'a> {
         // An extension the config added wins over Brrrty's own engine of that name, as for a
         // page: eleventy-plugin-webc compiles `.webc` with one, which has the site's components.
         let language = if self.is_custom(&lower)
+            || self.custom_html(&lower).is_some()
             || [".11ty.js", ".11ty.cjs", ".11ty.mjs"]
                 .iter()
                 .any(|x| lower.ends_with(x))
@@ -563,13 +574,8 @@ impl<'a> Layouts<'a> {
             match self.config.html {
                 FormatEngine::Lang(l) => Language::Template(Some(l)),
                 FormatEngine::Off => Language::Template(None),
-                FormatEngine::Custom(_) => {
-                    return Err(file(
-                        codes::LAYOUT_UNSUPPORTED,
-                        "an HTML layout runs through the custom `htmlTemplateEngine`, which Brrrty only runs on HTML pages' own text".to_string(),
-                        "Write the layout as .liquid, .njk or .md.",
-                    ));
-                }
+                // Loaded in Node, above.
+                FormatEngine::Custom(_) => unreachable!("a custom HTML layout is loaded in Node"),
             }
         } else if lower.ends_with(".md") {
             match self.config.markdown {
