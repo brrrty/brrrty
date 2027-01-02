@@ -208,7 +208,7 @@ impl Noted {
         Ok(())
     }
 
-    /// Those that a replay has otherwise: the handler's number and the name.
+    /// Those that a replay has otherwise. The handlers' places aren't looked up yet.
     pub fn unlike(&self) -> Vec<Unsure> {
         let unlike = self.unlike.lock().unwrap_or_else(|e| e.into_inner());
         let of = |&i: &usize| Unsure {
