@@ -297,6 +297,68 @@ fn tracked_renders_list_undefined_variables() {
     assert_eq!(r.undefined, ["collections", "from_inc", "site", "size"]);
 }
 
+/// With 11ty 4's `globals`, a `render` partial's read of one of those names that the data lacks is
+/// listed however deep the partial is, also when the render fails. Any other name is not: the
+/// partial is right to get nothing.
+#[test]
+fn tracked_renders_list_globals_a_render_partial_lacks() {
+    let f = Files::new(&[
+        ("n.liquid", "n{{ collections.post.size }}{{ title }}"),
+        ("deep.liquid", "{% render 'n' %}"),
+        ("inc.liquid", "{% include 'n' %}"),
+        ("looped.liquid", "{% render 'deep' for (1..2) as i %}"),
+        ("fails.liquid", "{% render 'deep' %}{% render 'absent' %}"),
+    ]);
+    let mut e = engine();
+    let read = |e: &Engine, name: &str| {
+        let t = e
+            .parse("page", &format!("{{% render '{name}' %}}"))
+            .unwrap();
+        match e.render_tracked(&t, &data(), &[], &f) {
+            Ok(r) => r.undefined,
+            Err(err) => *err.undefined.unwrap(),
+        }
+    };
+    let names = ["n", "deep", "inc", "looped", "fails"];
+    for name in names {
+        assert!(read(&e, name).is_empty(), "{name}");
+    }
+    e.set_eleventy_globals(true);
+    for name in names {
+        assert_eq!(read(&e, name), ["collections"], "{name}");
+    }
+}
+
+/// A shortcode in a `render` partial sees the page of 11ty 4's `globals` (the bundle plugin's
+/// `{% css %}` adds to that page), or what the partial calls `page`.
+#[test]
+fn a_shortcode_in_a_render_partial_sees_the_globals_page() {
+    let f = Files::new(&[("p.liquid", "{% where %}")]);
+    let mut e = engine();
+    e.register_shortcode(
+        "where",
+        false,
+        std::sync::Arc::new(|_, ctx| {
+            let page = ctx.page.as_ref().map(|p| p.to_js_string());
+            Ok(Value::String(page.unwrap_or("none".into()).as_str().into()))
+        }),
+    );
+    let data = Value::Object(std::sync::Arc::new(
+        [("page".to_string(), Value::String("own".into()))]
+            .into_iter()
+            .collect(),
+    ));
+    let t = e
+        .parse(
+            "page",
+            "{% where %} {% render 'p' %} {% render 'p', page: 'arg' %}",
+        )
+        .unwrap();
+    assert_eq!(e.render(&t, &data, &f).unwrap(), "own none none");
+    e.set_eleventy_globals(true);
+    assert_eq!(e.render(&t, &data, &f).unwrap(), "own own arg");
+}
+
 #[test]
 fn an_unchanged_partial_is_parsed_once_for_all_renders() {
     let engine = engine();
