@@ -289,6 +289,7 @@ impl Walks {
 
 /// Write `text` to `file` in the cache folder; whether it could be. Whole or not at all: another
 /// build may be reading. Only time depends on it: a cache folder that can't be written costs that.
+/// (The kept answers of the site's functions are written with it too: `Watch::keep_calls`.)
 pub fn write_whole(file: &Path, text: &[u8]) -> bool {
     let Some(folder) = file.parent() else {
         return false;
