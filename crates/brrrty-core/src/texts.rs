@@ -7,6 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use aho_corasick::AhoCorasick;
 use brrrty_js::runtime::AddedMember;
 
 /// Every text the template engines were given: pages, layouts, includes and
@@ -34,12 +35,13 @@ impl TemplateTexts {
         seen().insert(key, entry);
     }
 
-    fn naming(&self, name: &str) -> Option<String> {
+    /// The first of `names` that a text uses, and the first by name of the texts that use it.
+    fn naming(&self, names: &Names) -> Option<(usize, String)> {
         let seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         seen.values()
-            .filter(|(_, text)| uses_name(text.as_bytes(), name))
-            .map(|(from, _)| from.clone())
+            .filter_map(|(from, text)| Some((names.first_in(text.as_bytes())?, from)))
             .min()
+            .map(|(i, from)| (i, from.clone()))
     }
 }
 
@@ -62,10 +64,9 @@ pub(crate) fn who_names(
             m.name
         )
     };
-    for m in added {
-        if let Some(from) = texts.and_then(|t| t.naming(&m.name)) {
-            return Some(refused(m, &from));
-        }
+    let names = Names::new(added.iter().map(|m| m.name.as_str()));
+    if let Some((i, from)) = texts.and_then(|t| t.naming(&names)) {
+        return Some(refused(&added[i], &from));
     }
     for file in reads {
         if file.components().any(|c| c.as_os_str() == "node_modules") {
@@ -78,37 +79,66 @@ pub(crate) fn who_names(
         let Ok(text) = std::fs::read(&file) else {
             continue;
         };
-        if let Some(m) = added.iter().find(|m| uses_name(&text, &m.name)) {
-            return Some(refused(m, &file.display().to_string()));
+        if let Some(i) = names.first_in(&text) {
+            return Some(refused(&added[i], &file.display().to_string()));
         }
     }
     None
 }
 
-/// Whether `text` holds `name` with no identifier character on either side.
-fn uses_name(text: &[u8], name: &str) -> bool {
-    let name = name.as_bytes();
-    let Some(&first) = name.first() else {
-        return false;
-    };
-    let part = |b: Option<&u8>| b.is_some_and(|&b| b.is_ascii_alphanumeric() || b"_$".contains(&b));
-    let mut from = 0;
-    while let Some(at) = text[from..].iter().position(|&b| b == first) {
-        let at = from + at;
-        if text[at..].starts_with(name)
-            && !part(at.checked_sub(1).and_then(|i| text.get(i)))
-            && !part(text.get(at + name.len()))
-        {
-            return true;
+/// Names to look for in a text, all in one pass: a package may add hundreds.
+struct Names {
+    /// `None` where they can't be looked for like that.
+    search: Option<AhoCorasick>,
+    /// By the search's number for it: which of the names it is.
+    which: Vec<usize>,
+    names: Vec<Box<[u8]>>,
+}
+
+impl Names {
+    fn new<'a>(names: impl Iterator<Item = &'a str>) -> Names {
+        let (which, names): (Vec<usize>, Vec<Box<[u8]>>) = names
+            .enumerate()
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(i, name)| (i, Box::from(name.as_bytes())))
+            .unzip();
+        Names {
+            search: AhoCorasick::new(&names).ok(),
+            which,
+            names,
         }
-        from = at + 1;
     }
-    false
+
+    /// The first of the names that `text` holds with no identifier character on either side.
+    fn first_in(&self, text: &[u8]) -> Option<usize> {
+        let part =
+            |b: Option<&u8>| b.is_some_and(|&b| b.is_ascii_alphanumeric() || b"_$".contains(&b));
+        let is_word = |from: usize, to: usize| {
+            !part(from.checked_sub(1).and_then(|i| text.get(i))) && !part(text.get(to))
+        };
+        let Some(search) = &self.search else {
+            let holds = |name: &[u8]| {
+                let mut at = text.windows(name.len()).enumerate();
+                at.any(|(i, w)| w == name && is_word(i, i + name.len()))
+            };
+            let i = self.names.iter().position(|n| holds(n))?;
+            return Some(self.which[i]);
+        };
+        search
+            .find_overlapping_iter(text)
+            .filter(|m| is_word(m.start(), m.end()))
+            .map(|m| self.which[m.pattern().as_usize()])
+            .min()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn uses_name(text: &[u8], name: &str) -> bool {
+        Names::new([name].into_iter()).first_in(text).is_some()
+    }
 
     #[test]
     fn a_name_is_a_whole_word() {
