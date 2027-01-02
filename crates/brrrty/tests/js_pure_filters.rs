@@ -828,7 +828,8 @@ fn a_luxon_date_filter_is_called_once_per_distinct_date() {
     }
 }
 
-/// What a proven filter gives for the time now isn't remembered, whichever way the call goes.
+/// What a proven filter gives for the time now isn't remembered, whichever way the call goes: for a few
+/// milliseconds at most, and only where no order check has to see each call.
 #[test]
 fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
     if !has_node() {
@@ -865,7 +866,11 @@ fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
         // (A time of day is one of today: that text is read anew too.)
         for (f, most) in [(2, 90), (3, 61)] {
             let calls = calls_of(&out, f);
-            assert!((60..most).contains(&calls), "{calls} calls of #{f}\n{out}");
+            let least = if check { 60 } else { 1 };
+            assert!(
+                (least..most).contains(&calls),
+                "{calls} calls of #{f}\n{out}"
+            );
         }
     }
 }
@@ -877,11 +882,11 @@ fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
     if !has_node() {
         return;
     }
-    let more = r#"eleventyConfig.addFilter("ago", (date) => {
+    let more = r#"eleventyConfig.addFilter("ago", (date, n) => {
     const then = typeof date === "string" ? DateTime.fromISO(date) : DateTime.fromJSDate(date);
     return Math.floor((DateTime.now().ts - then.ts) / 1e14) + "!";
   });"#;
-    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 60) %}{{ \"now\" | day }} {{ page.date | ago }} {{ \"1970-01-02\" | ago }}\n{% endfor %}";
+    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 60) %}{{ \"now\" | day }} {{ page.date | ago(n) }} {{ \"1970-01-02\" | ago(n) }}\n{% endfor %}";
     let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
     for check in [true, false] {
         let mut c = command(t.path());
@@ -901,8 +906,8 @@ fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
         });
         // (The first few show that the function reads it.)
         let at_once = at_once.unwrap_or(0);
-        assert!(check || at_once >= 140, "{at_once} at once\n{out}");
-        for (f, least) in [(0, 60), (2, 120)] {
+        assert!(check || at_once >= 90, "{at_once} at once\n{out}");
+        for (f, least) in [(0, if check { 60 } else { 1 }), (2, 120)] {
             let calls = calls_of(&out, f);
             assert!(calls >= least, "{calls} calls of #{f}\n{out}");
         }

@@ -604,6 +604,9 @@ struct PureMemo {
     /// Whether the order check leaves each transform asked about out.
     skipped: HashMap<FnHandle, bool>,
     results: HashMap<PureCall, Decoded>,
+    /// What calls that read the clock gave, and when each was made. Only where no order check follows
+    /// the times they read (see [`SAME_TIME`]).
+    timed: HashMap<PureCall, (Instant, Decoded)>,
     /// What the large values among the arguments and results hold.
     looks: ByAddress<Look>,
     /// The ids the keys name the large values among the arguments by.
@@ -626,6 +629,26 @@ struct PureMemo {
     /// list in many orders is mostly the same: the renders then have the same one, and what they do
     /// with it needn't be done again.
     gave: HashMap<FnHandle, VecDeque<Value>>,
+}
+
+/// For how long a proven function's answer that follows the time is given again to the same call: today's
+/// date in the header of every page. The time a page is made at differs by far more from one build to the
+/// next, and on a fast machine all pages are made within as long.
+const SAME_TIME: Duration = Duration::from_millis(10);
+
+impl PureMemo {
+    /// What the call `key` gave before, where it would give the same now. Renders of one page that are
+    /// compared all get the time that the one they are compared with did.
+    fn answer(&self, key: &PureCall) -> Option<&Decoded> {
+        let timed = || {
+            if traps::trying().is_some() {
+                return None;
+            }
+            let (made, d) = self.timed.get(key)?;
+            (made.elapsed() < SAME_TIME).then_some(d)
+        };
+        self.results.get(key).or_else(timed)
+    }
 }
 
 /// How many of them are kept of each function.
@@ -1964,7 +1987,7 @@ impl Caller for JsCalls {
         };
         let (key, dates) = self.pure_call(f, purity, this, args, safe, settle);
         if let Some(key) = &key
-            && let Some(d) = lock(&self.pure).results.get(key)
+            && let Some(d) = lock(&self.pure).answer(key)
             && !(linked && has_identity(&d.value))
         {
             // As the call does when it takes its request.
@@ -2064,6 +2087,7 @@ impl Caller for JsCalls {
         let before = traps::recorded();
         let reorders = traps::reorders_noted();
         let unsettled = brrrty_js::functions::unsettled();
+        let timed = brrrty_js::functions::timed();
         // (A site's own promise isn't a proof: it answers for the time zone itself.)
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
@@ -2082,7 +2106,7 @@ impl Caller for JsCalls {
         if shares && let Some(key) = &key {
             _asking = self.asking.start(hash_of(key));
             // (Another may have had its answer just before this one asked.)
-            if let Some(d) = lock(&self.pure).results.get(key) {
+            if let Some(d) = lock(&self.pure).answer(key) {
                 drop(brrrty_js::functions::take_context());
                 return Ok(given_again(d));
             }
@@ -2133,9 +2157,14 @@ impl Caller for JsCalls {
         // What the function keeps may change yet: the next call is made too.
         // (What the site says is pure is remembered whatever it reads.)
         let settled = purity == Purity::Declared || unsettled == brrrty_js::functions::unsettled();
+        // Nothing but the time it read.
+        let only_timed = unsettled + 1 == brrrty_js::functions::unsettled()
+            && timed + 1 == brrrty_js::functions::timed()
+            && matches!(purity, Purity::Proven | Purity::ProvenDates)
+            && !self.checks_order();
         let mut remembered = false;
         if !reordered
-            && settled
+            && (settled || only_timed)
             && let Some(key) = key
         {
             let mut pure = lock(&self.pure);
@@ -2146,10 +2175,15 @@ impl Caller for JsCalls {
             let trapped = purity == Purity::LooksUp && before != traps::recorded();
             let kept_apart = linked && (has_identity(&d.value) || !exact);
             if !trapped && !kept_apart && (unset || plain_result(&d, &mut pure.looks)) {
-                pure.results.insert(key, d.clone());
-                remembered = true;
-                if let (Some(as_key), Some(kept)) = (keep_as, self.kept()) {
-                    kept.learn(f, as_key, args, &d);
+                if !settled {
+                    // (Not `remembered`: it isn't there for long.)
+                    pure.timed.insert(key, (sent, d.clone()));
+                } else {
+                    pure.results.insert(key, d.clone());
+                    remembered = true;
+                    if let (Some(as_key), Some(kept)) = (keep_as, self.kept()) {
+                        kept.learn(f, as_key, args, &d);
+                    }
                 }
             }
         }

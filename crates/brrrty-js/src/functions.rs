@@ -378,6 +378,20 @@ pub fn unsettled() -> usize {
     UNSETTLED.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static TIMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The call that just returned read the clock. [`note_unsettled`] is for it too.
+pub fn note_timed() {
+    TIMED.with(|n| n.set(n.get() + 1));
+}
+
+/// How many such calls returned on this thread so far.
+pub fn timed() -> usize {
+    TIMED.with(std::cell::Cell::get)
+}
+
 /// What one call into Node did in the Prism of the installed syntax highlighting plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Highlighted {
