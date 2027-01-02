@@ -105,8 +105,8 @@ pub type ShortcodeFn = Arc<dyn Fn(&[Value], &FilterCtx) -> Result<Value, String>
 pub type RawShortcodeFn =
     Arc<dyn Fn(&str, &[Value], &FilterCtx) -> Result<String, String> + Send + Sync>;
 
-/// A raw block tag's renderer: `(arguments, body) -> output`, each as
-/// written in the template. An `Err` becomes a render error at the tag.
+/// A raw block tag's renderer: `(where the tag is, arguments, body) -> output`, the last two
+/// each as written in the template. An `Err` becomes a render error at the tag.
 pub type RawBlockFn = Arc<dyn Fn(TagAt<'_>, &str, &str) -> Result<String, TagError> + Send + Sync>;
 
 /// Where a raw block tag that is rendering was written.
