@@ -24,8 +24,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 
 use brrrty_js::Value;
 
@@ -98,9 +97,9 @@ fn with_extension(name: &str) -> String {
 }
 
 /// Loads and parses a partial. Returns the path the loader found and the
-/// parsed template, which is kept for the next use. For `include`, `render`
+/// parsed template, which the engine keeps for the next use. For `include`, `render`
 /// and `layout`.
-pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
+pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Arc<Template>)> {
     let file = with_extension(name);
     let (path, source) = match r.loader.load_from(&file, &r.template) {
         Ok(found) => found,
@@ -131,16 +130,10 @@ pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc
             });
         }
     };
-    if let Some(t) = r.partials.get(&path) {
-        return Ok((path, t.clone()));
-    }
-    r.engine.partial_parses.fetch_add(1, Ordering::Relaxed);
-    let t = Rc::new(
-        r.engine
-            .parse(&path, &source)
-            .map_err(|e| RenderErr::Located(Box::new(e)))?,
-    );
-    r.partials.insert(path.clone(), t.clone());
+    let t = r
+        .engine
+        .parse_partial(&path, source)
+        .map_err(|e| RenderErr::Located(Box::new(e)))?;
     Ok((path, t))
 }
 
