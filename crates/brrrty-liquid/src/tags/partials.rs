@@ -96,9 +96,9 @@ fn with_extension(name: &str) -> String {
     }
 }
 
-/// Loads and parses a partial. Returns the path the loader found and the
-/// parsed template, which the engine keeps for the next use. For `include`, `render`
-/// and `layout`.
+/// Loads and parses a partial, for `include`, `render` and `layout`. Returns
+/// the path the loader found and the parsed template, which the engine keeps
+/// for the next use.
 pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Arc<Template>)> {
     let file = with_extension(name);
     let (path, source) = match r.loader.load_from(&file, &r.template) {
