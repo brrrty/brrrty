@@ -10964,7 +10964,8 @@ module.exports = { Environment, Template };"#;
 /// A refused read inside an njk render is thrown through nunjucks, which builds a pretty-printed
 /// stack for it; a site whose pages each list others' content has thousands of them. Once a
 /// call is refused its errors' stacks are never read, so none is captured: an error made after
-/// the refusal in the same tick has no frames.
+/// the refusal in the same tick has no frames. The pages' own renders make the read: a layout's
+/// is given every page's content.
 #[test]
 fn a_refused_read_in_an_njk_render_captures_no_stacks() {
     if !has_node() {
@@ -10972,8 +10973,8 @@ fn a_refused_read_in_an_njk_render_captures_no_stacks() {
     }
     let t = site(&[
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        ("src/a.njk", "---\nlayout: l.njk\n---\na"),
-        ("src/b.njk", "---\nlayout: l.njk\n---\nb"),
+        ("src/a.njk", "---\nlayout: l.njk\n---\n{{ 1 }}a"),
+        ("src/b.njk", "---\nlayout: l.njk\n---\n{{ 1 }}b"),
         ("src/_includes/l.njk", "L {{content}}"),
         ("node_modules/nunjucks/index.js", NUNJUCKS_PROBES_STACK),
         (
