@@ -422,16 +422,20 @@ async function notedNow(of) {
   return now.flatMap((hashes, i) => [...hashes].filter(([name, hash]) => of !== undefined || notedBefore?.[i]?.get(name) !== hash).map(([name, hash]) => [i, name, hash]));
 }
 
-// `of`: `[handler, name]` each. They run with a warning.
+// `of`: `[handler, name, place]` each. They run with a warning. Gives the places, which are looked up
+// where `place` is null: that takes the inspector a while where much code is loaded.
 function unsureAfter(of) {
-  afterUnsure = of.filter(([i]) => i < afterHandlers.length).map(([i, name]) => ({ ...afterHandlers[i], name }));
+  const placeOf = (i) => placeText(afterHandlers[i]?.fn).slice(2, -1);
+  const all = of.map(([i, name, place]) => ({ i, name, place: place ?? placeOf(i) }));
+  afterUnsure = all.filter(({ i }) => i < afterHandlers.length).map(({ i, name, place }) => ({ event: afterHandlers[i].event, name, place }));
+  return all.map(({ place }) => place);
 }
 
 // One text for all of them, however many there are, or undefined.
 function unsureText() {
   if (afterUnsure.length === 0) return undefined;
   const all = (list) => [...new Set(list)].join(", ");
-  const at = all(afterUnsure.map(({ fn }) => fnPlace(fn)).filter(Boolean));
+  const at = all(afterUnsure.map(({ place }) => place).filter(Boolean));
   return `${afterUnsure[0].event} handler${at === "" ? "" : ` (${at})`} reads ${all(afterUnsure.map(({ name }) => `\`${name}\``))}`;
 }
 

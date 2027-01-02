@@ -17,7 +17,7 @@ use brrrty_js::functions::{
     Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, MarkdownReloads, Moment, PrismLoad, PrismStep,
     Vars,
 };
-use brrrty_js::order_check;
+use brrrty_js::order_check::{self, Unsure};
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
     FnHandle, Hook, JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep,
@@ -3878,8 +3878,8 @@ impl Worker {
         }
         let Some(replays) = self.replays.take() else {
             // Nothing to compare with: what the last check found still holds.
-            let unsure = brrrty_js::order_check::unsure_after(&self.root);
-            return match self.warn_after(&unsure) {
+            let mut unsure = brrrty_js::order_check::unsure_after(&self.root);
+            return match self.warn_after(&mut unsure) {
                 Ok(()) => JsResult::Ok(left.to_vec()),
                 Err(f) => JsResult::Failed(f),
             };
@@ -4041,8 +4041,8 @@ impl Worker {
         });
         match found {
             Ok(found) => {
-                let unsure = noted.map_or_else(Vec::new, |n| n.unlike());
-                if let Err(f) = self.warn_after(&unsure) {
+                let mut unsure = noted.map_or_else(Vec::new, |n| n.unlike());
+                if let Err(f) = self.warn_after(&mut unsure) {
                     return JsResult::Failed(f);
                 }
                 brrrty_js::order_check::set_unsure_after(&self.root, unsure);
@@ -4163,16 +4163,26 @@ impl Worker {
         Ok((!noted.names.is_empty()).then(|| Arc::new(noted)))
     }
 
-    /// Have the `eleventy.after` handlers run with a warning that names what they read: the handler's
-    /// number and the name, each.
-    fn warn_after(&mut self, of: &[(u64, String)]) -> Result<(), RuntimeFailure> {
+    /// Have the `eleventy.after` handlers run with a warning that names what they read. Fills in the
+    /// places that aren't known.
+    fn warn_after(&mut self, of: &mut [Unsure]) -> Result<(), RuntimeFailure> {
         if of.is_empty() {
             return Ok(());
         }
         let text = op_text("unsureAfter", |t| {
+            let of: Vec<_> = (of.iter())
+                .map(|u| json!([u.handler, u.name, u.place]))
+                .collect();
             let _ = write!(t, ",\"of\":{}", json!(of));
         });
-        self.exchange(&text, None, "an `eleventy.after` handler")?;
+        let frame = self.exchange(&text, None, "an `eleventy.after` handler")?;
+        if let Some(Value::Array(places)) = frame.value() {
+            for (u, place) in of.iter_mut().zip(places.iter()) {
+                if let Value::String(place) = place {
+                    u.place = Some(place.to_string());
+                }
+            }
+        }
         Ok(())
     }
 
