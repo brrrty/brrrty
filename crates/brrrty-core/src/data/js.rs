@@ -599,6 +599,8 @@ struct PureMemo {
     unproven: HashMap<FnHandle, Unproven>,
     /// One of those has been looked at, so the debugger has been on.
     looked_at_one: bool,
+    /// Those looked at: what came of it is in `known`.
+    looked_at: HashSet<FnHandle>,
     /// What answering at once would have saved on the calls of all of them.
     trips: Trips,
     /// Whether the order check leaves each transform asked about out.
@@ -686,6 +688,16 @@ struct Unproven {
     quickest: Option<Duration>,
     /// What answering its calls at once would have saved.
     trips: Trips,
+    /// What its calls gave: answers to keep once it is proven.
+    gave: Vec<Given>,
+}
+
+/// What a call gave before its function was proven.
+struct Given {
+    call: PureCall,
+    /// How many `Date`s it was given.
+    dates: usize,
+    answer: kept::Answer,
 }
 
 /// What calls that aren't proven cost over ones that are. Where the order check is off, those are
@@ -1957,8 +1969,10 @@ impl Caller for JsCalls {
         let (purity, unproven) = match purity {
             Purity::Unproven => {
                 // By the widest of what the proof may allow.
-                let (call, _) = self.pure_call(f, Purity::ProvenDates, this, args, safe, settle);
-                self.prove_if_it_pays(f, call, linked, tried)
+                let (call, dates) =
+                    self.pure_call(f, Purity::ProvenDates, this, args, safe, settle);
+                let (purity, unproven) = self.prove_if_it_pays(f, call, linked, tried);
+                (purity, unproven.map(|(call, again)| (call, dates, again)))
             }
             known => (known, None),
         };
@@ -2097,7 +2111,9 @@ impl Caller for JsCalls {
             settle,
         });
         let after_it = self.waiting.fetch_sub(1, relaxed);
-        if let Some(again) = unproven {
+        let mut to_note = None;
+        if let Some((call, dates, again)) = unproven {
+            to_note = (!again).then_some((call, dates));
             let at_once = after_it.max(before_it + 1);
             let (checks_order, repeats_only) = (self.checks_order(), self.counts_repeats_only());
             let mut pure = lock(&self.pure);
@@ -2148,10 +2164,26 @@ impl Caller for JsCalls {
             if !trapped && !kept_apart && (unset || plain_result(&d, &mut pure.looks)) {
                 pure.results.insert(key, d.clone());
                 remembered = true;
-                if let (Some(as_key), Some(kept)) = (keep_as, self.kept()) {
-                    kept.learn(f, as_key, args, &d);
+                if let (Some(as_key), Some(kept)) = (keep_as, self.kept())
+                    && let Some(answer) = kept::encode(&d, args)
+                {
+                    kept.learn(f, as_key, answer);
                 }
             }
+        }
+        if !reordered
+            && settled
+            && exact
+            && let Some((call, dates)) = to_note
+            && self.kept().is_some()
+            && let Some(answer) = kept::encode(&d, args)
+            && let Some(of_it) = lock(&self.pure).unproven.get_mut(&f)
+        {
+            of_it.gave.push(Given {
+                call,
+                dates,
+                answer,
+            });
         }
         // A render that follows this one finds a remembered answer there, and doesn't ask.
         if keeps && !remembered {
@@ -2449,6 +2481,7 @@ impl JsCalls {
     /// it. For before the runtime is closed.
     pub fn keep_calls(&self) -> Option<Closing> {
         let kept = self.kept.get()?.as_ref()?;
+        self.prove_for_the_next_build();
         // (The site's code may have changed since what a function goes by.)
         let same = |f| {
             let now = self.print_of(f, false);
@@ -2456,7 +2489,17 @@ impl JsCalls {
             let then = [false, true].map(|dated| prints.get(&(f, dated)).copied());
             now.is_some() && then.into_iter().flatten().all(|then| then == now)
         };
-        let write = kept.to_write(same)?;
+        let looked_at = {
+            let pure = lock(&self.pure);
+            let proven = |f| {
+                matches!(
+                    pure.known.get(f),
+                    Some(Purity::Proven | Purity::ProvenDates)
+                )
+            };
+            pure.looked_at.iter().map(|f| (*f, proven(f))).collect()
+        };
+        let write = kept.to_write(looked_at, same)?;
         let thread = std::thread::Builder::new().name("brrrty-kept-calls".into());
         Some(Closing(thread.spawn(write).ok()))
     }
@@ -2480,19 +2523,24 @@ impl JsCalls {
     }
 
     /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
-    /// if that pays by now or the call is of a page `tried` in several orders. When this call counts
-    /// towards that, also whether it was made before.
+    /// if that pays by now, a build before made it, or the call is of a page `tried` in several
+    /// orders. When this call counts towards that, also whether it was made before.
     fn prove_if_it_pays(
         &self,
         f: FnHandle,
         call: Option<PureCall>,
         linked: bool,
         tried: bool,
-    ) -> (Purity, Option<bool>) {
+    ) -> (Purity, Option<(PureCall, bool)>) {
         let Some(call) = call else {
             return (Purity::Unproven, None);
         };
         let counts_repeats_only = self.counts_repeats_only();
+        let before = self.kept().and_then(|k| k.proved(f));
+        if before == Some(false) && !tried {
+            return (Purity::Unproven, None);
+        }
+        let known_to_pay = tried || before == Some(true);
         {
             let mut pure = lock(&self.pure);
             let pure = &mut *pure;
@@ -2505,19 +2553,62 @@ impl JsCalls {
                 of_it.trips.pay(later, stage) && pure.trips.pay(takes, stage)
             };
             // (Where only calls made before count, this may be another.)
-            if !tried && !saves_calls && (counts_repeats_only && !again || linked || !saves_trips())
+            if !known_to_pay
+                && !saves_calls
+                && (counts_repeats_only && !again || linked || !saves_trips())
             {
-                return (Purity::Unproven, Some(again));
+                return (Purity::Unproven, Some((call, again)));
             }
-            pure.looked_at_one = true;
         }
+        (self.prove(f), None)
+    }
+
+    /// The purity of `f`, asked for with the proof. What its calls gave until now is kept for the next
+    /// build where it is proven: the proof holds for them as well.
+    fn prove(&self, f: FnHandle) -> Purity {
         let purity = lock(&self.runtime)
             .as_mut()
             .map_or(Purity::Unknown, |r| r.purity(f, true));
-        let mut pure = lock(&self.pure);
-        pure.known.insert(f, purity);
-        pure.unproven.remove(&f);
-        (purity, None)
+        let gave = {
+            let mut pure = lock(&self.pure);
+            pure.looked_at_one = true;
+            pure.known.insert(f, purity);
+            pure.looked_at.insert(f);
+            pure.unproven.remove(&f).map(|of_it| of_it.gave)
+        };
+        if let Some(kept) = self.kept()
+            && matches!(purity, Purity::Proven | Purity::ProvenDates)
+        {
+            for given in gave.into_iter().flatten() {
+                if (given.dates == 0 || purity == Purity::ProvenDates)
+                    && let Some(key) = self.kept_key(f, &given.call, given.dates > 0)
+                {
+                    kept.learn(f, key, given.answer);
+                }
+            }
+        }
+        purity
+    }
+
+    /// Prove the functions whose calls were too quick, or too few, for a proof to pay in this build, where
+    /// it pays in the next ones: those needn't make the calls.
+    fn prove_for_the_next_build(&self) {
+        let to_prove: Vec<FnHandle> = {
+            let pure = lock(&self.pure);
+            let saves = |of_it: &Unproven| LONGEST_TRIP / 2 * of_it.gave.len() as u32;
+            let worth: Vec<_> = (pure.unproven.iter())
+                .map(|(f, of_it)| (*f, saves(of_it)))
+                .filter(|(_, saves)| !saves.is_zero() && *saves >= proof_takes(true))
+                .collect();
+            let all: Duration = worth.iter().map(|(_, saves)| *saves).sum();
+            if all < proof_takes(pure.looked_at_one) {
+                return;
+            }
+            worth.into_iter().map(|(f, _)| f).collect()
+        };
+        for f in to_prove {
+            self.prove(f);
+        }
     }
 
     /// The key of a call of a function of this `purity`, when what it gives may be remembered, and
