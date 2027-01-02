@@ -262,6 +262,7 @@ dependencies = [
 name = "brrrty-core"
 version = "0.2.219"
 dependencies = [
+ "aho-corasick",
  "brrrty-js",
  "brrrty-liquid",
  "brrrty-markdown",
