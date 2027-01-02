@@ -287,8 +287,20 @@ pub(super) fn replace_last(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
 pub(super) fn split(r: &mut Renderer<'_>, v: &Val, a: &[Val]) -> Out {
     let s = stringify(r, &v.to_value());
     let sep = stringify(r, &Args(a).value(0));
-    let mut parts: Vec<String> = if sep.is_empty() {
-        utf16_units(&s)
+    // From LiquidJS 10.31.0 a single space splits on runs of ASCII whitespace, ignoring any
+    // at either end, and an empty separator splits by code point.
+    let ruby = r.engine.sizing > Sizing::Length;
+    let mut parts: Vec<String> = if ruby && sep == " " {
+        s.split([' ', '\t', '\n', '\u{b}', '\u{c}', '\r'])
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else if sep.is_empty() {
+        if ruby {
+            s.chars().map(String::from).collect()
+        } else {
+            utf16_units(&s)
+        }
     } else {
         s.split(&sep).map(str::to_string).collect()
     };
