@@ -272,13 +272,13 @@ class Given {
     return o;
   }
 }
+const RETURNED = 1;
+const CROSSED = 2;
 class SentMark extends Given {
-  // The comparison that last met it (see `metBefore`).
-  #turn = 0;
-  // Whether it is part of what a computed function returned (see `returnsWritten`).
-  #returned = false;
-  // Whether it crossed other than in a data file's value (see `hasCrossed`).
-  #crossed = false;
+  // All three in one field, as adding each costs about the same: 1 where it is part of what a
+  // computed function returned (see `returnsWritten`), 2 where it crossed other than in a data
+  // file's value (see `hasCrossed`), and 4 times the comparison that last met it (see `metBefore`).
+  #is = 0;
   // Those that can't have the mark, where JavaScript doesn't add private fields to a frozen object.
   static #others = new WeakMap();
   static #othersReturned = new WeakSet();
@@ -287,7 +287,7 @@ class SentMark extends Given {
   static asData = false;
 
   static add(o) {
-    if (!(#turn in o)) {
+    if (!(#is in o)) {
       try {
         new SentMark(o);
       } catch {
@@ -296,24 +296,25 @@ class SentMark extends Given {
         return;
       }
     }
-    if (!SentMark.asData) o.#crossed = true;
+    if (!SentMark.asData) o.#is |= CROSSED;
   }
 
   // Whether `o` crossed in anything but a global or directory data file's value: from a function,
   // or in a template's own data. There a page can have the object itself and not 11ty's copy.
   static hasCrossed(o) {
-    return #turn in o ? o.#crossed : SentMark.#othersCrossed.has(o);
+    return #is in o ? (o.#is & CROSSED) !== 0 : SentMark.#othersCrossed.has(o);
   }
 
   static has(o) {
-    return o !== null && typeof o === "object" && (#turn in o || SentMark.#others.has(o));
+    return o !== null && typeof o === "object" && (#is in o || SentMark.#others.has(o));
   }
 
   // Whether the comparison `turn` met `o`, one of these, before; from now on it has.
   static metBefore(o, turn) {
-    if (#turn in o) {
-      if (o.#turn === turn) return true;
-      o.#turn = turn;
+    if (#is in o) {
+      const is = o.#is;
+      if (Math.floor(is / 4) === turn) return true;
+      o.#is = turn * 4 + (is % 4);
       return false;
     }
     if (SentMark.#others.get(o) === turn) return true;
@@ -323,12 +324,12 @@ class SentMark extends Given {
 
   // The same for the lists and objects computed functions returned, whether they were sent or not.
   static addReturned(o) {
-    if (#turn in o) o.#returned = true;
+    if (#is in o) o.#is |= RETURNED;
     else SentMark.#othersReturned.add(o);
   }
 
   static hasReturned(o) {
-    return (#turn in o && o.#returned) || SentMark.#othersReturned.has(o);
+    return (#is in o && (o.#is & RETURNED) !== 0) || SentMark.#othersReturned.has(o);
   }
 }
 const sentObjects = SentMark;
@@ -490,32 +491,41 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
     if (utilTypes.isProxy(v) || computedObjects.has(v)) return false;
     const rid = refHook(v);
     if (rid >= 0) return wire.$R === rid;
-    sentObjects.add(v);
     const proto = Object.getPrototypeOf(v);
+    const list = proto === Array.prototype && Array.isArray(v);
+    // Symbols, and what `Object.keys` doesn't list, make the two differ in length or order. Asked
+    // before the object has its mark, which makes that several times as slow.
+    const names = list ? Reflect.ownKeys(v) : ownNames(v);
+    const plain = list || ownSymbols(v).length === 0;
+    sentObjects.add(v);
     if (datePrototypes.has(proto) && held !== null) held.add(v);
     if (datePrototypes.has(proto)) return wire.$d === Date.prototype.getTime.call(v) && Object.keys(v).length === 0;
-    const list = proto === Array.prototype && Array.isArray(v);
     if ((!list && proto !== Object.prototype && proto !== null) || depth >= MAX_DEPTH) return false;
     const byReference = list || shared || (objectIsFrozen(v) && !frozenByUs.has(v));
     if (held !== null && (byReference || whole)) held.add(v);
     if (byReference && (comparison !== 0 ? sentObjects.metBefore(v, comparison) : seen.has(v))) return false;
-    // Symbols, and what `Object.keys` doesn't list, make the two differ in length or order.
-    const names = Reflect.ownKeys(v);
+    if (!plain) return false;
     if (list) {
       if (!Array.isArray(wire) || wire.length !== v.length || names.length !== v.length + 1) return false;
       for (let i = 0; i < v.length; i++) {
-        if (!Object.prototype.hasOwnProperty.call(v, i) || !matches(v[i], wire[i], true, depth + 1)) return false;
+        if (!Object.prototype.hasOwnProperty.call(v, i)) return false;
+        const x = v[i];
+        // (Most are texts: no call for those.)
+        if (typeof x === "string" ? x !== wire[i] : !matches(x, wire[i], true, depth + 1)) return false;
       }
     } else {
       const entries = wire.$o;
       if (entries === undefined || entries.length !== names.length) return false;
       for (let i = 0; i < names.length; i++) {
         const key = names[i];
-        const [was, item] = entries[i];
-        if (key !== was) return false;
+        const item = entries[i][1];
+        if (key !== entries[i][0]) return false;
         const d = ownDescriptor(v, key);
         if (!d.enumerable) return false;
-        if (useTraps.has(d.value) && TRAP_KEYS.has(key)) {
+        const x = d.value;
+        if (typeof x === "string" || typeof x === "boolean") {
+          if (x !== item) return false;
+        } else if (useTraps.has(d.value) && TRAP_KEYS.has(key)) {
           if (item === null || item.$u !== 1) return false;
         } else if (!("value" in d)) {
           if (d.get === undefined || !trapGetters.has(d.get) || !TRAP_KEYS.has(key) || item === null || item.$u !== 1) return false;

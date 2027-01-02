@@ -2806,6 +2806,7 @@ function noteWrite(target, key) {
 
 function markWrote(target) {
   pageKeys = new WeakMap();
+  lastData.item = null;
   const st = W();
   st.wrote = true;
   st.writes.add(target);
@@ -3782,7 +3783,11 @@ function readThrough(t, k, r, see) {
   if (d && !d.configurable && "value" in d && !d.writable) return v;
   // A collection item's `data` is that page's data, and its `page` the
   // page's one `page` object.
-  if (k === "data" && isItem(t)) return dataOfItem(v);
+  if (k === "data" && isItem(t)) {
+    const given = dataOfItem(v);
+    if (liveRoots !== 0 && d !== undefined && "value" in d) noteLastData(t, v, given);
+    return given;
+  }
   if (k === "page") return pageObject(v);
   return see(v);
 }
@@ -3812,6 +3817,7 @@ const membrane = {
     noteLost(t, k, followed);
     if (!followed) markWrote(t);
     else pageKeys.delete(t);
+    lastData.item = null;
     return Reflect.set(t, k, unwrapProxy(v));
   },
   defineProperty(t, k, d) {
@@ -4376,6 +4382,14 @@ const unlistedItems = new WeakMap();
 // `itemDrops`; a read is in `readThrough`).
 const itemMembrane = {
   ...membrane,
+  get(t, k, r) {
+    if (k === "data" && t === lastData.item && S().liveRoot === lastData.live) {
+      if (++readMeter.n > readMeter.max) throw readMeter.over();
+      lastData.again++;
+      return lastData.given;
+    }
+    return readThrough(t, k, r, watch);
+  },
   getOwnPropertyDescriptor(t, k) {
     noteItemMiss(t, k);
     return membrane.getOwnPropertyDescriptor(t, k);
@@ -5526,6 +5540,27 @@ function dataOfItem(v) {
   return p;
 }
 
+// The item whose `data` was read last, what that gave, and whose page was being built (`live`): a
+// computed function that goes over a collection reads `item.data.title`, `item.data.tags` and so on, and
+// finding out each time whose data it is takes longer than the read. Forgotten at any write, and at
+// each line from Brrrty. Only for values Brrrty defined: the site may change its own unseen.
+const lastData = { item: null, live: null, given: null, again: 0 };
+
+function noteLastData(item, data, given) {
+  // (For any other call it is the same whoever asks, and found at once.)
+  const live = S().liveRoot;
+  if (live === null || live.key === null) return;
+  // Of a page that shares its `page` with others, or the one being built, which it is can change.
+  if (rootOfData.get(data) !== given) return;
+  if (!idOf.has(item) || sitesOwn.has(item) || !idOf.has(data) || sitesOwn.has(data)) return;
+  const page = ownDescriptor(data, "page");
+  const at = page !== undefined && "value" in page ? unwrapProxy(page.value) : null;
+  if (at === null || !pageKeys.has(at) || live.key.startsWith(pageKeys.get(at))) return;
+  lastData.item = item;
+  lastData.live = live;
+  lastData.given = given;
+}
+
 // The handler of each view, by the view.
 const viewHandlers = new WeakMap();
 
@@ -5785,6 +5820,7 @@ function dropPersistent() {
   pageObjects.clear();
   pageObjectOf = new WeakMap();
   pageKeys = new WeakMap();
+  lastData.item = null;
   heldRanges = [];
   keptVars.clear();
 }
@@ -8742,6 +8778,7 @@ function fromMarker(w, tag, def) {
 // this worker has of it becomes `w.v`, and all that holds it (a list a function kept) sees that. It
 // takes the next id, and so do the values in it, as in any definition.
 function changeKept(w, def) {
+  lastData.item = null;
   const o = objects[w.$as];
   if (!def || !isObject(o)) return decodeWire(w.v, def);
   idOf.set(o, nextObject);
@@ -8784,6 +8821,7 @@ const sitesOwn = new WeakMap();
 // `place`, but a value the site's code put there stays when `v` is Brrrty's copy of it: it is what
 // other functions hold, and takes the copy's id.
 function placeLatest(o, k, v) {
+  lastData.item = null;
   const now = isObject(v) && !(v instanceof Trap) ? ownDescriptor(o, k) : undefined;
   // What Brrrty sent before is no value of the site's: the new one needn't be read to tell.
   if (v instanceof Held && now !== undefined && isObject(now.value) && (!idOf.has(now.value) || sitesOwn.has(now.value))) v = openHeld(v);
@@ -12965,6 +13003,7 @@ async function handle(req) {
         process.stderr.write(`note: ${refusalCount} reads were refused and their calls repeated\n`);
         process.stderr.write(`note: ${heldRead} large values of other pages were read\n`);
         process.stderr.write(`note: the site's functions read ${readMeter.n} properties of the site's data\n`);
+        process.stderr.write(`note: ${lastData.again} of them were the \`data\` of the item whose \`data\` was read last\n`);
         if (givenComparisons > 0) process.stderr.write(`note: what pages were given was compared: ${givenCompared} values in ${givenComparisons} goes\n`);
         if (navigationHits > 0) process.stderr.write(`note: eleventyNavigation gave what it gave before for ${navigationHits} calls\n`);
       }
@@ -13303,6 +13342,7 @@ function runNext() {
     takeTurn();
     return;
   }
+  lastData.item = null;
   const line = lines[nextLine];
   lines[nextLine++] = undefined;
   queued -= 1;
