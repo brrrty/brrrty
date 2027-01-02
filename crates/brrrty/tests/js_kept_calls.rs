@@ -127,8 +127,8 @@ fn a_later_build_makes_no_call_an_earlier_one_made() {
 
     // Only what is new is asked for.
     site.write(
-        "other.njk",
-        "---\npermalink: other.txt\n---\n{{ 'b&' | mark | safe }}",
+        "other.md",
+        "---\npermalink: other.txt\ntemplateEngineOverride: njk\n---\n{{ 'b&' | mark | safe }}",
     );
     let (third, _) = site.build();
     assert!(third > second && third < second + 20, "{third} calls");
@@ -380,7 +380,8 @@ fn nothing_is_kept_in_the_project() {
 }
 
 /// The parts of Luxon that the filter below uses, in the shape of its own file.
-const LUXON: &str = r#"let now = () => Date.now(), defaultZone = "system", defaultLocale = null;
+const LUXON: &str = r#"const DATE_MED = { month: "short" };
+let now = () => Date.now(), defaultZone = "system", defaultLocale = null;
 class Settings {
   static get now() { return now; }
   static get defaultZone() { return defaultZone; }
@@ -390,7 +391,11 @@ class Settings {
 class DateTime {
   constructor(ts) { this.ts = ts; }
   static now() { return new DateTime(Settings.now()); }
+  static get DATE_MED() { return DATE_MED; }
   static fromISO(text) { Settings.now(); return new DateTime(Date.parse(text)); }
+  toISO() { return new Date(this.ts).toISOString(); }
+  toISODate() { return this.toISO().slice(0, 10); }
+  toLocaleString(format) { return `${format.month} ${new Date(this.ts).getUTCFullYear()}`; }
   toFormat(format) { return `${format}:${new Date(this.ts).toISOString().slice(0, 16)}:${Settings.defaultLocale}`; }
 }
 exports.DateTime = DateTime;
@@ -436,4 +441,109 @@ fn what_a_luxon_filter_gives_follows_luxon_too() {
     // A patched Luxon keeps its version.
     write(&LUXON.replace("slice(0, 16)", "slice(0, 10)"));
     assert_eq!(site.build().1[324], "y:2024-05-06:null");
+}
+
+/// A site whose filter `mark` uses `LUXON`, given 400 dates: it is kept after the second build.
+fn luxon_site(filter: &str) -> Site {
+    let site = Site::new(filter);
+    let luxon = site.dir.path().join("node_modules/luxon");
+    fs::create_dir_all(luxon.join("build/node")).unwrap();
+    fs::write(luxon.join("build/node/luxon.js"), LUXON).unwrap();
+    fs::write(
+        luxon.join("package.json"),
+        r#"{"name":"luxon","version":"3.7.2","main":"build/node/luxon.js"}"#,
+    )
+    .unwrap();
+    site.write("package.json", r#"{"type":"commonjs"}"#);
+    site.write(
+        "index.njk",
+        &format!("{{% for i in range(0, {TEXTS}) %}}{{{{ ((1700 + i) ~ '-05-06') | mark }}}}\n{{% endfor %}}"),
+    );
+    site
+}
+
+const PRESET: &str = "const { DateTime } = require('luxon');\nconst mark = (s) => DateTime.fromISO(s).toLocaleString(DateTime.DATE_MED);";
+const METHOD: &str =
+    "const { DateTime } = require('luxon');\nconst mark = (s) => DateTime.fromISO(s).toISODate();";
+
+/// Luxon's formats and methods are its own, and the site's code can change them: in the config, in a
+/// file it requires, or only where the environment says so.
+#[test]
+fn a_change_to_luxons_own_objects_counts() {
+    if !has_node() {
+        return;
+    }
+    let preset = "require('luxon').DateTime.DATE_MED.month = '2-digit';";
+    let method = "const P = require('luxon').DateTime.prototype;\nP.toISODate = P.toISO;";
+    for (filter, change, was, is) in [
+        (PRESET, preset, "short 2024", "2-digit 2024"),
+        (METHOD, method, "2024-05-06", "2024-05-06T00:00:00.000Z"),
+    ] {
+        let kept = || {
+            let site = luxon_site(filter);
+            site.write("setup.js", "");
+            site.config(&format!("require('./setup.js');\n{filter}"));
+            site.build();
+            let (again, page) = site.build();
+            assert!(again < 20, "{again} calls");
+            assert_eq!(page[324], was);
+            site
+        };
+        let site = kept();
+        site.config(&format!("require('./setup.js');\n{{ {change} }}\n{filter}"));
+        assert_eq!(site.build().1[324], is, "in the config: {change}");
+        let site = kept();
+        site.write("setup.js", change);
+        assert_eq!(site.build().1[324], is, "in a required file: {change}");
+
+        let site = luxon_site(filter);
+        site.config(&format!("if (process.env.CHANGE) {{ {change} }}\n{filter}"));
+        site.build();
+        assert!(site.build().0 < 20);
+        let (_, page) = site.build_with(&[("CHANGE", "1")]);
+        assert_eq!(page[324], is, "by the environment: {change}");
+    }
+}
+
+/// An edit to content is what answers are kept for; the page's other texts are asked for.
+#[test]
+fn an_edit_to_content_uses_the_kept_answers() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s + '!';");
+    site.write("post.md", "---\npermalink: post.txt\n---\none");
+    site.build();
+    let (second, page) = site.build();
+    site.write("post.md", "---\npermalink: post.txt\n---\n{{ 'b' | mark }}");
+    let (third, again) = site.build();
+    assert!(third <= second + 2, "{third} calls");
+    assert_eq!(again, page);
+}
+
+/// Answers belong to the order check's record they were made with. Another build's, or those of a build
+/// whose record is gone, are not used.
+#[test]
+fn answers_without_their_record_are_not_used() {
+    if !has_node() {
+        return;
+    }
+    let site = Site::new("const mark = (s) => s + '!';");
+    let (_, page) = site.build();
+    assert!(site.build().0 < 20);
+    fs::remove_dir_all(site.cache.path().join("brrrty/order-check")).unwrap();
+    let (calls, again) = site.build();
+    assert!(calls >= TEXTS, "{calls}");
+    assert_eq!(again, page);
+    // That build kept its own.
+    assert!(site.build().0 < 20);
+    // An older file, put back beside a newer record.
+    let old = site.kept().pop().unwrap();
+    let bytes = fs::read(&old).unwrap();
+    site.config("const mark = (s) => s + '?';");
+    site.build();
+    site.config("const mark = (s) => s + '!';");
+    site.build();
+    fs::write(&old, bytes).unwrap();
+    assert!(site.build().0 >= TEXTS);
 }
