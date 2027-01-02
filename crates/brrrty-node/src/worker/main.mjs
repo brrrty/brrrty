@@ -7171,11 +7171,17 @@ let afterReply = null;
 // JSON where it is nothing else, which costs far less on both sides.
 function rootText(root, file, parts) {
   if (root === null || typeof root !== "object") return JSON.stringify(encodeValue(root, register));
-  const plain = asData(() => plainText(root, parts));
+  const flat = new FlatRecord();
+  const plain = asData(() => plainText(root, parts, flat));
   if (plain !== undefined && plain.entries < RECORD_LIMIT) {
-    // Its record can't be too large, and nothing reads it until the next
-    // request: it is taken while Brrrty reads the reply.
-    afterReply = () => recorded(root, file);
+    if (!flat.ordinary) {
+      // Its record can't be too large, and nothing reads it until the next
+      // request: it is taken while Brrrty reads the reply.
+      afterReply = () => recorded(root, file);
+    } else if (!loadedRoots.has(root)) {
+      loadedRoots.set(root, file);
+      loadRecords.set(root, flat);
+    }
     return plain.text;
   }
   if (!recorded(root, file)) return JSON.stringify({ $x: TOO_LARGE_TEXT });
@@ -7205,6 +7211,19 @@ function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.
   }
 }
 
+// Whether the root `v` is as it was at load.
+function rootUnchanged(v) {
+  const was = loadRecords.get(v);
+  if (!(was instanceof FlatRecord)) return sameRecord(recheckRecord(v), was);
+  return was.holds() || sameRecord(recheckRecord(v), completeAtLoad(v, was));
+}
+
+// The complete record of the root `v` as it was when `flat` was made. What tells a change that a
+// page could see from one it couldn't is in the complete records.
+function completeAtLoad(v, flat) {
+  return completeRecord(v, false, false, false, 0, flat.reader());
+}
+
 // In a record, after a key: its value is recorded further on, or the property
 // isn't an ordinary one and its attributes follow.
 const LATER = Symbol("later");
@@ -7214,7 +7233,8 @@ const UNUSUAL = Symbol("unusual");
 let recordedParts = 0;
 
 // With `surface`, it stops at each function and class instance, and marks it.
-function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0) {
+// `was`: how the plain value was before (the `reader` of a `FlatRecord`), to record that.
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0, was = null) {
   // A record taken again is most often as long as before: room for it at the
   // start saves growing the list.
   const out = expected > 0 ? new Array(expected) : [];
@@ -7245,8 +7265,8 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       if (surface) stopped.push(x);
       continue;
     }
-    const proto = Object.getPrototypeOf(x);
-    const byReference = shared || !(proto === objectPrototype || proto === null) || (objectIsFrozen(x) && !frozenByUs.has(x));
+    const proto = was === null ? Object.getPrototypeOf(x) : was.proto(x);
+    const byReference = shared || !(proto === objectPrototype || proto === null) || (was === null && objectIsFrozen(x) && !frozenByUs.has(x));
     // One recorded as a copy is recorded again where a template gets the object itself.
     if (seen.has(x) && !(byReference && copied.delete(x))) {
       out[n++] = seen.get(x);
@@ -7264,7 +7284,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       stopped.push(x);
       continue;
     }
-    if (x instanceof OriginalDate) out[n++] = OriginalDate.prototype.getTime.call(x);
+    if (was === null && x instanceof OriginalDate) out[n++] = OriginalDate.prototype.getTime.call(x);
     if (utilTypes.isProxy(x)) continue;
     // A Map's entries aren't properties, and templates read them.
     if (utilTypes.isMap(x)) {
@@ -7277,15 +7297,16 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       }
     }
     // `Reflect.ownKeys`, as its two halves: V8 lists them far faster.
-    const names = ownNames(x);
-    const symbols = ownSymbols(x);
+    const before = was === null ? null : was.properties(x);
+    const names = before === null ? ownNames(x) : [...before.keys()];
+    const symbols = before === null ? ownSymbols(x) : [];
     const keys = symbols.length === 0 ? names : names.concat(symbols);
     // How many of them are recorded here, once that is known.
     const count = n++;
     let recorded = 0;
     for (let i = keys.length - 1; i >= 0; i--) {
       const k = keys[i];
-      const d = reflectOwnDescriptor(x, k);
+      const d = before === null ? reflectOwnDescriptor(x, k) : before.get(k);
       if (!byReference && (typeof k === "symbol" ? !WELL_KNOWN.has(k) : !d.enumerable)) {
         unseenOf.push(x);
         unseenParts.push(x, k, d.enumerable, d.configurable, d.writable, d.get, d.set, "value" in d ? d.value : getterValue(x, d.get));
@@ -7708,7 +7729,7 @@ function walkData(complete) {
   const since = unwalked;
   unwalked = { calls: [], more: false };
   for (const [v, rec] of quickRecords) {
-    const changed = complete ? !sameRecord(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
+    const changed = complete ? !rootUnchanged(v) : !quickSame(rec);
     if (changed) {
       const who = since.calls.length ? whoChanged(since, "a function from the data") : "a function from the data";
       exportChange = `${who} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
@@ -8453,7 +8474,7 @@ const OWN_MIN = 4096;
 // a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
 // say all there is to the value, or is short.
 function ownText(text) {
-  if (text.length < OWN_MIN || /\{"\$(?![ounji]")/.test(text)) return undefined;
+  if (text.length < OWN_MIN || /\{"\$(?![ounjJi]")/.test(text)) return undefined;
   heldTexts.set(`own ${ownTexts}`, text);
   return ownTexts++;
 }
@@ -8726,6 +8747,9 @@ function fromMarker(w, tag, def) {
       // A data file's plain value: nothing in it is a marker, and its ids are taken in the same
       // order (see `plainText`).
       return decodeWire(w.$j, def);
+    case "$J":
+      // The same, but for parts in several places, and `undefined`.
+      return decodeWire(w.$J, def);
     case "$u":
       return;
     case "$n":
@@ -12963,8 +12987,15 @@ async function handle(req) {
         // What each is now, marked as watched.
         const now = new Map();
         for (const [v, file] of loadedRoots) {
+          const was = loadRecords.get(v);
+          const isFlat = was instanceof FlatRecord;
+          if (isFlat && was.holds()) {
+            // (`quickRecord` marks all that is in it.)
+            now.set(v, was);
+            continue;
+          }
           now.set(v, recheckRecord(v, true));
-          if (!sameRecord(now.get(v), loadRecords.get(v))) changed.push(relFile(file));
+          if (!sameRecord(now.get(v), isFlat ? completeAtLoad(v, was) : was)) changed.push(relFile(file));
         }
         protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
@@ -13016,10 +13047,13 @@ async function handle(req) {
       // will see them, where one file changed another's.
       const out = [];
       for (const [v, file] of loadedRoots) {
+        const was = loadRecords.get(v);
+        const isFlat = was instanceof FlatRecord;
+        if (isFlat && was.holds()) continue;
         const now = recheckRecord(v);
         // A root that crossed before a too large one marked a function they
         // share crosses again, without it.
-        if (!sameRecord(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
+        if (!sameRecord(now, isFlat ? completeAtLoad(v, was) : was) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
@@ -13087,7 +13121,7 @@ async function handle(req) {
       // What that walk can't see.
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
-        if (!sameRecord(recheckRecord(v), loadRecords.get(v))) {
+        if (!rootUnchanged(v)) {
           return {
             refused: `a function from the data changes the data ${relFile(file)} gives (a property it defines, or one with a symbol key), which 11ty's templates then show changed; Brrrty's templates show the data as it loaded, so the pages would differ`,
             impure: true,

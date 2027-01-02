@@ -2,6 +2,7 @@
 //! values. Anything not exactly one of the forms is an error: the worker
 //! and this file are one protocol, so a mismatch is a bug, never data.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -179,9 +180,30 @@ pub(crate) fn whole(body: &str, pieces: &Pieces) -> Result<String, String> {
 /// Reads plain JSON (`{"$j": ...}`, see `worker/encode.mjs`) as the value
 /// it is, with no tree of JSON in between.
 #[derive(Clone, Copy)]
-struct Plain;
+struct Plain<'p> {
+    /// For `{"$J": ...}`: its lists and objects so far, as they end, which `{"$i": n}` is one of.
+    parts: Option<&'p RefCell<Vec<Value>>>,
+}
 
-impl<'de> DeserializeSeed<'de> for Plain {
+impl Plain<'_> {
+    fn part(self, v: Value) -> Value {
+        if let Some(parts) = self.parts {
+            parts.borrow_mut().push(v.clone());
+        }
+        v
+    }
+}
+
+/// Reads what is after `{"$j":` (or, where `shares`, `{"$J":`) in a data file's plain value.
+fn plain<'de, D: Deserializer<'de>>(d: D, shares: bool) -> Result<Value, D::Error> {
+    let parts = RefCell::new(Vec::new());
+    Plain {
+        parts: shares.then_some(&parts),
+    }
+    .deserialize(d)
+}
+
+impl<'de> DeserializeSeed<'de> for Plain<'_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
@@ -189,7 +211,7 @@ impl<'de> DeserializeSeed<'de> for Plain {
     }
 }
 
-impl<'de> Visitor<'de> for Plain {
+impl<'de> Visitor<'de> for Plain<'_> {
     type Value = Value;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -225,15 +247,31 @@ impl<'de> Visitor<'de> for Plain {
         while let Some(v) = a.next_element_seed(self)? {
             out.push(v);
         }
-        Ok(Value::Array(Arc::new(out)))
+        Ok(self.part(Value::Array(Arc::new(out))))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
         let mut out = indexmap::IndexMap::new();
         while let Some(k) = a.next_key::<String>()? {
+            // No key of the value's own starts with `$`.
+            if let Some(parts) = self.parts
+                && k.starts_with('$')
+            {
+                let n: usize = a.next_value()?;
+                let v = match k.as_str() {
+                    "$u" => Some(Value::Undefined),
+                    "$i" => parts.borrow().get(n).cloned(),
+                    _ => None,
+                };
+                let none = || serde::de::Error::custom(format!("no part {k} {n}"));
+                return match a.next_key::<String>()? {
+                    None => v.ok_or_else(none),
+                    Some(_) => Err(none()),
+                };
+            }
             out.insert(k, a.next_value_seed(self)?);
         }
-        Ok(Value::Object(Arc::new(out)))
+        Ok(self.part(Value::Object(Arc::new(out))))
     }
 }
 
@@ -243,8 +281,10 @@ pub(crate) fn plain_reply(body: &[u8]) -> Option<(Vec<u8>, Result<Decoded, Strin
     // `ok` is the reply's last part. A quote in a string is escaped, and no
     // key in plain data starts with `$`, so only the reply itself has this.
     const MARK: &[u8] = br#""ok":{"$j":"#;
+    const SHARES: &[u8] = br#""ok":{"$J":"#;
     // The fields before it are few and short.
-    let at = body.windows(MARK.len()).take(256).position(|w| w == MARK)?;
+    let at = (body.windows(MARK.len()).take(256)).position(|w| w == MARK || w == SHARES)?;
+    let shares = body[at..].starts_with(SHARES);
     let text = body[at + MARK.len()..].strip_suffix(b"}}")?;
     let mut head = body[..at]
         .strip_suffix(b",")
@@ -253,8 +293,7 @@ pub(crate) fn plain_reply(body: &[u8]) -> Option<(Vec<u8>, Result<Decoded, Strin
     head.push(b'}');
     let mut de = serde_json::Deserializer::from_slice(text);
     de.disable_recursion_limit();
-    let ok = Plain
-        .deserialize(&mut de)
+    let ok = plain(&mut de, shares)
         .and_then(|v| de.end().map(|()| v))
         .map(|value| Decoded { value, ..empty() })
         .map_err(|e| format!("not plain data: {e}"));
@@ -303,14 +342,13 @@ pub(crate) fn decode_with(json: &Json, refs: &[Value], pieces: &Pieces) -> Resul
         d.value = Value::Url(s.as_str().into());
         return Ok(d);
     }
-    // A data file's plain data, as JSON: nothing in it is a wire form.
+    // A data file's plain data, as JSON: nothing in it is a wire form but `$i` and `$u`.
     if let Json::Object(o) = json
         && o.len() == 1
-        && let Some(inner) = o.get("$j")
+        && let Some((shares, inner)) =
+            (o.get("$j").map(|x| (false, x))).or_else(|| o.get("$J").map(|x| (true, x)))
     {
-        d.value = Plain
-            .deserialize(inner)
-            .map_err(|e| format!("not plain data: {e}"))?;
+        d.value = plain(inner, shares).map_err(|e| format!("not plain data: {e}"))?;
         return Ok(d);
     }
     let mut path = Vec::new();
