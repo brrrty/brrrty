@@ -595,6 +595,10 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
+    /// The date of a page with no file to date it. One for the whole build: 11ty's own
+    /// `new Date()`s mostly fall in one millisecond, which leaves such pages in path
+    /// order, and a date read per page would order them by thread timing.
+    now: SystemTime,
     /// How the site's 11ty reads `eleventyExcludeFromCollections`.
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
@@ -2220,24 +2224,14 @@ fn load_page_inner(
     let source = |key: &str| source_of(key, &front, &local, &data_layouts, &shared.data_dir);
     let meta = fs::metadata(&full).ok().filter(|_| virt.is_none());
     // A virtual template has no file: 11ty dates it `new Date()`.
-    let now = || match brrrty_js::clock::source_date_epoch() {
-        Ok(Some(ms)) => SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64),
-        _ => SystemTime::now(),
-    };
     let (created, changed) = match &meta {
         // With no creation time (Node's birthtimeMs 0), 11ty dates the page
         // by the build time, for `Last Modified` too.
         Some(m) => match crate::birth::created(&full, m) {
             Some(c) => (c, crate::birth::changed(m)),
-            None => {
-                let t = now();
-                (t, t)
-            }
+            None => (shared.now, shared.now),
         },
-        None if virt.is_some() => {
-            let t = now();
-            (t, t)
-        }
+        None if virt.is_some() => (shared.now, shared.now),
         None => (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH),
     };
     let ext = rel
@@ -6207,6 +6201,10 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        now: match brrrty_js::clock::source_date_epoch() {
+            Ok(Some(ms)) => SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64),
+            _ => SystemTime::now(),
+        },
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
             .strips_folder_date_from_slug(),
