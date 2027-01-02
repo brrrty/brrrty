@@ -2587,7 +2587,7 @@ impl JsCalls {
                     format!("{}: {}", e.name, e.message)
                 };
                 Err(format!(
-                    "a function from JavaScript data threw {head}{place}; 11ty stops the whole build here"
+                    "{FUNCTION_THREW} {head}{place}; 11ty stops the whole build here"
                 ))
             }
             JsResult::Refused(r) => {
@@ -2823,6 +2823,15 @@ fn worker_failed_with(f: &RuntimeFailure) -> Problem {
             .into(),
     );
     p
+}
+
+/// How the message for a call of the site's code that threw starts.
+const FUNCTION_THREW: &str = "a function from JavaScript data threw";
+
+/// Whether `p` is the site's own code throwing, which stops 11ty too: a function a template calls,
+/// or a JavaScript template.
+pub(crate) fn site_code_threw(p: &Problem) -> bool {
+    p.code == codes::JS_DATA_ERROR || p.message.contains(FUNCTION_THREW)
 }
 
 /// The problem for a data file that threw, at the place the error names
