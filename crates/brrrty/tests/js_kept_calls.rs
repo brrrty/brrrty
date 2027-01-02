@@ -255,8 +255,8 @@ fn a_damaged_file_is_not_used() {
     assert_eq!(files.len(), 1);
     let whole = fs::read(&files[0]).unwrap();
     let mut changed = whole.clone();
-    let middle = changed.len() / 2;
-    changed[middle] ^= 1;
+    // The last of an answer's text: a digit.
+    *changed.last_mut().unwrap() ^= 1;
     for bytes in [
         &changed[..],
         &whole[..whole.len() - 1],
@@ -291,4 +291,63 @@ fn nothing_is_kept_in_the_project() {
     let inside: &Path = &site.dir.path().join("cache");
     site.build_with(&[("XDG_CACHE_HOME", inside.to_str().unwrap())]);
     assert!(!inside.join("brrrty/kept-calls").exists());
+}
+
+/// The parts of Luxon that the filter below uses, in the shape of its own file.
+const LUXON: &str = r#"let now = () => Date.now(), defaultZone = "system", defaultLocale = null;
+class Settings {
+  static get now() { return now; }
+  static get defaultZone() { return defaultZone; }
+  static get defaultLocale() { return defaultLocale; }
+  static set defaultLocale(l) { defaultLocale = l; }
+}
+class DateTime {
+  constructor(ts) { this.ts = ts; }
+  static now() { return new DateTime(Settings.now()); }
+  static fromISO(text) { Settings.now(); return new DateTime(Date.parse(text)); }
+  toFormat(format) { return `${format}:${new Date(this.ts).toISOString().slice(0, 16)}:${Settings.defaultLocale}`; }
+}
+exports.DateTime = DateTime;
+exports.Settings = Settings;
+"#;
+
+#[test]
+fn what_a_luxon_filter_gives_follows_luxon_too() {
+    if !has_node() {
+        return;
+    }
+    let filter = "const { DateTime } = require('luxon');\nconst mark = (s) => s === 'now' ? DateTime.now().ts : DateTime.fromISO(s).toFormat('y');";
+    let site = Site::new(filter);
+    let luxon = site.dir.path().join("node_modules/luxon");
+    fs::create_dir_all(luxon.join("build/node")).unwrap();
+    let write = |text: &str| fs::write(luxon.join("build/node/luxon.js"), text).unwrap();
+    fs::write(
+        luxon.join("package.json"),
+        r#"{"name":"luxon","version":"3.7.2","main":"build/node/luxon.js"}"#,
+    )
+    .unwrap();
+    write(LUXON);
+    site.write("package.json", r#"{"type":"commonjs"}"#);
+    site.write(
+        "index.njk",
+        &format!("{{% for i in range(0, {TEXTS}) %}}{{{{ (1600 + i) ~ '-05-06' | mark }}}}\n{{% endfor %}}{{{{ 'now' | mark }}}}"),
+    );
+    let (first, page) = site.build();
+    assert!(first >= TEXTS, "{first}");
+    assert_eq!(page[424], "y:2024-05-06T00:00:null");
+    let (second, again) = site.build();
+    assert!(second < 20, "{second} calls");
+    assert_eq!(again[..TEXTS], page[..TEXTS]);
+    // The time now is another one.
+    let now = |page: &[String]| page[TEXTS].parse::<u64>().unwrap();
+    assert!(now(&again) > now(&page), "{} {}", now(&again), now(&page));
+
+    site.config(&format!(
+        "require('luxon').Settings.defaultLocale = 'fr';\n{filter}"
+    ));
+    assert_eq!(site.build().1[424], "y:2024-05-06T00:00:fr");
+    site.config(filter);
+    // A patched Luxon keeps its version.
+    write(&LUXON.replace("slice(0, 16)", "slice(0, 10)"));
+    assert_eq!(site.build().1[424], "y:2024-05-06:null");
 }
