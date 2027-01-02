@@ -5722,7 +5722,7 @@ fn webc_expressions_call_the_bundle_plugins_helpers() {
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert!(!out.contains('\u{E000}'), "{out}");
+    assert_eq!(out, "<p></p><u></u>");
 }
 
 /// A WebC page's `<style>` and `<script>` go to the page's bundles (the plugin hands the render's
@@ -5751,7 +5751,7 @@ fn webc_styles_and_scripts_go_into_the_pages_bundles() {
     let o = run(t.path(), "build", &[]);
     assert!(o.status.success(), "{}", text(&o));
     let out = fs::read_to_string(t.path().join("_site/index.html")).unwrap();
-    assert!(!out.contains('\u{E000}'), "{out}");
+    assert!(!out.contains("/*__EleventyBundle:"), "{out}");
     assert!(out.contains("b{color:blue}"), "{out}");
     assert!(out.contains("p{color:red}"), "{out}");
     assert!(out.contains("alert(1)"), "{out}");
@@ -7049,8 +7049,8 @@ module.exports = function (c) {
     }
 }
 
-/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) is in place before the
-/// HTML `<base>` callback runs, so it carries the prefix like a bundle without a selector.
+/// Under a `pathPrefix`, a delayed bundle's file URL (`getBundleFileUrl`) carries the prefix like
+/// a bundle without a selector: the HTML `<base>` callback puts it on the placeholder.
 #[test]
 fn html_base_path_prefix_covers_a_delayed_bundles_file_url() {
     if !has_node() {

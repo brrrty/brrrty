@@ -2069,7 +2069,8 @@ fn delayed_file_url_under_a_prefix(transform: &str, page: &str) -> String {
 
 const STRIP: &str =
     r#"eleventyConfig.addTransform("strip", (h) => h.replace(/\/\*[^]*?\*\//g, ""));"#;
-const SEE: &str = r#"eleventyConfig.addTransform("see", (h) => h.replace(/\/\*__EleventyBundle/g, "/*SEEN"));"#;
+const SEE: &str =
+    r#"eleventyConfig.addTransform("see", (h) => h.replace(/\/\*__EleventyBundle/g, "/*SEEN"));"#;
 
 /// The URL callback sees the placeholder, and so do the config's transforms after it (real 11ty
 /// 3.1.8, probes `rev1727-base-strip` and `w1730-bucket-*`).
@@ -2078,7 +2079,8 @@ fn a_delayed_bundles_file_url_is_a_placeholder_to_the_transforms_under_a_path_pr
     if !has_node() {
         return;
     }
-    let page = r#"{% css %}a{}{% endcss %}<link rel="stylesheet" href="{% getBundleFileUrl "css" %}">"#;
+    let page =
+        r#"{% css %}a{}{% endcss %}<link rel="stylesheet" href="{% getBundleFileUrl "css" %}">"#;
     assert_eq!(
         delayed_file_url_under_a_prefix(STRIP, page),
         r#"<link rel="stylesheet" href="/p">"#
