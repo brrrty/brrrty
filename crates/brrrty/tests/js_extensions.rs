@@ -3183,3 +3183,94 @@ fn a_template_engine_returning_nothing_for_a_permalink_stops_the_build() {
         }
     }
 }
+
+/// 11ty's `ignores` starts with two entries (one on 1.x), and so does its `watchIgnores` from
+/// 2.0 on. Read by the config and by an `addExtension` function.
+#[test]
+fn ignores_starts_with_11tys_default_entries() {
+    if !has_node() {
+        return;
+    }
+    let config = r#"module.exports = (c) => {
+  const atConfig = [...c.ignores];
+  const watched = [...c.watchIgnores];
+  c.addTemplateFormats("foo");
+  c.addExtension("foo", { compile() { const o = JSON.stringify([atConfig, [...this.config.ignores], watched]); return () => o; } });
+  return { dir: { input: "src" } };
+};
+"#;
+    let two = r#"["**/node_modules/**",".git/**"]"#;
+    for (version, expected) in [
+        ("1.0.2", r#"[["node_modules/**"],["node_modules/**"],[]]"#.to_string()),
+        ("2.0.1", format!("[{two},{two},{two}]")),
+        ("3.1.8", format!("[{two},{two},{two}]")),
+    ] {
+        let package = format!(r#"{{"name":"@11ty/eleventy","version":"{version}"}}"#);
+        let t = site(&[
+            ("eleventy.config.js", config),
+            ("node_modules/@11ty/eleventy/package.json", &package),
+            ("src/a.foo", "a\n"),
+        ]);
+        let o = build(t.path());
+        assert!(o.status.success(), "{version}: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/a/index.html")).unwrap(),
+            expected,
+            "{version}"
+        );
+    }
+}
+
+/// A config that deletes the `node_modules` entry has 11ty read templates in `node_modules`
+/// folders, except where an ignore file covers them. The `.git/**` entry likewise.
+#[test]
+fn deleting_a_default_ignore_reads_what_it_ignored() {
+    if !has_node() {
+        return;
+    }
+    for (delete, node_modules, git) in [
+        ("", false, false),
+        (r#"c.ignores.delete("**/node_modules/**");"#, true, false),
+        (r#"c.ignores.delete(".git/**");"#, false, true),
+        ("c.ignores.clear();", true, true),
+        (
+            r#"c.ignores.delete("**/node_modules/**"); c.ignores.add("**/node_modules/**");"#,
+            false,
+            false,
+        ),
+    ] {
+        let config = format!("module.exports = (c) => {{ {delete} }};\n");
+        let t = site(&[
+            ("eleventy.config.js", &config),
+            (".gitignore", "node_modules\n"),
+            ("a.md", "a\n"),
+            ("sub/node_modules/b.md", "b\n"),
+            ("node_modules/pkg/c.md", "c\n"),
+            (".git/d.md", "d\n"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .arg("build")
+            .env_remove("BRRRTY_NODE")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .output()
+            .expect("run brrrty");
+        assert!(o.status.success(), "{delete}: {}", text(&o));
+        let out = t.path().join("_site");
+        assert!(out.join("a/index.html").exists(), "{delete}");
+        assert_eq!(
+            out.join("sub/node_modules/b/index.html").exists(),
+            node_modules,
+            "{delete}: {}",
+            text(&o)
+        );
+        assert_eq!(
+            out.join(".git/d/index.html").exists(),
+            git,
+            "{delete}: {}",
+            text(&o)
+        );
+        // The root `.gitignore` still covers the root's own folder.
+        assert!(!out.join("node_modules/pkg/c/index.html").exists(), "{delete}");
+    }
+}
