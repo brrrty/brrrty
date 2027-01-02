@@ -104,6 +104,8 @@ pub struct WrittenPage {
     pub url: String,
     /// Where it was written, relative to the folder written to.
     pub output: PathBuf,
+    /// The `outputPath` a collection function set for it, as the function wrote it.
+    pub moved_to: Option<String>,
     /// A hash of the bytes written, to tell whether another copy holds the same bytes
     /// without reading it. Only meaningful within one run of the program.
     pub hash: u64,
@@ -155,9 +157,10 @@ struct Source {
     /// The canonical file; `None` for a virtual template.
     real: Option<PathBuf>,
     body: String,
-    /// The body before any preprocessor changed it, when one did: what 11ty's
-    /// `template.read()` gives (`page.rawInput` is the preprocessed text).
-    unpreprocessed: Option<String>,
+    /// What an item's `template.read()` gives when `rawInput` doesn't: the body before any
+    /// preprocessor changed it, when one did (`page.rawInput` is the preprocessed text), and the
+    /// body of a page with no `rawInput` at all.
+    read_source: Option<String>,
     /// The page's own front matter, as `template.frontMatter.data` gives it.
     raw_front: Arc<IndexMap<String, Value>>,
     /// The keys of the data that come from the page's own front matter and from nowhere else, so
@@ -252,9 +255,11 @@ struct Prepared {
 struct Moved {
     /// Where its permalink put it, which `page.outputPath` still says.
     from: PathBuf,
-    /// The path the function set, on an 11ty whose transforms and HTML pass go by that one rather
-    /// than by `page.outputPath`.
-    handed: Option<String>,
+    /// The path the function set, as it wrote it.
+    to: String,
+    /// Whether the site's 11ty has its transforms and HTML pass go by `to` rather than by
+    /// `page.outputPath`.
+    handed: bool,
 }
 
 impl Prepared {
@@ -314,9 +319,7 @@ impl Prepared {
     /// The path transforms get, as 11ty spells it. Its extension is [`Prepared::page_extension`].
     fn transform_path(&self, page: &Value) -> Value {
         match &self.moved {
-            Some(Moved {
-                handed: Some(path), ..
-            }) => Value::String(path.as_str().into()),
+            Some(moved) if moved.handed => Value::String(moved.to.as_str().into()),
             _ => page.get("outputPath"),
         }
     }
@@ -325,7 +328,7 @@ impl Prepared {
     fn page_extension(&self) -> &str {
         self.moved
             .as_ref()
-            .filter(|m| m.handed.is_none())
+            .filter(|m| !m.handed)
             .map(|m| &m.from)
             .or(self.output_rel.as_ref())
             .and_then(|p| p.extension())
@@ -351,7 +354,7 @@ impl Prepared {
             return Page::new(
                 &self.data,
                 self.page_number,
-                self.source.unpreprocessed.as_deref(),
+                self.source.read_source.as_deref(),
                 &self.source.raw_front,
                 self.source.excludes,
             );
@@ -366,7 +369,7 @@ impl Prepared {
         Page::new(
             &data,
             self.page_number,
-            self.source.unpreprocessed.as_deref(),
+            self.source.read_source.as_deref(),
             &self.source.raw_front,
             self.source.excludes,
         )
@@ -608,6 +611,16 @@ struct Shared<'a> {
     computed_hides: bool,
     /// Whether an `index` page's `fileSlug` drops its folder's date, as the site's 11ty does.
     strips_folder_date_from_slug: bool,
+    /// `EleventyVersion::sets_page_date_first` for the site.
+    sets_page_date_first: bool,
+    /// `EleventyVersion::page_has_template_syntax` for the site.
+    page_has_template_syntax: bool,
+    /// `EleventyVersion::locates_paginated_pages_before_computed_data` for the site.
+    locates_before_computed: bool,
+    /// `EleventyVersion::lists_a_paginated_pages_own_keys_first` for the site.
+    paginated_keys_first: bool,
+    /// `EleventyVersion::page_has_raw_input` for the site.
+    page_has_raw_input: bool,
     /// Whether the site's 11ty renders a computed array in place.
     computed_arrays_in_place: bool,
     langs: &'a Langs<'a>,
@@ -1606,6 +1619,22 @@ fn dot_dir(p: &Path) -> String {
     }
 }
 
+/// A folder as 11ty before 3.0.0-alpha.6 spells the output folder in an `outputPath`: as the
+/// config or `--output` wrote it, through the `normalize-path` package, which only joins
+/// repeated slashes and drops those at the end (`toPath` in 2.0.1 `src/TemplatePermalink.js`).
+/// With a trailing slash; `None` for an empty path.
+fn written_dir(p: &Path) -> Option<String> {
+    let written = p.to_str().filter(|s| !s.is_empty())?;
+    let mut shown = String::with_capacity(written.len() + 1);
+    for c in written.chars().chain(['/']) {
+        let c = if c == '\\' { '/' } else { c };
+        if c != '/' || !shown.ends_with('/') {
+            shown.push(c);
+        }
+    }
+    Some(shown)
+}
+
 fn slash_path(p: &Path) -> String {
     p.components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -1695,7 +1724,13 @@ fn globals(opts: &BuildOptions, root: &Path, input_rel: &Path) -> (Data, String)
     let mut g = Data::new();
     g.insert("eleventy".to_string(), Value::from_json(&eleventy));
     g.insert("pkg".to_string(), Value::from_json(&pkg));
-    (g, output_shown)
+    // `directories` is 3.x's, and always has the `./`.
+    let output_paths_under = if eleventy_version.output_paths_start_with_dot() {
+        output_shown
+    } else {
+        written_dir(&opts.output).unwrap_or(output_shown)
+    };
+    (g, output_paths_under)
 }
 
 /// What 11ty hands an exported data function: the config's global data, then
@@ -1984,7 +2019,8 @@ impl PageDate {
 
 /// The `page` keys 11ty's `Template.addPage` fills in (3.1.8 `src/Template.js:443-450`), after any
 /// `page` keys of the page's own. `date` is set only once the page has one: the `addDateParsing`
-/// callbacks see `page` without it. The one place these keys are built, so no caller drops one.
+/// callbacks see `page` without it. Before 3.0.0-alpha.15 `date` comes first (`addPageDate`,
+/// 2.0.1 `src/Template.js:413`). The one place these keys are built, so no caller drops one.
 fn add_page_keys(
     shared: &Shared<'_>,
     data: &Data,
@@ -1998,6 +2034,10 @@ fn add_page_keys(
         _ => IndexMap::new(),
     };
     let string = |s: String| Value::String(s.into());
+    let date_first = shared.sets_page_date_first;
+    if let Some(date) = date.filter(|_| date_first) {
+        page.insert("date".into(), date.value());
+    }
     page.insert("inputPath".into(), string(input_name.to_string()));
     let custom = shared.custom_extensions;
     let slug = file_slug_of(rel, custom, shared.strips_folder_date_from_slug);
@@ -2008,8 +2048,10 @@ fn add_page_keys(
     );
     let output_ext = page_output_ext(shared, rel);
     page.insert("outputFileExtension".into(), string(output_ext.into()));
-    page.insert("templateSyntax".into(), string(syntax.to_string()));
-    if let Some(date) = date {
+    if shared.page_has_template_syntax {
+        page.insert("templateSyntax".into(), string(syntax.to_string()));
+    }
+    if let Some(date) = date.filter(|_| !date_first) {
         page.insert("date".into(), date.value());
     }
     page
@@ -2585,17 +2627,18 @@ fn load_page_inner(
 
     // `page`, in the order 11ty fills it in, after any `page` keys of the
     // page's own.
-    let string = |s: String| Value::String(s.into());
     let mut page = add_page_keys(shared, &data, &input_name, rel, &syntax, Some(date));
     // A JavaScript template's `rawInput` is 11ty's instance object: a
     // marker, which traps a read.
-    page.insert(
-        "rawInput".into(),
-        match js {
-            Some(_) if !js_replaced => Value::Undefined,
-            _ => string(body.to_string()),
-        },
-    );
+    if shared.page_has_raw_input {
+        page.insert(
+            "rawInput".into(),
+            match js {
+                Some(_) if !js_replaced => Value::Undefined,
+                _ => Value::String(body.into()),
+            },
+        );
+    }
     // 11ty renders a computed string with the page's own engine: the extension's `compile`.
     let extension = js
         .is_some()
@@ -2687,7 +2730,11 @@ fn load_page_inner(
         shown: shown.clone(),
         real: virt.is_none().then(|| full.clone()),
         body: js_text.unwrap_or(body).to_string(),
-        unpreprocessed: unpreprocessed.map(str::to_string),
+        read_source: unpreprocessed
+            // With no `rawInput` to read it from (before 11ty 3.0.0-alpha.5), the item's
+            // `template.read()` takes the body from here.
+            .or_else(|| (!shared.page_has_raw_input && js.is_none()).then_some(body))
+            .map(str::to_string),
         raw_front,
         own_keys,
         front_alone,
@@ -2978,6 +3025,22 @@ fn with_location(mut data: Data, found: &Located) -> Data {
     data
 }
 
+/// `data` with the keys of its `page` that the template's own `template` (also a `page`) lacks
+/// first: how 11ty's `ProxyWrap` listed a paginated page's before 3.1.1, those set for that page
+/// (`url`, `outputPath` and computed ones), then the template's.
+fn own_page_keys_first(mut data: Data, template: Option<&Value>) -> Data {
+    if let (Some(Value::Object(page)), Some(Value::Object(template))) =
+        (data.get_mut("page"), template)
+    {
+        let (shared, mut keys): (IndexMap<_, _>, IndexMap<_, _>) = (page.iter())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .partition(|(k, _)| template.contains_key(k));
+        keys.extend(shared);
+        *page = Arc::new(keys);
+    }
+    data
+}
+
 impl Place<'_, '_> {
     /// The layouts a computed `layout` chose, as 11ty renders the page with
     /// the `layout` of its final data. `None` when nothing computes it.
@@ -3181,7 +3244,19 @@ impl Place<'_, '_> {
                 }
                 // 11ty sets `page.url` and `page.outputPath` from the first
                 // location; computed data runs them again in its order.
-                let data = with_location(data, &found);
+                let keys_first = |data: Data| {
+                    if self.shared.paginated_keys_first {
+                        own_page_keys_first(data, values.get("page"))
+                    } else {
+                        data
+                    }
+                };
+                // (before 2.0.0-canary.9 only where there is none).
+                let data = if self.plan.is_some() && !self.shared.locates_before_computed {
+                    data
+                } else {
+                    keys_first(with_location(data, &found))
+                };
                 let mut undefined = BTreeSet::new();
                 let Applied {
                     data,
@@ -3206,6 +3281,7 @@ impl Place<'_, '_> {
                             .map_err(on_page(n))?
                     }
                 };
+                let data = keys_first(data);
                 let output_rel = match permalink {
                     Permalink::Write { output_rel, .. } => Some(output_rel),
                     Permalink::Skip => None,
@@ -6208,6 +6284,13 @@ fn build_once(
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
             .strips_folder_date_from_slug(),
+        sets_page_date_first: brrrty_js::eleventy_version(&root).sets_page_date_first(),
+        page_has_template_syntax: brrrty_js::eleventy_version(&root).page_has_template_syntax(),
+        locates_before_computed: brrrty_js::eleventy_version(&root)
+            .locates_paginated_pages_before_computed_data(),
+        paginated_keys_first: brrrty_js::eleventy_version(&root)
+            .lists_a_paginated_pages_own_keys_first(),
+        page_has_raw_input: brrrty_js::eleventy_version(&root).page_has_raw_input(),
         computed_arrays_in_place: brrrty_js::eleventy_version(&root)
             .renders_computed_arrays_in_place(),
         excludes: ExcludeRule::of(&brrrty_js::eleventy_version(&root)),
@@ -6654,7 +6737,8 @@ fn build_once(
                             Ok(to) => {
                                 p.moved = p.output_rel.replace(to).map(|from| Moved {
                                     from,
-                                    handed: hands_moved.then(|| path.clone()),
+                                    to: path.clone(),
+                                    handed: hands_moved,
                                 });
                             }
                             Err(problem) => misplaced.push(problem),
@@ -8919,6 +9003,7 @@ fn build_once(
                     source: p.source.shown.clone(),
                     url,
                     output: p.output_rel.clone().unwrap_or_default(),
+                    moved_to: p.moved.as_ref().map(|m| m.to.clone()),
                     hash,
                     random: randomness[i].is_some(),
                     random_path: randomness[i].as_ref().is_some_and(|r| r.path),
@@ -9204,7 +9289,7 @@ fn content_map_of<'p>(
 /// which the worker reads its `content` from before any handler runs (`pagesWritten`): sending
 /// the text of every page takes far longer. `outputPath` is under the output folder as named
 /// (`output_shown`, like `page.outputPath`), not as `out` resolves it: a symlink may be on the
-/// way there.
+/// way there. A page a collection function moved has the path as the function set it.
 fn event_results(
     pages: &[WrittenPage],
     out: &Path,
@@ -9228,13 +9313,13 @@ fn event_results(
                 "inputPath".to_string(),
                 Value::String(dotted(&page.source).as_str().into()),
             );
+            let output_path = match &page.moved_to {
+                Some(set) => set.clone(),
+                None => format!("{output_shown}{}", slash_path(&page.output)),
+            };
             o.insert(
                 "outputPath".to_string(),
-                Value::String(
-                    format!("{output_shown}{}", slash_path(&page.output))
-                        .as_str()
-                        .into(),
-                ),
+                Value::String(output_path.as_str().into()),
             );
             o.insert("url".to_string(), Value::String(page.url.as_str().into()));
             let file = out.join(&page.output);
@@ -10584,6 +10669,7 @@ mod tests {
             source: PathBuf::from("src/a.md"),
             url: "/a.html".to_string(),
             output: PathBuf::from("a.html"),
+            moved_to: None,
             hash: 0,
             random: false,
             random_path: false,

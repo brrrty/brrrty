@@ -1,0 +1,10 @@
+# `page` on 11ty 2: `date` first, no `rawInput`, and an `outputPath` with no
+# leading `./`, as a template, a collection item and a transform read it.
+# Built by 11ty 2.0.1.
+eleventy = "2.0.1"
+node = true
+input = "src"
+output = "_site"
+source_date_epoch = 1767268800
+tz = "America/Chicago"
+lang = "en_US.UTF-8"
