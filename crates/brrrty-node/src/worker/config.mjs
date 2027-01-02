@@ -273,7 +273,11 @@ async function replacedMethodEvenUnseen(name, method) {
   const file = eleventyFile(name);
   if (!file) return;
   if (!siteEleventy().esm) return replacedMethod(name, method);
-  if (!eleventyFileSeen(file) && (loadHooks || (!eleventyLikely() && scriptsLoaded() && !loadedModules.has(file)))) return;
+  if (!eleventyFileSeen(file)) {
+    if (loadHooks) return;
+    // Listing the scripts takes 50 ms, so it isn't done where the `require` cache rules them out.
+    if (!eleventyLikely() && (classNeedsRequired(name, file) || (scriptsLoaded() && !loadedModules.has(file)))) return;
+  }
   try {
     return replacedOn((await import(pathToFileURL(file).href)).default, file, method);
   } catch {}
@@ -302,6 +306,38 @@ function replacedOn(Class, file, method) {
 // something else did load it, 11ty is loaded for nothing: that takes time and changes no answer.
 function eleventyLikely() {
   return Object.keys(requireHere.cache).some((file) => /[\\/]node_modules[\\/]@11ty[\\/]recursive-copy[\\/]/.test(file));
+}
+
+// Whether 11ty's `Eleventy` class can't be there unless `eleventyLikely()`: its file imports,
+// directly or through others, a file that imports the CommonJS `@11ty/recursive-copy`, and an ES
+// module's imports run before it does. Read from the installed 11ty, since which files lie between
+// differs by version. Only for this class: other files of 11ty can be imported without the package.
+function classNeedsRequired(name, file) {
+  if (name !== "Eleventy") return false;
+  const queue = [file];
+  const seen = new Set(queue);
+  try {
+    // A queue that grows while it is walked: nearest imports first.
+    for (const from of queue) {
+      for (const [, to] of readFileRaw(from, "utf8").matchAll(/^import\s[^;'"]*?from\s*["']([^"']+)["']/gm)) {
+        if (to === "@11ty/recursive-copy") return isCommonJsPackage(createRequire(from).resolve(to));
+        const next = to.startsWith(".") && path.resolve(path.dirname(from), to);
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// Whether the entry file of a package, as `require` resolves it, is CommonJS, so that importing it
+// puts it in the `require` cache.
+function isCommonJsPackage(entry) {
+  if (entry.endsWith(".mjs")) return false;
+  if (entry.endsWith(".cjs")) return true;
+  return JSON.parse(readFileRaw(path.join(path.dirname(entry), "package.json"), "utf8")).type !== "module";
 }
 
 // Whether the site's code has loaded a file of the installed `@11ty/eleventy`. Without load hooks

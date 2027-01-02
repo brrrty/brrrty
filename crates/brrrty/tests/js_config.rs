@@ -17645,6 +17645,72 @@ fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
     );
 }
 
+/// 11ty's `Eleventy` class can't be there without the CommonJS packages it imports. With none of
+/// them in the `require` cache, nothing replaced `write`, and no script list is needed to say so.
+#[test]
+fn a_node_without_load_hooks_lists_no_scripts_to_rule_out_a_replaced_write() {
+    if !has_node() {
+        return;
+    }
+    let build = |config: &str| {
+        let t = site(&[
+            (
+                "no-hooks.cjs",
+                "delete require('node:module').registerHooks;\n",
+            ),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "node_modules/@11ty/recursive-copy/package.json",
+                r#"{"name":"@11ty/recursive-copy","version":"4.0.0"}"#,
+            ),
+            (
+                "node_modules/@11ty/recursive-copy/index.js",
+                "module.exports = 1;\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.1","type":"module","exports":"./src/Eleventy.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "import fs from \"node:fs\";\nimport {\n\tcopy,\n} from \"./TemplateWriter.js\";\nfs.writeFileSync(\"loaded.txt\", \"\");\nexport default class Eleventy {\n\tasync write() {\n\t\treturn copy;\n\t}\n}\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/TemplateWriter.js",
+                "import copy from \"@11ty/recursive-copy\";\nexport { copy };\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/index.njk", "hello {{ 'x' | twice }}"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .env_remove("BRRRTY_NODE")
+            .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        (t.path().join("loaded.txt").exists(), text(&o), t)
+    };
+    let (loaded, said, t) = build(
+        "export default (c) => {\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    let page = fs::read_to_string(t.path().join("_site/index.html"));
+    assert_eq!(page.unwrap_or_default(), "hello xx", "{said}");
+    assert!(!loaded, "11ty was loaded: {said}");
+    assert!(!said.contains("the inspector listed"), "{said}");
+
+    let (loaded, said, _t) = build(
+        "export default async (c) => {\n  const { default: Eleventy } = await import(\"@11ty/eleventy\");\n  Eleventy.prototype.write = async function () {\n    return 2;\n  };\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    assert!(loaded, "{said}");
+    assert!(
+        said.contains("a plugin that wraps Eleventy's `write` from an ES module"),
+        "{said}"
+    );
+}
+
 /// Listing what is loaded takes long once all of 11ty is. Where a package only 11ty uses is in the
 /// `require` cache, the config's functions run without it.
 #[test]
@@ -20978,4 +21044,275 @@ fn virtual_templates_of_an_extension_render_in_the_order_they_were_added() {
     let page = |p: &str| fs::read_to_string(t.path().join("_site").join(p)).unwrap();
     assert_eq!(page("m/index.html"), "m 1");
     assert_eq!(page("c/index.html"), "c 2");
+}
+
+/// A site with only `brrrty.config.rhai`, and the files that say what is installed.
+fn build_rhai_highlight(options: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, Output) {
+    let config = format!(
+        "config.add_plugin(\"syntaxhighlight\", #{{ {options} }});\n#{{ dir: #{{ input: \"src\" }} }}\n"
+    );
+    let mut all = vec![("brrrty.config.rhai", config.as_str())];
+    all.extend_from_slice(files);
+    let t = site(&all);
+    let o = run(t.path(), "build", &[]);
+    (t, o)
+}
+
+const HL_MANIFEST: &str = "node_modules/@11ty/eleventy-plugin-syntaxhighlight/package.json";
+
+/// Plugin 4.2.0 never reads `errorOnInvalidLanguage`: it always throws.
+#[test]
+fn a_ported_highlighter_ignores_error_on_invalid_language_as_4_2_does() {
+    let (_t, o) = build_rhai_highlight(
+        "error_on_invalid_language: false",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            ("src/md.md", "```nolang-xyz\nx\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(
+        text(&o).contains("\"nolang-xyz\" is not a valid Prism.js language"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Plugin 4.2.0 never reads `languages`, so YAML isn't loaded for a Markdown fence.
+#[test]
+fn a_ported_highlighter_ignores_languages_as_4_2_does() {
+    let (t, o) = build_rhai_highlight(
+        "languages: [\"yaml\"]",
+        &[
+            (HL_MANIFEST, r#"{ "version": "4.2.0" }"#),
+            (
+                "src/md.md",
+                "```markdown\n---\ntitle: a\nn: 1\n---\n\n# Hi\n```\n",
+            ),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(
+        html.contains(
+            "<span class=\"token front-matter yaml language-yaml\">title: a<br>n: 1</span>"
+        ),
+        "{html}"
+    );
+}
+
+/// Plugin 2.0.3 reads only `templateFormats`.
+#[test]
+fn a_ported_highlighter_ignores_what_2_0_doesnt_read() {
+    let (t, o) = build_rhai_highlight(
+        "line_separator: \"|\", pre_attributes: object(#{ tabindex: 0 })",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            ("src/md.md", "```js\na\nb\n```\n"),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+    assert!(html.contains("<br>"), "{html}");
+    assert!(!html.contains('|') && !html.contains("tabindex"), "{html}");
+}
+
+/// Brrrty's grammars aren't those of Prism 1.27.
+#[test]
+fn a_ported_highlighter_refuses_a_prism_it_doesnt_have() {
+    let lock = r#"{ "packages": {
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": { "version": "3.2.2" },
+  "node_modules/prismjs": { "version": "1.27.0" } } }"#;
+    let (_t, o) = build_rhai_highlight(
+        "",
+        &[
+            ("package-lock.json", lock),
+            ("src/md.md", "```js\na\n```\n"),
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("Prism 1.27.0"), "{}", text(&o));
+}
+
+/// With only package.json, a range installs the newest release it takes.
+#[test]
+fn a_ported_highlighter_reads_a_range_as_npm_does() {
+    for range in [">=3 <5", "<5", "^3 || ^4", "4", "~4", "4.2", "3 - 4"] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (t, o) = build_rhai_highlight(
+            "",
+            &[
+                ("package.json", package.as_str()),
+                ("src/md.md", "```js\na\nb\n```\n"),
+            ],
+        );
+        assert!(o.status.success(), "{range}: {}", text(&o));
+        let html = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap();
+        // 5.x would join the lines with a newline.
+        assert!(html.contains("<br>"), "{range}: {html}");
+    }
+}
+
+const HL_NESTED_PRISM: &str =
+    "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs/package.json";
+
+/// Builds a page with a ported config: whether it worked, and what Brrrty said.
+fn builds_ported_highlight(files: &[(&str, &str)]) -> (bool, String) {
+    let mut all = vec![("src/md.md", "```js\na\n```\n")];
+    all.extend_from_slice(files);
+    let (_t, o) = build_rhai_highlight("", &all);
+    (o.status.success(), text(&o))
+}
+
+/// The Prism that counts is the one the plugin loads: a copy nested under it comes before the
+/// site's own, in every file that says what is installed.
+#[test]
+fn a_ported_highlighter_checks_the_prism_nested_under_the_plugin() {
+    let lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "packages": {{
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2" }},
+  "node_modules/@11ty/eleventy-plugin-syntaxhighlight/node_modules/prismjs": {{ "version": "{nested}" }},
+  "node_modules/prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    // Before npm 7.
+    let old_lock = |top: &str, nested: &str| {
+        format!(
+            r#"{{ "dependencies": {{
+  "@11ty/eleventy-plugin-syntaxhighlight": {{ "version": "3.2.2", "requires": {{ "prismjs": "^1.26.0" }},
+    "dependencies": {{ "prismjs": {{ "version": "{nested}" }} }} }},
+  "prismjs": {{ "version": "{top}" }} }} }}"#
+        )
+    };
+    for (top, nested, builds) in [("1.25.0", "1.30.0", true), ("1.30.0", "1.27.0", false)] {
+        let (new, old) = (lock(top, nested), old_lock(top, nested));
+        let package = |v: &str| format!(r#"{{ "name": "prismjs", "version": "{v}" }}"#);
+        let (top, nested) = (package(top), package(nested));
+        for (from, files) in [
+            ("lockfile", vec![("package-lock.json", new.as_str())]),
+            ("old lockfile", vec![("package-lock.json", old.as_str())]),
+            (
+                "node_modules",
+                vec![
+                    (HL_MANIFEST, r#"{ "version": "3.2.2" }"#),
+                    (PRISM_PACKAGE, top.as_str()),
+                    (HL_NESTED_PRISM, nested.as_str()),
+                ],
+            ),
+        ] {
+            let (built, said) = builds_ported_highlight(&files);
+            assert_eq!(built, builds, "{from}: {said}");
+            assert!(built || said.contains("Prism 1.27.0"), "{from}: {said}");
+        }
+    }
+}
+
+/// With only package.json, the plugin shares the site's Prism when its own range takes it.
+/// Otherwise npm nests the newest one under the plugin.
+#[test]
+fn a_ported_highlighter_shares_the_prism_in_package_json_only_when_it_can() {
+    for (plugin, prism, refused) in [
+        ("3.2.2", "1.25.0", None),
+        ("^3.2.2", "~1.25.0", None),
+        ("3.2.2", "^1.25.0", None),
+        ("3.2.2", "1.27.0", Some("Prism 1.27.0")),
+        ("3.2.2", "~1.27.0", Some("Prism 1.27.0")),
+        ("2.0.3", "1.14.0", None),
+        ("2.0.3", "1.25.0", Some("Prism 1.25.0")),
+    ] {
+        let package = format!(
+            r#"{{ "dependencies": {{ "prismjs": "{prism}", "@11ty/eleventy-plugin-syntaxhighlight": "{plugin}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, refused.is_none(), "{plugin}, {prism}: {said}");
+        assert!(said.contains(refused.unwrap_or("")), "{plugin}: {said}");
+    }
+}
+
+/// Neither plugin 2.0.3 nor 3.2.2 runs with a Prism Brrrty has no grammars of.
+#[test]
+fn a_ported_highlighter_refuses_prism_1_25_in_node_modules() {
+    for plugin in ["2.0.3", "3.2.2"] {
+        let manifest = format!(r#"{{ "version": "{plugin}" }}"#);
+        let (built, said) = builds_ported_highlight(&[
+            (HL_MANIFEST, &manifest),
+            (PRISM_PACKAGE, r#"{ "version": "1.25.0" }"#),
+        ]);
+        assert!(!built && said.contains("Prism 1.25.0"), "{plugin}: {said}");
+    }
+}
+
+/// Prism 1.23.0 nested under the plugin: the page is real 11ty 0.8.3's.
+#[test]
+fn a_ported_highlighter_highlights_with_a_nested_prism_1_23() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let (t, o) = build_rhai_highlight(
+        "",
+        &[
+            (HL_MANIFEST, r#"{ "version": "2.0.3" }"#),
+            (HL_NESTED_PRISM, PRISM_1_23),
+            ("src/md.md", &md),
+        ],
+    );
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// pnpm links the plugin into `node_modules` and puts its Prism beside the plugin's real folder.
+#[cfg(unix)]
+#[test]
+fn a_ported_highlighter_finds_the_prism_pnpm_installs() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/syntaxhighlight-2-prism-123");
+    let read = |file: &str| fs::read_to_string(data.join(file)).unwrap();
+    let md = read("md.md");
+    let store = "node_modules/.pnpm/plugin@2.0.3/node_modules";
+    let (plugin, prism) = (
+        format!("{store}/@11ty/eleventy-plugin-syntaxhighlight/package.json"),
+        format!("{store}/prismjs/package.json"),
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.add_plugin(\"syntaxhighlight\");\n#{ dir: #{ input: \"src\" } }\n",
+        ),
+        (&plugin, r#"{ "version": "2.0.3" }"#),
+        (&prism, PRISM_1_23),
+        ("src/md.md", &md),
+    ]);
+    fs::create_dir_all(t.path().join("node_modules/@11ty")).unwrap();
+    std::os::unix::fs::symlink(
+        t.path().join(&plugin).parent().unwrap(),
+        t.path()
+            .join("node_modules/@11ty/eleventy-plugin-syntaxhighlight"),
+    )
+    .unwrap();
+    let o = run(t.path(), "build", &[]);
+    let got = fs::read_to_string(t.path().join("_site/md/index.html")).unwrap_or_else(|_| text(&o));
+    assert_eq!(got, read("md.html"));
+}
+
+/// A 5.x newer than Brrrty knows is taken to be like the newest it has, locked or as a range.
+#[test]
+fn a_ported_highlighter_takes_a_newer_5_x_as_a_range_too() {
+    for (range, builds) in [
+        ("5.1.0", true),
+        ("^5.1.0", true),
+        ("~5.3", true),
+        (">=5.1 <6", true),
+        ("^4.9 || ^5.1", true),
+        ("^6", false),
+        ("^4.9", false),
+        ("next", false),
+    ] {
+        let package = format!(
+            r#"{{ "devDependencies": {{ "@11ty/eleventy-plugin-syntaxhighlight": "{range}" }} }}"#
+        );
+        let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
+        assert_eq!(built, builds, "{range}: {said}");
+    }
 }

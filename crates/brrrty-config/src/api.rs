@@ -787,17 +787,9 @@ fn add_plugin(
                 ));
             }
             // Old versions of the plugin depend on the other two.
-            let [version, prism, eleventy] = crate::rss_version::installed_packages(
-                &state.root,
-                [crate::highlight::PACKAGE, "prismjs", "@11ty/eleventy"],
-            );
-            let plugin = crate::highlight::syntax_highlight(
-                options.as_ref(),
-                version.as_deref(),
-                prism.as_deref(),
-                eleventy.as_deref(),
-            )
-            .map_err(|why| invalid(why, pos))?;
+            let installed = crate::rss_version::installed_highlighter(&state.root);
+            let plugin = crate::highlight::syntax_highlight(options.as_ref(), &installed)
+                .map_err(|why| invalid(why, pos))?;
             state.syntax_highlight = Some(plugin);
             Ok(())
         }
