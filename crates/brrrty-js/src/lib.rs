@@ -339,6 +339,13 @@ impl EleventyVersion {
         self.major() >= 4 && alpha.is_none_or(|n| n >= 5)
     }
 
+    /// Whether 11ty gives LiquidJS `globals` of `page`, `eleventy` and `collections` (and, from
+    /// 4.0.0-alpha.10, `buildawesome`): from 4.0.0-alpha.5, as `jsTruthy` (read in the
+    /// published `src/Engines/Liquid.js`).
+    pub fn liquid_gives_globals(&self) -> bool {
+        self.liquid_uses_js_truthiness()
+    }
+
     /// Whether 11ty waits for an asynchronous filter or shortcode wherever a Nunjucks template
     /// calls it, macros, `{% set %}` blocks and files an `if` loads included: from
     /// 4.0.0-alpha.9 (output probed on 3.1.8 and 4.0.0-alpha.5 to .13).

@@ -690,7 +690,8 @@ struct Unproven {
 
 /// What calls that aren't proven cost over ones that are. Where the order check is off, those are
 /// answered at once, with nothing looked at before or after them, whatever their arguments. Where it
-/// is on, a call that was made before isn't made at all, nor run again by the check.
+/// is on, a call that was made before isn't made at all, nor run again by the check. One that wasn't is
+/// made all the same, but what a proven function gives it is kept for the next build.
 #[derive(Clone, Copy, Default)]
 struct Trips {
     /// On all calls so far.
@@ -2067,9 +2068,13 @@ impl Caller for JsCalls {
         brrrty_js::functions::set_remembers_date(
             remembers && purity == Purity::ProvenDates && dates > 0,
         );
-        brrrty_js::functions::set_proven(
-            pure && matches!(purity, Purity::Proven | Purity::ProvenDates) && dates == 0,
-        );
+        // (The order check makes a call with a `Date` again, so it has to see it made.)
+        let at_once = match purity {
+            Purity::ProvenDates => dates == 0 || !self.checks_order(),
+            Purity::Proven => dates == 0,
+            _ => false,
+        };
+        brrrty_js::functions::set_proven(pure && at_once);
         // Pages that ask for the same at once: one makes the call, and the others have its answer. (Not
         // for a function the site only says is pure: it may ask for a render, which makes calls too.)
         let shares =
@@ -2094,16 +2099,17 @@ impl Caller for JsCalls {
         let after_it = self.waiting.fetch_sub(1, relaxed);
         if let Some(again) = unproven {
             let at_once = after_it.max(before_it + 1);
-            let checks_order = self.checks_order();
+            let (checks_order, repeats_only) = (self.checks_order(), self.counts_repeats_only());
             let mut pure = lock(&self.pure);
             let pure = &mut *pure;
             let of_it = pure.unproven.entry(f).or_default();
             let trip = of_it.took(sent.elapsed(), at_once);
             // One in a chain isn't answered at once, proven or not.
-            if !linked && (again || !checks_order) {
+            if !linked && (again || !repeats_only) {
                 let stage = *lock(&self.stage);
-                of_it.trips.note(trip, checks_order, stage);
-                pure.trips.note(trip, checks_order, stage);
+                let replayed = checks_order && again;
+                of_it.trips.note(trip, replayed, stage);
+                pure.trips.note(trip, replayed, stage);
             }
         }
         let r = results
@@ -2467,6 +2473,12 @@ impl JsCalls {
         *self.checks_order.get_or_init(ask)
     }
 
+    /// Whether a proof saves only the calls that were made before: the order check is on, and nothing is
+    /// kept for the next build.
+    fn counts_repeats_only(&self) -> bool {
+        self.checks_order() && self.kept().is_none()
+    }
+
     /// For a call of a function that is [`Purity::Unproven`]: its purity, asked for with the proof
     /// if that pays by now or the call is of a page `tried` in several orders. When this call counts
     /// towards that, also whether it was made before.
@@ -2480,7 +2492,7 @@ impl JsCalls {
         let Some(call) = call else {
             return (Purity::Unproven, None);
         };
-        let checks_order = self.checks_order();
+        let counts_repeats_only = self.counts_repeats_only();
         {
             let mut pure = lock(&self.pure);
             let pure = &mut *pure;
@@ -2492,8 +2504,9 @@ impl JsCalls {
                 let stage = *lock(&self.stage);
                 of_it.trips.pay(later, stage) && pure.trips.pay(takes, stage)
             };
-            // (With the check on, only calls made before count, and this may be another.)
-            if !tried && !saves_calls && (checks_order && !again || linked || !saves_trips()) {
+            // (Where only calls made before count, this may be another.)
+            if !tried && !saves_calls && (counts_repeats_only && !again || linked || !saves_trips())
+            {
                 return (Purity::Unproven, Some(again));
             }
             pure.looked_at_one = true;

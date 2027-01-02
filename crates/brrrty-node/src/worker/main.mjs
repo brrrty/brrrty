@@ -13608,11 +13608,19 @@ function provenCall(req) {
   // `callFunction` says this of one whose text has the word `this`, if only in a comment. The order
   // check may make the call there.
   if (mayReadPageDate(fn)) return false;
+  // No order check makes the call again.
+  const once = req.madeOnce === true;
   const args = [];
   let shared = false;
   for (const a of req.args) {
     if (a === null || typeof a !== "object") {
       args.push(a);
+      continue;
+    }
+    // Made for this call, and a function proven for dates neither changes nor keeps it.
+    if (once && !sentMayBeOld && typeof a.$d === "number" && takesDates(fn)) {
+      args.push(new Date(a.$d));
+      shared = true;
       continue;
     }
     // One sent with the call itself is read in place, and couldn't be read again.
@@ -13629,12 +13637,17 @@ function provenCall(req) {
   }
   const timed = mayReadClock.has(fn);
   // (The reads of a load are noted elsewhere.)
-  if (timed && (clockPhase !== "calls" || req.feed !== undefined || req.now !== undefined || clockReads.get(fn) > MOST_CLOCK_READS)) return false;
+  if (timed && (clockPhase !== "calls" || req.feed !== undefined || req.now !== undefined)) return false;
+  // One that mostly reads it. The order check has to see every read, which takes the ordinary way.
+  const tellsTime = timed && clockReads.get(fn) > MOST_CLOCK_READS;
+  if (tellsTime && !once) return false;
+  if (req.remembersDate === true) timeZoneCounts = true;
   noteCallWith(req.handle, fn, args, !shared);
   let text;
+  let clock = null;
   if (timed) baseState.callClock = [];
   try {
-    const given = timed ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
+    const given = timed && !tellsTime ? withWholeDates(() => fn.apply(undefined, args)) : fn.apply(undefined, args);
     const keep = (req.safeString ?? "keep") === "keep";
     // (As `runOnce` has it cross.)
     const safe = req.safeString === "refuse" ? undefined : safeStringText(given);
@@ -13650,16 +13663,21 @@ function provenCall(req) {
     return false;
   } finally {
     if (timed) {
-      const reads = baseState.callClock.length;
+      const reads = baseState.callClock;
       baseState.callClock = [];
-      clockReads.set(fn, Math.max(0, (clockReads.get(fn) ?? 0) + (reads > 0 ? 1 : -1)));
-      // It gives the time now. The order check makes such a call again with every time it read, and
-      // `withWholeDates` left some out: made the ordinary way, it reads them all.
-      if (reads > 0) return false;
+      const more = (clockReads.get(fn) ?? 0) + (reads.length > 0 ? 1 : -1);
+      clockReads.set(fn, Math.min(Math.max(0, more), MOST_CLOCK_READS + 1));
+      if (reads.length > 0) {
+        // It gives the time now. The order check makes such a call again with every time it read, and
+        // `withWholeDates` left some out: made the ordinary way, it reads them all.
+        if (!tellsTime) return false;
+        // Brrrty doesn't remember the answer of a call that says it read the clock.
+        clock = reads;
+      }
     }
   }
   provenCalls++;
-  frame(shared ? "r" : "s", req.id, { okText: text }, null);
+  frame(shared || clock !== null ? "r" : "s", req.id, { okText: text }, clock);
   checkTimeZone(() => describeFn(fn));
   return true;
 }

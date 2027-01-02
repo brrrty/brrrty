@@ -58,7 +58,7 @@ pub struct Group {
     /// reveals pages no one can count yet. Such groups come first.
     pub hides_pages: bool,
     /// A function reads a file that isn't there, and a handler that doctor didn't run may
-    /// make it before a build: not counted as a blocker.
+    /// make it before a build: not counted as a blocker. Or it only waits on such causes.
     pub may_build: bool,
     /// The templates of those pages, relative to the project root.
     pub templates: Vec<PathBuf>,
@@ -113,7 +113,7 @@ impl Diagnosis {
     /// Whether nothing is known to stand in any page's way: every page builds or may build.
     pub fn passes(&self) -> bool {
         self.builds()
-            || (self.may_build > 0
+            || (self.groups.iter().any(|g| g.may_build)
                 && self.blockers() == 0
                 && self.building + self.may_build == self.pages)
     }
@@ -370,6 +370,8 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
     let unrun = survey.unrun_handlers.as_deref();
     let may = |c: &Cause| unrun.is_some() && reads_a_missing_file(c);
     let mut may_build = 0;
+    // Pages that also wait on "the blockers above", which may build if none is left.
+    let mut waiting = 0;
     for (shown, t) in survey.refused() {
         refused_pages += t.refused;
         let known = t.pages_known();
@@ -404,9 +406,13 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
                 .flat_map(|p| causes(p, &js_files))
                 .collect()
         };
-        let mut causes_of_it = own.iter().map(|(c, _)| c).chain(&also).peekable();
-        if causes_of_it.peek().is_some() && causes_of_it.all(may) {
-            may_build += t.refused;
+        let causes_of_it = || own.iter().map(|(c, _)| c).chain(&also);
+        if causes_of_it().next().is_some() {
+            if causes_of_it().all(may) {
+                may_build += t.refused;
+            } else if causes_of_it().all(|c| *c == Cause::Follows || may(c)) {
+                waiting += t.refused;
+            }
         }
         for (c, p) in own {
             let hides = stoppers.contains(&c);
@@ -469,8 +475,8 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
         .map(|(cause, b)| {
             let first = b.first.expect("filtered");
             let (title, mut help) = title_and_help(&cause, &first);
-            // One that stops a whole build, or a pagination, has no count of pages to move.
-            let may_build = may(&cause) && !b.templates.is_empty() && !b.hides;
+            // One that stops a pagination has no count of pages to move.
+            let may_build = may(&cause) && !b.hides;
             if may_build && let Some(events) = unrun {
                 let handlers = if events.contains(" and ") {
                     "handlers"
@@ -497,6 +503,18 @@ pub fn diagnose(report: BuildReport) -> Diagnosis {
             }
         })
         .collect();
+    // With every cause one a build may not meet, so is what only waits on them.
+    if groups.iter().any(|g| g.may_build) && !groups.iter().any(Group::is_blocker) {
+        may_build += waiting;
+        for g in groups.iter_mut().filter(|g| g.cause == Cause::Follows) {
+            g.may_build = true;
+            g.title = "Waiting on what's above".to_string();
+            g.help = Some(
+                "These pages need pages or data that may build, as above; they build if those do."
+                    .to_string(),
+            );
+        }
+    }
     // Blockers first, the unported config before every other: until it is ported, the
     // rest may be its knock-ons. Then the ones hiding pages no one can count yet.
     let unported = |g: &Group| {

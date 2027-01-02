@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.221 - 2027-01-02
+
+- Changes output: a `templateEngineOverride` that names a format added with `addExtension` now works, where it was refused as an unknown template language. Uses that Brrrty can't render as 11ty does, such as the override set only in a data file, are refused by name (#1163, #1821).
+- Changes output: `renderFile`, `renderContent` and Liquid's `renderTemplate` now work in `permalink` and `eleventyComputed` texts, where those pages were refused (#1608, #1835).
+- Changes output: a virtual page with `---js` front matter now builds, as does plain front matter there under your own YAML parser, where both were refused (#1348, #1834).
+- Changes output: with 11ty 4, a `{% render %}` partial now reads `page`, `eleventy`, `buildawesome` and `collections`, where they were empty with no error. Where Brrrty lacks one of them, the page is now reported (#1452, #1831).
+- Changes output: in the JavaScript config, `eleventyConfig.ignores` and `watchIgnores` now start with 11ty's default entries. Templates under `.git/` are no longer built, and deleting the `node_modules` entry now reads templates there, as in 11ty (#1215, #1825).
+- Changes output: a code block inside a `markdown` fence, highlighted by your own markdown-it, now gets its language class as often as in 11ty. Where Brrrty can't tell how often that is, the page is refused, including some that were right before (#1720, #1767).
+- Changes output: where an added data format's `parser` waits (a timer, a file, the network), output that shows the order 11ty adds those pages in is now refused, where it was in the wrong order with no error (#1739, #1816).
+- A function of yours that throws on a page with `permalink: false` now fails the build, as in 11ty, even when no page reads that page's content (#1206, #1824).
+- The build now warns `syntax-highlight-empty` where syntaxhighlight 2.0.3's Liquid `{% highlight %}` tag writes an empty block, as it does in 11ty (#1031, #1819).
+- Faster builds: each Liquid partial is parsed once per build, not once for every page that uses it (#1340, #1830).
+- Faster builds after an edit for configs that run in Node: what a filter proven pure gave in one build is kept in `brrrty/kept-calls` in your cache folder, so the next build need not ask Node again. Large data values are walked and sent less, and an `eleventy.after` warning no longer costs a lookup in each build (#1766, #1807, #1826, #1827, #1829, #1837).
+
 ## 0.2.220 - 2027-01-01
 
 - Changes output: before 11ty 3, a custom extension's `compile` now also renders its pages' `permalink` when it has no `compileOptions.permalink`, so those pages no longer go to another path with no error (#1463, #1810).

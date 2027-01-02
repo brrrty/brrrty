@@ -595,6 +595,10 @@ struct Virtual {
 
 /// What every page shares while loading.
 struct Shared<'a> {
+    /// The date of a page with no file to date it. One for the whole build: 11ty's own
+    /// `new Date()`s mostly fall in one millisecond, which leaves such pages in path
+    /// order, and a date read per page would order them by thread timing.
+    now: SystemTime,
     /// How the site's 11ty reads `eleventyExcludeFromCollections`.
     excludes: ExcludeRule,
     /// Whether the site's 11ty gives `pagination.before` its `javascriptFunctions` as `this`.
@@ -1248,6 +1252,16 @@ fn in_template_folder(input: &Path, config: &crate::options::ConfigOptions, rel:
 fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
     let (front, _) = crate::frontmatter::split_front_matter_js(&text, front_js, file).ok()?;
+    layout_name(&front)
+}
+
+/// The layout a virtual template names: its `addTemplate` data is over its front matter.
+fn virtual_layout(page: &Virtual, file: &Path, front_js: &FrontJs) -> Option<String> {
+    // A front matter that can't be read is reported when the page loads.
+    let mut front = crate::frontmatter::split_front_matter_js(&page.content, front_js, file)
+        .map(|(front, _)| front)
+        .unwrap_or_default();
+    front.extend(page.data.clone());
     layout_name(&front)
 }
 
@@ -2210,24 +2224,14 @@ fn load_page_inner(
     let source = |key: &str| source_of(key, &front, &local, &data_layouts, &shared.data_dir);
     let meta = fs::metadata(&full).ok().filter(|_| virt.is_none());
     // A virtual template has no file: 11ty dates it `new Date()`.
-    let now = || match brrrty_js::clock::source_date_epoch() {
-        Ok(Some(ms)) => SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.max(0) as u64),
-        _ => SystemTime::now(),
-    };
     let (created, changed) = match &meta {
         // With no creation time (Node's birthtimeMs 0), 11ty dates the page
         // by the build time, for `Last Modified` too.
         Some(m) => match crate::birth::created(&full, m) {
             Some(c) => (c, crate::birth::changed(m)),
-            None => {
-                let t = now();
-                (t, t)
-            }
+            None => (shared.now, shared.now),
         },
-        None if virt.is_some() => {
-            let t = now();
-            (t, t)
-        }
+        None if virt.is_some() => (shared.now, shared.now),
         None => (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH),
     };
     let ext = rel
@@ -5248,6 +5252,7 @@ fn build_once(
     });
     engine.set_timezone_offset(opts.config.liquid_timezone_offset);
     engine.set_js_truthy(brrrty_js::eleventy_version(&root).liquid_uses_js_truthiness());
+    engine.set_eleventy_globals(brrrty_js::eleventy_version(&root).liquid_gives_globals());
     engine.set_exp_truthiness(brrrty_js::liquidjs_exp_truthiness(&root));
     engine.set_truncation(brrrty_js::liquidjs_truncation(&root));
     engine.set_sizing(brrrty_js::liquidjs_sizing(&root));
@@ -5522,6 +5527,81 @@ fn build_once(
         js_njk: opts.config.js_njk.as_ref(),
     };
     let template_engines = opts.config.template_engines;
+    // A feed's entries go through the same transforms as a written page (`renderTransforms`).
+    // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
+    // kept.
+    let entry_fn = |html: &str, page: &Value, base: &Value| -> Result<String, FeedError> {
+        if brrrty_js::traps::is_draft() {
+            return Ok(html.to_string());
+        }
+        let out = match page.get("outputPath") {
+            Value::String(s) => s.to_string(),
+            v if !v.js_truthy() => String::new(),
+            v => v.to_js_string(),
+        };
+        let extension = out.rsplit('.').next().unwrap_or("").to_string();
+        let map = opts
+            .config
+            .input_path_to_url
+            .then(|| shared_map.get())
+            .flatten();
+        run_transforms(
+            &opts.config,
+            bundles.as_deref(),
+            map,
+            html.to_string(),
+            &TransformPage {
+                page,
+                output_path: page.get("outputPath"),
+                base_href: base.clone(),
+            },
+            &extension,
+        )
+        .map_err(|f| {
+            if f.code == codes::FEED_UNSUPPORTED {
+                let input_path = match page.get("inputPath") {
+                    Value::String(s) => s.to_string(),
+                    _ => "(unknown input file)".to_string(),
+                };
+                FeedError::Unsupported {
+                    input_path,
+                    why: f.message,
+                }
+            } else {
+                FeedError::Failed(f.message)
+            }
+        })
+    };
+    let feed_entry_fn =
+        |html: &str, page: &Value, base: &str| entry_fn(html, page, &Value::String(base.into()));
+    let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
+        (!opts.config.js_transforms.is_empty()
+            || opts.config.js_posthtml.is_some()
+            || opts.config.id_attribute
+            || opts.config.input_path_to_url
+            || bundles.is_some())
+        .then_some(&feed_entry_fn);
+    let pipeline = Pipeline {
+        langs: &langs,
+        markdown,
+        highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
+        rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
+        js_markdown: opts.config.js_markdown.as_ref(),
+        entry_transforms,
+        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
+        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
+    };
+    let nested = crate::plugins::render::Nested {
+        pipeline: &pipeline,
+        root: &root,
+        engines: template_engines,
+        custom_extensions: &opts.config.custom_extensions,
+    };
+    // Open from here, not only while pages render: a computed or `permalink` text can call
+    // `renderFile` too.
+    // Open from here, not only while pages render: a computed or `permalink` text can call
+    // `renderFile` too.
+    let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let mut layouts = Layouts::new(
         &langs,
         template_engines,
@@ -5897,12 +5977,12 @@ fn build_once(
     if js_wanted {
         let pages = loadable
             .iter()
-            .filter(|rel| !virtuals.contains_key(*rel) && !is_js_template(rel))
+            .filter(|rel| !is_js_template(rel))
             .map(|rel| input.join(rel));
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            // A virtual layout's own text, never that of a file it replaces.
+            // A virtual template's own text, never that of a file it replaces.
             let text = match layouts.virtual_text(&full) {
                 Some(text) => Some(text.to_string()),
                 None => read_if_script_front_matter(&full, yaml_engine, &fm_delimiters),
@@ -5986,7 +6066,7 @@ fn build_once(
                     continue;
                 }
                 let front = match virtuals.get(rel) {
-                    Some(f) => layout_name(&f.data),
+                    Some(f) => virtual_layout(f, &input.join(rel), layouts.front_js()),
                     None => front_layout(&input.join(rel), layouts.front_js()),
                 };
                 names.extend(front.or(fallback));
@@ -6121,6 +6201,10 @@ fn build_once(
     };
     let javascript = &javascript;
     let shared = Shared {
+        now: match brrrty_js::clock::source_date_epoch() {
+            Ok(Some(ms)) => SystemTime::UNIX_EPOCH + Duration::from_millis(ms.max(0) as u64),
+            _ => SystemTime::now(),
+        },
         computed_hides: brrrty_js::eleventy_version(&root).major() == 2,
         strips_folder_date_from_slug: brrrty_js::eleventy_version(&root)
             .strips_folder_date_from_slug(),
@@ -7347,77 +7431,6 @@ fn build_once(
     }
     // Render every page's content in 11ty's dependency order, then the
     // layouts, which can read any page's content.
-    // A feed's entries go through the same transforms as a written page (`renderTransforms`).
-    // They can be slow (a plugin that encodes images), so a draft goes without: nothing of it is
-    // kept.
-    let entry_fn = |html: &str, page: &Value, base: &Value| -> Result<String, FeedError> {
-        if brrrty_js::traps::is_draft() {
-            return Ok(html.to_string());
-        }
-        let out = match page.get("outputPath") {
-            Value::String(s) => s.to_string(),
-            v if !v.js_truthy() => String::new(),
-            v => v.to_js_string(),
-        };
-        let extension = out.rsplit('.').next().unwrap_or("").to_string();
-        let map = opts
-            .config
-            .input_path_to_url
-            .then(|| shared_map.get())
-            .flatten();
-        run_transforms(
-            &opts.config,
-            bundles.as_deref(),
-            map,
-            html.to_string(),
-            &TransformPage {
-                page,
-                output_path: page.get("outputPath"),
-                base_href: base.clone(),
-            },
-            &extension,
-        )
-        .map_err(|f| {
-            if f.code == codes::FEED_UNSUPPORTED {
-                let input_path = match page.get("inputPath") {
-                    Value::String(s) => s.to_string(),
-                    _ => "(unknown input file)".to_string(),
-                };
-                FeedError::Unsupported {
-                    input_path,
-                    why: f.message,
-                }
-            } else {
-                FeedError::Failed(f.message)
-            }
-        })
-    };
-    let feed_entry_fn =
-        |html: &str, page: &Value, base: &str| entry_fn(html, page, &Value::String(base.into()));
-    let entry_transforms: Option<&crate::plugins::rss::feed::EntryTransforms<'_>> =
-        (!opts.config.js_transforms.is_empty()
-            || opts.config.js_posthtml.is_some()
-            || opts.config.id_attribute
-            || opts.config.input_path_to_url
-            || bundles.is_some())
-        .then_some(&feed_entry_fn);
-    let pipeline = Pipeline {
-        langs: &langs,
-        markdown,
-        highlight: highlight.as_ref().filter(|p| p.options.has_format("md")),
-        rules: opts.config.markdown_rules.as_ref().map(|r| r.0.as_ref()),
-        js_markdown: opts.config.js_markdown.as_ref(),
-        entry_transforms,
-        layout_content_keys: brrrty_js::eleventy_version(&root).layout_content_keys(),
-        escape_backslash: brrrty_js::nunjucks_escapes_backslash(&root),
-    };
-    let nested = crate::plugins::render::Nested {
-        pipeline: &pipeline,
-        root: &root,
-        engines: template_engines,
-        custom_extensions: &opts.config.custom_extensions,
-    };
-    let _render_guard = opts.config.render_plugin.then(|| render_hook.open(&nested));
     let transforms_run = |html: &str, page: &Value, base: &Value| {
         entry_fn(html, page, base).map_err(|e| match e {
             FeedError::Failed(why) | FeedError::Unsupported { why, .. } => why,
@@ -10138,12 +10151,8 @@ fn first_transforms(
             .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         crate::plugins::rss::urls::transform(&mut tree, &mut |u, _, _| {
             let u = u.trim_matches(crate::plugins::rss::posthtml::js_space);
-            // A delayed bundle's file URL isn't in yet: it goes in before this callback.
-            let u = match bundles.filter(|b| b.has_placeholder(u)) {
-                Some(b) => b.finish_files(on.page, u.to_string())?,
-                None => u.to_string(),
-            };
-            crate::plugins::rss::base::transform_url_with(&u, base, prefix, page_url)
+            // A delayed bundle's placeholder is a URL like any other here, as in 11ty.
+            crate::plugins::rss::base::transform_url_with(u, base, prefix, page_url)
         })
         .map_err(|why| TransformFail::new(codes::PLUGIN_FAILED, why))?;
         html = crate::plugins::rss::posthtml::render(

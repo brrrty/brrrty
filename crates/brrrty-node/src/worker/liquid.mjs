@@ -56,17 +56,29 @@ function withLiquidPage(target, context) {
 // What LiquidJS and the language ask any object for, which is no variable of the template's.
 const NOT_VARIABLES = new Set(["toLiquid", "liquidMethodMissing", "then", "toJSON", "valueOf", "constructor"]);
 
-// LiquidJS's `globals`, where it looks for a variable no scope and no data has: an empty object
-// that notes the names, as Brrrty's own Liquid does. It belongs to the engine, so in 11ty what a tag
+// What 11ty 4 puts in LiquidJS's `globals` for each render: these of the template's data, which a
+// `{% render %}` partial has nowhere else.
+function eleventyGlobals(env) {
+  const given = {};
+  for (const key of ["page", "eleventy", "buildawesome", "collections"]) {
+    // A key with nothing in it is an accessor here, which counts the read as missing.
+    const d = Object.getOwnPropertyDescriptor(env, key);
+    if (d && !d.get) given[key] = d.value;
+  }
+  return given;
+}
+
+// LiquidJS's `globals`, where it looks for a variable no scope and no data has: empty before 11ty 4,
+// and an object that notes the names, as Brrrty's own Liquid does. It belongs to the engine, so in 11ty what a tag
 // writes there is in every template rendered after it, whatever renders those here: refused.
-function notingGlobals(missing) {
+function notingGlobals(missing, given = {}) {
   const note = (key) => {
-    if (typeof key === "string" && !NOT_VARIABLES.has(key)) missing.add(key);
+    if (typeof key === "string" && !NOT_VARIABLES.has(key) && !Object.hasOwn(given, key)) missing.add(key);
   };
   const written = (t, key) => {
     throw refuse(`writes \`${String(key)}\` to LiquidJS's \`globals\`, which 11ty gives every template rendered after it`);
   };
-  return new Proxy({}, {
+  return new Proxy(given, {
     set: written,
     defineProperty: written,
     deleteProperty: written,
@@ -399,7 +411,10 @@ function liquidRunner(lib, tags, functions, directories, major, timezoneOffset) 
         }
       }
       const templates = compiled(source, file === undefined ? undefined : eleventyInputPath(file));
-      const html = await engine.render(templates, env, { globals: notingGlobals(missing) });
+      const html = await engine.render(templates, env, {
+        // `jsTruthy` and these `globals` start at the same 11ty version.
+        globals: notingGlobals(missing, process.env.BRRRTY_LIQUID_JS_TRUTHY ? eleventyGlobals(env) : {}),
+      });
       const top = topLevelChanges(env, before);
       const wrote = written?.end(data, before, top.set.map(([, v]) => v));
       const result = { html, undefined: [...missing], readAll: reads.all, reads: [...reads.names], changed, ...top, ...wrote };
