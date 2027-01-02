@@ -1,6 +1,7 @@
 // Whether a name a function uses from around it is the same in every call (see pure.mjs):
 // - a constant: a `const` that holds a text, a number, a boolean, `null` or `undefined`. Nothing can
-//   give such a name another value, nor change the one it has;
+//   give such a name another value, nor change the one it has. A `let` that only the code it is declared
+//   in gives a value is one too, once that code is over (see `isSettled`);
 // - a helper: a `const` that holds a function, or a function's own name that nothing in the file gives
 //   another value. What that function does is for pure.mjs to prove;
 // - a table: a `const` that holds an object or a list of such values, which nothing changes. Either it
@@ -78,7 +79,7 @@ function childNodes(node) {
   return Object.values(node).flat().filter((c) => c !== null && typeof c === "object" && typeof c.type === "string");
 }
 
-// The names `node` declares for the code in it, each with its `kind`, "const", "function", "import" or "other", for
+// The names `node` declares for the code in it, each with its `kind`, "const", "let", "function", "import" or "other", for
 // `const name = ...` the `init`, and for a `const` where the declaration ends (`end`).
 const declaredIn = new WeakMap();
 function declarationsOf(node) {
@@ -91,7 +92,7 @@ function declarationsOf(node) {
   };
   const statement = (s) => {
     if (s.type.startsWith("Export") && s.declaration) s = s.declaration;
-    if (s.type === "VariableDeclaration") for (const d of s.declarations) add(namesIn(d.id), s.kind === "const" ? "const" : "other", d.id.type === "Identifier" ? d.init : undefined, d.end);
+    if (s.type === "VariableDeclaration") for (const d of s.declarations) add(namesIn(d.id), s.kind === "var" ? "other" : s.kind, d.id.type === "Identifier" ? d.init : undefined, d.end);
     else if (s.type === "ImportDeclaration") add(s.specifiers.map((i) => i.local.name), "import");
     else if (s.id) add([s.id.name], s.type === "FunctionDeclaration" ? "function" : "other");
   };
@@ -197,6 +198,32 @@ function usesIn(tree) {
   };
   visit(tree);
   return { given, loose };
+}
+
+// Whether the `let` that `holder` declares as `name` has the value it has for good: nothing but the
+// function it is declared in, or the script itself, gives a variable of that name a value, and that code
+// doesn't wait for anything. Brrrty asks while none of the site's code runs, so it is over by then.
+function isSettled(name, holder, tree) {
+  let home = tree;
+  for (let node = tree; node !== undefined; node = childNodes(node).find((c) => encloses(c, holder))) {
+    if (isFunctionNode(node)) home = node;
+    if (node === holder) break;
+  }
+  if (home.async || home.generator) return false;
+  const gives = (node) => {
+    if (node.type === "AssignmentExpression") return node.left;
+    if (node.type === "UpdateExpression") return node.argument;
+    return ["ForInStatement", "ForOfStatement"].includes(node.type) ? node.left : undefined;
+  };
+  const isFine = (node, isHome) => {
+    if (node.type === "Identifier") return node.name !== "eval";
+    // (A script that waits.)
+    if (isHome && (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await))) return false;
+    if (!isHome && targetsIn(gives(node)).some((t) => t.type === "Identifier" && t.name === name)) return false;
+    // A field of a class gets its value when an object is made.
+    return childNodes(node).every((c) => isFine(c, isFunctionNode(c) ? c === home : isHome && node.type !== "PropertyDefinition"));
+  };
+  return isFine(tree, home === tree);
 }
 
 // Whether a `const` of `node` whose declaration ends at `end` has got its value by the time anything
@@ -572,7 +599,7 @@ function helpersAround(fn, names, inside = undefined) {
         continue;
       } else if (utilTypes.isRegExp(value)) {
         if (!isSteadyRegex(value, name, uses, how, script)) return null;
-      } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const") return null;
+      } else if (held.has(name) ? !isTable(value, name, uses, how, script) : how.kind !== "const" && !(how.kind === "let" && isSettled(name, how.holder, script.tree))) return null;
       helpers.holds.push([name, held.has(name) ? tableText(value) : plain.get(name)]);
     }
     return helpers;
