@@ -20028,6 +20028,80 @@ fn a_code_block_before_yaml_from_a_filter_keeps_one_class_when_rendered_again() 
     assert_eq!(classes(&t, "a"), [1]);
 }
 
+/// A page without front matter is rendered once, after the YAML of a later page here.
+#[test]
+fn a_code_block_without_front_matter_before_yaml_has_its_class_once() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("{WAIT}{CODE}");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml' | load }}\n"),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(LOAD_FIRST, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "a"), [1], "{args:?}");
+    }
+}
+
+/// YAML comes first, so Markdown is loaded once, though Node highlights Markdown before it here.
+#[test]
+fn a_code_block_after_yaml_has_its_class_once_when_node_loads_markdown_first() {
+    if !has_node() {
+        return;
+    }
+    let late = Extra {
+        config_function: r#"let done;
+  const loaded = new Promise((resolve) => { done = resolve; });
+  c.addAsyncFilter("wait", async () => {
+    await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    return "";
+  });
+  c.addFilter("go", () => { setTimeout(done, 200); return ""; });"#,
+        ..Extra::default()
+    };
+    let first = format!("{WAIT}{YAML}");
+    let second = format!("{{{{ 1 | go }}}}\n\n{CODE}");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", second.as_str()),
+        ("src/c.md", CODE),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(late, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "b"), [1], "{args:?}");
+        assert_eq!(classes(&t, "c"), [1], "{args:?}");
+    }
+}
+
+/// 11ty renders layouts after every page's content, so a code block there has the class twice once
+/// any page has loaded YAML after Markdown.
+#[test]
+fn a_code_block_in_a_markdown_layout_has_its_class_as_after_every_page() {
+    if !has_node() {
+        return;
+    }
+    let layout = format!("{{{{ content }}}}\n\n{CODE}");
+    let page = "---\nlayout: l.md\n---\nhello\n";
+    let loaded = Extra {
+        config_function: r#"load(["markdown"]);"#,
+        ..Extra::default()
+    };
+    for (other, times) in [("hello\n", 1), (YAML, 2)] {
+        let pages = [
+            ("src/_includes/l.md", layout.as_str()),
+            ("src/a.md", page),
+            ("src/b.md", other),
+        ];
+        let (t, o) = build_front_matter(loaded, &pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "a"), [times]);
+    }
+}
+
 /// A language that a filter loads after YAML keeps its own hooks on a page that is rendered again:
 /// only what loading Markdown again added is left out.
 #[test]
