@@ -410,13 +410,6 @@ pub enum Purity {
 /// [`JsRuntime::starts`]).
 pub const MOST_STARTS: usize = 32;
 
-/// See [`JsRuntime::kept_calls`].
-pub struct KeptFile {
-    pub file: PathBuf,
-    /// Writes the file whole or not at all; whether it did.
-    pub write: fn(&Path, &[u8]) -> bool,
-}
-
 /// See [`JsRuntime::reads_of_this`].
 #[derive(Clone, Debug, Default)]
 pub struct ThisReads {
@@ -534,10 +527,6 @@ pub trait JsRuntime: Send {
     /// the same call gives the same. `None` when unsure. `dated`: it is for calls given a `Date`, whose
     /// results follow from the time zone, so it mustn't change from then on.
     fn print_of(&mut self, _f: FnHandle, _dated: bool) -> Option<String> {
-        None
-    }
-    /// Where results may be kept for the next build, if anywhere.
-    fn kept_calls(&self) -> Option<KeptFile> {
         None
     }
     /// Whether what [`JsRuntime::purity`] proves holds for a Nunjucks `SafeString` among the arguments

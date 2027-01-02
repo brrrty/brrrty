@@ -2410,8 +2410,8 @@ impl JsCalls {
     /// The results kept from the builds before.
     fn kept(&self) -> Option<&KeptCalls> {
         let read = || {
-            let file = (lock(&self.runtime).as_ref()).and_then(|r| r.kept_calls())?;
-            Some(KeptCalls::read(file))
+            let at = brrrty_js::order_check::kept_calls(&self.root)?;
+            Some(KeptCalls::read(at))
         };
         self.kept.get_or_init(read).as_ref()
     }

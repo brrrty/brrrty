@@ -393,7 +393,7 @@ function readLuxon(DateTime) {
     if (own === null) return null;
     members.push(...own);
   }
-  const luxon = { file, Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
+  const luxon = { file, made, Settings, settings: LUXON_SETTINGS.map((key) => Settings[key]), members };
   return sameSettings(luxon) ? luxon : null;
 }
 
@@ -467,7 +467,34 @@ function luxonChanged(all) {
   return null;
 }
 
-// What each Luxon a proof relies on goes by, as a text: its code and its settings. Null where that isn't
+// All that can be reached from what the module `made` exports, as a hash: every member of every object,
+// the code of every function, and which of them are one and the same. `Settings` is for `luxonText`.
+function exportsHash(made, Settings) {
+  const isObject = (v) => v !== null && (typeof v === "object" || typeof v === "function");
+  const builtIn = new Map(builtInsAtStart.all.map((v, i) => [v, i]));
+  const ids = new Map();
+  const idOf = (v) => {
+    if (!isObject(v)) return primitiveText(v);
+    if (builtIn.has(v)) return `built-in ${builtIn.get(v)}`;
+    if (!ids.has(v)) ids.set(v, ids.size);
+    return ids.get(v);
+  };
+  idOf(made);
+  const hash = nodeCrypto.createHash("sha256");
+  for (const one of ids.keys()) {
+    if (utilTypes.isProxy(one)) return null;
+    const members = Reflect.ownKeys(one).map((key) => {
+      const d = Object.getOwnPropertyDescriptor(one, key);
+      // A class's own getters give its formats, which are in none of its members.
+      const gives = d.get !== undefined && typeof one === "function" && one !== Settings ? idOf(one[key]) : "";
+      return [String(key), idOf(d.value), idOf(d.get), idOf(d.set), gives];
+    });
+    hash.update(JSON.stringify([typeof one === "function" ? Function.prototype.toString.call(one) : "", idOf(Object.getPrototypeOf(one)), members]));
+  }
+  return hash.digest("hex");
+}
+
+// What each Luxon a proof relies on goes by, as a text: its code, what it holds and its settings. Null where that isn't
 // known, or has changed since the proof.
 function luxonText() {
   if (luxonChanged(true) !== null) return null;
@@ -482,8 +509,9 @@ function luxonText() {
       if (["system", "iana", "fixed"].includes(v.type)) return `zone ${v.type} ${v.name}`;
       return Object.getPrototypeOf(v) === Object.prototype ? JSON.stringify(v) : null;
     });
-    if (settings.includes(null)) return null;
-    all.push([nodeCrypto.createHash("sha256").update(fs.readFileSync(luxon.file)).digest("hex"), settings]);
+    const holds = exportsHash(luxon.made, luxon.Settings);
+    if (settings.includes(null) || holds === null) return null;
+    all.push([nodeCrypto.createHash("sha256").update(fs.readFileSync(luxon.file)).digest("hex"), holds, settings]);
   }
   return JSON.stringify(all);
 }

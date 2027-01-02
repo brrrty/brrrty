@@ -17,9 +17,9 @@ use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment,
 use brrrty_js::order_check;
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
-    FnHandle, Hook, JsError, JsResult, JsRuntime, KeptFile, LoadTime, LoadedTemplate, Op, PageId,
-    PageStep, PathPart, Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This,
-    ThisReads, Waited,
+    FnHandle, Hook, JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep,
+    PathPart, Pending, Purity, Refusal, RuntimeFailure, Settle, TemplateId, This, ThisReads,
+    Waited,
 };
 use brrrty_js::traps::{FollowWrites, LateReads};
 use serde_json::{Value as Json, json};
@@ -4757,14 +4757,6 @@ impl JsRuntime for Worker {
             return None;
         };
         Some(print.to_string())
-    }
-
-    fn kept_calls(&self) -> Option<KeptFile> {
-        let folder = walk_memo::cache_folder(&self.root, "kept-calls");
-        Some(KeptFile {
-            file: walk_memo::file_of(folder.as_deref(), &self.root)?,
-            write: walk_memo::write_whole,
-        })
     }
 
     fn proof_takes_safe_strings(&mut self) -> bool {

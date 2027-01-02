@@ -2,7 +2,10 @@
 //! most calls of a site's filters are the ones the build before made.
 //!
 //! Unlike the rest of what is kept there, this is part of what a build writes. So a call's key holds
-//! all its result follows from (see [`JsRuntime::print_of`]), and a file that isn't whole is not used.
+//! what its result follows from as far as the function shows it (see [`JsRuntime::print_of`]), and the
+//! file says which record of the order check it belongs to: that holds only while the site's code, what
+//! the code loaded and the settings are the same (see [`order_check::kept_calls`]). A file of another
+//! record, or one that isn't whole, is not used.
 //!
 //! [`JsRuntime::print_of`]: brrrty_js::runtime::JsRuntime::print_of
 
@@ -13,7 +16,8 @@ use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
 use brrrty_js::functions::Settle;
-use brrrty_js::runtime::{Decoded, KeptFile};
+use brrrty_js::order_check;
+use brrrty_js::runtime::Decoded;
 use brrrty_js::{FnHandle, Value};
 use sha2::{Digest, Sha256};
 
@@ -26,10 +30,13 @@ const LEAST: usize = 200;
 const MOST: usize = 64 << 20;
 
 /// What a file starts with. Another way to write one, or to make a [`Key`], needs another.
-const MAGIC: &[u8; 8] = b"brkept01";
+const MAGIC: &[u8; 8] = b"brkept02";
 
-/// What the file says of itself: [`MAGIC`] and a checksum of the rest.
-const HEAD: usize = 16;
+/// What the file says of itself: [`MAGIC`], a checksum of the rest, and the record it belongs to.
+const HEAD: usize = SUMMED + 8;
+
+/// Where what the checksum is of starts.
+const SUMMED: usize = 16;
 
 /// What an entry has before its text: the key, the kind of answer and the text's length.
 const ENTRY: usize = 16 + 1 + 4;
@@ -152,10 +159,18 @@ fn decode(kind: u8, text: &[u8], args: &[Value]) -> Option<Decoded> {
     })
 }
 
-fn checksum(entries: &[u8]) -> [u8; 8] {
+fn checksum(rest: &[u8]) -> [u8; 8] {
     let mut h = DefaultHasher::new();
-    h.write(entries);
+    h.write(rest);
     h.finish().to_le_bytes()
+}
+
+/// Write the head of a file that has all its entries.
+fn write_head(out: &mut [u8], record: u64) {
+    out[SUMMED..HEAD].copy_from_slice(&record.to_le_bytes());
+    let sum = checksum(&out[SUMMED..]);
+    out[..8].copy_from_slice(MAGIC);
+    out[8..SUMMED].copy_from_slice(&sum);
 }
 
 fn write_entry(out: &mut Vec<u8>, key: &Key, kind: u8, text: &[u8]) {
@@ -165,10 +180,14 @@ fn write_entry(out: &mut Vec<u8>, key: &Key, kind: u8, text: &[u8]) {
     out.extend_from_slice(text);
 }
 
-/// Where each entry of a file's `bytes` is: its kind, and its text. `None` unless the file is whole.
-fn entries(bytes: &[u8]) -> Option<HashMap<Key, (u8, Range<usize>)>> {
-    let (head, rest) = bytes.split_at_checked(HEAD)?;
-    if head[..8] != *MAGIC || head[8..] != checksum(rest) {
+/// Where each entry of a file's `bytes` is: its kind, and its text. `None` unless the file is whole,
+/// and `record`'s.
+fn entries(bytes: &[u8], record: u64) -> Option<HashMap<Key, (u8, Range<usize>)>> {
+    let head = bytes.get(..HEAD)?;
+    if head[..8] != *MAGIC
+        || head[8..SUMMED] != checksum(&bytes[SUMMED..])
+        || head[SUMMED..] != record.to_le_bytes()
+    {
         return None;
     }
     let mut found = HashMap::new();
@@ -195,18 +214,18 @@ struct Since {
 }
 
 pub(super) struct KeptCalls {
-    file: KeptFile,
+    at: order_check::KeptCalls,
     bytes: Vec<u8>,
     before: HashMap<Key, (u8, Range<usize>)>,
     since: Mutex<Since>,
 }
 
 impl KeptCalls {
-    pub fn read(file: KeptFile) -> KeptCalls {
-        let bytes = std::fs::read(&file.file).unwrap_or_default();
-        let before = entries(&bytes).unwrap_or_default();
+    pub fn read(at: order_check::KeptCalls) -> KeptCalls {
+        let bytes = (at.reads.then(|| std::fs::read(&at.file).ok()).flatten()).unwrap_or_default();
+        let before = entries(&bytes, at.record).unwrap_or_default();
         KeptCalls {
-            file,
+            at,
             bytes,
             before,
             since: Mutex::default(),
@@ -264,12 +283,9 @@ impl KeptCalls {
                 write_entry(&mut out, key, *kind, &self.bytes[text.clone()]);
             }
         }
-        let KeptFile { file, write } = &self.file;
-        let (file, write) = (file.clone(), *write);
+        let (file, record, write) = (self.at.file.clone(), self.at.record, self.at.write);
         Some(move || {
-            let sum = checksum(&out[HEAD..]);
-            out[..8].copy_from_slice(MAGIC);
-            out[8..HEAD].copy_from_slice(&sum);
+            write_head(&mut out, record);
             write(&file, &out);
         })
     }
@@ -283,17 +299,19 @@ impl KeptCalls {
 mod tests {
     use super::*;
 
-    fn file() -> KeptFile {
-        KeptFile {
+    fn at() -> order_check::KeptCalls {
+        order_check::KeptCalls {
             file: "nowhere".into(),
+            record: 7,
+            reads: true,
             write: |_, _| false,
         }
     }
 
     fn kept(bytes: Vec<u8>) -> KeptCalls {
         KeptCalls {
-            file: file(),
-            before: entries(&bytes).expect("a whole file"),
+            at: at(),
+            before: entries(&bytes, 7).expect("a whole file"),
             bytes,
             since: Mutex::default(),
         }
@@ -330,9 +348,8 @@ mod tests {
             let (kind, text) = encode(d, &args).unwrap();
             write_entry(&mut bytes, &[i as u8; 16], kind, &text);
         }
-        let sum = checksum(&bytes[HEAD..]);
-        bytes[..8].copy_from_slice(MAGIC);
-        bytes[8..HEAD].copy_from_slice(&sum);
+        write_head(&mut bytes, 7);
+        assert!(entries(&bytes, 8).is_none());
         let kept = kept(bytes);
         for (i, d) in all.iter().enumerate() {
             let back = kept.answer(&[i as u8; 16], &args).unwrap();
