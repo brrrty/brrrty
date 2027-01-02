@@ -16,6 +16,7 @@ mod dir;
 mod global;
 mod js;
 mod jskeys;
+mod kept;
 mod plain;
 mod rhai;
 pub(crate) use cascade::{clean_tags, frozen_keys, page_data};
@@ -27,7 +28,7 @@ pub(crate) use dir::{DirDataIndex, Local, frozen_problem, js_help};
 pub(crate) use global::{GlobalData, load_global};
 pub(crate) use js::{
     JsCalls, JsFilters, JsPage, JsSession, JsTemplateLoad, calls as js_calls, first_unusable,
-    keep_in_node, page_begins, pages_begin, shaping_withheld, value_problem,
+    keep_in_node, page_begins, pages_begin, shaping_withheld, site_code_threw, value_problem,
 };
 pub use js::{JsFileState, config_global_value};
 pub(crate) use rhai::{is_js, port_of};

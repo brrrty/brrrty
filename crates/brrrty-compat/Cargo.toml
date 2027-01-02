@@ -1,6 +1,6 @@
 [package]
 name = "brrrty-compat"
-version = "0.2.219"
+version = "0.2.220"
 description = "Compare Brrrty output folders against Eleventy output."
 edition.workspace = true
 rust-version.workspace = true

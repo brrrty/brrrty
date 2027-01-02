@@ -1,16 +1,13 @@
 //! Renders a parsed template, as LiquidJS's `Render.renderTemplates` and
 //! the tag `render` methods do.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use brrrty_js::Value;
 
-use crate::ast::{
-    BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span, Template,
-};
-use crate::context::{Context, Val};
+use crate::ast::{BinaryOp, Expr, FilterArg, FilteredValue, HashArg, Literal, Node, Segment, Span};
+use crate::context::{Context, Globals, Val};
 use crate::engine::{Engine, Filter, FilterCtx, Loader, Rendered, Tz};
 use crate::error::{ErrorKind, LiquidError};
 use crate::lexer::grow;
@@ -83,9 +80,6 @@ pub(crate) struct Renderer<'a> {
     pub template: Rc<str>,
     pub loader: &'a dyn Loader,
     pub ctx: Context<'a>,
-    /// Parsed partials by the path the loader resolved, so a partial in a
-    /// loop is parsed once.
-    pub partials: HashMap<String, Rc<Template>>,
     /// Which load of a partial or layout `template` is, and how many there
     /// have been. LiquidJS, as 11ty runs it, parses a file each time it is
     /// named, so a `block` tag in it is another tag each time.
@@ -110,9 +104,9 @@ impl<'a> Renderer<'a> {
             ctx: {
                 let mut ctx = Context::new(data);
                 ctx.environments_lack = Some(lacks.into());
+                ctx.globals = (engine.eleventy_globals).then(|| Globals::new(data));
                 ctx
             },
-            partials: HashMap::new(),
             load: 0,
             loads: 0,
             stack: Vec::new(),
@@ -130,6 +124,7 @@ impl<'a> Renderer<'a> {
         let traps = brrrty_js::traps::take();
         let counters = self.ctx.env.into_iter().collect();
         let mut undefined = self.ctx.undefined.into_inner();
+        undefined.extend(self.ctx.globals.iter().flat_map(Globals::take_missing));
         undefined.extend(traps);
         let undefined: Vec<String> = undefined.into_iter().collect();
         match result {
@@ -345,8 +340,13 @@ impl<'a> Renderer<'a> {
     /// `eleventy`.
     pub fn filter_ctx(&self) -> FilterCtx {
         let mut ctx = FilterCtx::new(self.tz());
-        ctx.page = self.ctx.data_get("page");
-        ctx.eleventy = self.ctx.data_get("eleventy");
+        let get = |key| {
+            self.ctx
+                .data_get(key)
+                .or_else(|| self.ctx.seen_with_globals(key))
+        };
+        ctx.page = get("page");
+        ctx.eleventy = get("eleventy");
         ctx
     }
 

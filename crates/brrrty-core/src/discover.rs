@@ -95,6 +95,7 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
     // The WebC plugin's components: their `.webc` files are registered, never written.
     let components = opts.config.webc_components_dir(&root);
 
+    let walk_node_modules = opts.config.walk_node_modules;
     let out_dir = output.clone();
     let filter_rules = Arc::clone(&rules);
     let walker = WalkBuilder::new(&input)
@@ -109,7 +110,7 @@ pub fn discover(opts: &BuildOptions) -> Result<Discovery, Problem> {
             {
                 return false;
             }
-            if e.file_name() == "node_modules" {
+            if e.file_name() == "node_modules" && !walk_node_modules {
                 return false;
             }
             !filter_rules.is_ignored(p, is_dir)

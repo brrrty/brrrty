@@ -2,7 +2,8 @@
 //! entry points.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use brrrty_js::Value;
 
@@ -105,9 +106,18 @@ pub type ShortcodeFn = Arc<dyn Fn(&[Value], &FilterCtx) -> Result<Value, String>
 pub type RawShortcodeFn =
     Arc<dyn Fn(&str, &[Value], &FilterCtx) -> Result<String, String> + Send + Sync>;
 
-/// A raw block tag's renderer: `(arguments, body) -> output`, each as
-/// written in the template. An `Err` becomes a render error at the tag.
-pub type RawBlockFn = Arc<dyn Fn(&str, &str) -> Result<String, TagError> + Send + Sync>;
+/// A raw block tag's renderer: `(where the tag is, arguments, body) -> output`, the last two
+/// each as written in the template. An `Err` becomes a render error at the tag.
+pub type RawBlockFn = Arc<dyn Fn(TagAt<'_>, &str, &str) -> Result<String, TagError> + Send + Sync>;
+
+/// Where a raw block tag that is rendering was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TagAt<'a> {
+    /// The template's name, as errors give it.
+    pub template: &'a str,
+    /// 1-based, in the text that was parsed.
+    pub line: usize,
+}
 
 /// Why a raw block tag can't render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,6 +173,9 @@ pub struct Engine {
     pub(crate) default_zone: Option<(String, &'static brrrty_js::tz::Zone)>,
     /// LiquidJS's `jsTruthy` option: conditions take what JavaScript takes as true.
     pub(crate) js_truthy: bool,
+    /// LiquidJS's `globals` holds the data's `page`, `eleventy`, `buildawesome` and
+    /// `collections`, as 11ty 4 sets it.
+    pub(crate) eleventy_globals: bool,
     /// What the `*_exp` filters take as true, by LiquidJS version.
     pub(crate) exp_truthiness: ExpTruthiness,
     /// `first` and `last` give nothing for anything but an array.
@@ -183,6 +196,12 @@ pub struct Engine {
     /// Paired shortcode tags whose body is passed as written, and their names.
     pub(crate) raw_shortcodes: HashMap<String, RawShortcodeFn>,
     raw_shortcode_names: Vec<String>,
+    /// Partials and layouts as parsed, by the path the loader found, each with the text it
+    /// was parsed from. The render threads share them. What a text parses to depends on the
+    /// filters and tags registered, so registering one empties this.
+    partials: RwLock<HashMap<String, (String, Arc<Template>)>>,
+    /// How many times `partials` has been filled.
+    partial_parses: AtomicUsize,
 }
 
 /// The most a render may write: 512 MiB.
@@ -197,6 +216,7 @@ impl Engine {
             timezone_offset: None,
             default_zone: None,
             js_truthy: false,
+            eleventy_globals: false,
             exp_truthiness: ExpTruthiness::default(),
             first_last_need_an_array: false,
             truncation: Truncation::default(),
@@ -209,6 +229,8 @@ impl Engine {
             shortcode_names: Vec::new(),
             raw_shortcodes: HashMap::new(),
             raw_shortcode_names: Vec::new(),
+            partials: RwLock::default(),
+            partial_parses: AtomicUsize::new(0),
         }
     }
 
@@ -227,6 +249,12 @@ impl Engine {
     /// `null` and `undefined`.
     pub fn set_js_truthy(&mut self, on: bool) {
         self.js_truthy = on;
+    }
+
+    /// Gives each render LiquidJS `globals` of the data's `page`, `eleventy`, `buildawesome`
+    /// and `collections`, which a `{% render %}` partial reads.
+    pub fn set_eleventy_globals(&mut self, on: bool) {
+        self.eleventy_globals = on;
     }
 
     /// Sets which LiquidJS version's rule the `*_exp` filters follow. Unset, it is that of
@@ -254,19 +282,59 @@ impl Engine {
         self.sizing = rule;
     }
 
+    /// How many times renders have parsed a partial or layout file, for tests.
+    #[doc(hidden)]
+    pub fn partial_parses(&self) -> usize {
+        self.partial_parses.load(Ordering::Relaxed)
+    }
+
     pub fn options(&self) -> &EngineOptions {
         &self.options
+    }
+
+    /// [`Engine::parse`] for a partial or layout: kept for the renders after this one, for as
+    /// long as the loader finds the same text at the same path.
+    pub(crate) fn parse_partial(
+        &self,
+        path: &str,
+        source: String,
+    ) -> Result<Arc<Template>, LiquidError> {
+        {
+            let partials = self.partials.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some((text, t)) = partials.get(path)
+                && *text == source
+            {
+                return Ok(t.clone());
+            }
+        }
+        self.partial_parses.fetch_add(1, Ordering::Relaxed);
+        let t = Arc::new(self.parse(path, &source)?);
+        self.partials
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.to_string(), (source, t.clone()));
+        Ok(t)
+    }
+
+    /// The filters or tags changed, and with them what a text parses to.
+    fn forget_partials(&mut self) {
+        self.partials
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     /// Adds or replaces the filter `name`. A new filter replaces a standard
     /// one of the same name.
     pub fn register_filter(&mut self, name: &str, f: FilterFn) {
+        self.forget_partials();
         self.filters.insert(name.to_string(), Filter::User(f));
     }
 
     /// Adds or replaces the filter `name` with one that gets its arguments
     /// as 11ty gives them to a JavaScript filter (see [`ArgsFilterFn`]).
     pub fn register_args_filter(&mut self, name: &str, f: ArgsFilterFn) {
+        self.forget_partials();
         self.filters.insert(name.to_string(), Filter::Args(f));
     }
 
@@ -282,10 +350,11 @@ impl Engine {
     }
 
     /// Adds the block tag `name`: `{% name args %}body{% endname %}`. Its
-    /// body is not parsed as Liquid; `f` gets the arguments and the body as
+    /// body is not parsed as Liquid; `f` gets where the tag is, its arguments and its body as
     /// written (every token up to the first `endname`, so a `{% raw %}`
     /// inside keeps its tags). Templates parsed before this don't have it.
     pub fn register_raw_block(&mut self, name: &str, f: RawBlockFn) {
+        self.forget_partials();
         if self.raw_blocks.insert(name.to_string(), f).is_none() {
             self.raw_block_names.push(name.to_string());
         }
@@ -296,6 +365,7 @@ impl Engine {
     /// separated by commas or blanks; a paired tag's body is rendered first and is the first
     /// argument. What `f` returns is written as it is. A later one of the same name replaces it.
     pub fn register_shortcode(&mut self, name: &str, paired: bool, f: ShortcodeFn) {
+        self.forget_partials();
         self.shortcodes.insert(name.to_string(), (paired, f));
         self.shortcode_names.retain(|(n, _)| n != name);
         self.shortcode_names.push((name.to_string(), paired));
@@ -305,6 +375,7 @@ impl Engine {
     /// (see [`RawShortcodeFn`]). What `f` returns is written as it is. Templates parsed before
     /// this don't have it.
     pub fn register_raw_shortcode(&mut self, name: &str, f: RawShortcodeFn) {
+        self.forget_partials();
         if self.raw_shortcodes.insert(name.to_string(), f).is_none() {
             self.raw_shortcode_names.push(name.to_string());
         }

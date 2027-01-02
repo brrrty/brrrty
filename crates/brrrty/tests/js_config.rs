@@ -13018,6 +13018,49 @@ fn syntaxhighlight_2_is_highlighted_as_plugin_2_does() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+/// 2.0's Liquid tag writes an empty block, as 11ty does, so the build says where code was
+/// left out: once for each tag, in a page, a layout or an include. A tag with no code says
+/// nothing.
+#[test]
+fn syntaxhighlight_2_warns_when_its_liquid_tag_drops_code() {
+    if !has_node() {
+        return;
+    }
+    let tag = "{% highlight js %}\nvar a;\n{% endhighlight %}\n";
+    let page = format!("---\nlayout: base.liquid\n---\ntext\n{tag}{{% include 'part' %}}\n");
+    let layout = format!("---\ntitle: x\n---\n{{{{ content }}}}\n{tag}");
+    let markdown = format!("---\nlayout: base.liquid\n---\n\n{tag}");
+    let (t, o) = build_highlight(
+        "2.0.3",
+        &highlight_config(r#"{ templateFormats: ["liquid", "md"] }"#),
+        &[
+            ("src/page.liquid", &page),
+            ("src/other.md", &markdown),
+            (
+                "src/empty.liquid",
+                "{% highlight js %}\n \n{% endhighlight %}\n{% highlight css %}{% endhighlight %}\n",
+            ),
+            ("src/_includes/base.liquid", &layout),
+            ("src/_includes/part.liquid", tag),
+        ],
+    );
+    let said = text(&o);
+    assert!(o.status.success(), "{said}");
+    assert_eq!(said.matches("syntax-highlight-empty").count(), 4, "{said}");
+    for at in [
+        "src/page.liquid:5:",
+        "src/other.md:5:",
+        "src/_includes/base.liquid:5:",
+        "src/_includes/part.liquid:1:",
+    ] {
+        assert!(said.contains(at), "{at}\n{said}");
+    }
+    assert!(said.contains("3.2.2"), "{said}");
+    assert!(!said.contains("src/empty.liquid"), "{said}");
+    let written = fs::read_to_string(t.path().join("_site/page/index.html")).unwrap();
+    assert!(!written.contains("var"), "{written}");
+}
+
 /// 2.x has no `diff-` languages and no `njk` alias, so real 11ty fails on one.
 #[test]
 fn syntaxhighlight_2_throws_on_diff_prefixes_and_njk() {
@@ -19685,12 +19728,22 @@ module.exports = function (c) {
             r#"{ "name": "prismjs", "version": "1.30.0", "main": "prism.js" }"#,
         ),
         ("node_modules/prismjs/prism.js", &prism),
-        ("node_modules/prismjs/components/index.js", PRISM_LOADER),
+        (
+            "node_modules/prismjs/components/index.js",
+            if extra.prism == HOOKS {
+                COMPONENTS_LOADER
+            } else {
+                PRISM_LOADER
+            },
+        ),
         (
             "node_modules/prismjs/components/prism-yaml.js",
             "Prism.languages.yaml = {};",
         ),
     ];
+    if extra.prism == HOOKS {
+        files.push(("node_modules/prismjs/components.json", COMPONENTS));
+    }
     files.extend_from_slice(pages);
     build_with(&files, args)
 }
@@ -19708,6 +19761,232 @@ fn fronts(t: &tempfile::TempDir, page: &str) -> Vec<String> {
         .skip(1)
         .map(|rest| rest[..4].to_string())
         .collect()
+}
+
+/// Like Prism, the stand-in here adds Markdown's hooks each time it is loaded, which it is again
+/// after a language it depends on, and a code block then has its language class once for each.
+const HOOKS: &str = r#"exports.hooks = { all: { "after-tokenize": [] } };
+exports.languages = new Proxy({ markup: {}, clike: {}, javascript: {} }, {
+  set(target, key, value) {
+    if (key === "markdown") exports.hooks.all["after-tokenize"].push(() => "code-block");
+    target[key] = value;
+    return true;
+  },
+});"#;
+
+/// The part of Prism's own list that is about the languages the tests load.
+const COMPONENTS: &str = r#"{ "languages": {
+  "meta": {},
+  "markup": {},
+  "clike": {},
+  "javascript": { "require": "clike", "modify": "markup", "optional": "regex" },
+  "markdown": { "require": "markup", "optional": "yaml", "alias": "md" },
+  "yaml": { "alias": "yml" },
+  "regex": {},
+  "bash": {},
+  "java": { "require": "clike" },
+  "javadoclike": { "modify": ["java", "javascript"] },
+  "jsdoc": { "require": ["javascript", "javadoclike"], "modify": "javascript" },
+  "js-extras": { "require": "javascript", "modify": "javascript" }
+} }"#;
+
+/// Its loader, which loads those that depend on what it loads again.
+const COMPONENTS_LOADER: &str = r#"const Prism = require("../prism.js");
+const again = ["yaml", "regex", "jsdoc", "js-extras"];
+const load = (names) => {
+  for (const name of [names].flat()) {
+    delete Prism.languages[name];
+    if (name === "markdown") {
+      Prism.languages.markdown = { "front-matter-block": { inside: { "front-matter": { inside: Prism.languages.yaml } } } };
+    } else if (name !== "js-extras") Prism.languages[name] = {};
+    if (again.includes(name) && Prism.languages.markdown) load(["markdown"]);
+  }
+};
+module.exports = load;
+"#;
+
+fn build_code_blocks(
+    config_function: &'static str,
+    pages: &[(&str, &str)],
+    args: &[&str],
+) -> (tempfile::TempDir, Output) {
+    let extra = Extra {
+        prism: HOOKS,
+        config_function,
+        ..Extra::default()
+    };
+    build_front_matter(extra, pages, args)
+}
+
+/// 11ty writes the class twice once a page has loaded YAML after Markdown: such pages are refused,
+/// and the others have it once, whichever page Node highlighted first.
+#[test]
+fn a_code_block_in_the_library_s_markdown_fence_is_refused_when_11ty_writes_its_class_twice() {
+    if !has_node() {
+        return;
+    }
+    let same = format!("{CODE}\n{YAML}\n{CODE}");
+    let cases: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "",
+            &[("src/a.md", CODE), ("src/b.md", YAML), ("src/c.md", CODE)],
+        ),
+        ("", &[("src/c.md", &same)]),
+        // Markdown loaded by the config.
+        (
+            r#"load(["markdown"]);"#,
+            &[("src/a.md", YAML), ("src/c.md", CODE)],
+        ),
+    ];
+    for (config, pages) in cases {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (_t, o) = build_code_blocks(config, pages, args);
+            assert!(!o.status.success(), "{pages:?}: {}", text(&o));
+            assert!(text(&o).contains("src/c.md"), "{}", text(&o));
+            assert!(text(&o).contains("language class twice"), "{}", text(&o));
+        }
+    }
+}
+
+#[test]
+fn a_code_block_in_the_library_s_markdown_fence_has_its_class_once_as_in_11ty() {
+    if !has_node() {
+        return;
+    }
+    let after = format!("{YAML}\n{CODE}");
+    let cases: [&[(&str, &str)]; 4] = [
+        // No YAML at all.
+        &[("src/a.md", CODE), ("src/b.md", CODE)],
+        // YAML before any Markdown, whatever Node renders first.
+        &[("src/a.md", YAML), ("src/b.md", CODE), ("src/c.md", CODE)],
+        &[("src/a.md", &after), ("src/b.md", CODE)],
+        // YAML only after the last code block.
+        &[("src/a.md", CODE), ("src/b.md", CODE), ("src/c.md", YAML)],
+    ];
+    for pages in cases {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_code_blocks("", pages, args);
+            assert!(o.status.success(), "{pages:?}: {}", text(&o));
+            for (path, source) in pages {
+                if source.contains(CODE) {
+                    let name = path.trim_start_matches("src/").trim_end_matches(".md");
+                    assert!(
+                        classes(&t, name).iter().all(|&n| n == 1),
+                        "{pages:?} {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// YAML isn't the only language that Prism loads Markdown again for.
+#[test]
+fn any_language_that_loads_markdown_again_counts_for_the_class_of_a_code_block() {
+    if !has_node() {
+        return;
+    }
+    for language in ["regex", "jsdoc", "js-extras"] {
+        let other = format!("```{language}\na\n```\n");
+        let same = format!("{CODE}\n{other}\n{CODE}");
+        let apart = [
+            ("src/a.md", CODE),
+            ("src/b.md", &*other),
+            ("src/c.md", CODE),
+        ];
+        for pages in [&apart[..], &[("src/c.md", &*same)]] {
+            for args in [&[][..], &["--no-order-check"]] {
+                let (_t, o) = build_code_blocks("", pages, args);
+                assert!(!o.status.success(), "{pages:?}: {}", text(&o));
+                assert!(text(&o).contains("src/c.md"), "{}", text(&o));
+                assert!(!text(&o).contains("src/a.md"), "{}", text(&o));
+                assert!(text(&o).contains("language class twice"), "{}", text(&o));
+            }
+        }
+    }
+    // Loaded before Markdown, it is there already: but `js-extras` is loaded at each block.
+    let regex = "```regex\na\n```\n";
+    let extras = "```js-extras\na\n```\n";
+    for (first, fine) in [(regex, true), (extras, false)] {
+        let pages = [
+            ("src/a.md", first),
+            ("src/b.md", CODE),
+            ("src/c.md", first),
+            ("src/d.md", CODE),
+        ];
+        let (t, o) = build_code_blocks("", &pages, &[]);
+        assert_eq!(o.status.success(), fine, "{first}: {}", text(&o));
+        if fine {
+            assert_eq!((classes(&t, "b"), classes(&t, "d")), (vec![1], vec![1]));
+        }
+    }
+    // Languages that Markdown doesn't depend on, unless one that changes them is there too.
+    let pages = [
+        ("src/a.md", CODE),
+        ("src/b.md", "```java\na\n```\n```bash\na\n```\n"),
+        ("src/c.md", CODE),
+    ];
+    let (t, o) = build_code_blocks("", &pages, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!((classes(&t, "a"), classes(&t, "c")), (vec![1], vec![1]));
+}
+
+/// What the config loaded before any page is there for every page.
+#[test]
+fn markdown_that_the_config_loaded_again_gives_every_code_block_its_class_twice() {
+    if !has_node() {
+        return;
+    }
+    let pages = [("src/a.md", CODE), ("src/b.md", CODE)];
+    for (config, times) in [
+        (r#"load(["markdown"]); load(["regex"]);"#, 2),
+        (r#"load(["markdown"]); load(["regex"]); load(["yaml"]);"#, 3),
+        (r#"load(["regex"]); load(["markdown"]);"#, 1),
+    ] {
+        for args in [&[][..], &["--no-order-check"]] {
+            let (t, o) = build_code_blocks(config, &pages, args);
+            assert!(o.status.success(), "{config}: {}", text(&o));
+            assert_eq!(
+                (classes(&t, "a"), classes(&t, "b")),
+                (vec![times], vec![times]),
+                "{config}"
+            );
+        }
+    }
+    // A page that loads it again after that.
+    let pages = [("src/a.md", CODE), ("src/b.md", YAML), ("src/c.md", CODE)];
+    let config = r#"load(["markdown"]); load(["regex"]);"#;
+    let (_t, o) = build_code_blocks(config, &pages, &[]);
+    assert!(
+        !o.status.success() && text(&o).contains("src/c.md"),
+        "{}",
+        text(&o)
+    );
+}
+
+/// A filter that loads a language itself, without the plugin.
+#[test]
+fn a_filter_that_loads_markdown_again_counts_for_the_class_of_a_code_block() {
+    if !has_node() {
+        return;
+    }
+    let pages = [
+        ("src/a.md", CODE),
+        ("src/b.md", "{{ 1 | own }}\n"),
+        ("src/c.md", CODE),
+    ];
+    for body in [
+        r#"load(["regex"]);"#,
+        r#"if (!Prism.languages.regex) load(["regex"]);"#,
+        r#"load(["markdown"]);"#,
+    ] {
+        let config: &'static str = Box::leak(
+            format!(r#"c.addFilter("own", () => {{ {body} return "own"; }});"#).into_boxed_str(),
+        );
+        let (_t, o) = build_code_blocks(config, &pages, &[]);
+        assert!(!o.status.success(), "{body}: {}", text(&o));
+        assert!(text(&o).contains("src/c.md"), "{body}: {}", text(&o));
+    }
 }
 
 /// The front matter of a Markdown fence in the site's own markdown-it is YAML only when a page
@@ -19778,12 +20057,11 @@ fn a_code_block_before_yaml_keeps_one_class_when_its_page_is_rendered_again() {
             assert_eq!(classes(&t, "b"), [1, 1], "{args:?}");
         }
     }
-    // After the page's own YAML it is there twice, as in 11ty.
+    // After the page's own YAML 11ty writes it twice.
     let own = format!("{FRONT_AND_CODE}\n{YAML}\n{FRONT_AND_CODE}");
-    let (t, o) = build_front_matter(Extra::default(), &[("src/a.md", &own)], &[]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(fronts(&t, "a"), ["text", "yaml"]);
-    assert_eq!(classes(&t, "a"), [1, 2]);
+    let (_t, o) = build_front_matter(Extra::default(), &[("src/a.md", &own)], &[]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(text(&o).contains("language class twice"), "{}", text(&o));
 }
 
 /// Markdown is there from the config on, and a page that starts with `WAIT` goes on only after the
@@ -19822,6 +20100,86 @@ fn a_code_block_before_yaml_from_a_filter_keeps_one_class_when_rendered_again() 
     assert!(o.status.success(), "{}", text(&o));
     assert_eq!(fronts(&t, "a"), ["text"]);
     assert_eq!(classes(&t, "a"), [1]);
+}
+
+/// A page without front matter is rendered once, after the YAML of a later page here.
+#[test]
+fn a_code_block_without_front_matter_before_yaml_has_its_class_once() {
+    if !has_node() {
+        return;
+    }
+    let first = format!("{WAIT}{CODE}");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", "{{ 'yaml' | load }}\n"),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(LOAD_FIRST, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "a"), [1], "{args:?}");
+    }
+}
+
+/// YAML comes first, so Markdown is loaded once, though Node highlights Markdown before it here.
+#[test]
+fn a_code_block_after_yaml_has_its_class_once_when_node_loads_markdown_first() {
+    if !has_node() {
+        return;
+    }
+    let late = Extra {
+        config_function: r#"let done;
+  const loaded = new Promise((resolve) => { done = resolve; });
+  c.addAsyncFilter("wait", async () => {
+    await Promise.race([loaded, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    return "";
+  });
+  c.addFilter("go", () => { setTimeout(done, 200); return ""; });
+  c.addAsyncFilter("pause", async () => {
+    await loaded;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    return "";
+  });"#,
+        ..Extra::default()
+    };
+    let first = format!("{WAIT}{YAML}");
+    let second = format!("{{{{ 1 | go }}}}\n\n{CODE}");
+    let third = format!("{{{{ 1 | pause }}}}\n\n{CODE}");
+    let pages = [
+        ("src/a.md", first.as_str()),
+        ("src/b.md", second.as_str()),
+        ("src/c.md", third.as_str()),
+    ];
+    for args in [&[][..], &["--no-order-check"]] {
+        let (t, o) = build_front_matter(late, &pages, args);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "b"), [1], "{args:?}");
+        assert_eq!(classes(&t, "c"), [1], "{args:?}");
+    }
+}
+
+/// 11ty renders layouts after every page's content, so a code block there has the class twice once
+/// any page has loaded YAML after Markdown.
+#[test]
+fn a_code_block_in_a_markdown_layout_has_its_class_as_after_every_page() {
+    if !has_node() {
+        return;
+    }
+    let layout = format!("{{{{ content }}}}\n\n{CODE}");
+    let page = "---\nlayout: l.md\n---\nhello\n";
+    let loaded = Extra {
+        config_function: r#"load(["markdown"]);"#,
+        ..Extra::default()
+    };
+    for (other, times) in [("hello\n", 1), (YAML, 2)] {
+        let pages = [
+            ("src/_includes/l.md", layout.as_str()),
+            ("src/a.md", page),
+            ("src/b.md", other),
+        ];
+        let (t, o) = build_front_matter(loaded, &pages, &[]);
+        assert!(o.status.success(), "{}", text(&o));
+        assert_eq!(classes(&t, "a"), [times]);
+    }
 }
 
 /// A language that a filter loads after YAML keeps its own hooks on a page that is rendered again:
@@ -21346,5 +21704,141 @@ fn a_ported_highlighter_takes_a_newer_5_x_as_a_range_too() {
         );
         let (built, said) = builds_ported_highlight(&[("package.json", &package)]);
         assert_eq!(built, builds, "{range}: {said}");
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-page`): a virtual page's `---js` front matter runs.
+#[test]
+fn a_virtual_page_has_its_js_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = c => {
+  c.addTemplate('v.njk', '---js\n{ z: "VIRT" }\n---\n<v>{{ z }}</v>', {});
+  return { templateFormats: ['md', 'njk'], dir: { input: 'src' } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("a/index.html", "<p>md</p>\n"),
+                ("v/index.html", "<v>VIRT</v>"),
+            ]),
+            "{how}: {out}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-edges`): what the front matter gives reaches the
+/// layout, the permalink, the collections and a JavaScript layout, under the `addTemplate` data.
+#[test]
+fn a_virtual_pages_js_front_matter_is_its_data() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r##"module.exports = c => {
+  c.addTemplate('_includes/l.njk', '---js\n{ lz: "L" }\n---\n<l>{{ lz }}|{{ content | safe }}</l>', {});
+  c.addTemplate('v.njk', '---js\n{ layout: "l.njk", permalink: "p/vee.html", tags: "t", z: "VIRT", w: "front", f: () => "F" }\n---\n{{ z }}|{{ w }}|{{ f() }}', { w: 'object' });
+  c.addTemplate('m.md', '---js\n{ layout: "j.11ty.js", title: "T" }\n---\n# {{ title }}', {});
+  return { templateFormats: ['md', 'njk', '11ty.js'], dir: { input: 'src' } };
+};
+"##,
+        ),
+        (
+            "src/_includes/j.11ty.js",
+            "module.exports = d => `<j>${d.title}|${d.content}</j>`;\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for p in collections.t %}{{ p.data.z }} {{ p.url }};{% endfor %}\n",
+        ),
+    ];
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        site_files(t.path()),
+        pages(&[
+            ("a/index.html", "VIRT /p/vee.html;\n"),
+            ("m/index.html", "<j>T|<h1>T</h1>\n</j>"),
+            ("p/vee.html", "<l>L|VIRT|object|F</l>"),
+        ]),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-order`): `---js` runs for the files, then the virtual
+/// pages, then the layouts, once each.
+#[test]
+fn virtual_page_js_front_matter_runs_once_after_the_files() {
+    if !has_node() {
+        return;
+    }
+    let count = "(process.n = (process.n || 0) + 1)";
+    let config = format!(
+        r#"module.exports = c => {{
+  c.addTemplate('_includes/l.njk', '---js\n{{ nl: {count} }}\n---\n<l>{{{{ nl }}}} {{{{ content | safe }}}}</l>', {{}});
+  c.addTemplate('b.njk', '---js\n{{ nv: {count}, layout: "l.njk" }}\n---\nvirt {{{{ nv }}}}', {{}});
+  return {{ templateFormats: ['njk'], dir: {{ input: 'src' }} }};
+}};
+"#
+    );
+    let a = format!("---js\n{{ n: {count} }}\n---\na {{{{ n }}}}\n");
+    let c = format!("---js\n{{ n: {count} }}\n---\nc {{{{ n }}}}\n");
+    let (t, o) = build_with(
+        &[
+            (".eleventy.js", &config),
+            ("src/a.njk", &a),
+            ("src/c.njk", &c),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        site_files(t.path()),
+        pages(&[
+            ("a/index.html", "a 1\n"),
+            ("b/index.html", "<l>4 virt 3</l>"),
+            ("c/index.html", "c 2\n"),
+        ]),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-yaml-page` and `probes/1348-yaml-object`): the config's
+/// own YAML parser reads a virtual page's front matter, and the `addTemplate` data is over it.
+#[test]
+fn a_virtual_page_is_read_by_the_configs_yaml_parser() {
+    if !has_node() {
+        return;
+    }
+    for (data, expected) in [("{}", "<v>P:z: VIRT</v>"), ("{ z: 'OBJ' }", "<v>OBJ</v>")] {
+        let config = format!(
+            r#"module.exports = c => {{
+  c.setFrontMatterParsingOptions({{ engines: {{ yaml: (s) => ({{ z: "P:" + s.trim() }}) }} }});
+  c.addTemplate('v.njk', '---\nz: VIRT\n---\n<v>{{{{ z }}}}</v>', {data});
+  return {{ templateFormats: ['md', 'njk'], dir: {{ input: 'src' }} }};
+}};
+"#
+        );
+        let files = [(".eleventy.js", config.as_str()), ("src/a.md", "md\n")];
+        for (how, t, out) in build_plain_and_ported(&files) {
+            assert_eq!(
+                site_files(t.path()),
+                pages(&[("a/index.html", "<p>md</p>\n"), ("v/index.html", expected)]),
+                "{how} {data}: {out}"
+            );
+        }
     }
 }

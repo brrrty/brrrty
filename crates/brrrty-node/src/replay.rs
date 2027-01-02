@@ -68,6 +68,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use brrrty_js::functions::Moment;
+use brrrty_js::order_check::Unsure;
 use brrrty_js::runtime::{MOST_STARTS, RuntimeFailure};
 use serde_json::{Value as Json, json};
 
@@ -207,10 +208,14 @@ impl Noted {
         Ok(())
     }
 
-    /// Those that a replay has otherwise: the handler's number and the name.
-    pub fn unlike(&self) -> Vec<(u64, String)> {
+    /// Those that a replay has otherwise. The handlers' places aren't looked up yet.
+    pub fn unlike(&self) -> Vec<Unsure> {
         let unlike = self.unlike.lock().unwrap_or_else(|e| e.into_inner());
-        let of = |&i: &usize| (self.names[i].0, self.names[i].1.clone());
+        let of = |&i: &usize| Unsure {
+            handler: self.names[i].0,
+            name: self.names[i].1.clone(),
+            place: None,
+        };
         unlike.iter().map(of).collect()
     }
 }
@@ -2390,7 +2395,8 @@ fn same_result(x: &Json, y: &Json) -> bool {
     if x == y {
         // Plain data keeps its keys in objects, which compare in any order: the order is what
         // templates list them in, so it must be the same too.
-        let plain = x.get("ok").is_some_and(|ok| ok.get("$j").is_some());
+        let plain =
+            (x.get("ok")).is_some_and(|ok| ok.get("$j").is_some() || ok.get("$J").is_some());
         return !plain || {
             let (x, y) = (x.to_string(), y.to_string());
             x == y

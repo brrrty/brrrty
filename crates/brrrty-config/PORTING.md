@@ -557,6 +557,10 @@ language aliases (`sh`, `ts`, `html`, ...), `diff-` languages and line
 marks. The plugin highlights 11ty's own Markdown, not the output of a
 `markdown` filter a config adds.
 
+With plugin 2.0.3 and 11ty 1.0 or later, the Liquid tag writes an empty
+block, in 11ty and in Brrrty. Brrrty warns (`syntax-highlight-empty`);
+plugin 3.2.2 or later writes the code.
+
 Brrrty has the grammars of 41 of Prism's 297 languages:
 
 | Language | Aliases |

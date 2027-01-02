@@ -12,6 +12,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
+/// What an `eleventy.after` handler reads that may follow the order of the pages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsure {
+    /// The handler's number.
+    pub handler: u64,
+    /// The name it reads.
+    pub name: String,
+    /// Where the handler is written, as `file:line:column`; empty where Node can't say. `None` until
+    /// it is looked up.
+    pub place: Option<String>,
+}
+
 #[derive(Default)]
 struct Build {
     /// It leaves the check out.
@@ -25,7 +37,7 @@ struct Build {
     /// It failed without the check, and is made again with it.
     failed: bool,
     /// See [`unsure_after`].
-    unsure_after: Vec<(u64, String)>,
+    unsure_after: Vec<Unsure>,
     /// See [`set_called`].
     called: Calls,
     /// Those of the last build that ran the check, where this one leaves it out.
@@ -34,6 +46,30 @@ struct Build {
     made: BTreeSet<PathBuf>,
     /// See [`stamped`].
     stamps: HashSet<(PathBuf, Stamp)>,
+    /// See [`keep_calls`].
+    keeps: Option<Keeps>,
+}
+
+/// Where a build keeps what proven functions gave, for a later one that leaves the check out.
+#[derive(Clone, Debug)]
+pub struct Keeps {
+    pub file: PathBuf,
+    /// The record of the check that this build makes if it runs the check.
+    pub new: u64,
+    /// The record that says this build can leave the check out.
+    pub old: Option<u64>,
+    /// Writes the file whole or not at all; whether it did.
+    pub write: fn(&Path, &[u8]) -> bool,
+}
+
+/// What [`kept_calls`] gives.
+pub struct KeptCalls {
+    pub file: PathBuf,
+    /// The record that the answers belong to: those of another are not to be used.
+    pub record: u64,
+    /// The build may use the answers that are there. Else it only writes its own.
+    pub reads: bool,
+    pub write: fn(&Path, &[u8]) -> bool,
 }
 
 /// What a build's calls of the config's functions were.
@@ -133,8 +169,8 @@ pub fn begin(root: &Path) {
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `unsure_after`: what it found of the
 /// `eleventy.after` handlers ([`unsure_after`]). `checked`: its calls of the config's functions
-/// ([`called`]), with the lists they gave.
-pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked: Calls) {
+/// ([`called`]), with the lists those gave.
+pub fn skip(root: &Path, serial: bool, unsure_after: Vec<Unsure>, checked: Calls) {
     let key = key(root);
     if serial {
         crate::serial::request(root, crate::serial::Why::State);
@@ -150,6 +186,27 @@ pub fn skip(root: &Path, serial: bool, unsure_after: Vec<(u64, String)>, checked
     builds().insert(key, build);
 }
 
+/// The build keeps what proven functions gave. For after [`skip`], if that is called.
+pub fn keep_calls(root: &Path, keeps: Keeps) {
+    builds().entry(key(root)).or_default().keeps = Some(keeps);
+}
+
+/// Where what proven functions gave is kept, if anywhere. An answer follows from the site's code and
+/// all that code follows from, and the record of the order check is what says that none of it changed.
+/// So an answer belongs to one record, and only a build that leaves the check out for it uses it.
+pub fn kept_calls(root: &Path) -> Option<KeptCalls> {
+    let builds = builds();
+    let build = builds.get(&key(root))?;
+    let keeps = build.keeps.clone()?;
+    let old = keeps.old.filter(|_| build.skips);
+    Some(KeptCalls {
+        file: keeps.file,
+        record: old.unwrap_or(keeps.new),
+        reads: old.is_some(),
+        write: keeps.write,
+    })
+}
+
 /// Whether the build leaves the check out.
 pub fn skipped(root: &Path) -> bool {
     builds().get(&key(root)).is_some_and(|b| b.skips)
@@ -159,12 +216,19 @@ pub fn skipped(root: &Path) -> bool {
 /// project. `false` when it runs the check already.
 pub fn needed(root: &Path) -> bool {
     let key = key(root);
-    let Some(build) = builds()
-        .get_mut(&key)
-        .filter(|b| b.skips)
-        .map(std::mem::take)
-    else {
-        return false;
+    let build = {
+        let mut builds = builds();
+        let Some(b) = builds.get_mut(&key).filter(|b| b.skips) else {
+            return false;
+        };
+        let keeps = b.keeps.clone();
+        std::mem::replace(
+            b,
+            Build {
+                keeps,
+                ..Build::default()
+            },
+        )
     };
     if build.serial {
         crate::serial::clear(root);
@@ -234,15 +298,15 @@ pub fn called(root: &Path) -> Calls {
 }
 
 /// What `eleventy.after` handlers read that the check, in this build or the last that ran it, found
-/// may follow the order of the pages: the handler's number and the name it reads, each.
-pub fn unsure_after(root: &Path) -> Vec<(u64, String)> {
+/// may follow the order of the pages.
+pub fn unsure_after(root: &Path) -> Vec<Unsure> {
     let builds = builds();
     let build = builds.get(&key(root));
     build.map(|b| b.unsure_after.clone()).unwrap_or_default()
 }
 
-/// The check found this ([`unsure_after`]).
-pub fn set_unsure_after(root: &Path, of: Vec<(u64, String)>) {
+/// The check found this ([`unsure_after`]), with the places already looked up.
+pub fn set_unsure_after(root: &Path, of: Vec<Unsure>) {
     builds().entry(key(root)).or_default().unsure_after = of;
 }
 
@@ -254,12 +318,25 @@ mod tests {
     fn a_build_that_needs_the_check_starts_over() {
         let root = Path::new("/order-check-test-root");
         assert!(!skipped(root) && !needed(root));
-        let log = vec![(0, "log".to_string())];
+        let log = vec![Unsure {
+            handler: 0,
+            name: "log".to_string(),
+            place: Some("eleventy.config.js:2:3".to_string()),
+        }];
         let calls = |of: u64| Calls {
             functions: BTreeSet::from([of]),
             lists: BTreeSet::new(),
         };
         skip(root, true, log.clone(), calls(1));
+        let keeps = Keeps {
+            file: "calls".into(),
+            new: 2,
+            old: Some(1),
+            write: |_, _| false,
+        };
+        keep_calls(root, keeps);
+        let kept = || kept_calls(root).map(|k| (k.record, k.reads));
+        assert_eq!(kept(), Some((1, true)));
         set_called(root, calls(2));
         assert_eq!(checked(root), Some(calls(1)));
         assert_eq!(called(root), calls(1));
@@ -267,6 +344,7 @@ mod tests {
         assert!(skipped(root));
         assert!(crate::serial::requested(root));
         assert!(needed(root));
+        assert_eq!(kept(), Some((2, false)));
         assert!(!skipped(root) && !crate::serial::requested(root));
         assert!(!needed(root));
         decided(root);

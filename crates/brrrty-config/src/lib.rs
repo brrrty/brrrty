@@ -262,6 +262,7 @@ impl SiteConfig {
             file: Some(self.file.clone()),
             passthrough: self.passthrough.clone(),
             ignores: self.ignores.clone(),
+            walk_node_modules: false,
             use_gitignore: self.use_gitignore,
             global_data: self.global_data.clone(),
             problems: self.problems.clone(),

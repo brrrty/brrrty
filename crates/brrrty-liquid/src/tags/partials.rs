@@ -14,7 +14,7 @@
 //!   `with value` sets a variable named after the file as written. Stored
 //!   blocks don't reach the partial, and its own don't reach the caller.
 //! - **`render`** renders the partial in a new context: no caller
-//!   variables, no data, fresh `cycle` and `increment` state. Arguments,
+//!   variables, no data (but for 11ty 4's `globals`), fresh `cycle` and `increment` state. Arguments,
 //!   `with value as alias` and `for list as alias` are all it sees.
 //!   `assign` in the partial stays inside it.
 //!
@@ -24,7 +24,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use brrrty_js::Value;
 
@@ -96,10 +96,10 @@ fn with_extension(name: &str) -> String {
     }
 }
 
-/// Loads and parses a partial. Returns the path the loader found and the
-/// parsed template, which is kept for the next use. For `include`, `render`
-/// and `layout`.
-pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc<Template>)> {
+/// Loads and parses a partial, for `include`, `render` and `layout`. Returns
+/// the path the loader found and the parsed template, which the engine keeps
+/// for the next use.
+pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Arc<Template>)> {
     let file = with_extension(name);
     let (path, source) = match r.loader.load_from(&file, &r.template) {
         Ok(found) => found,
@@ -130,15 +130,10 @@ pub(super) fn load(r: &mut Renderer<'_>, name: &str, tag: &str) -> R<(String, Rc
             });
         }
     };
-    if let Some(t) = r.partials.get(&path) {
-        return Ok((path, t.clone()));
-    }
-    let t = Rc::new(
-        r.engine
-            .parse(&path, &source)
-            .map_err(|e| RenderErr::Located(Box::new(e)))?,
-    );
-    r.partials.insert(path.clone(), t.clone());
+    let t = r
+        .engine
+        .parse_partial(&path, source)
+        .map_err(|e| RenderErr::Located(Box::new(e)))?;
     Ok((path, t))
 }
 
@@ -245,6 +240,7 @@ pub(super) fn render(r: &mut Renderer<'_>, rn: &Render, out: &mut String) -> R<(
 
     let mut child = Context::new(empty_data());
     child.scopes[0] = scope;
+    child.globals = r.ctx.globals.clone();
     child.written = r.ctx.written;
     let parent = std::mem::replace(&mut r.ctx, child);
     let result = render_in_child(r, &name, looped, out);

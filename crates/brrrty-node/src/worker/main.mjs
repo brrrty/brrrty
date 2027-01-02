@@ -1472,6 +1472,7 @@ function pathHash(file) {
 // Only for the functions the config gave as it loaded, before there was a page. One made later may
 // hold what an earlier call was given, such as a list in an order that isn't kept: its constants are
 // then the same in every call of it, but it isn't the function the build should have.
+luxonPrint = luxonText;
 outerHelpers = (fn, names, top, inside) => (handleOf.get(top) < configHandles ? helpersAround(fn, names, inside) : null);
 isGlobalTo = meansGlobal;
 nunjucksSafeString = siteSafeString;
@@ -7170,11 +7171,17 @@ let afterReply = null;
 // JSON where it is nothing else, which costs far less on both sides.
 function rootText(root, file, parts) {
   if (root === null || typeof root !== "object") return JSON.stringify(encodeValue(root, register));
-  const plain = asData(() => plainText(root, parts));
+  const flat = new FlatRecord();
+  const plain = asData(() => plainText(root, parts, flat));
   if (plain !== undefined && plain.entries < RECORD_LIMIT) {
-    // Its record can't be too large, and nothing reads it until the next
-    // request: it is taken while Brrrty reads the reply.
-    afterReply = () => recorded(root, file);
+    if (!flat.ordinary) {
+      // Its record can't be too large, and nothing reads it until the next
+      // request: it is taken while Brrrty reads the reply.
+      afterReply = () => recorded(root, file);
+    } else if (!loadedRoots.has(root)) {
+      loadedRoots.set(root, file);
+      loadRecords.set(root, flat);
+    }
     return plain.text;
   }
   if (!recorded(root, file)) return JSON.stringify({ $x: TOO_LARGE_TEXT });
@@ -7204,13 +7211,30 @@ function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.
   }
 }
 
+// Whether the root `v` is as it was at load.
+function rootUnchanged(v) {
+  const was = loadRecords.get(v);
+  if (!(was instanceof FlatRecord)) return sameRecord(recheckRecord(v), was);
+  return was.holds() || sameRecord(recheckRecord(v), completeAtLoad(v, was));
+}
+
+// The complete record of the root `v` as it was when `flat` was made. What tells a change that a
+// page could see from one it couldn't is in the complete records.
+function completeAtLoad(v, flat) {
+  return completeRecord(v, false, false, false, 0, flat.reader());
+}
+
 // In a record, after a key: its value is recorded further on, or the property
 // isn't an ordinary one and its attributes follow.
 const LATER = Symbol("later");
 const UNUSUAL = Symbol("unusual");
 
+// How many lists and objects the complete records went over, for the trace.
+let recordedParts = 0;
+
 // With `surface`, it stops at each function and class instance, and marks it.
-function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0) {
+// `was`: how the plain value was before (the `reader` of a `FlatRecord`), to record that.
+function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0, was = null) {
   // A record taken again is most often as long as before: room for it at the
   // start saves growing the list.
   const out = expected > 0 ? new Array(expected) : [];
@@ -7241,8 +7265,8 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       if (surface) stopped.push(x);
       continue;
     }
-    const proto = Object.getPrototypeOf(x);
-    const byReference = shared || !(proto === objectPrototype || proto === null) || (objectIsFrozen(x) && !frozenByUs.has(x));
+    const proto = was === null ? Object.getPrototypeOf(x) : was.proto(x);
+    const byReference = shared || !(proto === objectPrototype || proto === null) || (was === null && objectIsFrozen(x) && !frozenByUs.has(x));
     // One recorded as a copy is recorded again where a template gets the object itself.
     if (seen.has(x) && !(byReference && copied.delete(x))) {
       out[n++] = seen.get(x);
@@ -7260,7 +7284,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       stopped.push(x);
       continue;
     }
-    if (x instanceof OriginalDate) out[n++] = OriginalDate.prototype.getTime.call(x);
+    if (was === null && x instanceof OriginalDate) out[n++] = OriginalDate.prototype.getTime.call(x);
     if (utilTypes.isProxy(x)) continue;
     // A Map's entries aren't properties, and templates read them.
     if (utilTypes.isMap(x)) {
@@ -7273,15 +7297,16 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
       }
     }
     // `Reflect.ownKeys`, as its two halves: V8 lists them far faster.
-    const names = ownNames(x);
-    const symbols = ownSymbols(x);
+    const before = was === null ? null : was.properties(x);
+    const names = before === null ? ownNames(x) : [...before.keys()];
+    const symbols = before === null ? ownSymbols(x) : [];
     const keys = symbols.length === 0 ? names : names.concat(symbols);
     // How many of them are recorded here, once that is known.
     const count = n++;
     let recorded = 0;
     for (let i = keys.length - 1; i >= 0; i--) {
       const k = keys[i];
-      const d = reflectOwnDescriptor(x, k);
+      const d = before === null ? reflectOwnDescriptor(x, k) : before.get(k);
       if (!byReference && (typeof k === "symbol" ? !WELL_KNOWN.has(k) : !d.enumerable)) {
         unseenOf.push(x);
         unseenParts.push(x, k, d.enumerable, d.configurable, d.writable, d.get, d.set, "value" in d ? d.value : getterValue(x, d.get));
@@ -7322,6 +7347,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
     }
     out[count] = recorded;
   }
+  recordedParts += seen.size;
   // Only a record that is whole marks anything.
   for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
   out.length = n;
@@ -7703,7 +7729,7 @@ function walkData(complete) {
   const since = unwalked;
   unwalked = { calls: [], more: false };
   for (const [v, rec] of quickRecords) {
-    const changed = complete ? !sameRecord(recheckRecord(v), loadRecords.get(v)) : !quickSame(rec);
+    const changed = complete ? !rootUnchanged(v) : !quickSame(rec);
     if (changed) {
       const who = since.calls.length ? whoChanged(since, "a function from the data") : "a function from the data";
       exportChange = `${who} changes the data ${relFile(loadedRoots.get(v))} gives (an \`all.sort()\`, a \`list.push()\` or a property set on a value the file exports), which 11ty's templates then show changed from that call on; Brrrty's templates show the data as it loaded, so the pages would differ. Sort or add to a copy instead (\`[...all].sort()\`)`;
@@ -8448,7 +8474,7 @@ const OWN_MIN = 4096;
 // a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
 // say all there is to the value, or is short.
 function ownText(text) {
-  if (text.length < OWN_MIN || /\{"\$(?![ounj]")/.test(text)) return undefined;
+  if (text.length < OWN_MIN || /\{"\$(?![ounjJi]")/.test(text)) return undefined;
   heldTexts.set(`own ${ownTexts}`, text);
   return ownTexts++;
 }
@@ -8475,13 +8501,16 @@ function openHeld(h) {
   heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
+  const held = heldTexts.get(h.key);
   let end;
   nextObject = h.id;
+  if (h.own && held.includes('{"$i":')) finishedParts = [];
   try {
-    h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+    h.value = decodeWire(JSON.parse(held), known);
     end = nextObject;
   } finally {
     nextObject = at;
+    finishedParts = null;
   }
   // A value the worker forgot since: what is in it is as forgotten.
   if (!known) forget(h.value);
@@ -8590,6 +8619,10 @@ function heldWith(id) {
   return h === undefined || id >= h.id + h.n ? undefined : h;
 }
 
+// While a text of `ownText` is read: its lists and objects, each once what is in it was read. That is
+// the order `encodeValue` numbers them in, and how the text says that one is in a second place (`$i`).
+let finishedParts = null;
+
 // The values held as text that printing `args` may show, opened: `util.inspect` shows a property's
 // getter, not its value. Most of what is printed (an error a function threw) holds none.
 function openFor(args) {
@@ -8676,6 +8709,7 @@ function decodeWire(w, def) {
       if (v !== x) place(w, i, v);
     }
     if (writesFollowed) for (const x of w) share(x);
+    if (finishedParts !== null) finishedParts.push(w);
     return w;
   }
   const keys = Object.keys(w);
@@ -8691,6 +8725,7 @@ function decodeWire(w, def) {
     const v = decodeWire(x, def);
     if (v !== x) place(w, k, v);
   }
+  if (finishedParts !== null) finishedParts.push(w);
   return w;
 }
 
@@ -8712,6 +8747,9 @@ function fromMarker(w, tag, def) {
       // A data file's plain value: nothing in it is a marker, and its ids are taken in the same
       // order (see `plainText`).
       return decodeWire(w.$j, def);
+    case "$J":
+      // The same, but for parts in several places, and `undefined`.
+      return decodeWire(w.$J, def);
     case "$u":
       return;
     case "$n":
@@ -8783,7 +8821,14 @@ function fromMarker(w, tag, def) {
       if (w.$n) unlistedItems.set(o, w.$n);
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
+      if (finishedParts !== null) finishedParts.push(made);
       return made;
+    }
+    case "$i": {
+      // It has its id already, as in `own` in wire.rs.
+      const part = finishedParts?.[w.$i];
+      if (part === undefined) throw new Error(`no part ${w.$i}`);
+      return part;
     }
     default:
       throw new Error(`not a wire form: ${JSON.stringify(w).slice(0, 200)}`);
@@ -9015,6 +9060,15 @@ async function waits(promise) {
   return !settled;
 }
 
+// What a data file's function or its format's parser gave, which 11ty calls for each template:
+// one that waits puts that template after those that wait for less.
+async function calledValue(given, state) {
+  if (given !== null && typeof given === "object" && typeof given.then === "function") {
+    if (await waits(given)) state.waited = "call";
+  }
+  return await given;
+}
+
 // `getDataValue` from src/Data/TemplateData.js, for JavaScript files.
 // `changed` is set when a data function changed its argument.
 // Whether the function a data file exports makes its lists and objects anew on each call, going by its
@@ -9058,13 +9112,13 @@ async function getDataValue(absolutePath, call, state) {
   if (custom) {
     // 11ty's `_parseDataFile`: with `read: false` the parser gets `(path, path)`; read text is
     // trimmed (`loadContents`), and a blank file is `{}` without calling the parser.
-    if (!custom.read) return await custom.parser(absolutePath, absolutePath);
+    if (!custom.read) return await calledValue(custom.parser(absolutePath, absolutePath), state);
     let contents = fs.readFileSync(absolutePath, custom.encoding);
     if (typeof contents === "string") {
       contents = contents.trim();
       if (!contents) return {};
     }
-    return await custom.parser(contents, absolutePath);
+    return await calledValue(custom.parser(contents, absolutePath), state);
   }
   const imported = dynamicImportAbsolutePath(absolutePath, dataType(absolutePath));
   // Before 22.12 or so, Node itself reads any module's file without blocking, so there has to be a
@@ -9076,11 +9130,7 @@ async function getDataValue(absolutePath, call, state) {
   if (call && typeof value === "function") {
     state.called = true;
     if (argumentText === undefined) argumentText = argumentPrint();
-    value = value(argument || {});
-    if (value !== null && typeof value === "object" && typeof value.then === "function") {
-      if (await waits(value)) state.waited = "call";
-    }
-    value = await value;
+    value = await calledValue(value(argument || {}), state);
     state.changed = argumentPrint() !== argumentText;
   }
   return value;
@@ -12937,8 +12987,15 @@ async function handle(req) {
         // What each is now, marked as watched.
         const now = new Map();
         for (const [v, file] of loadedRoots) {
+          const was = loadRecords.get(v);
+          const isFlat = was instanceof FlatRecord;
+          if (isFlat && was.holds()) {
+            // (`quickRecord` marks all that is in it.)
+            now.set(v, was);
+            continue;
+          }
           now.set(v, recheckRecord(v, true));
-          if (!sameRecord(now.get(v), loadRecords.get(v))) changed.push(relFile(file));
+          if (!sameRecord(now.get(v), isFlat ? completeAtLoad(v, was) : was)) changed.push(relFile(file));
         }
         protos = protosHarmed();
         // Freeze where the worker can vouch for every function, and a
@@ -12990,10 +13047,13 @@ async function handle(req) {
       // will see them, where one file changed another's.
       const out = [];
       for (const [v, file] of loadedRoots) {
+        const was = loadRecords.get(v);
+        const isFlat = was instanceof FlatRecord;
+        if (isFlat && was.holds()) continue;
         const now = recheckRecord(v);
         // A root that crossed before a too large one marked a function they
         // share crosses again, without it.
-        if (!sameRecord(now, loadRecords.get(v)) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
+        if (!sameRecord(now, isFlat ? completeAtLoad(v, was) : was) || (anySurface && !surfaceRoots.has(v) && now.some((x) => uncheckable.has(x)))) {
           loadRecords.set(v, now);
           out.push({ path: file, value: v });
         }
@@ -13010,6 +13070,7 @@ async function handle(req) {
         if (provenCalls > 0) process.stderr.write(`note: ${provenCalls} calls of proven functions were answered at once\n`);
         if (rawReplies > 0) process.stderr.write(`note: ${rawReplies} results came back as they are\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: complete records of values went over ${recordedParts} lists and objects\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) {
@@ -13060,7 +13121,7 @@ async function handle(req) {
       // What that walk can't see.
       for (const [v, file] of loadedRoots) {
         if (!loadRecords.has(v)) continue;
-        if (!sameRecord(recheckRecord(v), loadRecords.get(v))) {
+        if (!rootUnchanged(v)) {
           return {
             refused: `a function from the data changes the data ${relFile(file)} gives (a property it defines, or one with a symbol key), which 11ty's templates then show changed; Brrrty's templates show the data as it loaded, so the pages would differ`,
             impure: true,
@@ -13087,6 +13148,7 @@ async function handle(req) {
         return { ok: null };
       }
       if (req.safeStrings === true) return { ok: safeStringIsPlain() };
+      if (req.print === true || req.datedPrint === true) return { ok: printOf(getHandle(req.handle), req.datedPrint === true) };
       if (req.onlyJson === true) return { ok: onlyGivesJson(getHandle(req.handle)) };
       if (req.tree === true) return { ok: plainTree(getHandle(req.handle)) };
       if (req.transform !== true && isDeclaredPure(getHandle(req.handle))) return { ok: "declared" };
@@ -13138,8 +13200,7 @@ async function handle(req) {
     case "noted":
       return { ok: await notedNow(req.of) };
     case "unsureAfter":
-      unsureAfter(req.of);
-      return { ok: null };
+      return { ok: unsureAfter(req.of) };
     case "unsteadyLists":
       return { ok: withUnsteadyLists(req.renders) };
     case "returnedChanged":
@@ -13776,7 +13837,7 @@ function finishRequest(req, run, reply) {
   // A replay runs no refused call, so its values lack nothing and it has no such refusal to compare.
   if (reply.refused !== undefined && s.refusedInCall === READS_KEPT) reply.readsKept = true;
   if (s.unproven) reply.unproven = true;
-  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined)) reply.highlighted = s.highlighted;
+  if (s.highlighted !== null && (s.highlighted.loaded || s.highlighted.asked || s.highlighted.needs !== undefined || s.highlighted.steps !== undefined)) reply.highlighted = s.highlighted;
   let clock = null;
   if (calling) {
     s.clockFeed = null;
@@ -13872,6 +13933,7 @@ function finishRequest(req, run, reply) {
 }
 
 recordImageBuiltIns();
+noteBuiltIns();
 
 // Requests are lines of JSON on stdin. A definition can be many megabytes
 // long, so the pieces of a line are kept as they come and joined once.

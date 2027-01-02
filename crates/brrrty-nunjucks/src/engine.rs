@@ -285,7 +285,11 @@ impl Engine {
     /// [`crate::symbols`], with this engine's shortcodes as tags, as 11ty's
     /// `parseForSymbols` has the config's.
     pub fn symbols(&self, source: &str) -> Result<Vec<String>, NunjucksError> {
-        crate::symbols::symbols_with(source, &self.shortcodes)
+        // A tag that takes its body as written is a custom tag in 11ty (`addNunjucksTag`),
+        // not a shortcode, and `parseForSymbols` doesn't know those.
+        let mut known = self.shortcodes.clone();
+        known.retain(|_, t| !t.raw);
+        crate::symbols::symbols_with(source, &known)
     }
 
     /// Parses `source` as [`crate::parse`] does, with this engine's shortcodes as tags.

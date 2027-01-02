@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 
 use brrrty_js::Value;
 use brrrty_js::copies::{self, Original};
-use brrrty_js::functions::{Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, Moment, Vars};
-use brrrty_js::order_check;
+use brrrty_js::functions::{
+    Inside, KEPT_DATA_KEYS, KEPT_ITEM_KEYS, Link, MarkdownReloads, Moment, PrismLoad, PrismStep,
+    Vars,
+};
+use brrrty_js::order_check::{self, Unsure};
 use brrrty_js::runtime::{
     AddedMember, Begun, Contents, DataWait, Decoded, ExprMode, FilterCall, Filters, Finished,
     FnHandle, Hook, JsError, JsResult, JsRuntime, LoadTime, LoadedTemplate, Op, PageId, PageStep,
@@ -1193,6 +1196,41 @@ impl SentVars {
     }
 }
 
+fn prism_steps(h: &Json) -> Vec<PrismStep> {
+    let steps = h.get("steps").and_then(Json::as_array);
+    steps
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let Some(id) = step.get(0).and_then(Json::as_str) else {
+                return PrismStep::Block;
+            };
+            let how = match step.get(1).and_then(Json::as_str) {
+                Some("once") => PrismLoad::Once,
+                Some("always") => PrismLoad::Always,
+                _ => PrismLoad::Maybe,
+            };
+            PrismStep::Load(id.to_string(), how)
+        })
+        .collect()
+}
+
+fn markdown_reloads(r: &Json) -> MarkdownReloads {
+    let names = |list: &Json| -> Vec<String> {
+        let list = list.as_array().into_iter().flatten();
+        list.filter_map(|n| n.as_str().map(str::to_string))
+            .collect()
+    };
+    let after = r.get("after").and_then(Json::as_object);
+    MarkdownReloads {
+        after: (after.into_iter().flatten())
+            .map(|(id, list)| (id.clone(), names(list)))
+            .collect(),
+        first: r.get("first").map(names).unwrap_or_default(),
+        times: r.get("times").and_then(Json::as_u64).unwrap_or(1) as usize,
+    }
+}
+
 /// The list a reply's `reordered` is about, and the same in its new order.
 #[allow(clippy::type_complexity)]
 fn reordered(
@@ -2364,6 +2402,9 @@ impl Worker {
                     asked_yaml: is("asked"),
                     front_matter: (h.get("needs").and_then(Json::as_str))
                         .map(|language| (language.to_string(), is("yaml"))),
+                    steps: prism_steps(h),
+                    reloads: h.get("reloads").map(|r| Arc::new(markdown_reloads(r))),
+                    more: is("more"),
                 });
             }
             let moved = frame.head.get("reordered").cloned();
@@ -3837,8 +3878,8 @@ impl Worker {
         }
         let Some(replays) = self.replays.take() else {
             // Nothing to compare with: what the last check found still holds.
-            let unsure = brrrty_js::order_check::unsure_after(&self.root);
-            return match self.warn_after(&unsure) {
+            let mut unsure = brrrty_js::order_check::unsure_after(&self.root);
+            return match self.warn_after(&mut unsure) {
                 Ok(()) => JsResult::Ok(left.to_vec()),
                 Err(f) => JsResult::Failed(f),
             };
@@ -4000,8 +4041,8 @@ impl Worker {
         });
         match found {
             Ok(found) => {
-                let unsure = noted.map_or_else(Vec::new, |n| n.unlike());
-                if let Err(f) = self.warn_after(&unsure) {
+                let mut unsure = noted.map_or_else(Vec::new, |n| n.unlike());
+                if let Err(f) = self.warn_after(&mut unsure) {
                     return JsResult::Failed(f);
                 }
                 brrrty_js::order_check::set_unsure_after(&self.root, unsure);
@@ -4122,16 +4163,26 @@ impl Worker {
         Ok((!noted.names.is_empty()).then(|| Arc::new(noted)))
     }
 
-    /// Have the `eleventy.after` handlers run with a warning that names what they read: the handler's
-    /// number and the name, each.
-    fn warn_after(&mut self, of: &[(u64, String)]) -> Result<(), RuntimeFailure> {
+    /// Have the `eleventy.after` handlers run with a warning that names what they read. Fills in the
+    /// places that aren't known.
+    fn warn_after(&mut self, of: &mut [Unsure]) -> Result<(), RuntimeFailure> {
         if of.is_empty() {
             return Ok(());
         }
         let text = op_text("unsureAfter", |t| {
+            let of: Vec<_> = (of.iter())
+                .map(|u| json!([u.handler, u.name, u.place]))
+                .collect();
             let _ = write!(t, ",\"of\":{}", json!(of));
         });
-        self.exchange(&text, None, "an `eleventy.after` handler")?;
+        let frame = self.exchange(&text, None, "an `eleventy.after` handler")?;
+        if let Some(Value::Array(places)) = frame.value() {
+            for (u, place) in of.iter_mut().zip(places.iter()) {
+                if let Value::String(place) = place {
+                    u.place = Some(place.to_string());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -4749,6 +4800,14 @@ impl JsRuntime for Worker {
 
     fn only_gives_json(&mut self, f: FnHandle) -> bool {
         matches!(self.what_read(f, "onlyJson"), Some(Value::Bool(true)))
+    }
+
+    fn print_of(&mut self, f: FnHandle, dated: bool) -> Option<String> {
+        let what = if dated { "datedPrint" } else { "print" };
+        let Value::String(print) = self.what_read(f, what)? else {
+            return None;
+        };
+        Some(print.to_string())
     }
 
     fn proof_takes_safe_strings(&mut self) -> bool {
