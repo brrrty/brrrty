@@ -1338,7 +1338,8 @@ fn data_and_includes_folders_outside_the_input_folder_rebuild() {
 
 /// What the site's own JavaScript writes into the input folder while it builds is not an edit
 /// (#1099): every rebuild loads the config again, which writes the file again, so taking that
-/// for a change rebuilds without end.
+/// for a change rebuilds without end. A file the build made or changed gets one more build,
+/// which sees it from the start; one left with the bytes it had gets none.
 #[test]
 fn a_config_that_writes_as_it_loads_rebuilds_only_on_a_save() {
     if !has_node() {
@@ -1359,6 +1360,7 @@ fn a_config_that_writes_as_it_loads_rebuilds_only_on_a_save() {
         "import fs from \"node:fs\";\nexport default function () {\n  fs.mkdirSync(\"posts\", { recursive: true });\n  fs.writeFileSync(\"posts/p.md\", \"made\");\n}\n",
     );
     with_session_flags(root, Flags::default(), Duration::ZERO, |live| {
+        // `serve` loads the config before the first build too, so that one saw the page.
         live.no_rebuild();
         write(live.root, "index.md", "v1\n");
         let r = live.next_rebuild();
@@ -1369,6 +1371,8 @@ fn a_config_that_writes_as_it_loads_rebuilds_only_on_a_save() {
         write(live.root, "posts/p.md", "by hand");
         let r = live.next_rebuild();
         assert_eq!(r.changed_paths, vec![PathBuf::from("posts/p.md")]);
+        // The config put its own text back during that build.
+        live.next_rebuild();
         live.no_rebuild();
     });
 }
@@ -1415,6 +1419,8 @@ export default function (config) {
         "import fs from \"node:fs\";\nexport default () => {\n  fs.writeFileSync(\"src/generated.txt\", \"g\");\n  return 1;\n};\n",
     );
     with_session(root, |live| {
+        // All of it is new.
+        assert!(live.next_rebuild().ok);
         live.no_rebuild();
         write(
             live.root,
@@ -1437,6 +1443,7 @@ fn a_save_during_a_build_that_writes_still_rebuilds() {
     }
     let t = site();
     let root = t.path();
+    write(root, "src/made.txt", "made");
     write(root, "package.json", "{\"type\":\"module\"}");
     write(
         root,
@@ -1459,5 +1466,88 @@ fn a_save_during_a_build_that_writes_still_rebuilds() {
         write(live.root, "src/made.txt", "by hand");
         let r = live.next_rebuild();
         assert_eq!(r.changed_paths, vec![PathBuf::from("src/made.txt")]);
+    });
+}
+
+/// A page a data file makes once the build has listed the input folder is served: the build
+/// after it finds it.
+#[test]
+fn a_page_a_data_file_makes_is_served() {
+    if !has_node() {
+        return;
+    }
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    write(root, "index.md", "v0\n");
+    write(root, "package.json", "{\"type\":\"module\"}");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        "export default function () {}\n",
+    );
+    write(
+        root,
+        "_data/gen.js",
+        r#"import fs from "node:fs";
+export default () => {
+  if (!fs.existsSync("posts/new.md")) {
+    fs.mkdirSync("posts", { recursive: true });
+    fs.writeFileSync("posts/new.md", "made");
+  }
+  return 1;
+};
+"#,
+    );
+    with_session_flags(root, Flags::default(), Duration::ZERO, |live| {
+        assert!(live.next_rebuild().ok);
+        let (_, page) = get(live.server, "/posts/new/");
+        assert!(page.contains("<p>made</p>"), "{page}");
+        live.no_rebuild();
+    });
+}
+
+/// A file whose text is another one in every build, written before the build or after it, gets
+/// one more build, and that one gets none.
+#[test]
+fn a_file_written_differently_every_time_rebuilds_once() {
+    if !has_node() {
+        return;
+    }
+    let t = site();
+    let root = t.path();
+    write(root, "package.json", "{\"type\":\"module\"}");
+    write(
+        root,
+        "brrrty.config.rhai",
+        "config.set_js_config(\"node\");\n",
+    );
+    write(
+        root,
+        "eleventy.config.js",
+        r#"import fs from "node:fs";
+export default function (config) {
+  fs.writeFileSync("src/loaded.txt", String(process.hrtime.bigint()));
+  config.on("eleventy.after", () => fs.writeFileSync("src/after.txt", String(process.hrtime.bigint())));
+}
+"#,
+    );
+    with_session(root, |live| {
+        assert!(live.next_rebuild().ok);
+        live.no_rebuild();
+        write(
+            live.root,
+            "src/index.md",
+            "---\nlayout: base.liquid\n---\nv1\n",
+        );
+        let r = live.next_rebuild();
+        assert!(r.ok, "{:?}", r.problems);
+        assert_eq!(r.changed_paths, vec![PathBuf::from("src/index.md")]);
+        live.next_rebuild();
+        live.no_rebuild();
     });
 }
