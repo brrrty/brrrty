@@ -1,5 +1,6 @@
 //! One Node process running the worker, and the requests Brrrty makes of it.
 
+use crate::write_log;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1531,6 +1532,10 @@ impl Worker {
         if replay.is_some() {
             cmd.env("BRRRTY_ROLE", "replay");
         }
+        match write_log::of(root) {
+            Some(log) => cmd.env("BRRRTY_WRITE_LOG", log),
+            None => cmd.env_remove("BRRRTY_WRITE_LOG"),
+        };
         // Keep what V8 compiles, of the worker and of the site's code, for the next build:
         // compiling is most of what loading them costs. In the user's own cache folder, not Node's
         // default under the system's temporary one, where another user could make the folder first

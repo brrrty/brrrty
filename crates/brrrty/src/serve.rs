@@ -31,6 +31,7 @@
 
 pub mod live;
 pub mod signals;
+mod written;
 
 use std::collections::HashMap;
 use std::fs;
@@ -337,6 +338,8 @@ pub struct Session {
     copied_before: Option<HashMap<PathBuf, Stamp>>,
     /// The files that started the last build, relative to the project folder.
     last_changed: Vec<PathBuf>,
+    /// What the site's JavaScript wrote during the last build.
+    written: written::Written,
     /// The live-reload channel, when attached: changed pages are read only for open tabs.
     live: Option<LiveReload>,
     tx: Sender<Msg>,
@@ -433,6 +436,7 @@ impl Session {
             copied: HashMap::new(),
             copied_before: None,
             last_changed: Vec::new(),
+            written: Default::default(),
             live: None,
             tx,
             rx,
@@ -709,9 +713,15 @@ impl Session {
             refused: Vec::new(),
             entries: Vec::new(),
         };
+        // Only what this build writes counts from now on.
+        let log = self.staging.join(written::LOG);
+        let _ = fs::create_dir_all(&self.staging);
+        let _ = fs::write(&log, "");
+        brrrty_node::log_writes(&self.root, Some(&log));
         let (mut opts, watch) = match recorded_options(&self.root, &self.flags) {
             Ok(o) => o,
             Err(problems) => {
+                self.written = written::Written::read(&log);
                 report::print_problems(&problems, &self.root, color);
                 return failed(problems);
             }
@@ -744,6 +754,7 @@ impl Session {
         if let Some(w) = watch {
             w.say_and_finish(&opts, &report, self.settings.quiet);
         }
+        self.written = written::Written::read(&log);
         let ok = !report.has_errors();
         // A build that stopped before writing pages is never served, nor under `--strict` one
         // with any error.
@@ -1109,7 +1120,7 @@ impl Session {
                     self.last_changed.iter().any(|c| c == rel),
                 )
             };
-            if !echo && self.counts(p) {
+            if !echo && !self.written.left_as_is(p) && self.counts(p) {
                 any = true;
                 let rel = p.strip_prefix(&self.root).unwrap_or(p).to_path_buf();
                 if !changed.contains(&rel) {
@@ -1223,6 +1234,7 @@ impl Session {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.retired.clear();
+        brrrty_node::log_writes(&self.root, None);
         // Release the lock first: a held file can't be removed everywhere.
         self.lock = None;
         if let Err(e) = fs::remove_dir_all(&self.staging)
