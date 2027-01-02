@@ -17645,6 +17645,72 @@ fn a_node_without_load_hooks_loads_11ty_only_if_the_site_does() {
     );
 }
 
+/// 11ty's `Eleventy` class can't be there without the CommonJS packages it imports. With none of
+/// them in the `require` cache, nothing replaced `write`, and no script list is needed to say so.
+#[test]
+fn a_node_without_load_hooks_lists_no_scripts_to_rule_out_a_replaced_write() {
+    if !has_node() {
+        return;
+    }
+    let build = |config: &str| {
+        let t = site(&[
+            (
+                "no-hooks.cjs",
+                "delete require('node:module').registerHooks;\n",
+            ),
+            ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+            ("package.json", r#"{"type":"module"}"#),
+            (
+                "node_modules/@11ty/recursive-copy/package.json",
+                r#"{"name":"@11ty/recursive-copy","version":"4.0.0"}"#,
+            ),
+            (
+                "node_modules/@11ty/recursive-copy/index.js",
+                "module.exports = 1;\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/package.json",
+                r#"{"name":"@11ty/eleventy","version":"3.1.1","type":"module","exports":"./src/Eleventy.js"}"#,
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/Eleventy.js",
+                "import fs from \"node:fs\";\nimport {\n\tcopy,\n} from \"./TemplateWriter.js\";\nfs.writeFileSync(\"loaded.txt\", \"\");\nexport default class Eleventy {\n\tasync write() {\n\t\treturn copy;\n\t}\n}\n",
+            ),
+            (
+                "node_modules/@11ty/eleventy/src/TemplateWriter.js",
+                "import copy from \"@11ty/recursive-copy\";\nexport { copy };\n",
+            ),
+            ("eleventy.config.js", config),
+            ("src/index.njk", "hello {{ 'x' | twice }}"),
+        ]);
+        let o = Command::new(env!("CARGO_BIN_EXE_brrrty"))
+            .current_dir(t.path())
+            .args(["build", "--no-order-check"])
+            .env_remove("BRRRTY_NODE")
+            .env("NODE_OPTIONS", "--require ./no-hooks.cjs")
+            .env("BRRRTY_JS_TRACE", "1")
+            .output()
+            .expect("run brrrty");
+        (t.path().join("loaded.txt").exists(), text(&o), t)
+    };
+    let (loaded, said, t) = build(
+        "export default (c) => {\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    let page = fs::read_to_string(t.path().join("_site/index.html"));
+    assert_eq!(page.unwrap_or_default(), "hello xx", "{said}");
+    assert!(!loaded, "11ty was loaded: {said}");
+    assert!(!said.contains("the inspector listed"), "{said}");
+
+    let (loaded, said, _t) = build(
+        "export default async (c) => {\n  const { default: Eleventy } = await import(\"@11ty/eleventy\");\n  Eleventy.prototype.write = async function () {\n    return 2;\n  };\n  c.addFilter(\"twice\", (s) => s + s);\n  return { dir: { input: \"src\" } };\n};\n",
+    );
+    assert!(loaded, "{said}");
+    assert!(
+        said.contains("a plugin that wraps Eleventy's `write` from an ES module"),
+        "{said}"
+    );
+}
+
 /// Listing what is loaded takes long once all of 11ty is. Where a package only 11ty uses is in the
 /// `require` cache, the config's functions run without it.
 #[test]
