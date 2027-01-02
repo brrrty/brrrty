@@ -21675,3 +21675,139 @@ fn a_ported_highlighter_takes_a_newer_5_x_as_a_range_too() {
         assert_eq!(built, builds, "{range}: {said}");
     }
 }
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-page`): a virtual page's `---js` front matter runs.
+#[test]
+fn a_virtual_page_has_its_js_front_matter() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r#"module.exports = c => {
+  c.addTemplate('v.njk', '---js\n{ z: "VIRT" }\n---\n<v>{{ z }}</v>', {});
+  return { templateFormats: ['md', 'njk'], dir: { input: 'src' } };
+};
+"#,
+        ),
+        ("src/a.md", "md\n"),
+    ];
+    for (how, t, out) in build_plain_and_ported(&files) {
+        assert_eq!(
+            site_files(t.path()),
+            pages(&[
+                ("a/index.html", "<p>md</p>\n"),
+                ("v/index.html", "<v>VIRT</v>"),
+            ]),
+            "{how}: {out}"
+        );
+    }
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-edges`): what the front matter gives reaches the
+/// layout, the permalink, the collections and a JavaScript layout, under the `addTemplate` data.
+#[test]
+fn a_virtual_pages_js_front_matter_is_its_data() {
+    if !has_node() {
+        return;
+    }
+    let files = [
+        (
+            ".eleventy.js",
+            r##"module.exports = c => {
+  c.addTemplate('_includes/l.njk', '---js\n{ lz: "L" }\n---\n<l>{{ lz }}|{{ content | safe }}</l>', {});
+  c.addTemplate('v.njk', '---js\n{ layout: "l.njk", permalink: "p/vee.html", tags: "t", z: "VIRT", w: "front", f: () => "F" }\n---\n{{ z }}|{{ w }}|{{ f() }}', { w: 'object' });
+  c.addTemplate('m.md', '---js\n{ layout: "j.11ty.js", title: "T" }\n---\n# {{ title }}', {});
+  return { templateFormats: ['md', 'njk', '11ty.js'], dir: { input: 'src' } };
+};
+"##,
+        ),
+        (
+            "src/_includes/j.11ty.js",
+            "module.exports = d => `<j>${d.title}|${d.content}</j>`;\n",
+        ),
+        (
+            "src/a.njk",
+            "{% for p in collections.t %}{{ p.data.z }} {{ p.url }};{% endfor %}\n",
+        ),
+    ];
+    let (t, o) = build_with(&files, &[]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        site_files(t.path()),
+        pages(&[
+            ("a/index.html", "VIRT /p/vee.html;\n"),
+            ("m/index.html", "<j>T|<h1>T</h1>\n</j>"),
+            ("p/vee.html", "<l>L|VIRT|object|F</l>"),
+        ]),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-js-order`): `---js` runs for the files, then the virtual
+/// pages, then the layouts, once each.
+#[test]
+fn virtual_page_js_front_matter_runs_once_after_the_files() {
+    if !has_node() {
+        return;
+    }
+    let count = "(process.n = (process.n || 0) + 1)";
+    let config = format!(
+        r#"module.exports = c => {{
+  c.addTemplate('_includes/l.njk', '---js\n{{ nl: {count} }}\n---\n<l>{{{{ nl }}}} {{{{ content | safe }}}}</l>', {{}});
+  c.addTemplate('b.njk', '---js\n{{ nv: {count}, layout: "l.njk" }}\n---\nvirt {{{{ nv }}}}', {{}});
+  return {{ templateFormats: ['njk'], dir: {{ input: 'src' }} }};
+}};
+"#
+    );
+    let a = format!("---js\n{{ n: {count} }}\n---\na {{{{ n }}}}\n");
+    let c = format!("---js\n{{ n: {count} }}\n---\nc {{{{ n }}}}\n");
+    let (t, o) = build_with(
+        &[
+            (".eleventy.js", &config),
+            ("src/a.njk", &a),
+            ("src/c.njk", &c),
+        ],
+        &[],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        site_files(t.path()),
+        pages(&[
+            ("a/index.html", "a 1\n"),
+            ("b/index.html", "<l>4 virt 3</l>"),
+            ("c/index.html", "c 2\n"),
+        ]),
+        "{}",
+        text(&o)
+    );
+}
+
+/// 11ty 3.1.8 (brrrty/corpus `probes/1348-yaml-page` and `probes/1348-yaml-object`): the config's
+/// own YAML parser reads a virtual page's front matter, and the `addTemplate` data is over it.
+#[test]
+fn a_virtual_page_is_read_by_the_configs_yaml_parser() {
+    if !has_node() {
+        return;
+    }
+    for (data, expected) in [("{}", "<v>P:z: VIRT</v>"), ("{ z: 'OBJ' }", "<v>OBJ</v>")] {
+        let config = format!(
+            r#"module.exports = c => {{
+  c.setFrontMatterParsingOptions({{ engines: {{ yaml: (s) => ({{ z: "P:" + s.trim() }}) }} }});
+  c.addTemplate('v.njk', '---\nz: VIRT\n---\n<v>{{{{ z }}}}</v>', {data});
+  return {{ templateFormats: ['md', 'njk'], dir: {{ input: 'src' }} }};
+}};
+"#
+        );
+        let files = [(".eleventy.js", config.as_str()), ("src/a.md", "md\n")];
+        for (how, t, out) in build_plain_and_ported(&files) {
+            assert_eq!(
+                site_files(t.path()),
+                pages(&[("a/index.html", "<p>md</p>\n"), ("v/index.html", expected)]),
+                "{how} {data}: {out}"
+            );
+        }
+    }
+}

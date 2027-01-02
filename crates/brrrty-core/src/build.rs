@@ -1251,6 +1251,16 @@ fn front_layout(file: &Path, front_js: &FrontJs) -> Option<String> {
     layout_name(&front)
 }
 
+/// The layout a virtual template names: its `addTemplate` data is over its front matter.
+fn virtual_layout(page: &Virtual, file: &Path, front_js: &FrontJs) -> Option<String> {
+    // A front matter that can't be read is reported when the page loads.
+    let mut front = crate::frontmatter::split_front_matter_js(&page.content, front_js, file)
+        .map(|(front, _)| front)
+        .unwrap_or_default();
+    front.extend(page.data.clone());
+    layout_name(&front)
+}
+
 /// The custom extension that the front matter `templateEngineOverride` of the page at `rel`
 /// (the file `full`) names, when it is a page of a built-in format: it loads in Node before
 /// the data cascade runs.
@@ -5897,12 +5907,12 @@ fn build_once(
     if js_wanted {
         let pages = loadable
             .iter()
-            .filter(|rel| !virtuals.contains_key(*rel) && !is_js_template(rel))
+            .filter(|rel| !is_js_template(rel))
             .map(|rel| input.join(rel));
         let files: Vec<PathBuf> = pages.chain(layouts.files()).collect();
         for full in files {
             let yaml_engine = opts.config.front_matter_yaml_js;
-            // A virtual layout's own text, never that of a file it replaces.
+            // A virtual template's own text, never that of a file it replaces.
             let text = match layouts.virtual_text(&full) {
                 Some(text) => Some(text.to_string()),
                 None => read_if_script_front_matter(&full, yaml_engine, &fm_delimiters),
@@ -5986,7 +5996,7 @@ fn build_once(
                     continue;
                 }
                 let front = match virtuals.get(rel) {
-                    Some(f) => layout_name(&f.data),
+                    Some(f) => virtual_layout(f, &input.join(rel), layouts.front_js()),
                     None => front_layout(&input.join(rel), layouts.front_js()),
                 };
                 names.extend(front.or(fallback));
