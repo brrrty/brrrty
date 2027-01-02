@@ -112,6 +112,9 @@ function freshState() {
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
+    // The function the call just ran, and whether it gave a value though a content read threw.
+    ran: null,
+    swallowed: false,
     // The function a refusal is about, where its message lacks the place (see `refuserNamed`).
     refuser: null,
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -10224,6 +10227,7 @@ function describeRender(inst) {
 
 // Why a render that just ran can't be used, if it can't.
 function renderRefusal(inst, scope) {
+  S().ran = inst.aliasedRender ?? inst.render;
   // The lists of its own that it reordered: a change in 11ty, not here.
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
@@ -11069,6 +11073,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     lists?.ended();
     const followedOwn = page !== null && S().mine !== null ? followOwn(page.data, S().mine) : null;
     const failed = callRefusal(fn);
+    // It returned all the same: it caught what the read threw.
+    if (failed && S().itemTrapIds.size) S().swallowed = true;
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
@@ -11300,8 +11306,24 @@ function safeStringText(v) {
   return undefined;
 }
 
+// The config's filters and shortcodes, by what they are registered as.
+const registeredAs = new WeakMap();
+
+// Whether `fn`'s own text has a `catch`.
+const catching = new WeakMap();
+function mayCatch(fn) {
+  if (typeof fn !== "function") return false;
+  let found = catching.get(fn);
+  if (found === undefined) {
+    const own = fnNamed(fn).fn;
+    catching.set(fn, (found = typeof own === "function" && /\bcatch\b/.test(Function.prototype.toString.call(own))));
+  }
+  return found;
+}
+
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
+  S().ran = fn;
   const wrote = takeWrote();
   if (wrote !== null) refusedChange();
   if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined };
@@ -12826,6 +12848,11 @@ async function handle(req) {
       encodedLive = false;
       const okText = JSON.stringify(encodeValue(reply, register));
       configHandles = handles.length;
+      for (const f of reply?.functions ?? []) {
+        if (typeof f?.fn === "function" && (f.kind === "filter" || f.kind === "shortcode" || f.kind === "pairedShortcode")) {
+          registeredAs.set(f.fn, `the ${f.kind === "filter" ? "filter" : "shortcode"} \`${f.name}\``);
+        }
+      }
       // `BRRRTY_JS_TRACE`: say which handle is which function, so the trace's per-function lines can be read.
       if (process.env.BRRRTY_JS_TRACE && reply && Array.isArray(reply.functions)) {
         for (const f of reply.functions) {
@@ -13793,7 +13820,13 @@ function finishRequest(req, run, reply) {
     if (reply.refused !== undefined) reply.refuser = s.refuser;
     s.refuser = null;
   }
+  const { ran, swallowed } = s;
+  s.ran = null;
+  s.swallowed = false;
   if (s.itemReadIds.size || s.itemTrapIds.size) {
+    // 11ty renders the page once where the function catches its error.
+    const catcher = swallowed || mayCatch(ran) ? (registeredAs.get(ran) ?? fnNamed(ran).name) : null;
+    if (catcher !== null) reply.catches = catcher;
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
     s.itemReadIds.clear();

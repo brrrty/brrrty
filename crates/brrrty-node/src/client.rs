@@ -3235,6 +3235,7 @@ impl Worker {
                 .unwrap_or_default()
         };
         let (reads, traps) = (ids("itemReads"), ids("itemTraps"));
+        let catches = reply.get("catches").and_then(Json::as_str);
         for (list, filled) in [(reads, true), (traps, false)] {
             for id in list {
                 if let Some(brrrty_js::Value::Object(o)) = self.table.object_at(id) {
@@ -3244,6 +3245,9 @@ impl Worker {
                     // doesn't depend on the table's state now: other replies
                     // may have changed it since the request went out.
                     brrrty_js::traps::note_function_read(ptr, filled);
+                    if let Some(name) = catches {
+                        brrrty_js::traps::note_caught_read(ptr, name);
+                    }
                 }
             }
         }

@@ -188,6 +188,9 @@ struct Left {
     units: Vec<u64>,
     /// The lists the config's filters gave each try.
     lists: Vec<GivenLists>,
+    /// The pages whose content a function that may catch 11ty's error read, and its name, in any
+    /// try.
+    caught: Vec<(usize, String)>,
     /// The tries, to tell which of their calls 11ty makes too ([`note_retries`]).
     tries: Vec<brrrty_js::functions::Unit>,
 }
@@ -296,6 +299,7 @@ impl Run<'_, '_> {
             let draws =
                 crate::random::PageGuard::enter(job.shown, format!("content {}", page.label()));
             let _guard = traps::install(self.live.clone());
+            traps::take_caught_reads();
             let recording = Recording::start(self.yaml[i].clone());
             let own = brrrty_js::functions::OwnPageGuard::enter(job.data);
             let handed = traps::swap_handed(false);
@@ -318,7 +322,17 @@ impl Run<'_, '_> {
             let drawn = draws.finish();
             let mut seen = drawn.reads.clone();
             seen.all |= unnamed;
+            let mut caught = before.caught;
+            for (id, name) in traps::take_caught_reads() {
+                if let Some(&j) = self.live.ids.get(&id)
+                    && j != i
+                    && !caught.iter().any(|&(k, _)| k == j)
+                {
+                    caught.push((j, name));
+                }
+            }
             *lock(&self.left[i]) = Left {
+                caught,
                 made,
                 seen,
                 through,
@@ -586,6 +600,7 @@ pub(crate) fn render_all(
             }
             contents.refuse_second_renders(pages);
             contents.refuse_second_counts(pages, with.surely_before);
+            contents.refuse_caught(pages, with.surely_before);
             contents.refuse_kept_lists();
             enter(Stage::Layouts);
             return contents;
@@ -649,6 +664,7 @@ fn render_pass(
     if again {
         for i in (0..n).filter(|&i| redo[i]) {
             left[i].lists.clear();
+            left[i].caught.clear();
             left[i].tries.clear();
             for unit in std::mem::take(&mut left[i].units) {
                 brrrty_js::functions::supersede(unit);
@@ -1001,6 +1017,39 @@ impl Contents {
                     )),
                 )
                 .with_help("11ty builds this page; Brrrty can't match it yet. Have the tag write to the template's scope (`ctx.scopes[0]`) instead of `ctx.environments`, or show that content in a layout: layouts render once, after every page's content.");
+                Some((i, self.at(i, p)))
+            })
+            .collect();
+        for (i, p) in refused {
+            self.states[i] = State::Failed(p);
+        }
+    }
+
+    /// Refuses the pages where a function may have caught 11ty's error for content it hadn't
+    /// rendered yet: 11ty renders such a page once, with what the `catch` gave.
+    fn refuse_caught(
+        &mut self,
+        pages: &[ContentPage<'_>],
+        surely_before: &(dyn Fn(usize, usize) -> bool + Sync),
+    ) {
+        let refused: Vec<(usize, Problem)> = (0..pages.len())
+            .filter(|&i| matches!(self.states[i], State::Done { .. }))
+            .filter_map(|i| {
+                let (j, name) = self.left[i].caught.iter().find(|&&(j, _)| {
+                    if pages[j].template == pages[i].template {
+                        j > i
+                    } else {
+                        !surely_before(j, i)
+                    }
+                })?;
+                let p = Problem::error(
+                    codes::CONTENT_UNAVAILABLE,
+                    format!(
+                        "{name} reads `templateContent` of {} and catches errors, and 11ty may not have rendered that page yet: it then gives this page what the `catch` gives",
+                        self.labels[*j]
+                    ),
+                )
+                .with_help("To have 11ty render the other pages first, add `eleventyImport: { collections: [\"all\"] }` (or the collections this page reads) to its front matter. Or remove the `catch`: 11ty then renders this page again.");
                 Some((i, self.at(i, p)))
             })
             .collect();

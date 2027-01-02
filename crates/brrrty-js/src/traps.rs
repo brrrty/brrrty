@@ -2072,6 +2072,21 @@ fn note_item_read(id: usize, outcome: Outcome, by: Reader) {
     ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
 }
 
+thread_local! {
+    static CAUGHT_READS: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The function `name`, which may catch the error 11ty throws for content it hasn't rendered, read
+/// the content of the item at `id`.
+pub fn note_caught_read(id: usize, name: &str) {
+    CAUGHT_READS.with(|r| r.borrow_mut().push((id, name.to_string())));
+}
+
+/// [`note_caught_read`]'s reads on this thread since the last call of this.
+pub fn take_caught_reads() -> Vec<(usize, String)> {
+    CAUGHT_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+}
+
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
 /// the worker lacks reads as not rendered yet: the page renders again, now
