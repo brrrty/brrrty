@@ -305,7 +305,7 @@ pub fn unsure_after(root: &Path) -> Vec<Unsure> {
     build.map(|b| b.unsure_after.clone()).unwrap_or_default()
 }
 
-/// The check found this ([`unsure_after`]).
+/// The check found this ([`unsure_after`]), with the places already looked up.
 pub fn set_unsure_after(root: &Path, of: Vec<Unsure>) {
     builds().entry(key(root)).or_default().unsure_after = of;
 }
