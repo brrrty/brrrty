@@ -39,7 +39,9 @@ use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::permalink::{
+    ExtensionCheck, LateExtensions, Located, Locator, Permalink, PermalinkCompiler, moved_to,
+};
 use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
@@ -575,7 +577,7 @@ struct Deferred {
     permalink_line: Option<usize>,
     output_ext: Option<String>,
     custom: Option<String>,
-    pre: Option<(String, PathBuf)>,
+    compiler: Option<PermalinkCompiler>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -1876,10 +1878,13 @@ fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBu
 
 /// The custom extension and file of the page at `rel` when 11ty renders its permalink strings
 /// through that extension's own `compile`.
-fn compiled_permalink_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBuf)> {
+fn compiled_permalink_extension(shared: &Shared<'_>, rel: &Path) -> Option<PermalinkCompiler> {
     let c = custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Compile)?;
     let full = shared.input.join(rel);
-    Some((c.name.clone(), full.canonicalize().unwrap_or(full)))
+    Some(PermalinkCompiler::Own {
+        ext: c.name.clone(),
+        file: full.canonicalize().unwrap_or(full),
+    })
 }
 
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
@@ -2589,7 +2594,10 @@ fn load_page_inner(
         custom: custom_of(shared, rel).map(|c| c.name.as_str()),
         added: shared.custom_extensions,
         hook: permalink_hook(shared, rel),
-        pre: pre_ext.clone().or(compiled_permalink),
+        compiler: pre_ext
+            .clone()
+            .map(|(ext, file)| PermalinkCompiler::First { ext, file })
+            .or(compiled_permalink),
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
@@ -2795,7 +2803,7 @@ fn load_page_inner(
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
             custom: locator.custom.map(str::to_string),
-            pre: locator.pre.clone(),
+            compiler: locator.compiler.clone(),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -3314,7 +3322,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             added: shared.custom_extensions,
             hook: permalink_hook(shared, &self.rel),
-            pre: self.pre.clone(),
+            compiler: self.compiler.clone(),
             extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
