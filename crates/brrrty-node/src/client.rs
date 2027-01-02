@@ -3313,6 +3313,9 @@ impl Worker {
                 }
             }
         }
+        if reply.get("runner").is_some() {
+            brrrty_js::traps::note_varies();
+        }
         if reply.get("itemTraps").is_some() {
             self.table.wants_content = true;
         }

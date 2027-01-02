@@ -295,6 +295,44 @@ module.exports = class {
     }
 }
 
+/// A feed of more pages than Brrrty asks a function about.
+#[test]
+fn a_long_feed_is_refused_only_where_the_error_is_caught() {
+    if !has_node() {
+        return;
+    }
+    let posts: Vec<(String, String)> = (10..40)
+        .map(|n| {
+            (
+                format!("src/posts/q{n}.md"),
+                format!(
+                    "---\ntags: posts\ndate: 2023-01-{:02}\n---\npost {n}\n",
+                    n - 9
+                ),
+            )
+        })
+        .collect();
+    for (filter, ok) in [("commentContent", true), ("helperContent", false)] {
+        let feed = format!(
+            "---\npermalink: /feed.txt\neleventyExcludeFromCollections: true\n---\n{{% for p in collections.all %}}{{{{ p | {filter} }}}}{{% endfor %}}"
+        );
+        let mut more: Vec<(&str, &str)> = vec![("src/long.liquid", &feed)];
+        more.extend(posts.iter().map(|(p, b)| (p.as_str(), b.as_str())));
+        let (t, built, log) = build_site(
+            CONFIG,
+            "---\npermalink: false\neleventyExcludeFromCollections: true\n---\n",
+            &more,
+        );
+        assert_eq!(built, ok, "{log}");
+        if ok {
+            let text = fs::read_to_string(t.path().join("_site/feed.txt")).unwrap();
+            assert_eq!(text.matches("<p>").count(), 33, "{text}");
+        } else {
+            assert!(log.contains("helperContent"), "{log}");
+        }
+    }
+}
+
 /// A `nunjucks` that reads content as a template does (`READ`), or through the config's
 /// `safeContent` filter (`SAFE`).
 const NUNJUCKS: &str = r#"class Template {

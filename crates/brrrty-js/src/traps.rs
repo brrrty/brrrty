@@ -2089,6 +2089,7 @@ thread_local! {
     static HAD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static MAY_LACK: RefCell<Option<MayLack>> = const { RefCell::new(None) };
     static GONE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static VARIES: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Until [`finish_missing`], note what the renders on this thread do without content that 11ty
@@ -2118,10 +2119,39 @@ pub fn forget_had() {
     HAD.with(|h| h.borrow_mut().clear());
 }
 
+/// What a function did each time it was called without content that it reads
+/// ([`without_content`]).
+#[derive(Debug, Default)]
+pub struct Without {
+    passed: usize,
+    caught: usize,
+    name: String,
+    /// It runs other functions, by the template it is given.
+    varies: bool,
+}
+
+impl Without {
+    /// After this many of one kind and none of the other, a function is taken to do the same with
+    /// every item. Each of these calls throws, which is slow in Node, and a feed makes one per page.
+    const ENOUGH: usize = 8;
+
+    fn known(&self) -> Option<Missing> {
+        if self.varies {
+            None
+        } else if self.caught == 0 && self.passed >= Self::ENOUGH {
+            Some(Missing::Passed)
+        } else if self.passed == 0 && self.caught >= Self::ENOUGH {
+            Some(Missing::Caught(self.name.clone()))
+        } else {
+            None
+        }
+    }
+}
+
 /// Makes the call that `call` makes once more without the content it just read, where 11ty may lack
 /// that: whether the function then gives a value can't be told from its text. Nothing else of it is
-/// kept.
-pub fn without_content(call: impl FnOnce()) {
+/// kept. `of_it`: what the function did before, which may tell without a call.
+pub fn without_content(of_it: &std::sync::Mutex<Without>, call: impl FnOnce()) {
     let had = HAD.with(|h| std::mem::take(&mut *h.borrow_mut()));
     if had.is_empty() {
         return;
@@ -2135,14 +2165,43 @@ pub fn without_content(call: impl FnOnce()) {
     if gone.is_empty() {
         return;
     }
+    let of_it = || of_it.lock().unwrap_or_else(|e| e.into_inner());
+    let known = of_it().known();
+    if let Some(known) = known {
+        for id in gone {
+            note_missing(id, known.clone());
+        }
+        return;
+    }
     let reads = ITEM_READS.with(|r| r.borrow().clone());
     let hits = HITS.with(|h| h.borrow().clone());
+    let noted = MISSING.with(|m| m.borrow().len());
+    VARIES.set(false);
     GONE.with(|g| *g.borrow_mut() = gone);
     call();
     GONE.with(|g| g.borrow_mut().clear());
     HAD.with(|h| h.borrow_mut().clear());
     ITEM_READS.with(|r| *r.borrow_mut() = reads);
     HITS.with(|h| *h.borrow_mut() = hits);
+    let mut of_it = of_it();
+    of_it.varies |= VARIES.replace(false);
+    MISSING.with(|m| {
+        let m = m.borrow();
+        let new = m.get(noted..).unwrap_or_default();
+        of_it.passed += usize::from(new.iter().any(|(_, what)| *what == Missing::Passed));
+        if let Some(name) = new.iter().find_map(|(_, what)| match what {
+            Missing::Caught(name) => Some(name),
+            Missing::Passed => None,
+        }) {
+            of_it.caught += 1;
+            of_it.name.clone_from(name);
+        }
+    });
+}
+
+/// What the call just made does follows from the template it was given.
+pub fn note_varies() {
+    VARIES.set(true);
 }
 
 /// The items whose content the call being made is not to get ([`without_content`]).

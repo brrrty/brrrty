@@ -477,6 +477,7 @@ impl<'a> JsSession<'a> {
             next_page: Default::default(),
             pure: Default::default(),
             asking: Default::default(),
+            without: Default::default(),
             waiting: Default::default(),
             stage: Default::default(),
             checks_order: Default::default(),
@@ -540,6 +541,8 @@ pub(crate) struct JsCalls {
     pure: Mutex<PureMemo>,
     /// The calls being made whose answer goes to [`PureMemo::tried`].
     asking: Asking,
+    /// What each function did without content it reads ([`traps::without_content`]).
+    without: Mutex<HashMap<Maker, Arc<Mutex<traps::Without>>>>,
     /// How many calls are waiting for their answer.
     waiting: std::sync::atomic::AtomicU32,
     /// The pages being rendered.
@@ -1116,6 +1119,13 @@ pub(crate) fn page_begins() {
     }
 }
 
+/// What makes a page's text in the runtime, by what it was loaded as.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Maker {
+    Function(FnHandle),
+    Template(TemplateId),
+}
+
 impl JsCalls {
     /// Make `calls` the runtime for this thread's pages (and its template
     /// engines), or none.
@@ -1480,17 +1490,24 @@ impl JsCalls {
 
     /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
     fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
-        let content = matches!(
-            op,
-            Op::Call { .. } | Op::Render { .. } | Op::RenderString { .. }
-        );
-        if !content || !traps::has_source() {
+        // A template's text is rendered as a function of its own each time.
+        let who = match op {
+            Op::Call { f, .. } => Some(Maker::Function(f)),
+            Op::Render { template, .. } => Some(Maker::Template(template)),
+            Op::RenderString { .. } => None,
+            _ => return self.send_in_turn(op, None),
+        };
+        if !traps::has_source() {
             return self.send_in_turn(op, None);
         }
         let mut context = brrrty_js::functions::peek_context();
         traps::forget_had();
         let done = self.send_in_turn(op, None);
-        traps::without_content(|| {
+        let of_it = match who {
+            Some(who) => lock(&self.without).entry(who).or_default().clone(),
+            None => Arc::default(),
+        };
+        traps::without_content(&of_it, || {
             // What the call before it handed on went to the call itself.
             context.link = Default::default();
             brrrty_js::functions::restore_context(&context);
@@ -3479,6 +3496,7 @@ mod tests {
                 next_page: Default::default(),
                 pure: Default::default(),
                 asking: Default::default(),
+                without: Default::default(),
                 waiting: Default::default(),
                 stage: Default::default(),
                 checks_order: Default::default(),

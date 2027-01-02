@@ -115,6 +115,8 @@ function freshState() {
     // Each read of content that wasn't there, in order: the item's id, and what messages call the
     // site's function that gave a value all the same, if one did (see `noteCaught`).
     contentTraps: [],
+    // One of Brrrty's runners ran: what it does without content follows from the template it was given.
+    runner: false,
     // The items whose content this request doesn't get, though it is there: Brrrty asks what the
     // function does without it.
     gone: null,
@@ -11028,7 +11030,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   S().inFunction = true;
   const trapsBefore = S().contentTraps.length;
   const noteTraps = (returned) => {
-    if (!ownRunners.has(fn)) noteCaught(trapsBefore, returned, () => functionName(fn));
+    if (ownRunners.has(fn)) S().runner = true;
+    else noteCaught(trapsBefore, returned, () => functionName(fn));
   };
   // What the call before it in the expression made and no one else holds, as this call's input.
   const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : undefined;
@@ -13937,14 +13940,16 @@ function finishRequest(req, run, reply) {
     if (reply.refused !== undefined) reply.refuser = s.refuser;
     s.refuser = null;
   }
-  const { contentTraps } = s;
+  const { contentTraps, runner } = s;
   s.contentTraps = [];
+  s.runner = false;
   if (s.itemReadIds.size || s.itemTrapIds.size) {
     const caught = new Map();
     for (const { id, caughtBy } of contentTraps) if (caughtBy !== null) caught.set(id, caughtBy);
     // A read that went on to throw has 11ty stop the page, whatever another one caught.
     for (const { id, caughtBy } of contentTraps) if (caughtBy === null) caught.delete(id);
     if (caught.size) reply.caught = [...caught];
+    if (runner && contentTraps.length) reply.runner = true;
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
     s.itemReadIds.clear();
