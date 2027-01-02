@@ -142,6 +142,7 @@ mod highlight;
 mod jshelpers;
 mod markdown_rules;
 pub mod markers;
+mod npm_range;
 mod object;
 mod plugins;
 pub use highlight::syntax_highlight_js;
