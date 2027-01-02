@@ -340,6 +340,11 @@ pub struct Session {
     last_changed: Vec<PathBuf>,
     /// What the site's JavaScript wrote during the last build.
     written: written::Written,
+    /// Whether someone else's change is among those the next build is for.
+    edited: bool,
+    /// Whether the last build was only for what the one before it wrote. What it writes itself
+    /// starts no other, or a file that differs every time would rebuild without end.
+    follow_up: bool,
     /// The live-reload channel, when attached: changed pages are read only for open tabs.
     live: Option<LiveReload>,
     tx: Sender<Msg>,
@@ -437,6 +442,8 @@ impl Session {
             copied_before: None,
             last_changed: Vec::new(),
             written: Default::default(),
+            edited: false,
+            follow_up: false,
             live: None,
             tx,
             rx,
@@ -549,6 +556,7 @@ impl Session {
                 Err(RecvTimeoutError::Timeout) => continue,
             };
             let mut changed = Vec::new();
+            self.edited = false;
             self.collect(first, &mut changed);
             if changed.is_empty() {
                 continue;
@@ -607,6 +615,7 @@ impl Session {
             }
         }
         self.last_changed = changed.to_vec();
+        self.follow_up = !self.edited;
         let built = self.build();
         let (mut ok, problems) = (built.ok, built.problems);
         let tabs_open = self.live.as_ref().is_some_and(|l| l.clients() > 0);
@@ -700,9 +709,23 @@ impl Session {
         self.staging.join(format!("build-{}", self.next_build))
     }
 
+    /// [`Session::build_noting`], with what the site's code writes meanwhile kept in `written`.
+    fn build(&mut self) -> Built {
+        let log = self.staging.join(written::LOG);
+        let _ = fs::create_dir_all(&self.staging);
+        let _ = fs::write(&log, "");
+        brrrty_node::log_writes(&self.root, Some(&log));
+        let built = self.build_noting();
+        let last = std::mem::replace(&mut self.written, written::Written::read(&log));
+        if self.follow_up {
+            self.written = std::mem::take(&mut self.written).after(last);
+        }
+        built
+    }
+
     /// Build into a fresh folder. Gives whether it had no errors, its problems, and the folder
     /// when it did; a failed build's folder is removed at once.
-    fn build(&mut self) -> Built {
+    fn build_noting(&mut self) -> Built {
         let color = self.settings.color;
         let failed = |problems| Built {
             ok: false,
@@ -713,15 +736,9 @@ impl Session {
             refused: Vec::new(),
             entries: Vec::new(),
         };
-        // Only what this build writes counts from now on.
-        let log = self.staging.join(written::LOG);
-        let _ = fs::create_dir_all(&self.staging);
-        let _ = fs::write(&log, "");
-        brrrty_node::log_writes(&self.root, Some(&log));
         let (mut opts, watch) = match recorded_options(&self.root, &self.flags) {
             Ok(o) => o,
             Err(problems) => {
-                self.written = written::Written::read(&log);
                 report::print_problems(&problems, &self.root, color);
                 return failed(problems);
             }
@@ -754,7 +771,6 @@ impl Session {
         if let Some(w) = watch {
             w.say_and_finish(&opts, &report, self.settings.quiet);
         }
-        self.written = written::Written::read(&log);
         let ok = !report.has_errors();
         // A build that stopped before writing pages is never served, nor under `--strict` one
         // with any error.
@@ -1074,6 +1090,7 @@ impl Session {
             if !changed.contains(&rel) {
                 changed.push(rel);
             }
+            self.edited = true;
             return true;
         }
         match ev.kind {
@@ -1120,8 +1137,14 @@ impl Session {
                     self.last_changed.iter().any(|c| c == rel),
                 )
             };
-            if !echo && !self.written.left_as_is(p) && self.counts(p) {
+            if echo || !self.counts(p) {
+                continue;
+            }
+            // `None` for what someone else changed.
+            let by_build = self.written.changed(p);
+            if by_build.is_none() || (by_build == Some(true) && !self.follow_up) {
                 any = true;
+                self.edited |= by_build.is_none();
                 let rel = p.strip_prefix(&self.root).unwrap_or(p).to_path_buf();
                 if !changed.contains(&rel) {
                     changed.push(rel);

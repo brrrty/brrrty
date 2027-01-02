@@ -3542,7 +3542,6 @@ function configRecorder() {
           const event = name === "beforeSurvey" ? "eleventy.before" : name;
           beforeEvent = event === "beforeBuild" || event === "eleventy.before" ? event : null;
           lostCall = null;
-          writesUnnoted = names.includes("eleventy.after");
           await Promise.all((handlers.get(name) || []).map((fn) => fn.call(proxy, arg)));
           if (lostCall !== null) throw lostCall;
         }
@@ -3550,7 +3549,6 @@ function configRecorder() {
         return handlerThrew(name === "beforeSurvey" ? "eleventy.before" : name, e);
       } finally {
         beforeEvent = null;
-        writesUnnoted = false;
       }
     }
     if (names.includes("beforeSurvey")) {

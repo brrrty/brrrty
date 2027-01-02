@@ -40,6 +40,8 @@ percent-encoding = "2.3.1"
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 similar = "3.2.1"
+# `brrrty serve` tells whether a file the site's own code wrote has other bytes than before.
+sha2 = "0.11.1"
 # `brrrty doctor --verify` builds into the system temp folder.
 tempfile = "3.27.0"
 

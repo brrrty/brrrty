@@ -446,8 +446,6 @@ const realpathRaw = fs.realpathSync.bind(fs);
 const readdirRaw = fs.readdirSync.bind(fs);
 const openRaw = fs.openSync.bind(fs);
 const writeRaw = fs.writeSync.bind(fs);
-// Set while the `eleventy.after` handlers run: what they write isn't noted (see `noteWrites`).
-let writesUnnoted = false;
 const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
 // The whole path of what a call of `fs` was given; `null` for a descriptor, or what is no path.
 function pathGiven(p) {
@@ -954,12 +952,14 @@ for (const name of ["readFile", "readdir", "stat", "lstat", "opendir", "access",
 // --- What the site's code writes, under `brrrty serve`. ---
 
 // A file a build's own code writes in the input folder is no edit: the rebuild it started would
-// write it again, without end (brrrty#1099). So each write is noted in the log `serve` names, once
-// it is done, with the file's time and size then: a later save by someone else moves them. One line
-// each: `["w", path, mtimeNs, size]`, `["d", folder]`, `["r", removed path]`. What the
-// `eleventy.after` handlers write isn't noted: the build may have read that file already. Nor is
-// what another program writes.
+// write it again, without end (brrrty#1099). So each write is noted in the log `serve` names, which
+// tells from it whether the build changed anything (see `written.rs`). What is there before a
+// path's first write: `["before", file, size, sha256]`, or `["before", folder]`; nothing when it is
+// missing. After each write, once it is done: `["file", path, mtimeNs, size]`, `["folder", path]` or
+// `["gone", path]`; a later save by someone else moves the time or the size. What another program
+// writes isn't noted.
 function noteWrites(log) {
+  const sha256 = ((make) => (bytes) => make("sha256").update(bytes).digest("hex"))(nodeCrypto.createHash);
   const fd = openRaw(log, "a");
   const note = (line) => {
     try {
@@ -977,10 +977,30 @@ function noteWrites(log) {
       return [];
     }
   };
+  // The paths noted before their first write here. Only the first counts.
+  const seen = new Set();
+  const before = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    let folder;
+    try {
+      folder = statFollowed(file).isDirectory();
+    } catch {
+      return;
+    }
+    if (folder) return note(["before", file]);
+    try {
+      const bytes = readFileRaw(file);
+      note(["before", file, String(bytes.length), sha256(bytes)]);
+    } catch {
+      // It can't be read: whatever is written counts as another text.
+      note(["before", file, "", ""]);
+    }
+  };
   const written = (file) => {
     try {
       const now = statFollowed(file, { bigint: true });
-      note(now.isDirectory() ? ["d", file] : ["w", file, String(now.mtimeNs), String(now.size)]);
+      note(now.isDirectory() ? ["folder", file] : ["file", file, String(now.mtimeNs), String(now.size)]);
     } catch {
       // It is gone again.
     }
@@ -988,16 +1008,19 @@ function noteWrites(log) {
   // Each looks before the call and gives what notes it after one that went well.
   const at = (i) => (args) => {
     const file = pathGiven(args[i]);
+    if (file !== null) before(file);
     return () => file !== null && written(file);
   };
   const tree = (i) => (args) => {
     const file = pathGiven(args[i]);
+    if (file !== null) under(file).forEach(before);
     return () => file !== null && under(file).forEach(written);
   };
   const removes = (args) => {
     const file = pathGiven(args[0]);
     const gone = file === null ? [] : under(file);
-    return () => gone.forEach((p) => note(["r", p]));
+    gone.forEach(before);
+    return () => gone.forEach((p) => note(["gone", p]));
   };
   const renames = (args) => {
     const removed = removes(args);
@@ -1014,23 +1037,22 @@ function noteWrites(log) {
     }
     return () => missing.forEach(written);
   };
-  const around = (obj, name, before) => {
+  const around = (obj, name, look) => {
     const real = obj[name];
     if (typeof real !== "function") return;
-    const looked = (args) => (writesUnnoted ? null : before(args));
     let made;
     if (name.endsWith("Sync")) {
       made = function (...args) {
-        const done = looked(args);
+        const done = look(args);
         const result = real.apply(this, args);
-        done?.();
+        done();
         return result;
       };
     } else if (obj === fs.promises) {
       made = function (...args) {
-        const done = looked(args);
+        const done = look(args);
         const result = real.apply(this, args);
-        return done === null ? result : result.then((got) => {
+        return result.then((got) => {
           done();
           return got;
         });
@@ -1038,7 +1060,7 @@ function noteWrites(log) {
     } else {
       made = function (...args) {
         const cb = args[args.length - 1];
-        const done = typeof cb === "function" ? looked(args) : null;
+        const done = typeof cb === "function" ? look(args) : null;
         if (done !== null) {
           args[args.length - 1] = function (e, ...got) {
             if (!e) done();
@@ -1058,16 +1080,16 @@ function noteWrites(log) {
     [removes, ["unlink", "rm", "rmdir"]],
     [makes, ["mkdir"]],
   ];
-  for (const [before, names] of calls) {
+  for (const [look, names] of calls) {
     for (const n of names) {
-      for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) around(obj, name, before);
+      for (const [obj, name] of [[fs, n], [fs, `${n}Sync`], [fs.promises, n]]) around(obj, name, look);
     }
   }
   const stream = fs.createWriteStream;
   fs.createWriteStream = Object.defineProperties(function (...args) {
-    const done = writesUnnoted ? null : at(0)(args);
+    const done = at(0)(args);
     const made = stream.apply(this, args);
-    if (done !== null) made.once("close", done);
+    made.once("close", done);
     return made;
   }, Object.getOwnPropertyDescriptors(stream));
 }
