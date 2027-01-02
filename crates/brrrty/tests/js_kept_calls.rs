@@ -330,11 +330,11 @@ fn what_a_luxon_filter_gives_follows_luxon_too() {
     site.write("package.json", r#"{"type":"commonjs"}"#);
     site.write(
         "index.njk",
-        &format!("{{% for i in range(0, {TEXTS}) %}}{{{{ (1600 + i) ~ '-05-06' | mark }}}}\n{{% endfor %}}{{{{ 'now' | mark }}}}"),
+        &format!("{{% for i in range(0, {TEXTS}) %}}{{{{ ((1700 + i) ~ '-05-06') | mark }}}}\n{{% endfor %}}{{{{ 'now' | mark }}}}"),
     );
     let (first, page) = site.build();
     assert!(first >= TEXTS, "{first}");
-    assert_eq!(page[424], "y:2024-05-06T00:00:null");
+    assert_eq!(page[324], "y:2024-05-06T00:00:null");
     let (second, again) = site.build();
     assert!(second < 20, "{second} calls");
     assert_eq!(again[..TEXTS], page[..TEXTS]);
@@ -345,9 +345,9 @@ fn what_a_luxon_filter_gives_follows_luxon_too() {
     site.config(&format!(
         "require('luxon').Settings.defaultLocale = 'fr';\n{filter}"
     ));
-    assert_eq!(site.build().1[424], "y:2024-05-06T00:00:fr");
+    assert_eq!(site.build().1[324], "y:2024-05-06T00:00:fr");
     site.config(filter);
     // A patched Luxon keeps its version.
     write(&LUXON.replace("slice(0, 16)", "slice(0, 10)"));
-    assert_eq!(site.build().1[424], "y:2024-05-06:null");
+    assert_eq!(site.build().1[324], "y:2024-05-06:null");
 }
