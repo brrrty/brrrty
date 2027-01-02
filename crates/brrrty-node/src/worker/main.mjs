@@ -112,14 +112,12 @@ function freshState() {
     onto: null,
     itemReadIds: new Set(),
     itemTrapIds: new Set(),
-    // How often content was read, or asked for before it was there.
-    contentReads: 0,
-    contentTraps: 0,
-    // The site's function inside one of Brrrty's runners that may have caught 11ty's error.
-    catcher: null,
-    // The function the call just ran, and whether it gave a value though a content read threw.
-    ran: null,
-    swallowed: false,
+    // Each read of content that wasn't there, in order: the item's id, and what messages call the
+    // site's function that gave a value all the same, if one did (see `noteCaught`).
+    contentTraps: [],
+    // The items whose content this request doesn't get, though it is there: Brrrty asks what the
+    // function does without it.
+    gone: null,
     // The function a refusal is about, where its message lacks the place (see `refuserNamed`).
     refuser: null,
     // For a render that may change its page's data (`liquidRunner`): looks whether it has, now.
@@ -10210,12 +10208,14 @@ async function renderWith(t, data, first, scope, follows) {
     }
   } catch (e) {
     setLiveRoot(before);
+    noteCaught(0, false, () => renderNamed(inst).name);
     const failed = renderRefusal(inst, scope);
     if (failed) return failed;
     throw e;
   }
   if (writesTracked) noteEscapes([value]);
   setLiveRoot(before);
+  noteCaught(0, true, () => renderNamed(inst).name);
   const failed = renderRefusal(inst, scope);
   if (failed) return failed;
   let text;
@@ -10282,7 +10282,6 @@ function describeRender(inst) {
 
 // Why a render that just ran can't be used, if it can't.
 function renderRefusal(inst, scope) {
-  S().ran = inst.aliasedRender ?? inst.render;
   // The lists of its own that it reordered: a change in 11ty, not here.
   const own = wroteTo(scope?.changedLists() ?? []);
   const kept = takeWrote();
@@ -10394,8 +10393,9 @@ function fillContent(req) {
   for (const k of CONTENT_KEY_NAMES) {
     const get = () => {
       const s = S();
+      const without = s.gone?.has(id) ? unfilledContent.get(o).find(([name]) => name === k)[1]?.get : undefined;
+      if (without !== undefined) return without.call(o);
       s.itemReadIds.add(id);
-      s.contentReads++;
       s.noteChanges?.();
       return v;
     };
@@ -10432,7 +10432,7 @@ function trapKey(o, k, why, emptyInCollections = false, emptyAtStart = false, wh
       const id = idOf.get(o);
       if (id !== undefined) {
         S().itemTrapIds.add(id);
-        S().contentTraps++;
+        S().contentTraps.push({ id, caughtBy: null });
       }
     }
     throw refuse(why);
@@ -11026,6 +11026,10 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
   }
   S().refusedInCall = null;
   S().inFunction = true;
+  const trapsBefore = S().contentTraps.length;
+  const noteTraps = (returned) => {
+    if (!ownRunners.has(fn)) noteCaught(trapsBefore, returned, () => functionName(fn));
+  };
   // What the call before it in the expression made and no one else holds, as this call's input.
   const kept = link !== null && link.owned !== null && page === null && args.length > 0 ? takeKept(link.owned) : undefined;
   // One that was lent has gone to Brrrty another way by now, where a change wouldn't show: the call
@@ -11053,6 +11057,7 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     setLiveRoot(before);
     S().liveOwn = null;
     lists?.ended();
+    noteTraps(false);
     const failed = callRefusal(fn);
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     throw e;
@@ -11131,9 +11136,8 @@ function runOnce(fn, thisArg, args, settle, page = null, own = null, link = null
     S().liveOwn = null;
     lists?.ended();
     const followedOwn = page !== null && S().mine !== null ? followOwn(page.data, S().mine) : null;
+    noteTraps(true);
     const failed = callRefusal(fn);
-    // It returned all the same: it caught what the read threw.
-    if (failed && S().itemTrapIds.size) S().swallowed = true;
     if (failed) return { ...failed, ...alsoMoved(failed), ...chained() };
     // The list itself, in its new order: Brrrty makes it.
     if (moved?.same) return { okText: "null", moved, ...chained() };
@@ -11368,41 +11372,44 @@ function safeStringText(v) {
 // The config's filters and shortcodes, by what they are registered as.
 const registeredAs = new WeakMap();
 
-// Whether `fn`'s own text has a `catch`.
-const catching = new WeakMap();
-function mayCatch(fn) {
-  if (typeof fn !== "function") return false;
-  let found = catching.get(fn);
-  if (found === undefined) {
-    const own = fnNamed(fn).fn;
-    catching.set(fn, (found = typeof own === "function" && /\bcatch\b/.test(Function.prototype.toString.call(own))));
-  }
-  return found;
-}
-
-// Brrrty's own runners. A `catch` of theirs isn't the site's: they pass the error on, and the
-// site's functions they call are looked at where they are called (`noteInner`).
+// Brrrty's own runners. What they return says nothing about the site's functions they call, which
+// are looked at where they are called (`noteInner`).
 const ownRunners = new WeakSet();
 
-const catcherName = (fn) => registeredAs.get(fn) ?? fnNamed(fn).name;
+const functionName = (fn) => registeredAs.get(fn) ?? fnNamed(fn).name;
 
-// Calls the site's function `fn` from inside a runner, by `run`, and notes it if it may have caught
-// the error of content read in it.
+// A function of the site's (what messages call it: `name`) ended. It caught the error of each content
+// read since the `from`th that threw, if it returned; else of all but the last, which it may have
+// passed on.
+function noteCaught(from, returned, name) {
+  const { contentTraps } = S();
+  const end = contentTraps.length - (returned ? 0 : 1);
+  for (let i = from; i < end; i++) contentTraps[i].caughtBy ??= name();
+}
+
+// Calls the site's function `fn` from inside a runner, by `run`, and notes what it caught.
 function noteInner(fn, run) {
-  const s = S();
-  const [reads, traps] = [s.contentReads, s.contentTraps];
-  const note = (value) => {
-    // It returned though a read threw, or it has a `catch` and read content.
-    if (s.contentTraps !== traps || (s.contentReads !== reads && mayCatch(fn))) s.catcher ??= catcherName(fn);
+  const from = S().contentTraps.length;
+  const ended = (returned) => noteCaught(from, returned, () => functionName(fn));
+  const gave = (value) => {
+    ended(true);
     return value;
   };
-  const value = run();
-  return value && typeof value.then === "function" ? value.then(note) : note(value);
+  const threw = (e) => {
+    ended(false);
+    throw e;
+  };
+  let value;
+  try {
+    value = run();
+  } catch (e) {
+    return threw(e);
+  }
+  return value && typeof value.then === "function" ? value.then(gave, threw) : gave(value);
 }
 
 // Why a call that just ran can't be used, if it can't.
 function callRefusal(fn) {
-  S().ran = fn;
   const wrote = takeWrote();
   if (wrote !== null) refusedChange();
   if (S().refusedInCall !== null) return { refused: `${refuserNamed(fnNamed(fn))} ${S().refusedInCall}`, wrote: wrote ?? undefined };
@@ -13865,6 +13872,7 @@ function beginRequest(req, overlapped) {
   s.slot = undefined;
   s.pageOwner = null;
   s.reached = new WeakSet();
+  s.gone = Array.isArray(req.gone) ? new Set(req.gone) : null;
   if (sentMayBeOld) {
     s.handed = new WeakSet();
     s.refusedInCall = null;
@@ -13929,14 +13937,14 @@ function finishRequest(req, run, reply) {
     if (reply.refused !== undefined) reply.refuser = s.refuser;
     s.refuser = null;
   }
-  const { ran, swallowed, catcher: inner } = s;
-  s.catcher = null;
-  s.ran = null;
-  s.swallowed = false;
+  const { contentTraps } = s;
+  s.contentTraps = [];
   if (s.itemReadIds.size || s.itemTrapIds.size) {
-    // 11ty renders the page once where the function catches its error.
-    const catcher = inner ?? (!ownRunners.has(ran) && (swallowed || mayCatch(ran)) ? catcherName(ran) : null);
-    if (catcher !== null) reply.catches = catcher;
+    const caught = new Map();
+    for (const { id, caughtBy } of contentTraps) if (caughtBy !== null) caught.set(id, caughtBy);
+    // A read that went on to throw has 11ty stop the page, whatever another one caught.
+    for (const { id, caughtBy } of contentTraps) if (caughtBy === null) caught.delete(id);
+    if (caught.size) reply.caught = [...caught];
     if (s.itemReadIds.size) reply.itemReads = [...s.itemReadIds];
     if (s.itemTrapIds.size) reply.itemTraps = [...s.itemTrapIds];
     s.itemReadIds.clear();

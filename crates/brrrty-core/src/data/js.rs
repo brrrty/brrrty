@@ -1480,7 +1480,23 @@ impl JsCalls {
 
     /// [`JsCalls::run`], for a call that notes itself what a try may be answered.
     fn send(&self, op: Op<'_>) -> (Vec<JsResult<Decoded>>, Option<PageId>) {
-        self.send_in_turn(op, None)
+        let content = matches!(
+            op,
+            Op::Call { .. } | Op::Render { .. } | Op::RenderString { .. }
+        );
+        if !content || !traps::has_source() {
+            return self.send_in_turn(op, None);
+        }
+        let mut context = brrrty_js::functions::peek_context();
+        traps::forget_had();
+        let done = self.send_in_turn(op, None);
+        traps::without_content(|| {
+            // What the call before it handed on went to the call itself.
+            context.link = Default::default();
+            brrrty_js::functions::restore_context(&context);
+            self.send_in_turn(op, None);
+        });
+        done
     }
 
     fn send_in_turn(

@@ -2072,26 +2072,98 @@ fn note_item_read(id: usize, outcome: Outcome, by: Reader) {
     ITEM_READS.with(|r| r.borrow_mut().push((id, outcome)));
 }
 
+/// What a render does with the error 11ty throws for content it hasn't rendered, at one item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Missing {
+    /// It goes on to 11ty, which renders the page again later, or stops.
+    Passed,
+    /// The function of this name gives a value all the same.
+    Caught(String),
+}
+
+/// Whether 11ty may render the page on this thread before it has the content of an item.
+pub type MayLack = Arc<dyn Fn(usize) -> bool + Send + Sync>;
+
 thread_local! {
-    static CAUGHT_READS: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
+    static MISSING: RefCell<Vec<(usize, Missing)>> = const { RefCell::new(Vec::new()) };
+    static HAD: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static MAY_LACK: RefCell<Option<MayLack>> = const { RefCell::new(None) };
+    static GONE: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The function `name`, which may catch the error 11ty throws for content it hasn't rendered, read
-/// the content of the item at `id`.
-pub fn note_caught_read(id: usize, name: &str) {
-    CAUGHT_READS.with(|r| r.borrow_mut().push((id, name.to_string())));
+/// Until [`finish_missing`], note what the renders on this thread do without content that 11ty
+/// `may_lack`.
+pub fn start_missing(may_lack: MayLack) {
+    MISSING.with(|m| m.borrow_mut().clear());
+    HAD.with(|h| h.borrow_mut().clear());
+    MAY_LACK.with(|m| *m.borrow_mut() = Some(may_lack));
 }
 
-/// [`note_caught_read`]'s reads on this thread since the last call of this.
-pub fn take_caught_reads() -> Vec<(usize, String)> {
-    CAUGHT_READS.with(|r| std::mem::take(&mut *r.borrow_mut()))
+/// What [`start_missing`] had noted, by item. A page that passes the error on for an item anywhere
+/// passes it on.
+pub fn finish_missing() -> Vec<(usize, Missing)> {
+    MAY_LACK.with(|m| *m.borrow_mut() = None);
+    HAD.with(|h| h.borrow_mut().clear());
+    MISSING.with(|m| std::mem::take(&mut *m.borrow_mut()))
+}
+
+fn note_missing(id: usize, what: Missing) {
+    if MAY_LACK.with(|m| m.borrow().is_some()) {
+        MISSING.with(|m| m.borrow_mut().push((id, what)));
+    }
+}
+
+/// What [`without_content`] leaves out is what calls read from here on.
+pub fn forget_had() {
+    HAD.with(|h| h.borrow_mut().clear());
+}
+
+/// Makes the call that `call` makes once more without the content it just read, where 11ty may lack
+/// that: whether the function then gives a value can't be told from its text. Nothing else of it is
+/// kept.
+pub fn without_content(call: impl FnOnce()) {
+    let had = HAD.with(|h| std::mem::take(&mut *h.borrow_mut()));
+    if had.is_empty() {
+        return;
+    }
+    let Some(may_lack) = MAY_LACK.with(|m| m.borrow().clone()) else {
+        return;
+    };
+    let mut gone: Vec<usize> = had.into_iter().filter(|&id| may_lack(id)).collect();
+    gone.sort_unstable();
+    gone.dedup();
+    if gone.is_empty() {
+        return;
+    }
+    let reads = ITEM_READS.with(|r| r.borrow().clone());
+    let hits = HITS.with(|h| h.borrow().clone());
+    GONE.with(|g| *g.borrow_mut() = gone);
+    call();
+    GONE.with(|g| g.borrow_mut().clear());
+    HAD.with(|h| h.borrow_mut().clear());
+    ITEM_READS.with(|r| *r.borrow_mut() = reads);
+    HITS.with(|h| *h.borrow_mut() = hits);
+}
+
+/// The items whose content the call being made is not to get ([`without_content`]).
+pub fn gone() -> Vec<usize> {
+    GONE.with(|g| g.borrow().clone())
 }
 
 /// A function read the content of the item at `id`, in the worker.
 /// `filled`: the worker had the content. An item whose content exists but
 /// the worker lacks reads as not rendered yet: the page renders again, now
-/// that the worker is sent content.
-pub fn note_function_read(id: usize, filled: bool) {
+/// that the worker is sent content. `caught`: the function that gave a value without it.
+pub fn note_function_read(id: usize, filled: bool, caught: Option<&str>) {
+    if filled {
+        HAD.with(|h| h.borrow_mut().push(id));
+    } else {
+        let what = caught.map_or(Missing::Passed, |name| Missing::Caught(name.to_string()));
+        note_missing(id, what);
+    }
+    if GONE.with(|g| !g.borrow().is_empty()) {
+        return;
+    }
     let Some(content) = peek_content(id) else {
         return;
     };
@@ -2114,6 +2186,7 @@ fn item_content(o: &IndexMap<String, Value>) -> Option<Content> {
         Content::Pending => Outcome::Pending,
         Content::Refused => Outcome::Refused,
     };
+    note_missing(id, Missing::Passed);
     note_item_read(id, outcome, Reader::Template);
     Some(content)
 }
