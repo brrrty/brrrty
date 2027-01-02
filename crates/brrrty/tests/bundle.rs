@@ -2046,3 +2046,70 @@ fn a_bundle_transform_may_return_a_list() {
         );
     }
 }
+
+/// Builds `index.njk` with a `delayed` css bundle under `pathPrefix: "/p/"` and the HTML `<base>`
+/// plugin, plus the config line `transform`.
+fn delayed_file_url_under_a_prefix(transform: &str, page: &str) -> String {
+    let add = format!(
+        "eleventyConfig.addBundle(\"css\", {{ delayed: true, toFileDirectory: \"b\" }});\n  {transform}\n  return {{ pathPrefix: \"/p/\" }};"
+    );
+    let t = site(&[
+        (
+            "brrrty.config.rhai",
+            "config.set_js_config(\"node\");\nconfig.add_plugin(\"htmlbase\");\n",
+        ),
+        ("eleventy.config.js", &config(&add)),
+        ("package.json", "{}"),
+        ("index.njk", page),
+    ]);
+    let o = run(t.path(), "build");
+    assert!(o.status.success(), "{}", text(&o));
+    fs::read_to_string(t.path().join("_site/index.html")).unwrap()
+}
+
+const STRIP: &str =
+    r#"eleventyConfig.addTransform("strip", (h) => h.replace(/\/\*[^]*?\*\//g, ""));"#;
+const SEE: &str = r#"eleventyConfig.addTransform("see", (h) => h.replace(/\/\*__EleventyBundle/g, "/*SEEN"));"#;
+
+/// The URL callback sees the placeholder, and so do the config's transforms after it (real 11ty
+/// 3.1.8, probes `rev1727-base-strip` and `w1730-bucket-*`).
+#[test]
+fn a_delayed_bundles_file_url_is_a_placeholder_to_the_transforms_under_a_path_prefix() {
+    if !has_node() {
+        return;
+    }
+    let page = r#"{% css %}a{}{% endcss %}<link rel="stylesheet" href="{% getBundleFileUrl "css" %}">"#;
+    assert_eq!(
+        delayed_file_url_under_a_prefix(STRIP, page),
+        r#"<link rel="stylesheet" href="/p">"#
+    );
+    // A bundle with no code leaves the prefix the callback put on its placeholder.
+    let page = r#"{% css "a b" %}a{}{% endcss %}<a href="{% getBundleFileUrl "css", "a b" %}">1</a><a href="{% getBundleFileUrl "css" %}">2</a>"#;
+    assert_eq!(
+        delayed_file_url_under_a_prefix("", page),
+        r#"<a href="/p/b/X1RutGBrXC.css">1</a><a href="/p">2</a>"#
+    );
+    assert_eq!(
+        delayed_file_url_under_a_prefix(SEE, page),
+        r#"<a href="/p/*SEEN:file:css:a b:EleventyBundle__*/">1</a><a href="/p/*SEEN:file:css:default:EleventyBundle__*/">2</a>"#
+    );
+}
+
+/// The same for a feed's entry (`renderTransforms`) with a full base URL: `new URL()` gets the
+/// placeholder, and percent-encodes a bucket's space, so that bucket has no code (real 11ty
+/// 3.1.8, probes `w1730-direct-*`).
+#[test]
+fn a_feed_entry_with_a_full_base_url_has_a_delayed_file_url_as_a_placeholder() {
+    if !has_node() {
+        return;
+    }
+    let page = r#"{% css %}a{}{% endcss %}{% css "a b" %}b{}{% endcss %}{% set h %}<a href="{% getBundleFileUrl "css" %}">x</a><a href="{% getBundleFileUrl "css", "a b" %}">y</a>{% endset %}{{ h | renderTransforms({url:"/",outputPath:"_site/index.html",inputPath:"./index.njk"}, "https://e.com/") | safe }}"#;
+    assert_eq!(
+        delayed_file_url_under_a_prefix("", page),
+        r#"<a href="https://e.com/p/b/X1RutGBrXC.css">x</a><a href="https://e.com/p">y</a>"#
+    );
+    assert_eq!(
+        delayed_file_url_under_a_prefix(STRIP, page),
+        r#"<a href="https://e.com/p">x</a><a href="https://e.com/p">y</a>"#
+    );
+}
