@@ -246,8 +246,9 @@ pub(crate) struct Table {
     /// The values the data files gave that the worker can make again by itself, with the key of
     /// the text it has of each (see [`Writer::own`]).
     pub own: ByAddress<u32>,
-    /// A function read the content of an item: from now on, a request that
-    /// refers to items sends the content the pages rendered so far have.
+    /// A function read the content of an item, or every page's content has
+    /// rendered: from now on, a request that refers to items sends the content
+    /// the pages rendered so far have.
     pub wants_content: bool,
 }
 

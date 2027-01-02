@@ -5264,6 +5264,9 @@ impl JsRuntime for Worker {
     }
 
     fn contents_done(&mut self) {
+        // Every page's content is there, so a layout's call is sent it before it runs. A call
+        // made without it would be made again, and 11ty makes one (brrrty#1454).
+        self.table.wants_content = true;
         // Rendered one page after another, the replay takes a page's content and layouts
         // together.
         if self.serial || !self.order_check {
