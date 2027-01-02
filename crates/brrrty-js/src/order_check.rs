@@ -169,7 +169,7 @@ pub fn begin(root: &Path) {
 /// The build leaves the check out. `serial`: the last check passed with the pages rendered one at a
 /// time, so this build renders them so from the start. `unsure_after`: what it found of the
 /// `eleventy.after` handlers ([`unsure_after`]). `checked`: its calls of the config's functions
-/// ([`called`]), with the lists they gave.
+/// ([`called`]), with the lists those gave.
 pub fn skip(root: &Path, serial: bool, unsure_after: Vec<Unsure>, checked: Calls) {
     let key = key(root);
     if serial {
