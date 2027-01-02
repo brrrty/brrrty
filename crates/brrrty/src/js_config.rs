@@ -895,6 +895,21 @@ pub fn apply(
             }
         }
     }
+    // An extension the config added wins over Brrrty's own engine of that name, as for a
+    // page: eleventy-plugin-webc adds `webc`, which has the site's components.
+    if let Some(i) = config
+        .custom_extensions
+        .iter()
+        .position(|c| c.name == "webc")
+    {
+        let webc = brrrty_core::FormatEngine::Lang(brrrty_core::TemplateLanguage::Webc);
+        let engines = &mut config.template_engines;
+        for engine in [&mut engines.markdown, &mut engines.html] {
+            if *engine == webc {
+                *engine = brrrty_core::FormatEngine::Custom(i);
+            }
+        }
+    }
     let mut blocking: Vec<String> = Vec::new();
     // Every other returned key is skipped loudly.
     if let Some(Value::Object(o)) = js_returned {
