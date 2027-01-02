@@ -8741,6 +8741,17 @@ fn build_once(
             pointed.extend(other);
         }
     }
+    // Nor does an error 11ty has too need a reader: it stops its build. What only Brrrty can't
+    // render changes no page here, and stays unsaid.
+    for (j, p) in prepared.iter().enumerate() {
+        if !writes(p)
+            && contents.renders(j)
+            && let Err((problem, _)) = contents.content(j)
+            && crate::data::site_code_threw(&problem)
+        {
+            report_problem(&mut report, problem);
+        }
+    }
     for p in unwritten_refusals {
         report_problem(&mut report, p);
     }

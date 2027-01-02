@@ -29,10 +29,13 @@ fn build(ext: &str, body: &str) -> Option<(bool, String, Option<String>)> {
     };
     write("brrrty.config.rhai", "config.set_js_config(\"node\");\n");
     write("eleventy.config.js", CONFIG);
-    write(
-        &format!("src/b.{ext}"),
-        &format!("---\npermalink: false\n---\n{body}"),
-    );
+    // A JavaScript template says `permalink: false` in its own data.
+    let front = if ext == "11ty.js" {
+        ""
+    } else {
+        "---\npermalink: false\n---\n"
+    };
+    write(&format!("src/b.{ext}"), &format!("{front}{body}"));
     write("src/z.liquid", "z");
     let out = Command::new(env!("CARGO_BIN_EXE_brrrty"))
         .args(["--input=src"])
@@ -56,6 +59,11 @@ fn a_function_that_throws_on_a_page_without_output_fails_the_build() {
         ("md", "{{ 1 | bad }}", "bad filter"),
         ("liquid", "{% boom %}", "bad shortcode"),
         ("njk", "{% boom %}", "bad shortcode"),
+        (
+            "11ty.js",
+            "module.exports = { data: { permalink: false }, render() { throw new Error(\"bad render\"); } };",
+            "bad render",
+        ),
     ] {
         let Some((ok, text, _)) = build(ext, body) else {
             return;
@@ -69,7 +77,8 @@ fn a_function_that_throws_on_a_page_without_output_fails_the_build() {
 /// What only Brrrty can't render changes no page there, so the site still builds.
 #[test]
 fn a_page_without_output_that_only_brrrty_cannot_render_does_not_fail_the_build() {
-    for (ext, body) in [("njk", "{% setAsync 'a' %}x{% endsetAsync %}"), ("liquid", "{{ 1 | when }}")] {
+    for ext in ["liquid", "njk"] {
+        let body = "{{ 1 | when }}";
         let Some((ok, text, z)) = build(ext, body) else {
             return;
         };
