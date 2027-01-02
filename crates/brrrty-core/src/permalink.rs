@@ -325,9 +325,9 @@ pub(crate) struct Locator<'a> {
     /// The page's source file, when its extension's `compileOptions.permalink` is a function:
     /// the permalink renders the way that function says.
     pub hook: Option<PathBuf>,
-    /// The custom extension a Markdown or HTML page runs through first
-    /// (`markdownTemplateEngine`), and the page's file: its `compile` renders every
-    /// permalink string.
+    /// The custom extension whose `compile` renders every permalink string, and the page's
+    /// file: the one a Markdown or HTML page runs through first (`markdownTemplateEngine`), or
+    /// before 11ty 3 the page's own.
     pub pre: Option<(String, PathBuf)>,
     pub extensions: ExtensionCheck,
     /// Where a permalink without an extension is noted instead of refused.
@@ -483,7 +483,7 @@ impl Locator<'_> {
                 return self.render_hook(s, data).map(Some);
             }
             if let Some((ext, file)) = &self.pre {
-                return self.render_pre(ext, file, s, data).map(Some);
+                return self.render_pre(ext, file, s, data);
             }
             if self.data_engine.compiles(s, self.computed)? {
                 return self.render(s, data, undefined).map(Some);
@@ -502,6 +502,16 @@ impl Locator<'_> {
             Some(Value::String(s)) if s.is_empty() && render && self.hook.is_some() => {
                 self.default_hook(data, value)?
             }
+            // `""` is falsy: 11ty renders nothing.
+            Some(Value::String(s)) if s.is_empty() && self.pre.is_some() => value.cloned(),
+            // A `compile` that gives no render function leaves the default permalink.
+            Some(Value::String(s)) if render && self.pre.is_some() => match text(s, undefined)? {
+                Some(out) if out.is_empty() => {
+                    return Err(empty_permalink("`permalink`", self.rel));
+                }
+                Some(out) => Some(Value::String(out.into())),
+                None => None,
+            },
             Some(Value::String(s)) => match text(s, undefined)? {
                 Some(out) if out.is_empty() => {
                     return Err(empty_permalink("`permalink`", self.rel));
@@ -517,6 +527,9 @@ impl Locator<'_> {
                     };
                     let made = match text(s, undefined)? {
                         Some(made) => made,
+                        None if self.pre.is_some() && render => {
+                            return Err(map_unsupported(self.rel));
+                        }
                         None => s.to_string(),
                     };
                     out.insert(key.clone(), Value::String(made.into()));
@@ -693,15 +706,15 @@ impl Locator<'_> {
         }
     }
 
-    /// A permalink string rendered by the `compile` of the custom extension the page runs
-    /// through first.
+    /// A permalink string rendered by the `compile` of a custom extension ([`Locator::pre`]).
+    /// `None`: it gave no render function.
     fn render_pre(
         &self,
         ext: &str,
         file: &Path,
         template: &str,
         data: &Data,
-    ) -> Result<String, Problem> {
+    ) -> Result<Option<String>, Problem> {
         let calls = crate::data::js_calls().ok_or_else(|| {
             Problem::error(
                 codes::JS_DATA_FUNCTION,
@@ -711,7 +724,8 @@ impl Locator<'_> {
         })?;
         let scope = Value::Object(Arc::new(data.clone()));
         match calls.render_string(ext, file, template, &scope, self.traps, self.shown)? {
-            Value::String(s) => Ok(s.to_string()),
+            Value::String(s) => Ok(Some(s.to_string())),
+            Value::Undefined => Ok(None),
             // value-wildcard-ok: any value that is not a string is the same error
             other => Err(Problem::error(
                 codes::PERMALINK_INVALID,

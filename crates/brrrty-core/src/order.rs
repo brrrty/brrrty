@@ -1081,7 +1081,7 @@ mod tests {
                 .map(|(name, plain_data)| CustomExtension {
                     name: name.to_string(),
                     output: "html".to_string(),
-                    permalink_fn: false,
+                    permalink: crate::options::CustomPermalink::AsWritten,
                     use_layouts: true,
                     plain_data: *plain_data,
                     reads_text: true,
