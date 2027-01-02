@@ -41,6 +41,7 @@ use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
 use crate::permalink::{
     ExtensionCheck, LateExtensions, Located, Locator, Permalink, PermalinkCompiler, moved_to,
+    override_unsupported,
 };
 use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
@@ -2237,6 +2238,7 @@ fn load_page_inner(
     // An override that names an `addExtension` format: its engines, unless it names the
     // page's own, which changes nothing.
     let mut by_extension = None;
+    let mut override_permalink = None;
     if let Some(o) = over
         && let Some((i, markdown)) = override_extension(o, shared.custom_extensions)
     {
@@ -2258,6 +2260,15 @@ fn load_page_inner(
         })?;
         if by_extension.is_none() {
             over = None;
+        }
+        // With `md` too, and on the other formats, 11ty uses a computed permalink as written.
+        if matches!(by_extension, Some((Engines::HtmlJs(_), _)))
+            && custom_of(shared, rel).is_none()
+            && matches!(ext.as_str(), "md" | "html")
+        {
+            override_permalink = Some(PermalinkCompiler::Override {
+                ext: shared.custom_extensions[i].name.clone(),
+            });
         }
     }
     let js_import = over.is_some_and(names_js);
@@ -2661,7 +2672,8 @@ fn load_page_inner(
         compiler: pre_ext
             .clone()
             .map(|(ext, file)| PermalinkCompiler::First { ext, file })
-            .or(compiled_permalink),
+            .or(compiled_permalink)
+            .or(override_permalink),
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
@@ -3474,16 +3486,7 @@ fn extension_override(
     pre: Option<(brrrty_js::runtime::TemplateId, Pre)>,
     is_virtual: bool,
 ) -> Result<Option<(Engines, String)>, Problem> {
-    let refuse = |why: String| {
-        Err(Problem::error(
-            codes::TEMPLATE_ENGINE_UNSUPPORTED,
-            format!(
-                "`templateEngineOverride` names the `.{}` extension, but {why}, which Brrrty doesn't follow yet",
-                c.name
-            ),
-        )
-        .with_help("Remove `templateEngineOverride` from this page's data."))
-    };
+    let refuse = |why: String| Err(override_unsupported(&c.name, &why));
     if is_virtual {
         return refuse("this is a virtual template".to_string());
     }

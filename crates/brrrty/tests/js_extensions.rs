@@ -3364,6 +3364,7 @@ fn a_computed_permalink_an_override_s_extension_does_not_compile_still_builds() 
     for ext in ["md", "html"] {
         for (computed, title) in [
             ("permalink: (data) => undefined", "T"),
+            (r#"permalink: (data) => """#, "T"),
             (r#"title: (data) => "N " + data.page.fileSlug"#, "N a"),
         ] {
             let (t, o) = build_overridden(ext, "cust", "", computed);
@@ -3374,6 +3375,13 @@ fn a_computed_permalink_an_override_s_extension_does_not_compile_still_builds() 
                 "{ext} {computed}"
             );
         }
+        let (t, o) = build_overridden(ext, "cust", "dynamicPermalink: false\n", link);
+        assert!(o.status.success(), "{ext} dynamicPermalink: {}", text(&o));
+        assert_eq!(
+            fs::read_to_string(t.path().join("_site/cp/a.html")).unwrap(),
+            "X\nT /cp/a.html\n",
+            "{ext} dynamicPermalink"
+        );
         let (t, o) = build_overridden(ext, "cust", "", "permalink: (data) => false");
         assert!(o.status.success(), "{ext} false: {}", text(&o));
         assert!(!t.path().join("_site/d").exists(), "{ext} false");
