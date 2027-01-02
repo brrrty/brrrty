@@ -29,7 +29,7 @@ const LEAST: usize = 200;
 /// The largest file, in bytes.
 const MOST: usize = 64 << 20;
 
-/// What a file starts with. Another way to write one, or to make a [`Key`], needs another.
+/// What a file starts with. Its number goes up with each new way to write one, or to make a [`Key`].
 const MAGIC: &[u8; 8] = b"brkept03";
 
 /// What the file says of itself: [`MAGIC`], a checksum of the rest, and the record it belongs to. Then
