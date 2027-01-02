@@ -33,13 +33,15 @@ use crate::layout::{ChainError, JsLayout, LayoutFile, Layouts};
 use crate::load_orders::{SetOf, Site};
 use crate::loader::FsLoader;
 use crate::options::{BuildOptions, JsPosthtml, TemplateEngines, TransformPage};
-use crate::options::{CustomExtension, custom_entry};
+use crate::options::{CustomExtension, CustomPermalink, custom_entry};
 use crate::order::{DateSource, OrderEngine, OrderLayout, OrderTemplate, Timing};
 use crate::page::{file_path_stem_of, file_slug_of, resolve_date};
 use crate::page_reads::PageReads;
 use crate::paginate::{Links, Spec};
 use crate::passthrough::copy_passthrough_avoiding;
-use crate::permalink::{ExtensionCheck, LateExtensions, Located, Locator, Permalink, moved_to};
+use crate::permalink::{
+    ExtensionCheck, LateExtensions, Located, Locator, Permalink, PermalinkCompiler, moved_to,
+};
 use crate::plugins::bundle::Render;
 use crate::plugins::rss::FeedTemplate;
 use crate::plugins::rss::feed::FeedError;
@@ -575,7 +577,7 @@ struct Deferred {
     permalink_line: Option<usize>,
     output_ext: Option<String>,
     custom: Option<String>,
-    pre: Option<(String, PathBuf)>,
+    compiler: Option<PermalinkCompiler>,
     pagination_from: Option<String>,
     pagination_line: Option<usize>,
 }
@@ -1874,6 +1876,17 @@ fn pre_page_extension(shared: &Shared<'_>, rel: &Path) -> Option<(String, PathBu
     ))
 }
 
+/// The custom extension and file of the page at `rel` when 11ty renders its permalink strings
+/// through that extension's own `compile`.
+fn compiled_permalink_extension(shared: &Shared<'_>, rel: &Path) -> Option<PermalinkCompiler> {
+    let c = custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Compile)?;
+    let full = shared.input.join(rel);
+    Some(PermalinkCompiler::Own {
+        ext: c.name.clone(),
+        file: full.canonicalize().unwrap_or(full),
+    })
+}
+
 /// The `page.outputFileExtension` of the template at `rel`: its custom extension's
 /// `outputFileExtension`, else `html`. The permalink's `output_ext` is the same value.
 fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
@@ -1883,7 +1896,7 @@ fn page_output_ext<'a>(shared: &'a Shared<'_>, rel: &Path) -> &'a str {
 /// The file of the template at `rel` when its custom extension's `compileOptions.permalink` is a
 /// function: its permalinks render in Node.
 fn permalink_hook(shared: &Shared<'_>, rel: &Path) -> Option<PathBuf> {
-    custom_of(shared, rel).filter(|c| c.permalink_fn)?;
+    custom_of(shared, rel).filter(|c| c.permalink == CustomPermalink::Function)?;
     let full = shared.input.join(rel);
     Some(full.canonicalize().unwrap_or(full))
 }
@@ -2215,6 +2228,8 @@ fn load_page_inner(
         None => (text.as_str(), body, source_body_line),
     };
     let pre_ext = pre_page_extension(shared, rel).filter(|_| js.is_none() && over.is_none());
+    // With an override, its engine renders the permalink, not the extension's `compile`.
+    let compiled_permalink = compiled_permalink_extension(shared, rel).filter(|_| over.is_none());
     let over_problem = |p: Problem| {
         at(
             p.with_path(&shown),
@@ -2579,7 +2594,10 @@ fn load_page_inner(
         custom: custom_of(shared, rel).map(|c| c.name.as_str()),
         added: shared.custom_extensions,
         hook: permalink_hook(shared, rel),
-        pre: pre_ext.clone(),
+        compiler: pre_ext
+            .clone()
+            .map(|(ext, file)| PermalinkCompiler::First { ext, file })
+            .or(compiled_permalink),
         extensions: shared.extensions,
         late: shared.late_extensions.as_ref(),
     };
@@ -2785,7 +2803,7 @@ fn load_page_inner(
             permalink_line: locator.line,
             output_ext: locator.output_ext.map(str::to_string),
             custom: locator.custom.map(str::to_string),
-            pre: locator.pre.clone(),
+            compiler: locator.compiler.clone(),
             pagination_from: from("pagination"),
             pagination_line,
         })));
@@ -3304,7 +3322,7 @@ impl Deferred {
             custom: self.custom.as_deref(),
             added: shared.custom_extensions,
             hook: permalink_hook(shared, &self.rel),
-            pre: self.pre.clone(),
+            compiler: self.compiler.clone(),
             extensions: shared.extensions,
             late: shared.late_extensions.as_ref(),
         };
@@ -3412,7 +3430,9 @@ fn check_custom_override(
     if let Some((key, _, _)) = computed.first() {
         return refuse(format!("it has a computed string (`{key}`)"));
     }
-    if c.permalink_fn && DataEngine::new("", Some(over), shared.template_engines)?.is_custom() {
+    if c.permalink == CustomPermalink::Function
+        && DataEngine::new("", Some(over), shared.template_engines)?.is_custom()
+    {
         return refuse(
             "the extension has a `compileOptions.permalink` function, and `markdownTemplateEngine` is a custom engine".to_string(),
         );
