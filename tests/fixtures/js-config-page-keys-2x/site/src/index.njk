@@ -1,0 +1,9 @@
+---
+date: 2020-03-04
+---
+dump={{ page | dump | safe }}
+keys={{ page | keynames }}
+raw={{ page.rawInput }}
+op={{ page.outputPath }}
+{% for p in collections.a %}item={{ p.outputPath }} {{ p.data.page.outputPath }} {{ p.page.outputPath }} itemkeys={{ p.data.page | keynames }}
+{% endfor %}

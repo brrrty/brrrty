@@ -45,6 +45,25 @@ fn node_ready(fixture: &Path) -> bool {
     true
 }
 
+/// Copies a fixture's site; `node_modules` is linked, not copied.
+fn copy_site(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("site folder");
+    for entry in fs::read_dir(from).expect("site").map(|e| e.expect("entry")) {
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_name() == "node_modules" {
+            let source = source.canonicalize().expect("node_modules");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(source, target).expect("link node_modules");
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(source, target).expect("link node_modules");
+        } else if source.is_dir() {
+            copy_site(&source, &target);
+        } else {
+            fs::copy(source, target).expect("copy");
+        }
+    }
+}
+
 #[test]
 fn every_fixture_matches_reference_output() {
     let mut names: Vec<PathBuf> = fs::read_dir(fixtures_dir())
@@ -95,12 +114,27 @@ fn every_fixture_matches_reference_output() {
             .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
             .unwrap_or_default();
 
-        let out = tempfile::tempdir().expect("tempdir");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // `output` is a folder inside the site, for pages that print `outputPath`: the build
+        // then runs on a copy of the site, so the fixture stays as it is.
+        let (site, out) = match cfg.get("output") {
+            Some(v) => {
+                let name = v.as_str().expect("output is a folder name");
+                let site = tmp.path().join("site");
+                copy_site(&fixture.join("site"), &site);
+                (site.clone(), site.join(name))
+            }
+            None => (fixture.join("site"), tmp.path().to_path_buf()),
+        };
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_brrrty"));
-        cmd.current_dir(fixture.join("site"))
+        cmd.current_dir(&site)
             .env_remove("SOURCE_DATE_EPOCH")
             .args(["build", "--output"])
-            .arg(out.path());
+            .arg(
+                cfg.get("output")
+                    .and_then(|v| v.as_str())
+                    .map_or(out.as_path(), Path::new),
+            );
         if let Some(input) = input {
             cmd.args(["--input", input]);
         }
@@ -172,12 +206,12 @@ fn every_fixture_matches_reference_output() {
         reference::assert_identical(
             &fixture.display().to_string(),
             &fixture.join("expected"),
-            out.path(),
+            &out,
             &outputs,
         );
         for (page, output) in &refused {
             assert!(
-                !out.path().join(output).exists(),
+                !out.join(output).exists(),
                 "{}: {page} is refused but {} was written",
                 fixture.display(),
                 output.display()
