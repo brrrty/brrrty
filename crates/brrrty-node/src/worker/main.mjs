@@ -8449,7 +8449,7 @@ const OWN_MIN = 4096;
 // a page's data (`own` in wire.rs). The key it is kept by, or undefined where the text alone doesn't
 // say all there is to the value, or is short.
 function ownText(text) {
-  if (text.length < OWN_MIN || /\{"\$(?![ounj]")/.test(text)) return undefined;
+  if (text.length < OWN_MIN || /\{"\$(?![ounji]")/.test(text)) return undefined;
   heldTexts.set(`own ${ownTexts}`, text);
   return ownTexts++;
 }
@@ -8476,13 +8476,16 @@ function openHeld(h) {
   heldRead++;
   const known = h.ranges === heldRanges;
   const at = nextObject;
+  const held = heldTexts.get(h.key);
   let end;
   nextObject = h.id;
+  if (h.own && held.includes('{"$i":')) finishedParts = [];
   try {
-    h.value = decodeWire(JSON.parse(heldTexts.get(h.key)), known);
+    h.value = decodeWire(JSON.parse(held), known);
     end = nextObject;
   } finally {
     nextObject = at;
+    finishedParts = null;
   }
   // A value the worker forgot since: what is in it is as forgotten.
   if (!known) forget(h.value);
@@ -8591,6 +8594,10 @@ function heldWith(id) {
   return h === undefined || id >= h.id + h.n ? undefined : h;
 }
 
+// While a text of `ownText` is read: its lists and objects, each once what is in it was read. That is
+// the order `encodeValue` numbers them in, and how the text says that one is in a second place (`$i`).
+let finishedParts = null;
+
 // The values held as text that printing `args` may show, opened: `util.inspect` shows a property's
 // getter, not its value. Most of what is printed (an error a function threw) holds none.
 function openFor(args) {
@@ -8677,6 +8684,7 @@ function decodeWire(w, def) {
       if (v !== x) place(w, i, v);
     }
     if (writesFollowed) for (const x of w) share(x);
+    if (finishedParts !== null) finishedParts.push(w);
     return w;
   }
   const keys = Object.keys(w);
@@ -8692,6 +8700,7 @@ function decodeWire(w, def) {
     const v = decodeWire(x, def);
     if (v !== x) place(w, k, v);
   }
+  if (finishedParts !== null) finishedParts.push(w);
   return w;
 }
 
@@ -8784,7 +8793,14 @@ function fromMarker(w, tag, def) {
       if (w.$n) unlistedItems.set(o, w.$n);
       const made = w.$c ? guarded(o, w.$c, w.$c.missing !== undefined) : o;
       if (def) objects[id] = made;
+      if (finishedParts !== null) finishedParts.push(made);
       return made;
+    }
+    case "$i": {
+      // It has its id already, as in `own` in wire.rs.
+      const part = finishedParts?.[w.$i];
+      if (part === undefined) throw new Error(`no part ${w.$i}`);
+      return part;
     }
     default:
       throw new Error(`not a wire form: ${JSON.stringify(w).slice(0, 200)}`);

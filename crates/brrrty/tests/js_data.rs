@@ -5953,3 +5953,62 @@ fn a_large_data_value_is_not_sent_back_to_node() {
         "{sent:?}"
     );
 }
+
+/// Nor is one with a part that it holds in several places: a function finds the same list or object
+/// in each of them, and the one a template picked out of it.
+#[test]
+fn a_large_data_value_with_shared_parts_is_not_sent_back_to_node() {
+    if !has_node() {
+        return;
+    }
+    let t = site(&[
+        ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
+        ("package.json", "{\"type\":\"commonjs\"}"),
+        (
+            "eleventy.config.js",
+            r#"module.exports = (c) => {
+  c.addFilter("look", (d, row) => [
+    d.top[0] === d.all[1999], // one object in two lists
+    d.top[0].tags === d.all[0].tags, // one list in all of them
+    d.by.first === d.all[0], // 11ty copies an object that only objects lead to
+    d.by.first.tags === d.all[0].tags, // but not a list in it
+    d.all.indexOf(row),
+    d.top.indexOf(row),
+    d.last.n,
+    d.none,
+  ].join(" "));
+  return { dir: { input: "src" } };
+};"#,
+        ),
+        (
+            "src/_data/big.js",
+            r#"module.exports = () => {
+  const tags = ["a", ["b"]];
+  const all = Array.from({ length: 2000 }, (_, n) => ({ n, none: undefined, tags, t: "word ".repeat(100) }));
+  return { all, by: { first: all[0] }, top: [...all].reverse(), none: -0, last: { n: 7 } };
+};"#,
+        ),
+        ("src/a.njk", "{{ big | look(big.top[3]) }}"),
+    ]);
+    let build = |args: &[&str]| {
+        let all = [&["--js-config", "node", "--js-data", "node"], args].concat();
+        let o = build(t.path(), &all, &[TRACE]);
+        let err = text(&o);
+        assert!(o.status.success(), "{err}");
+        let page = fs::read_to_string(t.path().join("_site/a/index.html")).unwrap();
+        assert_eq!(page, "true true false true 1996 3 7 0", "{args:?}");
+        err
+    };
+    // The order check's workers are sent each value.
+    build(&[]);
+    let err = build(&["--no-order-check"]);
+    let sent: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("definitions ("))
+        .collect();
+    assert!(!sent.is_empty(), "{err}");
+    assert!(
+        sent.iter().all(|l| l.contains("definitions (0.0 MB) sent")),
+        "{sent:?}"
+    );
+}
