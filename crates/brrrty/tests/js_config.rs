@@ -19025,10 +19025,15 @@ fn js_collection_getter_that_reverses_its_list_is_refused_in_liquid() {
     let posts = "{% for p in collections.d1.posts %}{{ p.data.title }}{% endfor %}";
     let (page, out) = built_with_getters(calls, &format!("{newest}{posts}"));
     assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
-    let (page, out) =
-        built_with_getters_in("src/out.liquid", calls, &format!("{newest}{posts}"));
+    let (page, out) = built_with_getters_in("src/out.liquid", calls, &format!("{newest}{posts}"));
     assert_eq!(page, None, "{out}");
     assert!(out.contains("collection `d1`"), "{out}");
+    // Nunjucks reads it twice however it gets there.
+    let (page, out) = built_with_getters(
+        calls,
+        "{% set d = collections.d1 %}{{ d.newest | t }}{{ collections['d1']['newest'] | t }}",
+    );
+    assert_eq!(page.as_deref(), Some("ABCDABCD"), "{out}");
     // A page that only reads the list itself is as it was.
     let (page, out) = built_with_getters_in("src/out.liquid", calls, posts);
     assert_eq!(page.as_deref(), Some("ABCD"), "{out}");

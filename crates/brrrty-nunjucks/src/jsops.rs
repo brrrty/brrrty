@@ -742,7 +742,15 @@ pub(crate) fn get_property(obj: &Val, key: &str) -> R<Prop> {
                     .map(Val::V)
             }
         }
-        Val::V(Value::Object(o)) => brrrty_js::traps::read(o, key, o.get(key).cloned()).map(Val::V),
+        Val::V(Value::Object(o)) => brrrty_js::traps::read(o, key, o.get(key).cloned())
+            .map(|v| match v {
+                // Nunjucks reads a property twice, so a getter that takes two reads is back.
+                Value::Refused(r) if r.read_twice.is_some() => {
+                    r.read_twice.as_deref().cloned().unwrap_or(Value::Undefined)
+                }
+                v => v,
+            })
+            .map(Val::V),
         Val::V(Value::Map(m)) if key == "size" => Some(Val::num(m.len() as f64)),
         // A function's own `name` and `length`: JavaScript's to say.
         Val::V(Value::Function(_)) => {

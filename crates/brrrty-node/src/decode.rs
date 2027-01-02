@@ -420,6 +420,7 @@ fn value(
                 kept: Some(FnHandle(h, true)),
                 fields: None,
                 stands_for: None,
+                read_twice: None,
             };
             finish(Value::Refused(kept), start, d, seen)
         }
@@ -490,8 +491,25 @@ fn value(
                     list,
                 })),
                 stands_for: None,
+                read_twice: None,
             };
             finish(Value::Refused(instance), start, d, seen)
+        }
+        // A getter's value that only two reads of it give (see `Refused::read_twice`).
+        Json::Object(o) if o.len() == 2 && o.contains_key("$twice") => {
+            let Some(Json::String(what)) = o.get("$what") else {
+                return Err(format!("not a wire form: {json}"));
+            };
+            let mut part = brrrty_js::Refused::from(what.as_str());
+            part.read_twice = Some(Arc::new(value(
+                &o["$twice"],
+                path,
+                d,
+                in_array,
+                known,
+                seen,
+            )?));
+            Value::Refused(part)
         }
         Json::Object(o) if o.len() == 2 && o.contains_key("$f") => {
             // A class instance: its handle in the `$f` form every handle reads, and its text.

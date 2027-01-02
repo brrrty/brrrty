@@ -252,6 +252,11 @@ const withhold = (held, what, kind) => withheldParts.set(held, { $x: what, $w: k
 // The keys the site's own data had a getter under, wherever: what comes back from Brrrty has the
 // value it gave, and no longer shows that reading it ran code.
 const getterKeys = new Set();
+
+// While the results of collections are sent (`sending` in config.mjs): given an object and what
+// one read of a getter of it gave, why a template that reads it only once would show something
+// else, or null.
+let readOnceProbe = null;
 // The keys it had a function under, and whether it had one, or an object of a class, elsewhere.
 // Those inside an `eleventyComputed` count as that one key, the only way to them; the objects in
 // there are noted, since one the data holds elsewhere too is reached another way.
@@ -723,10 +728,14 @@ function encodeValue(value, register, keepBuffers = false, readInstances = false
             // Each read is encoded from the same start, so the two agree on
             // which values they have seen.
             const beforeCount = finished;
-            const first = enc(v[key], byReference);
+            const got = v[key];
+            const onceWhy = readOnceProbe?.(v, got) ?? null;
+            const first = enc(got, byReference);
             rewind(beforeCount);
             const second = enc(v[key], byReference);
             item = JSON.stringify(first) === JSON.stringify(second) ? first : { $x: "a getter that returns a different value each time it is read" };
+            // `item` is what two reads give; one read is refused.
+            if (onceWhy !== null) item = { $twice: item, $what: onceWhy };
           } else {
             if (desc && typeof desc.value === "function") codeKeys.add(computed > 0 ? "eleventyComputed" : key);
             if (key === "eleventyComputed") computed++;
