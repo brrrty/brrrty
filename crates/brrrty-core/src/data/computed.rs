@@ -1472,6 +1472,10 @@ fn symbols_of(
                 p.line = None;
                 p.column = None;
                 p.message = format!("{} in `eleventyComputed.{name}`", p.message);
+                // 11ty can't read the plugin's paired tag here either.
+                if p.message.starts_with("unknown block tag: renderTemplate ") {
+                    p = p.with_help("11ty stops the build here too. Use the `renderContent` filter, or `renderFile`, in a computed text");
+                }
                 p
             })
         }
