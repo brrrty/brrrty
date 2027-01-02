@@ -65,6 +65,10 @@ const CASES: &[(&str, bool)] = &[
     ),
     (
         "let n = 0; function b() { return n; } function a() { return b(); } out((u) => a(u));",
+        true,
+    ),
+    (
+        "let n = 0; function b() { return n; } function a() { return b(); } out((u) => a(u)); out.n = () => n++;",
         false,
     ),
     (
