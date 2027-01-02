@@ -675,6 +675,34 @@ fn put_back(kept: &Path, at: &Path) -> std::io::Result<()> {
     fs::rename(kept, at)
 }
 
+/// A time that no file written from now on is older than: a file's time may be a little behind.
+fn just_before_now() -> SystemTime {
+    let now = SystemTime::now();
+    now.checked_sub(Duration::from_millis(20)).unwrap_or(now)
+}
+
+/// The files in the project `dir` that were written since `then`, with what they hold: those a build
+/// makes among the site's own, an index say. Not packages, git's files or what links lead to.
+fn written_since(dir: &Path, then: SystemTime) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (e.path(), e.file_name());
+        // (Of the entry itself: a link isn't followed.)
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_dir() {
+            if name != "node_modules" && name != ".git" {
+                found.extend(written_since(&path, then));
+            }
+        } else if m.is_file()
+            && m.modified().is_ok_and(|t| t >= then)
+            && let Ok(held) = fs::read(&path)
+        {
+            found.push((path, held));
+        }
+    }
+    found
+}
+
 /// The Node that runs the launcher from the project in `npm`, which names it to Brrrty.
 fn launchers_node(npm: &Path) -> Option<String> {
     let mut c = Command::new("node");
@@ -2025,22 +2053,30 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         let node = launchers_node(&npm);
         // What a first build left in the cache folder, for both builds after an edit.
         let first = p.tmp.join("cache-first");
-        let direct_build = |page: &Path, node: &str, log: &str, trace: bool| -> Option<Step> {
-            put_back(&first, &cache).ok()?;
-            let step = with_edit(page, || {
-                let _ = fs::remove_dir_all(&tmp);
-                let (brrrty, offline) = (&ctx.brrrty, ctx.brrrty_offline);
-                let mut c = direct_brrrty(brrrty, offline, &tmp, &host, &cache, node);
-                if trace {
-                    c.env("BRRRTY_JS_TRACE", "1");
+        // And what it wrote into the project: with a file there that another build wrote, the cache's
+        // record of the order check wouldn't hold.
+        type Written = [(PathBuf, Vec<u8>)];
+        let direct_build =
+            |page: &Path, node: &str, written: &Written, log: &str, trace: bool| -> Option<Step> {
+                put_back(&first, &cache).ok()?;
+                for (file, held) in written {
+                    fs::write(file, held).ok()?;
                 }
-                p.run(&mut c, left(deadline), &d.logs.join(log), None)
-            });
-            step.ok().filter(|s| s.ok)
-        };
+                let step = with_edit(page, || {
+                    let _ = fs::remove_dir_all(&tmp);
+                    let (brrrty, offline) = (&ctx.brrrty, ctx.brrrty_offline);
+                    let mut c = direct_brrrty(brrrty, offline, &tmp, &host, &cache, node);
+                    if trace {
+                        c.env("BRRRTY_JS_TRACE", "1");
+                    }
+                    p.run(&mut c, left(deadline), &d.logs.join(log), None)
+                });
+                step.ok().filter(|s| s.ok)
+            };
         // Each first build, and the one after an edit that goes by what the first one found.
         for _ in 0..runs {
             let _ = fs::remove_dir_all(&cache);
+            let began = just_before_now();
             let step = build("time-brrrty-host.log", false);
             if !step.ok {
                 if step.timed_out {
@@ -2051,6 +2087,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
             t.brrrty_host_ms.push(ms(&step));
             let Some(page) = &page else { continue };
             let kept = copy_as_is(&cache, &first);
+            let written = written_since(&host, began);
             // A site that doesn't build with the edit has no time for it.
             if let Ok(step) = with_edit(page, || build("time-brrrty-edit.log", false))
                 && step.ok
@@ -2061,7 +2098,7 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
                     continue;
                 };
                 let log = "time-brrrty-edit-direct.log";
-                if let Some(direct) = direct_build(page, node, log, false) {
+                if let Some(direct) = direct_build(page, node, &written, log, false) {
                     t.brrrty_edit_direct_ms.push(ms(&direct));
                 }
             }
@@ -2070,13 +2107,16 @@ fn site_steps(ctx: &mut Ctx, entry: &SiteEntry, r: &mut SiteResult, d: &Dirs, de
         // a build after an edit ran the order check.
         if !t.brrrty_host_ms.is_empty() {
             let _ = fs::remove_dir_all(&cache);
+            let began = just_before_now();
             build("time-brrrty-trace.log", true);
             if let Some(page) = page.as_ref().filter(|_| !t.brrrty_edit_ms.is_empty()) {
                 let kept = copy_as_is(&cache, &first);
+                let written = written_since(&host, began);
                 let _ = with_edit(page, || build("time-brrrty-edit-trace.log", true));
                 let direct = !t.brrrty_edit_direct_ms.is_empty() && kept.is_ok();
                 if let Some(node) = node.as_deref().filter(|_| direct) {
-                    direct_build(page, node, "time-brrrty-edit-direct-trace.log", true);
+                    let log = "time-brrrty-edit-direct-trace.log";
+                    direct_build(page, node, &written, log, true);
                 }
             }
         }
@@ -2945,6 +2985,27 @@ esac
         let t = results[0].timing.as_ref().unwrap();
         assert_eq!((t.brrrty_host_ms.len(), t.brrrty_edit_ms.len()), (1, 1));
         assert_eq!(t.brrrty_edit_direct_ms.len(), 1);
+    }
+
+    /// The cache the first build left goes with the files it wrote into the project: a build after an edit
+    /// that finds one another build wrote runs the order check again.
+    #[test]
+    fn both_builds_after_an_edit_find_the_files_the_first_one_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("found.txt");
+        stand_in_run(
+            dir.path(),
+            "fs.writeFileSync(`${out}/a.txt`, 'a');",
+            &format!(
+                r#"printf a > "$2/a.txt"; mkdir -p "$XDG_CACHE_HOME"; echo x >> "$XDG_CACHE_HOME/seen"
+    seen=$(grep -c x "$XDG_CACHE_HOME/seen"); test $seen = 1 || cat tools/index.json >> {}
+    mkdir -p tools; echo "by build $seen" > tools/index.json"#,
+                sh_quote(&log.to_string_lossy())
+            ),
+            &[("posts/a.md", "---\ntitle: a\n---\n")],
+        );
+        // Timed, then traced: through the launcher, and the binary itself.
+        assert_eq!(fs::read_to_string(log).unwrap(), "by build 1\n".repeat(4));
     }
 
     /// With seeded `crypto` both builds make up the same names for temporary

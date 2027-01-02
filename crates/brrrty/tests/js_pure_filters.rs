@@ -870,6 +870,45 @@ fn a_luxon_date_filter_that_reads_the_clock_is_called_every_time() {
     }
 }
 
+/// A "two days ago" is asked for on every page, and its answer can't be kept. Where no order check makes
+/// the call again, it is answered at once like any other of a proven function, for a `Date` too.
+#[test]
+fn a_call_that_reads_the_clock_is_answered_at_once_without_the_check() {
+    if !has_node() {
+        return;
+    }
+    let more = r#"eleventyConfig.addFilter("ago", (date) => {
+    const then = typeof date === "string" ? DateTime.fromISO(date) : DateTime.fromJSDate(date);
+    return Math.floor((DateTime.now().ts - then.ts) / 1e14) + "!";
+  });"#;
+    let body = "---\ndate: 1970-01-02\n---\n{% for n in range(0, 60) %}{{ \"now\" | day }} {{ page.date | ago }} {{ \"1970-01-02\" | ago }}\n{% endfor %}";
+    let t = luxon_site("", more, &[("src/p.njk".into(), body.into())]);
+    for check in [true, false] {
+        let mut c = command(t.path());
+        c.env("BRRRTY_JS_PROOF_MS", "0");
+        if !check {
+            c.arg("--no-order-check");
+        }
+        let o = c.output().expect("run brrrty");
+        let out = text(&o);
+        assert!(o.status.success(), "{out}");
+        let page = fs::read_to_string(t.path().join("_site/p/index.html")).unwrap();
+        assert_eq!(page.trim(), ["dd? 0! 0!"; 60].join("\n"));
+        let at_once = out.lines().find_map(|l| {
+            let n = l.strip_prefix("note: ")?;
+            let n = n.strip_suffix(" calls of proven functions were answered at once")?;
+            n.parse::<u32>().ok()
+        });
+        // (The first few show that the function reads it.)
+        let at_once = at_once.unwrap_or(0);
+        assert!(check || at_once >= 140, "{at_once} at once\n{out}");
+        for (f, least) in [(0, 60), (2, 120)] {
+            let calls = calls_of(&out, f);
+            assert!(calls >= least, "{calls} calls of #{f}\n{out}");
+        }
+    }
+}
+
 /// Luxon's settings are no argument. Set before the pages they are the same for every call; where
 /// the site's own code names them they may change, and nothing is remembered.
 #[test]
