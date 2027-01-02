@@ -2947,6 +2947,27 @@ esac
         assert_eq!(t.brrrty_edit_direct_ms.len(), 1);
     }
 
+    /// The cache the first build left goes with the files it wrote into the project: a build after an edit
+    /// that finds one another build wrote runs the order check again.
+    #[test]
+    fn both_builds_after_an_edit_find_the_files_the_first_one_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("found.txt");
+        stand_in_run(
+            dir.path(),
+            "fs.writeFileSync(`${out}/a.txt`, 'a');",
+            &format!(
+                r#"printf a > "$2/a.txt"; mkdir -p "$XDG_CACHE_HOME"; echo x >> "$XDG_CACHE_HOME/seen"
+    seen=$(grep -c x "$XDG_CACHE_HOME/seen"); test $seen = 1 || cat tools/index.json >> {}
+    mkdir -p tools; echo "by build $seen" > tools/index.json"#,
+                sh_quote(&log.to_string_lossy())
+            ),
+            &[("posts/a.md", "---\ntitle: a\n---\n")],
+        );
+        // Timed, then traced: through the launcher, and the binary itself.
+        assert_eq!(fs::read_to_string(log).unwrap(), "by build 1\n".repeat(4));
+    }
+
     /// With seeded `crypto` both builds make up the same names for temporary
     /// folders, and the second must not find the first one's.
     #[test]
