@@ -7210,6 +7210,9 @@ function recheckRecord(v, mark = false, byShape = false, surface = surfaceRoots.
 const LATER = Symbol("later");
 const UNUSUAL = Symbol("unusual");
 
+// How many lists and objects the complete records went over, for the trace.
+let recordedParts = 0;
+
 // With `surface`, it stops at each function and class instance, and marks it.
 function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v), expected = 0) {
   // A record taken again is most often as long as before: room for it at the
@@ -7323,6 +7326,7 @@ function completeRecord(v, mark, byShape = false, surface = surfaceRoots.has(v),
     }
     out[count] = recorded;
   }
+  recordedParts += seen.size;
   // Only a record that is whole marks anything.
   for (const x of stopped) uncheckable.set(x, TOO_LARGE_TEXT);
   out.length = n;
@@ -13032,6 +13036,7 @@ async function handle(req) {
         if (provenCalls > 0) process.stderr.write(`note: ${provenCalls} calls of proven functions were answered at once\n`);
         if (rawReplies > 0) process.stderr.write(`note: ${rawReplies} results came back as they are\n`);
         process.stderr.write(`note: the data files' values were walked ${walkedCount} times for ${calledCount} calls\n`);
+        process.stderr.write(`note: complete records of values went over ${recordedParts} lists and objects\n`);
         if (callsSince > 0) process.stderr.write(`note: the walks took ${Math.round(walkMs)} ms of the ${Math.round(rawNow() - callsSince)} ms since the first call\n`);
         process.stderr.write(`note: the built-in prototypes were compared ${comparedCount} times for ${calledCount} calls\n`);
         if (callsSince > 0) {
