@@ -109,6 +109,17 @@ fn resolve_value(
     }
 }
 
+/// What Brrrty doesn't follow of a `templateEngineOverride` that names the extension `ext`.
+pub(crate) fn override_unsupported(ext: &str, why: &str) -> Problem {
+    Problem::error(
+        codes::TEMPLATE_ENGINE_UNSUPPORTED,
+        format!(
+            "`templateEngineOverride` names the `.{ext}` extension, but {why}, which Brrrty doesn't follow yet"
+        ),
+    )
+    .with_help("Remove `templateEngineOverride` from this page's data.")
+}
+
 /// 11ty crashes writing a permalink that renders to nothing (probed).
 fn empty_permalink(what: &str, rel: &Path) -> Problem {
     Problem::error(
@@ -290,6 +301,9 @@ pub(crate) enum PermalinkCompiler {
     /// The page's own extension, before 11ty 3. When its `compile` gives nothing, the page goes
     /// to its default path.
     Own { ext: String, file: PathBuf },
+    /// The extension a Markdown or HTML page's `templateEngineOverride` names. 11ty compiles the
+    /// permalink for `page.url` and not for where the page is written, so a string is refused.
+    Override { ext: String },
     /// The one a Markdown or HTML page runs through first (`markdownTemplateEngine`,
     /// `htmlTemplateEngine`). 11ty calls what its `compile` gives, so nothing is an error.
     First { ext: String, file: PathBuf },
@@ -721,8 +735,17 @@ impl Locator<'_> {
         template: &str,
         data: &Data,
     ) -> Result<Text, Problem> {
-        let (PermalinkCompiler::Own { ext, file } | PermalinkCompiler::First { ext, file }) =
-            compiler;
+        let (ext, file) = match compiler {
+            PermalinkCompiler::Own { ext, file } | PermalinkCompiler::First { ext, file } => {
+                (ext, file)
+            }
+            PermalinkCompiler::Override { ext } => {
+                return Err(override_unsupported(
+                    ext,
+                    "the page has a computed `permalink` that gives a string",
+                ));
+            }
+        };
         let calls = crate::data::js_calls().ok_or_else(|| {
             Problem::error(
                 codes::JS_DATA_FUNCTION,

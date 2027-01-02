@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 
 use crate::data::{marked, without_hidden};
 use crate::layout::{Kind, LayoutFile};
-use crate::options::{FormatEngine, TemplateEngines};
+use crate::options::{CustomExtension, FormatEngine, TemplateEngines};
 use crate::plugins::rss::feed::FeedError;
 use crate::problem::{Problem, codes};
 use crate::templates::{Compiled, Lang, Langs, Rendered, TplError, Writes, has_tags};
@@ -167,6 +167,15 @@ fn override_named(name: &str, over: &Json) -> Result<Named, Problem> {
     Err(override_error(format!(
         "templateEngineOverride `{text}` names an unknown template language `{name}`"
     )))
+}
+
+/// The `addExtension` format an override names besides `md`: its index in `custom`, and
+/// whether `md` is there too. A built-in language's name means that language.
+pub(crate) fn override_extension(over: &Json, custom: &[CustomExtension]) -> Option<(usize, bool)> {
+    let (markdown, name) = parse_override(over).ok()?;
+    let name = name.filter(|n| n != JS_ENGINE && Lang::from_name(n).is_none())?;
+    let i = custom.iter().position(|c| c.name.to_lowercase() == name)?;
+    Some((i, markdown))
 }
 
 /// Whether an override names `11ty.js`: 11ty then imports a text template with no text as
@@ -923,12 +932,7 @@ impl Pipeline<'_> {
                     return Err(Problem::error(
                         codes::JS_TEMPLATE_INVALID,
                         format!(
-                            "the `{}` extension's render function returned {}, not text",
-                            if matches!(job.engines, Engines::HtmlJs(_)) {
-                                "htmlTemplateEngine"
-                            } else {
-                                "markdownTemplateEngine"
-                            },
+                            "the render function of the page's custom engine (`addExtension`) returned {}, not text",
                             crate::data::json_text(&made)
                         ),
                     )
