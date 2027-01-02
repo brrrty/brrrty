@@ -29,7 +29,7 @@ fn site(body: &str) -> tempfile::TempDir {
         ("eleventy.config.js", config.as_str()),
         ("package.json", "{\"type\":\"commonjs\"}"),
         ("brrrty.config.rhai", "config.set_js_config(\"node\");\n"),
-        ("src/index.njk", "{{ made | join }}"),
+        ("src/index.njk", "{{ made | join(\",\") }}"),
     ] {
         let p = t.path().join(rel);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
